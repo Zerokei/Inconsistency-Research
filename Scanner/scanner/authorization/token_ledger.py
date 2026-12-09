@@ -9,6 +9,8 @@ from .terms import both, either, path
 class LedgerEvidence(AccountArithmetic):
     def __init__(self, model, slots):
         self.domains = set(slots.get("domains", ()))
+        supply = slots.get('supply')
+        self.burns = {}
         slots = {key: slots.get(key) for key in ("balance", "allowance")}
         self.balance_slot = slots.get("balance")
         self.permissions = {}
@@ -62,6 +64,8 @@ class LedgerEvidence(AccountArithmetic):
                 elif move.sign == '-' and move.bounded and w['op'] == 'set':
                     self.decreases[w['i']] = move
         balance = by_slot.get(slots.get('balance'), [])
+        if len(balance) == 1 and numeric_proof and supply:
+            self.bind_burn(model, moves.get(balance[0]['i']), supply)
         if len(balance) != 2 or any(w['i'] not in moves for w in balance):
             return
         debit, credit = sorted((moves[w['i']] for w in balance), key=lambda m:m.sign, reverse=True)
@@ -97,6 +101,25 @@ class LedgerEvidence(AccountArithmetic):
         self.funding[credit.effect['i']].append(('U', 'paired allowance consumption',
                                                 both(path(debit.effect['c']), authorized)))
 
+    def bind_burn(self, model, debit, supply):
+        if not debit or debit.sign != '-' or not debit.bounded or len(self.permissions) != 1:
+            return
+        owner = self.account(model, debit.keys[0])
+        spend, = self.permissions.values()
+        if (not owner or spend.sign != '-' or not spend.bounded or spend.amount != debit.amount
+                or spend.keys[0] != debit.keys[0] or self.terms[spend.keys[1]] != ['caller']
+                or self.terms[debit.amount][0] != 'arg'):
+            return
+        supply_stores = [s for s in self.refs.get('scalarStores', ())
+                         if self.terms[s['ref']] == ['state', supply]]
+        if len(supply_stores) != 1:
+            return
+        delta, = supply_stores
+        if (delta['op'] != '-=' or delta['operand'] != debit.amount
+                or delta['c'] != debit.store['c'] or delta['f'] != debit.store['f']):
+            return
+        self.burns[debit.effect['i']] = (owner, path(spend.store['c']))
+
     def account(self, model, ref):
         term = self.terms[ref]
         if term == ['caller']:
@@ -106,5 +129,10 @@ class LedgerEvidence(AccountArithmetic):
         return None
 
     def bases(self, graph, effect):
+        burn = self.burns.get(effect['i'])
+        if burn:
+            owner, when = burn
+            graph.delegated('chooser','U','allowance for balance burn',when,owner=owner,operator='U',
+                            key=('burn allowance','S',self.balance_slot,owner,'U'))
         for account, label, when in self.funding.get(effect['i'], ()):
             graph.transfer_basis(account,label,when,self.pairs[effect['i']],delegated=label=='paired allowance consumption')

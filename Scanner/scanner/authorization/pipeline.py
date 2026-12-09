@@ -10,7 +10,8 @@ from ..claim_checkpoint import bind_claim_offsets
 from ..operation_semantics import interpret_settlements
 from ..reporting import entry_locations, measures
 from .owner_admission import EntryOwners
-from .principal_payment import bind_payments
+from .exchange_settlement import bind_exchanges
+from .principal_payment import bind_payments, bind_pool_payments, entry_mutexes
 from .decider import CreditDecider
 from .claim_payout import bind as bind_claim_payouts
 from .collection_transfer import transfers
@@ -27,14 +28,15 @@ from .relations import SCHEMA
 from .paths import PathGraphs
 from .graph import Graph
 from .semantic_front import Proposals, SourceIndex, review_roles
+from .control_plane import DeclarationIndex
 from .semantic_facts import host_facts, path_decisions
-from .identity_policy import authority_domain, candidates as policy_candidates, bind_policies, policy_shapes
+from .identity_policy import authority_domain, candidates as policy_candidates, filtered_guards, bind_policies, policy_shapes
 from .asset_account import receipts as native_receipts, bind_redemptions
 from .influence import witness
 from .redeemable import evidence as redemption_evidence
 from .observers import joined, summaries
 
-FAMILIES = ("C1","C2","E1","E2","E3")
+FAMILIES = ("C1","C2","E1","E2","E3","T4")
 
 
 def evaluate(folder, groups, files, selected, cache, live, static, instance=None, *, semantic_first=False):
@@ -42,12 +44,26 @@ def evaluate(folder, groups, files, selected, cache, live, static, instance=None
     sources = {s["path"]:s["text"].encode() for s in files}
     decider = CreditDecider(cache,live,static)
     ledger = []
+    control_plane_ledger = []
+    owner_rejections = []
     seen = set()
     for name in groups:
         data = json.loads((folder/name).read_bytes())
         units = data.pop("units")
         source_index = SourceIndex(units, sources) if semantic_first else None
-        owners = EntryOwners(units)
+        control_planes = {}
+        if "T4" in selected:
+            for item in DeclarationIndex(units, sources).review(data["rows"], decider):
+                control_planes[(item["host"], item["declaration"], item["fields"])] = item
+                control_plane_ledger.append(dict(item, host=list(item["host"]), fields=list(item["fields"])))
+                if item["outcome"] == "incomplete":
+                    stages["T4"]["semantic_gaps"] += 1
+                    stages["T4"]["issues"].append(
+                        f"{item['host'][1]} · declaration {item['declaration']} control_plane: {item['limitation']}")
+        owners = EntryOwners(units, sources)
+        fixed_assets = {i for i,d in owners.decls.items() if d.get('stateVariable') and
+                       d.get('mutability')=='immutable' and
+                       d.get('typeDescriptions',{}).get('typeString','').startswith(('address','contract '))}
         bindings = extract_bindings(units)
         del units
         redemptions = redemption_evidence(data,stages["E1"]["issues"]) if "E1" in selected else {}
@@ -78,7 +94,6 @@ def evaluate(folder, groups, files, selected, cache, live, static, instance=None
                     view.balance_slot = row.get('tokenLedgers', {}).get('balance') or row.get('balanceSlot')
                     view.compiler_version = m.compiler_version
                     view.entry_owner = owners.certificate(host, view)
-                    bind_payments(view)
             m.collection_transfers = transfers(m, row.get('collectionViews'), owners.managed_addresses.get(host, {}))
             m.native_receipts = {i:(when, proof) for i, when, proof in native_receipts(m)}
             projection = row.get('unitTransfer') or {'refs':row.get('writebackRefs'), 'slot':None}
@@ -102,6 +117,10 @@ def evaluate(folder, groups, files, selected, cache, live, static, instance=None
                 else:
                     m.funded_transfers, m.local_allowances, m.local_decreases = funding, allowances, decreases
             m.redemptions = redemptions.get(host, {})
+            if control_planes:
+                m.control_planes = control_planes
+                if m.empty_array_model:
+                    m.empty_array_model.control_planes = control_planes
             if source_index:
                 m.proposals = Proposals(m, source_index)
                 if m.empty_array_model:
@@ -113,12 +132,25 @@ def evaluate(folder, groups, files, selected, cache, live, static, instance=None
         host_sizes = Counter((r['entry']['host_file'],r['entry']['host']) for r in data['rows'])
         for host, group in host_models.items():
             paths = [*group, *(m.empty_array_model for m in group if m.empty_array_model)]
-            if len(group) == host_sizes[host] and all(m.references.get('terms') for m in paths):
+            complete = len(group) == host_sizes[host] and all(m.references.get('terms') for m in paths)
+            locks = [v for m in paths if (v := entry_mutexes(m)) is not None] if complete else []
+            mutexes = set.intersection(*locks) if locks else set()
+            changed_slots = {w['slot']['id'] for m in paths for w in m.writes}
+            stable_slots = set(fixed_assets)
+            if complete and not any(m.references.get('opaqueStorage') or any(
+                    (e.get('dispatch') or e.get('method')) in ('delegatecall','callcode') for e in m.effects) for m in paths):
+                stable_slots.update(int(k) for k in paths[0].state if int(k) not in changed_slots)
+            if complete:
                 bind_policies(paths, policy_shapes(paths, data.get('immutable', ())))
             bind_redemptions(group)
             bind_position_uses(paths)
             bind_unsettled_advances(paths)
             interpret_settlements(paths)
+            for m in paths:
+                m.stable_asset_slots = stable_slots
+                bind_payments(m, mutexes, fixed_assets)
+                bind_pool_payments(m,stable_slots)
+            bind_exchanges(paths, complete, stable_slots)
         if "E2" in selected:
             for host,group in host_models.items():
                 if len(group)==host_sizes[host]:
@@ -207,13 +239,20 @@ def evaluate(folder, groups, files, selected, cache, live, static, instance=None
                                 if issue not in stages[family]['issues']:
                                     stages[family]['issues'].append(issue)
                             continue
+                        certificates = g.apply_certificates(kind)
                         domain = authority_domain(g.model, e, kind, g.operands)
                         owner = getattr(g.model, 'entry_owner', None)
                         owner_covers = owner and domain and domain['principal'] == 'S'
+                        if owner_covers and 'handover_roots' in owner:
+                            root = domain.get('declaration')
+                            owner_covers = (domain['resource'] == 'control plane' and root in owner['handover_roots']
+                                            and influence.get('value') == 'U')
+                            if owner_covers:
+                                owner = dict(owner, handover_to=root, initialization=owner['handover_roots'][root])
                         if owner_covers:
                             g.administrator('U')
                         policies = {} if owner_covers else policy_candidates(g.model, e, domain, immutable)
-                        reviews, admissions = review_roles(g, e, kind, policies)
+                        reviews, admissions = review_roles(g, e, kind, policies, domain)
                         if g.model.proposals and any(r['review']['choice'] is None for r in reviews):
                             issue = '操作级角色鉴权缺少上下文或有效回执'
                             if issue not in report['limitations']:
@@ -226,10 +265,16 @@ def evaluate(folder, groups, files, selected, cache, live, static, instance=None
                             decision['signed_instruction'] = g.signed_instruction
                         if owner_covers:
                             decision['owner_admission'] = owner
-                        if 'principal for this credit' in g.provenance:
-                            decision['principal_payments'] = [p for _,p in g.model.principal_payments[e['i']]]
+                        if certificates:
+                            decision['operation_certificates'] = certificates
+                            principal = [c['evidence'] for c in certificates if c['operation_kind'] == 'principal exchange']
+                            if principal:
+                                decision['principal_payments'] = principal
                         if domain:
                             decision['authority_domain'] = domain
+                        filtered = filtered_guards(g.model, e, domain, policies, owner_covers)
+                        if filtered:
+                            decision['filtered_role_guards'] = filtered
                         if reviews:
                             decision['policy_guards'] = reviews
                         if admissions:
@@ -325,7 +370,13 @@ def evaluate(folder, groups, files, selected, cache, live, static, instance=None
             for issue in report["limitations"]:
                 for stage in stages.values():
                     stage["issues"].append(f"{entry['host']}.{entry['signature']} · {issue}")
-    return dict(schema=SCHEMA,entries=ledger,semantic_requests=list(decider.records.values())), stages
+        owner_rejections.extend(dict(host=host, reasons=rows) for host, rows in owners.rejections.items() if rows)
+    out = dict(schema=SCHEMA,entries=ledger,semantic_requests=list(decider.records.values()))
+    if owner_rejections:
+        out["owner_rejections"] = owner_rejections
+    if control_plane_ledger:
+        out["control_plane_declarations"] = control_plane_ledger
+    return out, stages
 
 
 def report_stage(key,stage,coverage,index,title,static,diagnostics):

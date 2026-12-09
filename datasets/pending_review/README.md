@@ -4,6 +4,8 @@
 
 点开案例可查阅原始披露、授权依据和本地源码。逐项复核应确认受影响版本、谁有权决定该操作、源码允许谁超出授权，以及与已登记根因的重合情况。需要修订的材料保留原始依据，人工确认后再单独登记到正式集。
 
+Scanner 1.0.0 的目标筛选覆盖全部 148 个根因，其中 61 项符合口径（26 项 Native、35 项 SinglePath-Ext），87 项超出目标范围。61 项候选仍待人工定稿。[逐根因候选与排除索引](scanner-1-0-candidates.json)
+
 [逐案清单及初步分类](manifest.json) · [正式论文样本](../cohorts/overgrant-r257.json) · [实验 280 报告](../../experiments/280-public-overgrant-expansion/REPORT.md) · [转存回执](../../misc/dataset-workbench/review-intake-runs/20261202-exp280/receipt.json)
 
 ## 窗内候选

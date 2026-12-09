@@ -1,5 +1,6 @@
 """Source-local proposals, independent of detector selection and risk labels."""
 from collections import defaultdict
+import json
 
 
 def question(name, description, yes, no):
@@ -126,7 +127,22 @@ class SourceIndex:
         usage = self.excerpt(enclosing, 1600) or (self.excerpt(branch, 1600) if branch else '')
         if branch and not usage:
             return None
-        return dict(entry=self.excerpt(entry_header), guard=check, required_value=cond['yes'],
+        alternatives = {}
+        if cond.get('or'):
+            # A merged exit may have credentials on different source lines.
+            # Send each successful path with its own required guard polarity.
+            branches = []
+            for arm in cond['or']:
+                checks = []
+                for index in arm:
+                    item = model.ir['conds'][index]
+                    text = item.get('at') and self.excerpt(span(item['at']))
+                    if not text or item.get('or'):
+                        return None
+                    checks.append(dict(condition=text, required_value=item['yes']))
+                branches.append(checks)
+            alternatives['successful_alternatives'] = branches
+        return dict(**alternatives, entry=self.excerpt(entry_header), guard=check, required_value=cond['yes'],
                     guard_context=usage or self.excerpt(header),
                     guard_helpers=list(dict.fromkeys(filter(None, helpers))),
                     maintenance=writers, call_path=list(reversed([v for v in path if v])),
@@ -224,10 +240,12 @@ class Proposals:
                     break
         return certificates
 
-    def authorize_role(self, graph, guard, credentials, effect, kind):
+    def authorize_role(self, graph, guard, credentials, effect, kind, delegated):
         context = self.index.role_context(graph.model, guard, effect, kind, credentials)
         if not context:
             return dict(status='missing_context', choice=None)
+        if delegated:
+            context['delegated_role_domain'] = json.loads(json.dumps(delegated))
         answer = graph.model.decider.binary(context, OPERATION_AUTHORITY)
         if answer['choice'] == 'yes':
             sites = [graph.model.ir['conds'][guard]['at']]
@@ -236,14 +254,20 @@ class Proposals:
         return answer
 
 
-def review_roles(graph, effect, kind, candidates):
+def review_roles(graph, effect, kind, candidates, domain):
     proposals = graph.model.proposals
     admissions = proposals.owner_admissions(graph) if proposals else []
     reviews = []
     for guard, credentials in candidates.items():
-        answer = (proposals.authorize_role(graph, guard, credentials, effect, kind) if proposals
+        delegated = None
+        if domain and domain['principal'] != 'S':
+            delegated = dict(authority_domain=domain, resource=domain['resource'], principal=domain['principal'],
+                             selected=graph.operands['object'], scope=graph.operands['scope'],
+                             credentials=credentials, decision=kind)
+        answer = (proposals.authorize_role(graph, guard, credentials, effect, kind, delegated) if proposals
                   else dict(status='static_only', choice=None))
-        reviews.append(dict(site=graph.model.ir['conds'][guard]['at'], credentials=credentials, review=answer))
+        reviews.append(dict(guard=guard, site=graph.model.ir['conds'][guard]['at'], credentials=credentials, review=answer,
+                            **({'delegated_role_domain': delegated} if delegated else {})))
         if answer['choice'] == 'yes':
             maintained = any(c['maintenance'] for c in credentials)
             admissions.append(dict(guard=guard, proposal=answer['request_sha256'],

@@ -58,6 +58,8 @@ def after_initialization(terms, ref, latch, installed):
         return installed
     if node[0] == 'num':
         return int(node[1])
+    if node[0] == 'bool':
+        return node[1]
     if node[0] == 'not':
         result = after_initialization(terms, node[1], latch, installed)
         return None if result is None else not result
@@ -80,12 +82,21 @@ def after_initialization(terms, ref, latch, installed):
 
 def latch_values(models):
     values = defaultdict(set)
+    external_gaps = {'external_target_implementation_unbound','external_instance_identity_unverified',
+                     'constructor_body_not_entered'}
+    complete_local_writes = all(not set(m.ir['unknown']).difference(external_gaps) for m in models)
     for m in models:
         for w in m.writes:
-            if w['slot']['seg'] or not w['slot']['type'].startswith('uint'):
+            if w['slot']['seg'] or not (w['slot']['type'].startswith('uint') or w['slot']['type']=='bool'):
                 continue
             literal = m.val(w.get('value'))
-            values[w['slot']['id']].add(int(literal) if w['op'] == 'set' and literal.isdecimal() else None)
+            value = None
+            if w['op'] == 'set':
+                if w['slot']['type'] == 'bool' and literal == 'true' and complete_local_writes:
+                    value = True
+                elif literal.isdecimal():
+                    value = int(literal)
+            values[w['slot']['id']].add(value)
     return {slot: next(iter(v)) for slot, v in values.items() if len(v) == 1 and None not in v}
 
 
@@ -97,8 +108,11 @@ def bootstrap(m, write, latches):
             continue
         for _, ref, yes in tests(m, w['c']):
             if after_initialization(terms, ref, slot, latches[slot]) is (not yes):
-                return True
-    return False
+                if any(not local_frame(m, e['f']) or e['k'] in ('low_level_call','contract_creation','native_transfer_intent')
+                       for e in m.effects if e['i'] < w['i']):
+                    continue
+                return w['slot']['type']
+    return None
 
 
 def policy_shapes(models, immutable=()):
@@ -165,8 +179,12 @@ def maintained(writes, latches, known):
                 return parent[0] == 'index' and terms[parent[1]] == ['state', slot] and parent[2] == selected
             if any(admits_only(terms, ref, yes, controls) for _, ref, yes in tests(m, w['c'])):
                 rotations.add(tuple(w['at']))
-            elif not bootstrap(m, w, latches):
-                break
+            else:
+                latch_type = bootstrap(m, w, latches)
+                if latch_type is None:
+                    break
+                if latch_type == 'bool':
+                    rotations.add(tuple(w['at']))
         else:
             if rotations:
                 policies[shape] = (sorted(rotations), parents)
@@ -207,6 +225,7 @@ def bind_policies(models, policies):
         terms = m.references['terms']
         m.policy_roots = {slot for _, slot, _ in policies}
         m.caller_policy_guards = {}
+        m.policy_rejections = {}
         changed = {w['slot']['id'] for w in m.writes}
         def intact(candidate, seen=frozenset()):
             if candidate[1] in changed or candidate in seen:
@@ -223,8 +242,17 @@ def bind_policies(models, policies):
                                         grantors=sorted(p[1] for p in policies[candidate][1])))
                 return True
             if not admits_only(terms, ref, yes, accepts):
+                shaped = admits_only(terms, ref, yes, lambda *_: True)
+                m.policy_rejections[k] = 'unproven_maintenance' if shaped else 'unsupported_credential_shape'
                 continue
             m.caller_policy_guards[k] = credentials
+        # The IR also expresses nested failure branches as a disjunction of successful paths.
+        for k, cond in enumerate(m.ir['conds'][1:], 1):
+            arms = cond.get('or')
+            if arms and all(any(g in m.caller_policy_guards for g in arm) for arm in arms):
+                m.caller_policy_guards[k] = [c for arm in arms for g in arm
+                                             for c in m.caller_policy_guards.get(g, ())]
+
 
 
 def authority_domain(model, effect, kind, operands=None):
@@ -232,6 +260,10 @@ def authority_domain(model, effect, kind, operands=None):
     if operands and kind in ('allowance update','ledger destination') and len(operands['scope'])==2:
         return dict(resource='granting account' if kind=='allowance update' else 'holder account',
                     principal=operands['scope'][1])
+    if 'slot' in effect and kind == 'control plane write':
+        if not local_frame(model, effect['f']):
+            return None
+        return dict(resource='control plane', principal='S', declaration=effect['slot']['id'])
     if 'slot' in effect and kind in ('ledger credit', 'debit'):
         if not local_frame(model, effect['f']) or effect['slot']['id'] in getattr(model,'policy_roots',()):
             return None
@@ -269,8 +301,8 @@ def authority_domain(model, effect, kind, operands=None):
 
 
 def candidates(model, effect, domain, immutable):
-    """Only a prior, unavoidable credential on this effect can be proposed for S."""
-    if not domain or domain['principal'] != 'S':
+    """Review a maintained credential against the original resource principal."""
+    if not domain or domain.get("principal") in (None, "missing"):
         return {}
     guards = getattr(model, 'caller_policy_guards', {})
     result = {k: guards[k] for k in effect['c'] if k in guards}
@@ -278,4 +310,25 @@ def candidates(model, effect, domain, immutable):
         if guard in effect['c'] and guard not in result:
             result[guard] = [dict(kind='address', declaration=int(role[1:]), fields=[],
                                   selector=None, maintenance=[], grantors=[])]
+    return result
+
+def filtered_guards(model, effect, domain, accepted, owner_covers):
+    """Keep filter outcomes for prior checks and positive admission proposals off this path."""
+    guards = set(effect['c'])
+    if model.proposals:
+        guards.update(k for k, row in model.proposals.guards.items()
+                      if row.get('proposal', {}).get('choice') == 'yes')
+    result = []
+    for guard in sorted(guards.difference(accepted)):
+        if not domain or domain.get('principal') in (None, 'missing'):
+            reason = 'unresolved_domain'
+        elif guard not in effect['c']:
+            reason = 'not_mandatory_at_effect'
+        elif owner_covers:
+            reason = 'covered_by_owner'
+        elif not hasattr(model, 'caller_policy_guards'):
+            reason = 'incomplete_host'
+        else:
+            reason = model.policy_rejections.get(guard, 'unsupported_credential_shape')
+        result.append(dict(guard=guard, reason=reason))
     return result

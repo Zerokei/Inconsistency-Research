@@ -41,6 +41,7 @@ function compact(ir, m, names) {
       o.op = e.operation;
       o.ledger = e.ledger?.role || null;
     }
+    if (e.kind === 'issuance' && e.basis_effects) o.creditEffect = fnum(e.basis_effects[0]) - 1;
     if (e.method || e.name) o.method = e.method || e.name;
     if (e.dispatch) o.dispatch = e.dispatch;
     if (e.fixedDispatch) o.fixedDispatch = true;

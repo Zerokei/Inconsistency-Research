@@ -1,10 +1,18 @@
 # Scanner
 
-两类节点、七种有向边，以及 Solidity 中的持有、委托、付款和调用如何映射到图，见[授权–操作图设计规范](AUTHORIZATION-GRAPH.md)。要判断当前 Scanner 会报什么、哪项依据能覆盖它，见[授权规则总表](AUTHORIZATION-RULES.md)。
+Scanner 的问题定义、设计原则、四阶段流程、授权图和逐环节支持范围统一维护在[Scanner 形式化定义、设计原则与授权规则总表](AUTHORIZATION-RULES.md)。源码中持有、委托、付款与调用的逐例映射见[Solidity 映射附录](AUTHORIZATION-GRAPH.md#solidity-语义如何映射到图)。
 
-Scanner 对本地 Solidity 源码运行 11 个授权 Detector。C1、C2、E1、E2、E3 默认共用授权–操作图和一条求解规则，其余六族沿用各自的候选与裁决流程。输出可以追到源文件、入口行号、实际编译器和模型请求指纹。[选版及逐项验收](MIGRATION.md)
+当前包版本为 `1.0.0.dev28`。默认扫描 11 个授权 Detector。C1、C2、E1、E2、E3 共用授权–操作图和一条求解规则，其余六族沿用各自的候选与裁决流程。输出可以追到源文件、入口行号、实际编译器和模型请求指纹。[包版本](pyproject.toml) · [选版及逐项验收](MIGRATION.md)
 
-当前版本 dev25 从源码恢复角色维护者和支配操作的检查，再由 Decider 判断该角色是否有权作出本次选择。九个定向入口的报警从 10 条降到 9 条，#31、#72、#133 的原始位置均保留。[规则总表](AUTHORIZATION-RULES.md#统一图规则) · [定向复测](../experiments/369-role-operation-authority/REPORT.md)
+显式选择 `--detectors T4` 可检查协议控制面写入。`DeclarationIndex.contexts` 按宿主提供声明的局部源码，`review` 返回用途分类或未完成原因。肯定回执、写入及 caller 影响证据共同支持构图，再逐决定求解。已有 15 份历史配置的离线诊断，T4 尚未纳入默认 11 项。[控制面规则](AUTHORIZATION-RULES.md#控制面声明的局部语义) · [端到端测试](tests/test_t4_control_plane.py)
+
+`owner_admission` 按具体宿主核验标量身份根的初始化、所有可达写入和必经身份守卫，仅对 S 域决定提供 owner 依据。`authorization-graphs.json` 的 `owner_rejections` 可回查拒发原因和位置；按失信凭据自动合并连带报警仍属报告层设计。[证书与边界](AUTHORIZATION-RULES.md#业务操作证书与受托角色)
+
+dev27 在 `authorization-graphs.json` 的决定旁记录 `operation_certificates`，可逐项追到本金、消耗的仓位或当笔退款。非 S 账户的角色候选保留原主体，守卫及操作级回执见 `policy_guards`。[规则与取证范围](AUTHORIZATION-RULES.md#业务操作证书与受托角色) · [迁移验收](MIGRATION.md)
+
+dev26 增加动态域 permit、后置额度消费、单边销毁和锁内先入账后拉款的取证。角色候选报告逐决定记录静态过滤原因和操作级回执。[规则总表](AUTHORIZATION-RULES.md) · [验收记录](MIGRATION.md)
+
+dev25 从源码恢复角色维护者和支配操作的检查，再由 Decider 判断该角色是否有权作出本次选择。九个定向入口的报警从 10 条降到 9 条，#31、#72、#133 的原始位置均保留。[规则总表](AUTHORIZATION-RULES.md#统一图规则) · [定向复测](../experiments/369-role-operation-authority/REPORT.md)
 
 dev19 的五类授权图检查在 100 份配置中报出 2,578 条。修正前为 2,580 条，原有 47 个同根因 GT 全部保留。7 条已裁 FP 在同一效果处消警，16 条原报增记的 FP 改报额度更新。[全库配对与适用范围](../experiments/362-principal-and-operation-scope/REPORT.md)
 
@@ -21,13 +29,13 @@ uv run --offline python -m scanner list
 uv run --offline python -m scanner scan /path/to/project --static-only --output /tmp/scanner-first
 ```
 
-可以用单个 Solidity 文件代替项目目录。默认检查所有 Detector，指定子集用 `--detectors A2,E1`。每次选择新的输出目录。打开其中的 `report.md` 阅读结果，或用 `report.json` 查看各候选的证据、过滤理由、裁决和未完成阶段。
+可以用单个 Solidity 文件代替项目目录。默认检查目录中的 11 项，指定子集用 `--detectors A2,E1`。每次选择新的输出目录。打开其中的 `report.md` 阅读结果，或用 `report.json` 查看各候选的证据、过滤理由、裁决和未完成阶段。
 
 ## v1 授权–操作图
 
 五族的普通扫描默认启用语义前端，显式 `--semantic-first` 选择相同的前端。在 `authorization-graphs.json` 的 `semantic_front` 中，账户写入分别记录肯定、否定与未完成，以及请求指纹或缺上下文的原因。只有肯定回执能支持相应方向的权益决定。控制条件单独记录身份守卫提议，形成 B 还需绑定角色、资源和成功路径。可用 `--cache` 离线重放或以 `--live` 取新回执。[规则与边界](AUTHORIZATION-RULES.md#语义怎样进入图)
 
-Scanner 的检测目标是识别调用方能够作出、且缺少对应授权依据的受保护决定。金额计算只用于辅助绑定具体操作与依据。研发和回归共用同一份[检测目标、报警门槛与改动原则](AUTHORIZATION-GRAPH.md#检测目标与报警门槛)。
+Scanner 的检测目标是识别调用方能够作出、且缺少对应授权依据的受保护决定。金额计算只用于辅助绑定具体操作与依据。研发和回归共用同一份[检测目标、报警门槛与改动原则](AUTHORIZATION-RULES.md#检测目标与报警门槛)。
 
 `scan --detectors C1,C2,E1,E2,E3` 从类型编译后的生产入口、内部调用和成功路径提取操作与依据。静态层向五族提供同一份操作、调用帧、守卫和字段用途。在 `authorization-graphs.json` 中，`source_facts` 和 `source_context` 可独立于图决定读取。Decider 单独回答有歧义的写入是否增加可兑现权益。缺少有效回执时，报告保留该位置和完成状态。取证需绑定实际部署时，可以通过 `--instance-state` 传入带来源指纹的实例事实。
 

@@ -79,7 +79,7 @@ contract M {
     function send(address to,uint x) external { require(msg.sender==who); asset.transfer(to,x); }
     function relay(address from,address to,uint x) external { require(msg.sender==who); asset.transferFrom(from,to,x); }
 }""")
-    monkeypatch.setattr(CreditDecider,'binary',lambda self,c,q: dict(choice='yes',status='fixture',request_sha256='fixture'))
+    monkeypatch.setattr(CreditDecider,'binary',lambda self,c,q: dict(choice='no' if c.get('delegated_role_domain') else 'yes',status='fixture',request_sha256='fixture'))
     out = tmp_path/'out'
     monkeypatch.setattr(sys,'argv',['scanner','scan',str(path),'--detectors','E2','--semantic-first','--static-only','--output',str(out)])
     assert main()==0

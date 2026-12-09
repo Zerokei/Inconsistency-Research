@@ -29,6 +29,7 @@ CHOICES = {
     'destination': 'recipient', 'ledger destination': 'recipient', 'ledger credit': 'recipient',
     'issuance': 'recipient', 'registered record delivery': 'recipient',
     'custody asset choice': 'resource', 'reserve payout asset': 'resource',
+    'control plane write': 'resource',
 }
 
 

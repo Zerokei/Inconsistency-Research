@@ -1,5 +1,7 @@
 # Detector 归类与研发记录
 
+T4 控制面写入的研究问题是协议当前的管理者或治理角色授权了谁选择下一项身份、依赖或多用户政策。角色表与 B2 重叠，受信目标与 B3 重叠，配置参数和阶段开关也需要声明用途证据。实验 371 完成了声明级在线分类；统一图的操作级验收、与旧家族的净新增覆盖及独立留出验证尚待完成。[语义规则](../../Scanner/AUTHORIZATION-RULES.md#控制面声明的局部语义) · [面板清单](../../experiments/371-control-plane-declarations/manifest.json)
+
 这份台账记录各 Detector 回答的授权问题，以及新增或调整家族的理由。registry_version 235 的八个 Detector 按根因合计已覆盖 104/165 项（63.0%），尚余 61 项。原七家族确认 91 项，②的跨合约扩展（实验 142）净增 9 项，⑧ v2 净增 4 项。[当前逐根因明细与未覆盖清单](detector-gt-coverage-r235.json) · [registry 232 历史明细](detector-gt-coverage-r232.json)。当前分组允许交叉，可随证据修订。具体实验版本和运行状态见[根接续页](../../CONTINUE.md#detector-list)。
 
 ## 早期家族划分

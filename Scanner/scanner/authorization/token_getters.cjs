@@ -32,6 +32,6 @@ function coordinate(m, host, name, depth) {
   return null;
 }
 function tokenGetters(m, host) {
-  return {balance:coordinate(m,host,'balanceOf',1), allowance:coordinate(m,host,'allowance',2), domains:require('./signed_terms.cjs').hostDomains(m,host)};
+  return {supply:coordinate(m,host,'totalSupply',0), balance:coordinate(m,host,'balanceOf',1), allowance:coordinate(m,host,'allowance',2), domains:require('./signed_terms.cjs').hostDomains(m,host)};
 }
 module.exports = {tokenGetters};

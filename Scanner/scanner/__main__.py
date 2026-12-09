@@ -20,6 +20,7 @@ from .forward import group_candidates, paths
 
 HERE=Path(__file__).resolve().parent
 CATALOG={r["id"]:r for r in json.loads((HERE/"catalog.json").read_text())}
+OPTIONAL_DETECTORS={"T4":{"id":"T4","title":"协议控制面与配置写入"}}
 RELATION_FRONTEND={"A1","A2","A3","D1"}
 
 
@@ -40,7 +41,8 @@ def file_coverage(key, sources, frontend):
 
 def select_detectors(value):
     ids=list(CATALOG) if value is None else list(dict.fromkeys(k.strip().upper() for k in value.split(",")))
-    if set(ids)-CATALOG.keys(): raise ValueError("未知 Detector "+",".join(sorted(set(ids)-CATALOG.keys())))
+    valid=CATALOG.keys()|OPTIONAL_DETECTORS.keys()
+    if set(ids)-valid: raise ValueError("未知 Detector "+",".join(sorted(set(ids)-valid)))
     return ids
 
 
@@ -144,7 +146,7 @@ def run_scan(args, ids, root, files, settings, config_hash, fixtures, output, se
                 graph_ids,cache,args.live,args.static_only,state.downstream_bindings() if state else None,
                 **({"semantic_first": True} if semantic_first else {}))
             atomic(output/"authorization-graphs.json",canonical(graphs))
-    report=dict(schema="scanner-run/v2",version="1.0.0.dev25" if graph_ids else "0.3.10",config_sha256=config_hash,compiler=result["compiler"],
+    report=dict(schema="scanner-run/v2",version="1.0.0.dev28" if graph_ids else "0.3.10",config_sha256=config_hash,compiler=result["compiler"],
                 implementation_sha256=digest(canonical({p.relative_to(HERE).as_posix():digest(p.read_bytes())
                     for p in HERE.rglob("*") if p.is_file() and p.suffix in {".py",".cjs",".json",".txt"}})),
                 source_root=str(root),scope_id=args.scope_id,fixture_sha256=[digest(canonical(f)) for f in fixtures],sources=[{k:f[k] for k in ("path","role","sha256")} for f in files],
@@ -187,7 +189,7 @@ def run_scan(args, ids, root, files, settings, config_hash, fixtures, output, se
             gs=graph_stages[key]
             gs["issues"].extend(stage["issues"])
             report["detectors"][key]=authorization.report_stage(key,gs,file_coverage(key,files,report["primary_frontend"]),
-                index,CATALOG[key]["title"],args.static_only,result["diagnostics"])
+                index,(CATALOG.get(key) or OPTIONAL_DETECTORS[key])["title"],args.static_only,result["diagnostics"])
             continue
         items=[]
         rows=group_candidates(stage["rows"]) if key=="C1" else stage["rows"]
