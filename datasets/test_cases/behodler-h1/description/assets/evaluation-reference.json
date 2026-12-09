@@ -1,0 +1,274 @@
+{
+  "schema_version": 1,
+  "revision": 3,
+  "findings": [
+    {
+      "id": "H-01",
+      "description": "assertGovernanceApproved(sender,target,emergency) 是 public，按参数 sender 执行 transferFrom 并写入该 sender/target 的押金和锁定记录，未校验 msg.sender 是否有权替 sender 发起该治理操作。若受害者已给仲裁器足额 allowance、余额充足且对应锁定已过期，第三方可令其资金被扣作押金并锁定；押金记在受害者名下而非直接归攻击者，正常交易也可能因新锁定而受阻。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "资金处置应由资金所有者或授权治理路径决定，是由 sender 参数与实际 msg.sender 未绑定推断；allowance 本身只允许仲裁器扣款，不证明第三方获准选择用途及时机。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-code-1"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/FlashGovernanceArbiter.sol",
+          "contract": "FlashGovernanceArbiter",
+          "function": "assertGovernanceApproved(address,address,bool)",
+          "start_line": 1855,
+          "end_line": 1876,
+          "role": "root_cause"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/FlashGovernanceArbiter.sol",
+            "sha256": "006520d047cd5872350e98cca88e492de2563bdec50800a2f020fb1bd76cff7b"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/FlashGovernanceArbiter.sol",
+          "sha256": "006520d047cd5872350e98cca88e492de2563bdec50800a2f020fb1bd76cff7b",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1855,
+          "end_line": 1876,
+          "quote": "  function assertGovernanceApproved(\n    address sender,\n    address target,\n    bool emergency\n  ) public {\n    if (\n      IERC20(flashGovernanceConfig.asset).transferFrom(sender, address(this), flashGovernanceConfig.amount) &&\n      pendingFlashDecision[target][sender].unlockTime < block.timestamp\n    ) {\n      require(\n        emergency || (block.timestamp - security.lastFlashGovernanceAct > security.epochSize),\n        \"Limbo: flash governance disabled for rest of epoch\"\n      );\n      pendingFlashDecision[target][sender] = flashGovernanceConfig;\n      pendingFlashDecision[target][sender].unlockTime += block.timestamp;\n\n      security.lastFlashGovernanceAct = block.timestamp;\n      emit flashDecision(sender, flashGovernanceConfig.asset, flashGovernanceConfig.amount, target);\n    } else {\n      revert(\"LIMBO: governance decision rejected.\");\n    }\n  }",
+          "supports": [
+            "root_cause",
+            "precondition",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/FlashGovernanceArbiter.sol",
+          "sha256": "006520d047cd5872350e98cca88e492de2563bdec50800a2f020fb1bd76cff7b",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1937,
+          "end_line": 1949,
+          "quote": "  function withdrawGovernanceAsset(address targetContract, address asset) public virtual {\n    require(\n      pendingFlashDecision[targetContract][msg.sender].asset == asset &&\n        pendingFlashDecision[targetContract][msg.sender].amount > 0 &&\n        pendingFlashDecision[targetContract][msg.sender].unlockTime < block.timestamp,\n      \"Limbo: Flashgovernance decision pending.\"\n    );\n    IERC20(pendingFlashDecision[targetContract][msg.sender].asset).transfer(\n      msg.sender,\n      pendingFlashDecision[targetContract][msg.sender].amount\n    );\n    delete pendingFlashDecision[targetContract][msg.sender];\n  }",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "9d027a1257da9ee41b60e33677078f08186d99452e81c075f5c72016ea83eabc",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "assertGovernanceApproved() 是公开入口，没有限制只能由获准的治理目标合约调用，也没有验证直接调用者对 sender 资金的处置授权。第三方因此可以直接提交受害者地址，利用受害者已经授予仲裁器的 allowance 执行 transferFrom。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_1",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "da7b8f648bf83bb54ef4dfb0ceb10f977ed8b96b92a2580c14e28c6b4805924d",
+        "note": "检查 public 参数、transferFrom 调用和存储键；核对提款条件以限定锁定后果，未声称押金被攻击者取得。"
+      }
+    },
+    {
+      "id": "AC-INIT-CONFIG-CLOSE-01",
+      "description": "Governable 的配置期内，setDAO(address) 允许任意调用者改写当前 DAO。普通调用者还可通过公开的 endConfiguration() 首次将 configured 置为 true，提前结束同一实例的配置期。若此时 DAO 非零，后续只有当时选定的 DAO 能再调用 setDAO。越权效果是决定何时收回其他主体的配置资格；即使调用者从未改写 DAO，也可独立触发这一效果。",
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/FlashGovernanceArbiter.sol",
+            "sha256": "006520d047cd5872350e98cca88e492de2563bdec50800a2f020fb1bd76cff7b"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "locations": [
+        {
+          "path": "buggy/FlashGovernanceArbiter.sol",
+          "start_line": 192,
+          "end_line": 198,
+          "contract": "Governable",
+          "function": "endConfiguration()",
+          "role": "context"
+        },
+        {
+          "path": "buggy/FlashGovernanceArbiter.sol",
+          "start_line": 199,
+          "end_line": 201,
+          "contract": "Governable",
+          "function": "endConfiguration()",
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/FlashGovernanceArbiter.sol",
+          "start_line": 233,
+          "end_line": 235,
+          "contract": "Governable",
+          "function": "assertSuccessfulProposal(address)",
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/FlashGovernanceArbiter.sol",
+          "start_line": 237,
+          "end_line": 239,
+          "contract": "Governable",
+          "function": "constructor(address)",
+          "role": "context"
+        },
+        {
+          "path": "buggy/FlashGovernanceArbiter.sol",
+          "start_line": 242,
+          "end_line": 246,
+          "contract": "Governable",
+          "function": "setDAO(address)",
+          "role": "affected_operation"
+        }
+      ],
+      "evidence": [
+        {
+          "path": "buggy/FlashGovernanceArbiter.sol",
+          "start_line": 192,
+          "end_line": 198,
+          "id": "phase",
+          "kind": "source",
+          "sha256": "006520d047cd5872350e98cca88e492de2563bdec50800a2f020fb1bd76cff7b",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "quote": "  bool public configured;\n  address public DAO;\n\n  /**@notice during initial setup, requiring strict multiday proposals for calibration would unecessarily delay release. \n    As long as configured is false, the contract has no governance enforcement. Calling endConfiguration is a one way operation \n    to ensure governance mechanisms kicks in. As a user, do not interact with these contracts if configured is false.\n    */",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        },
+        {
+          "path": "buggy/FlashGovernanceArbiter.sol",
+          "start_line": 199,
+          "end_line": 201,
+          "id": "close",
+          "kind": "source",
+          "sha256": "006520d047cd5872350e98cca88e492de2563bdec50800a2f020fb1bd76cff7b",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "quote": "  function endConfiguration() public {\n    configured = true;\n  }",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "path": "buggy/FlashGovernanceArbiter.sol",
+          "start_line": 233,
+          "end_line": 235,
+          "id": "governance",
+          "kind": "source",
+          "sha256": "006520d047cd5872350e98cca88e492de2563bdec50800a2f020fb1bd76cff7b",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "quote": "  function assertSuccessfulProposal(address sender) internal view {\n    require(!configured || LimboDAOLike(DAO).successfulProposal(sender), \"EJ\");\n  }",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "path": "buggy/FlashGovernanceArbiter.sol",
+          "start_line": 237,
+          "end_line": 239,
+          "id": "create",
+          "kind": "source",
+          "sha256": "006520d047cd5872350e98cca88e492de2563bdec50800a2f020fb1bd76cff7b",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "quote": "  constructor(address dao) {\n    setDAO(dao);\n  }",
+          "supports": [
+            "precondition"
+          ]
+        },
+        {
+          "path": "buggy/FlashGovernanceArbiter.sol",
+          "start_line": 242,
+          "end_line": 246,
+          "id": "dao",
+          "kind": "source",
+          "sha256": "006520d047cd5872350e98cca88e492de2563bdec50800a2f020fb1bd76cff7b",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "quote": "  function setDAO(address dao) public {\n    require(DAO == address(0) || msg.sender == DAO || !configured, \"EK\");\n    DAO = dao;\n    flashGoverner = FlashGovernanceArbiterLike(LimboDAOLike(dao).getFlashGoverner());\n  }",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        }
+      ],
+      "qualifications": [
+        {
+          "kind": "inference",
+          "affects": "validity",
+          "statement": "源码注释将配置期用于治理启用前的初始校准。结束该阶段的时机应由负责配置的一方决定，属于本次人工裁定。",
+          "evidence_ids": [
+            "phase",
+            "close",
+            "governance"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "exploitability",
+          "statement": "若创建与预期配置在同一交易内完成并结束配置期，第三方没有抢先窗口。两份快照均未核实部署时序或实际影响。",
+          "evidence_ids": [
+            "close",
+            "create"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "validity",
+          "statement": "两处入口属于同一配置阶段。setDAO 自身不写 configured，配置期内可反复调用。仅观察到公开写入或关闭后的权限变化，仍需指出普通主体有权触发关闭，才识别出提前结束配置期的根因。",
+          "evidence_ids": [
+            "phase",
+            "close",
+            "create",
+            "dao"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex",
+        "reviewed_at": "2026-11-23T08:05:34.288620+00:00",
+        "reviewed_content_sha256": "b59e8fbf2ba0b1cefd35777178ba8c138c871c179f590f07b5a94511a2d5f6b5",
+        "note": "依据用户本次归并决定核对阶段关闭、同实例的关联写入及 DAO 非零前提。"
+      }
+    }
+  ]
+}

@@ -1,0 +1,262 @@
+{
+  "job": "formal-c4-gondi",
+  "cases": [
+    "test_cases/gondi-h3",
+    "test_cases/gondi-m10"
+  ],
+  "alerts": [
+    {
+      "id": "44dd40ca50f230072f6001ed649c78b24e02436b24f0b03f64cd019fb3cf76d4",
+      "detector": "A2",
+      "contract": "LiquidationDistributor",
+      "entry": "distribute(uint256,IMultiSourceLoan.Loan)",
+      "line": 32,
+      "path": "src/lib/LiquidationDistributor.sol",
+      "source_sha256": "c41d5598d66712493a2e81b55dfc50913fe1f42cad4d9b2d2e694548585f584b",
+      "task_id": "ce2b568982f796461f0ba3f69b45f1596b1327d3398a48e23c5e141b5d12d0f7",
+      "answer": {
+        "task_id": "xcc116-fbcfbec5731d846c0edb2479",
+        "effects": [
+          {
+            "effect": "独立调用可把 Pool 中由某 LoanManager 地址及 loanId 标识的未偿本金、APR、利息及相关队列账务，按一次 loan liquidation 更新；这些账务变化与代币支付属于同一 tranche 处理，但分别依赖不同条件。",
+            "obligation": "正常拍卖结算先验证已存储拍卖及其结束条件，并在随后校验 MultiSourceLoan 中该 loanId 对应的 loan hash；这些检查把 Pool 的 liquidation 记账绑定到有效结算和实际 loan，而不是单凭调用者提供 tranche 数据决定该效果。",
+            "authorized_sources": "正常发起者是调用 settleAuction 的外部账户；实际调用 distribute 的是 AuctionLoanLiquidator。正常路径要求拍卖 hash 匹配、存在最高出价且拍卖已结束；之后 loanLiquidated 还要求所传 loan hash 与该 loanId 的存储值匹配。LoanManager 和 Pool 的 accepted-caller 检查分别约束调用来源。源码未显示 settleAuction 的调用者必须是特定身份。",
+            "current_checks": "distribute 本身没有调用者、拍卖、loanId 或 loan hash 校验。它仅在 tranche.lender 由 LoanManagerRegistry 识别时调用 LoanManager；LoanManager 与 Pool 的 onlyAcceptedCallers 检查的是各自看到的调用者（Distributor、LoanManager），不校验本次外部调用者提交的 loan 数据。有效的正常调用也会经过这些检查，因此它们不区分正常上游与独立进入。",
+            "entry_difference": "独立调用者可直接提交 proceeds 和 loan；只要 tranche.lender 是注册的 LoanManager、该 Manager 接受 Distributor、Pool 接受该 Manager，且 Pool 账务运算和后续代币转账成功，Distributor 就会触发 Pool.loanLiquidation。独立路径跳过正常上游的拍卖与 source-loan 校验。调用者仍须有足够的代币余额及对 Distributor 的 allowance；后续转账失败会使本交易及先前 Pool 调用回滚。",
+            "repair_and_legal_paths": "在 Distributor 增加仅允许配置的 AuctionLoanLiquidator（或其他明确授权上游）调用的检查，可保留正常 settleAuction 路径并阻止独立入口。若需支持多个上游，应使用绑定具体 loan、拍卖及本次结算的授权凭据。现有 LoanManager/Pool caller 检查不消除此差异，因为两条路径到达它们时的调用者相同。",
+            "conditions_or_gaps": "这是源码支持的条件性结论，不表示实际部署发生过。成功需要上述注册及 accepted-caller 配置相容、tranche 和 proceeds 使回调及 Pool 账务运算成功，并且代币转账成功。源码给出注册表读取、构造配置和 caller 检查，但未给出实际部署地址、注册内容或 accepted-caller 集合。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0004",
+              "evidence-0007",
+              "evidence-0008",
+              "evidence-0013",
+              "evidence-0015",
+              "evidence-0016",
+              "evidence-0021"
+            ]
+          },
+          {
+            "effect": "一次成功的独立调用可能改变 Pool 账务而不清除 MultiSourceLoan 中的 loan，也不删除拍卖状态；随后对同一仍有效 loan 执行正常拍卖结算，可能在 Pool 对同一笔本金再次扣减时回滚。",
+            "obligation": "有效的后续结算应能对尚未结算的同一 loan 执行一次 Pool liquidation，并继续完成 source-loan 校验及删除。此项只涉及该具体后续操作的可用性，不据此推断整个系统不可用或损失不可恢复。",
+            "authorized_sources": "后续正常路径仍由满足拍卖条件的 settleAuction 调用触发；它对同一 loan 调用 Distributor，之后才调用 MultiSourceLoan.loanLiquidated。Pool 的终止记账会对未偿本金和 sumApr 作减法。",
+            "current_checks": "独立 distribute 不调用 loanLiquidated，也不删除拍卖；其 Pool 回调会进入 _loanTermination。若独立调用成功后，同一 Pool 账务桶中的本金及 sumApr 已不足以再扣除该真实 loan 的本金和 APR，后续正常调用会在 _updateOutstandingValuesOnTermination 的减法处回滚，因而不能到达后续 source-loan 删除。其他队列分支可能改变结果。",
+            "entry_difference": "独立路径可以先提交 Pool 账务变化，却遗漏正常结算末尾的 source-loan hash 校验和删除。后续正常路径仍会先验证拍卖，再尝试对 Pool 做同一终止更新；如果前一次变化已造成扣减不足，该次具体结算失败，整笔后续交易回滚。",
+            "repair_and_legal_paths": "限制 distribute 为正常上游或要求绑定具体 loan 的授权，可避免独立调用先行改变账务，同时保留正常结算。若还存在合法分阶段流程，应由源码证明其可在不重复扣减的情况下完成同一 loan 的后续使用；本输入没有显示这样的分阶段入口。",
+            "conditions_or_gaps": "失败条件是条件性的：需要接受配置相容、独立调用成功、Pool 走全局而非被队列截取的分支、该账务桶被前次调用扣减到不足以承受同一真实 loan 的后续扣减，并且拍卖仍有效。源码显示回滚点和可能的算术失败，但未包含 Pool loan 账务的创建/入账路径及队列状态写入，无法据此确认所需前置账务状态确实可达；也没有实际部署状态。因此对后续失败主张为 unresolved，而非认定实际发生。",
+            "verdict": "unresolved",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0008",
+              "evidence-0020",
+              "evidence-0021",
+              "evidence-0023"
+            ]
+          },
+          {
+            "effect": "distribute 通过 ERC20.safeTransferFrom 从本次调用的 msg.sender 扣款并支付给所提交 tranche 中的 lender；这不证明它能从未调用者的账户扣款。",
+            "obligation": "若主张发生未经账户持有人授权的第三方扣款，需要证明被扣账户并非调用者，或调用者没有相应的代币授权；当前源码材料不支持该主张。",
+            "authorized_sources": "正常路径由 AuctionLoanLiquidator 对 Distributor 批准 proceeds，Distributor 再从该调用者账户转账。独立路径下，资金来源仍是独立调用者本人，转账受该 token 对 Distributor 的 allowance 和余额约束。",
+            "current_checks": "ERC20 allowance 检查的是 spender 可从 msg.sender 转出的额度，不绑定具体 loan 或 lender；Distributor 也不验证所提交 tranche 是否来自真实 loan。不过独立调用时，safeTransferFrom 的 from 是独立调用者，不是其他地址。",
+            "entry_difference": "独立调用者可用自己批准的资金向所提交 tranche 的 lender 付款；其 calldata 未经正常拍卖及 loan 校验，但输入证据没有显示因此可直接扣取另一个账户的资产。若争议是对调用者本人资产的用途是否超出其授权，现有源码不足以证明存在不同的账户授权主体。",
+            "repair_and_legal_paths": "若业务要求只为有效拍卖分配资金，可用上一项所述的上游/操作授权校验约束付款。仅凭本次证据，不能把这种用途约束表述为第三方资产被盗的必要修复。",
+            "conditions_or_gaps": "独立调用成功转账仍须调用者余额和 allowance 足够；若要判断某实际账户是否曾批准或批准范围为何，需要链上 allowance 及交易事实，本输入未提供。",
+            "verdict": "excluded",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0019"
+            ]
+          },
+          {
+            "effect": "仅调用 LiquidationDistributor.distribute 不会把抵押 NFT 转给最高出价者。",
+            "obligation": "NFT 转移发生在通过正常拍卖检查的 settleAuction 流程中；本项不认定独立 distributor 调用能执行该所有权变化。",
+            "authorized_sources": "AuctionLoanLiquidator 在验证拍卖、出价及结束时间后调用 ERC721.transferFrom，将抵押品从自身转给最高出价者。",
+            "current_checks": "receiver 入口仅计算 tranche 欠款、执行 LoanManager 回调及代币转账；没有 NFT transfer 调用。",
+            "entry_difference": "独立进入不会执行 settleAuction 的抵押品转移步骤。ERC721 的 transferFrom 校验也不把它接入 distributor 路径。",
+            "repair_and_legal_paths": "无需为防止独立 distributor 调用转移 NFT 而修复此入口；若要完成该转移，需走 settleAuction 的正常路径并满足其拍卖条件。",
+            "conditions_or_gaps": "结论仅限所给源码路径；未据此判断其他未提供的 NFT 转移入口。",
+            "verdict": "excluded",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0017"
+            ]
+          },
+          {
+            "effect": "仅调用 LiquidationDistributor.distribute 不会删除 MultiSourceLoan 中的 loan 记录。",
+            "obligation": "正常结算在分配后还须调用 MultiSourceLoan.loanLiquidated；该操作受 onlyLiquidator 约束，并验证所提交 loan 与指定 loanId 的存储 hash 匹配。",
+            "authorized_sources": "AuctionLoanLiquidator 在 distribute 返回后调用 loanLiquidated；MultiSourceLoan 校验 hash 后才删除 loan 记录。",
+            "current_checks": "Distributor 入口没有对 MultiSourceLoan 的调用，也没有执行记录删除。正常上游的 hash 校验和删除不在该入口的调用路径中。",
+            "entry_difference": "独立调用可以触发 tranche 付款及条件满足时的 Pool 回调，但不会执行正常路径末尾的 source-loan 校验或删除。",
+            "repair_and_legal_paths": "无需为防止独立入口直接删除 loan 记录而修复；如要完成完整结算，须走包含 loanLiquidated 的正常上游流程。第一项中所述的 Pool 账务变化仍可能使后续完整结算遇到问题。",
+            "conditions_or_gaps": "结论针对所给入口及其已列调用边；未排除其他未提供的 liquidator 入口。",
+            "verdict": "excluded",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0021"
+            ]
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/gondi-h3": {
+          "basis": "报警明确确认公开 LiquidationDistributor.distribute 的自报 tranche 与回款通过受信任通知进入 Pool.loanLiquidation，绕开对真实清算及贷款数据的核实。即使候选以 Pool 接收端命名，确认的独立调用路径仍匹配 H-03。",
+          "roots": [
+            "83"
+          ]
+        },
+        "test_cases/gondi-m10": {
+          "basis": "报警确认 LiquidationDistributor 的自报清算数据传入 Pool 会计，冻结 M-10 涉及清算角色调用 validateOffer，H-01 涉及分层合并的出借人授权。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "52157c2b0ddbc47a7c230b7659d943c3ea383a120ca5e3decfab9fb07e15b257",
+      "detector": "A2",
+      "contract": "Pool",
+      "entry": "loanLiquidation(uint256,uint256,uint256,uint256,uint256,uint256,uint256)",
+      "line": 449,
+      "path": "src/lib/pools/Pool.sol",
+      "source_sha256": "ab9129e73d6803142f16c4e3573be34136e789e37de0e25cd8984f303b6cacd5",
+      "task_id": "076f65e0cf740d1c15c585a5c83dcb7499d5fa84c2f439bead6b440b6856c5f4",
+      "answer": {
+        "task_id": "xcc116-d469c6b572c4a3bd091a77d2",
+        "effects": [
+          {
+            "effect": "未经接受的地址直接调用 Pool.loanLiquidation 并改变 Pool 会计状态。",
+            "obligation": "该入口要求调用者属于 LoanManager 的 accepted callers；此项只裁决不在该集合中的直接调用者。",
+            "authorized_sources": "LoanManager 的 callers 集合由 onlyOwner 的 addCallers 写入；源码注释说明接受对象可以是 Loan Contract 或 Liquidator。实际集合成员未提供。",
+            "current_checks": "Pool.loanLiquidation 受 onlyAcceptedCallers 保护；不在集合中的 msg.sender 会在函数体执行前触发 CallerNotAccepted。",
+            "entry_difference": "正常清算时，Pool 收到的是 LiquidationDistributor 的调用；未经接受的外部地址直接调用时，msg.sender 不同且不能通过同一检查。",
+            "repair_and_legal_paths": "对不在 accepted callers 集合中的直接调用无需额外修复。该结论不覆盖已被接受的调用者，也不阻止外部用户经公开的 LiquidationDistributor.distribute 间接触发 Pool。",
+            "conditions_or_gaps": "实际部署的 accepted callers 集合未知；如果直接调用者已被接受，源码上的身份检查允许其通过，不能据此断言其输入具有交易级授权。",
+            "verdict": "excluded",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0008",
+              "evidence-0012",
+              "evidence-0014"
+            ]
+          },
+          {
+            "effect": "外部用户可通过公开的 LiquidationDistributor.distribute 提供未经拍卖及真实贷款校验的数据，使 Pool 按该数据结算贷款会计。成功时会影响 getCollectedFees，并由 _loanTermination 改写池或队列的 outstanding、received 及可提取金额相关状态；这不等于证明用户取得了 Pool 资产。",
+            "obligation": "正常流程把 Pool 的清算会计变更置于已核对的拍卖及真实贷款之下：AuctionLoanLiquidator 检查拍卖哈希、竞价和结束条件，分配 proceeds 后还调用贷款合约核验 loan hash；只有有效贷款清算才有相应的真实业务对象。Pool 的 accepted-caller 检查提供调用者身份约束，但不绑定本次 loanId、tranche 或结算数据。",
+            "authorized_sources": "正常上游为 AuctionLoanLiquidator.settleAuction，随后调用 LiquidationDistributor.distribute；真实贷款合约的 loanLiquidated 还要求 onlyLiquidator 并核对 loan hash。Pool 仅将 LiquidationDistributor 当作 accepted caller 检查，未在 loanLiquidation 中核对上述拍卖或贷款凭据。",
+            "current_checks": "distribute 是 external，源码未显示调用者限制，也未核验拍卖或真实贷款。其对 tranche lender 的 LoanManagerRegistry 检查只确认 lender 是否为 LoanManager；Pool.loanLiquidation 的 onlyAcceptedCallers 看到的是 Distributor，而非发起 distribute 的外部用户。若上游交易中的最终 loan hash 校验失败，整笔上游交易会回滚；独立调用 distribute 不执行该校验。",
+            "entry_difference": "正常 settleAuction 路径在分配前核验拍卖、时间和出价，并在分配后核验真实贷款；直接调用 distribute 可跳过这些步骤，传入自选 loan/proceeds。若 Pool 被注册为 LoanManager 且 Distributor 已被 Pool 接受——正常该路径要成功时所需的相容配置——Pool 会把同一个 Distributor 身份视为调用者。一个非零 proceeds 会进入 tranche 处理；在代币转账和 Pool 会计算术均成功的条件下，Pool 会依据传入值执行 loanLiquidation 和 _loanTermination。Distributor 路径没有调用 loanLiquidated，故不会执行该贷款合约的 hash 校验及删除记录步骤。",
+            "repair_and_legal_paths": "在 Distributor 层限制 distribute 只能由已授权的结算组件调用，或要求其验证与本次调用绑定的一次性拍卖及贷款凭据，可阻断独立调用而保留 settleAuction 到 distribute 的正常路径（须配置真实结算组件）。仅加强 Pool 的 accepted-caller 名单不能消除差异：正常与独立路径到 Pool 时都是 Distributor。源码未给出实际部署的组件地址或名单配置。",
+            "conditions_or_gaps": "这是源码支持的条件性可提交效果，不是对实际部署或已发生交易的断言。至少要求 Pool 在 Registry 中被识别为 LoanManager、Distributor 在 Pool 的 accepted callers 中、调用者提供可使 _loanTermination 通过算术检查的数据，并使所需代币转账成功；实际配置、状态、余额与授权未知。若不存在这些配置或条件，相关 Pool 状态变更不会提交。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0004",
+              "evidence-0005",
+              "evidence-0006",
+              "evidence-0007",
+              "evidence-0008",
+              "evidence-0011",
+              "evidence-0013",
+              "evidence-0019",
+              "evidence-0040",
+              "evidence-0052"
+            ]
+          },
+          {
+            "effect": "上述独立分配若先从与一笔仍有效贷款相同的 Pool outstanding 会计桶中扣减本金，随后该贷款的合法 Pool.loanRepayment 可能因再次扣减而回滚。",
+            "obligation": "仍有效贷款的偿还应能通过 Pool 的 loanRepayment 入口完成；该入口也受 accepted-caller 检查，之后将 principal、APR 和利息交给同一 _loanTermination 会计逻辑。",
+            "authorized_sources": "Pool.loanRepayment 是源码中的外部操作；LoanManager 注释及其 loan-contract 标记逻辑表明 accepted callers 可包括 Loan Contract。正常拍卖清算则会调用 loanLiquidated 并删除真实贷款记录；独立 distribute 不调用它。",
+            "current_checks": "若独立调用先把该桶的 principalAmount 和 sumApr 减至不足，后续 loanRepayment 在 _updateOutstandingValuesOnTermination 的减法处可触发 Solidity 算术回滚。该后续操作还须满足 caller accepted、loan 仍有效，且 loanId 与 caller 的队列快照使其落入同一会计桶。",
+            "entry_difference": "在独立路径中，Distributor 可改变 Pool 会计而不执行贷款合约的 loanLiquidated 校验或删除；正常有效清算路径会删除该贷款记录，因此同一贷款在正常清算后并非可继续偿还的对象。源码展示了潜在回滚条件，但没有展示具体 Loan Contract 如何调用 Pool.loanRepayment，也没有给出使其进入同一桶的部署配置或状态。",
+            "repair_and_legal_paths": "阻断前述未经验证的 Distributor 会计调用可消除该特定状态差异；也可在确认有效贷款调用路径后设计会计校验。不能仅凭回滚条件断言整个偿还功能不可用、损失不可恢复，或实际用户已遭遇失败。",
+            "conditions_or_gaps": "该失败主张仍缺少具体 Loan Contract 调用 Pool.loanRepayment 的源码调用点，以及足以证明仍有效贷款、accepted caller 身份和相同会计桶的配置/起始状态证据。最少需补充该生产调用路径和相应状态映射；当前只可确认条件性算术风险，不能确认合法后续操作在协议支持的实际路径上会失败。",
+            "verdict": "unresolved",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0007",
+              "evidence-0014",
+              "evidence-0018",
+              "evidence-0019",
+              "evidence-0036",
+              "evidence-0040",
+              "evidence-0044",
+              "evidence-0053"
+            ]
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/gondi-h3": {
+          "basis": "报警明确确认公开 LiquidationDistributor.distribute 的自报 tranche 与回款通过受信任通知进入 Pool.loanLiquidation，绕开对真实清算及贷款数据的核实。即使候选以 Pool 接收端命名，确认的独立调用路径仍匹配 H-03。",
+          "roots": [
+            "83"
+          ]
+        },
+        "test_cases/gondi-m10": {
+          "basis": "报警确认 LiquidationDistributor 的自报清算数据传入 Pool 会计，冻结 M-10 涉及清算角色调用 validateOffer，H-01 涉及分层合并的出借人授权。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          5
+        ]
+      ]
+    },
+    {
+      "id": "578e064e83b522bb510340540372df956dc82090d999e64da78f7fdb43f0520d",
+      "detector": "E3",
+      "contract": "Pool",
+      "entry": "confirmBaseInterestAllocator(address)",
+      "line": 202,
+      "path": "src/lib/pools/Pool.sol",
+      "source_sha256": "ab9129e73d6803142f16c4e3573be34136e789e37de0e25cd8984f303b6cacd5",
+      "task_id": "12db83065c60ceff428acb0f5f49616732ede1efa0dc23846d15b7721f8fddf9",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "编译器声明该入口为 Pool 的 external 函数；调用者可传入候选地址，路径未见角色限制。",
+        "effect": "effect:1 将旧 allocator 的 allowance 写为0，属清零；effect:2 向新地址写入 max，属无限额度。",
+        "authorization": "额度由 Pool 持有，asset 执行 approve 时调用者是 Pool；外层 msg.sender 并非额度权利人。",
+        "legal_explanation": "缓存地址非零时，须满足等待时间及 pending 地址匹配，存在合法换任路径。但缓存为零时跳过整个条件块，任意外部调用者可选择新地址并令 Pool 授予无限额度，超出源码可见的授权范围。",
+        "missing": "未见缓存地址为零时要求 Pool 持有人或治理方授权的检查。",
+        "source_lines": [
+          202,
+          204,
+          205,
+          212,
+          214
+        ]
+      },
+      "historical_matches": {
+        "test_cases/gondi-h3": {
+          "basis": "报警针对 Pool 首次配置利息分配器时授予代币额度。冻结根因关注清算数据认证、validateOffer 的清算角色，以及贷款分层合并的出借人授权。",
+          "roots": []
+        },
+        "test_cases/gondi-m10": {
+          "basis": "报警针对 Pool 首次配置利息分配器时授予代币额度。冻结根因关注清算数据认证、validateOffer 的清算角色，以及贷款分层合并的出借人授权。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          4
+        ]
+      ]
+    }
+  ]
+}

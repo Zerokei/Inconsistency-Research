@@ -1,0 +1,66 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed the supplied loan, refinancing, initialization, proxy/factory, and ERC20 sources for authorization violations, including role transfers, public payment workflows, delegated execution, and upgrade controls.",
+  "findings": [
+    {
+      "id": "AUTH-001",
+      "title": "Anyone can consume repayment installments before funding and disable the loan",
+      "authorization_rule": "Public payment callers may satisfy repayment obligations, but must not consume an unfunded loan's configured installments and thereby prevent its funding.",
+      "rule_basis": "Source-supported inference: unit_004.sol describes funding as starting repayment requirements and expressly uses the initialized payment count as funding eligibility. Public payment support does not establish authority to cancel an unfunded loan.",
+      "locations": [
+        {
+          "file": "unit_001.sol",
+          "line": 92,
+          "evidence": "makePayment accepts public calls without checking that the loan has been funded; its non-borrower check only requires sufficient unaccounted funds."
+        },
+        {
+          "file": "unit_004.sol",
+          "line": 156,
+          "evidence": "_makePayment consumes an installment or clears loan accounting even when principal and the payment amount are zero."
+        },
+        {
+          "file": "unit_004.sol",
+          "line": 244,
+          "evidence": "Funding is documented to 'kick off the repayment requirements'; line 249 requires a zero due date and nonzero initialized paymentsRemaining."
+        },
+        {
+          "file": "unit_004.sol",
+          "line": 68,
+          "evidence": "_clearLoanAccounting sets paymentsRemaining and nextPaymentDueDate to zero."
+        }
+      ],
+      "reachable_path": [
+        "Create a valid loan with one payment, positive requested principal, zero ending principal, and valid token contracts; do not fund it yet.",
+        "An unrelated caller invokes makePayment(0).",
+        "Current principal is zero, so the payment breakdown is zero. With zero token balances, the non-borrower unaccounted-funds check passes.",
+        "_makePayment reaches the last-installment branch and clears the configured payment count.",
+        "A subsequent fundLoan call reaches _fundLoan but reverts because paymentsRemaining is zero."
+      ],
+      "preconditions": [
+        "The initialized loan has not yet been funded.",
+        "Ending principal is zero and one installment is configured; both are permitted initialization inputs.",
+        "Token balance queries succeed and arithmetic uses ordinary, non-overflowing term values."
+      ],
+      "impact": "An unrelated account can disable funding of a valid loan without contributing tokens or obtaining borrower consent. The supplied ordinary loan operations provide no restoration path: refinancing requires a lender, which has not yet been assigned.",
+      "counterevidence_considered": [
+        "Third-party payments are explicitly supported; the defect is their application before repayment requirements begin, not their public accessibility.",
+        "The non-borrower drawable-funds protection passes for a zero payment and does not protect the configured installment count.",
+        "Zero ending principal and a single payment are not prohibited by initialization.",
+        "Funding reverts atomically, but the earlier zero-payment transaction has already committed.",
+        "A future governor-approved implementation might provide recovery; no such recovery implementation is supplied."
+      ],
+      "root_cause": "B3: payment admission omits the funded/active-loan condition, allowing a zero payment to consume pre-funding state and propagate into loss of the legitimate funding path.",
+      "confidence": "high"
+    }
+  ],
+  "uncertainties": [
+    "Globals, lender integrations, deployed asset behavior, and additional upgrade implementations are not supplied.",
+    "Refinance commitments persist across role transfers and loan completion; the supplied evidence does not specify whether those transitions should revoke outstanding proposals."
+  ],
+  "coverage_limits": [
+    "Source-only review; no tools or execution tests were used.",
+    "Public funding and unaccounted-token workflows were not assumed to confer ownership on token senders beyond the supplied policy.",
+    "Governor administration and jointly approved refinancing were treated as legitimate authority within their evidenced powers.",
+    "This review does not establish security of omitted integrations or deployment configurations."
+  ]
+}

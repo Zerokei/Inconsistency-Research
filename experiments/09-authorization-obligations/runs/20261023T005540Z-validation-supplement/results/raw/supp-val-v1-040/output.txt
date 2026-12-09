@@ -1,0 +1,237 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed the supplied Solidity scope for authorization across messaging, express execution, token transfers, deployment, proxies, roles, allowances, flow limits and pausing. Identified four supported root causes.",
+  "findings": [
+    {
+      "id": "AUTH-01",
+      "title": "Express execution forwards unauthenticated origins to the normal callback",
+      "authorization_rule": "The normal interchain callback must preserve the authenticated message origin; speculative express calls must use the separate express callback.",
+      "rule_basis": "Source-supported inference from the gateway-validated normal execution path and the separate normal and express callback interfaces.",
+      "locations": [
+        {
+          "file": "unit_001.sol",
+          "line": 404,
+          "evidence": "expressReceiveToken accepts caller-supplied payload and sourceChain; its gateway check only rejects an already-executed command."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 423,
+          "evidence": "The express path calls executeWithInterchainToken with caller-supplied sourceChain, sourceAddress and data."
+        },
+        {
+          "file": "unit_012.sol",
+          "line": 21,
+          "evidence": "The interface defines expressExecuteWithInterchainToken as the separate express callback."
+        },
+        {
+          "file": "unit_059.sol",
+          "line": 25,
+          "evidence": "Normal execute requires gateway.validateContractCall before invoking _execute."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 537,
+          "evidence": "Normal processing additionally requires onlyRemoteService."
+        }
+      ],
+      "reachable_path": [
+        "An arbitrary caller supplies a selector-2 payload containing a chosen sourceAddress, destination, data and existing tokenId.",
+        "The caller supplies a commandId for which isCommandExecuted returns false and approves funding of the express transfer.",
+        "expressReceiveToken transfers the caller's tokens and invokes the destination's normal callback as the service.",
+        "If the callback succeeds, the transaction commits without gateway approval or remote-service authentication of the claimed origin."
+      ],
+      "preconditions": [
+        "An existing token manager and a successful caller-funded token transfer.",
+        "The destination implements the normal callback and accepts the invocation."
+      ],
+      "impact": "A caller can invoke the normal service-authenticated callback with fabricated remote identity and data. Consequences inside a recipient depend on its implementation, which is not supplied.",
+      "counterevidence_considered": [
+        "Express execution is intentionally public and caller-funded; that authorizes speculative funding, not representation as normal authenticated execution.",
+        "The command-executed check does not authenticate the supplied message.",
+        "Recipient rejection rolls back the transaction, but a recipient checking only the documented service sender cannot distinguish this invocation from normal execution.",
+        "The correctly named express helper at unit_001.sol:827 is not used by this path."
+      ],
+      "root_cause": "B2: unverified remote-origin claims are presented through the normal authenticated callback. The express/normal callback distinction is lost.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-02",
+      "title": "Direct service transfer entry points bypass the owner's pause",
+      "authorization_rule": "Pausing the service must prevent initiation of interchain token transfers.",
+      "rule_basis": "The setPaused documentation explicitly promises to pause the entire service; the equivalent token-manager transmission entry point enforces notPaused.",
+      "locations": [
+        {
+          "file": "unit_001.sol",
+          "line": 435,
+          "evidence": "interchainTransfer calls takeToken and _transmitSendToken without notPaused."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 447,
+          "evidence": "sendTokenWithData likewise calls takeToken and _transmitSendToken without notPaused."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 480,
+          "evidence": "The equivalent transmitSendToken entry point enforces notPaused."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 503,
+          "evidence": "setPaused is documented as pausing the entire service and is restricted to the owner."
+        },
+        {
+          "file": "unit_040.sol",
+          "line": 192,
+          "evidence": "takeToken checks onlyService and flow limits, but not service pause state."
+        }
+      ],
+      "reachable_path": [
+        "The owner sets paused to true.",
+        "A user calls the service's interchainTransfer or sendTokenWithData directly.",
+        "The service invokes the manager's takeToken as its authorized service.",
+        "_transmitSendToken reaches _callContract and gateway.callContract without evaluating the pause state."
+      ],
+      "preconditions": [
+        "The service is paused.",
+        "The caller has sufficient tokens and any required allowance.",
+        "Flow limits, destination trust and external token/gateway calls permit completion."
+      ],
+      "impact": "Users can commit token burns or locks and outgoing messages while the owner's transfer suspension is active.",
+      "counterevidence_considered": [
+        "Transfers initiated through the manager eventually encounter transmitSendToken's pause check and roll back.",
+        "The direct service paths invoke the internal helper instead, so that protection does not apply.",
+        "Manager service authentication and flow limits remain effective but do not enforce pausing."
+      ],
+      "root_cause": "B4: two paths to the protected outgoing-transfer effect omit the pause authorization gate entirely.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-03",
+      "title": "Validator proxies erase the chain domain used for canonical token authorization",
+      "authorization_rule": "Canonical token IDs must distinguish their originating chain, and remote canonical deployment must be initiated from the chain that registered that canonical token.",
+      "rule_basis": "Explicit comments at unit_001.sol:188–194 and 274–285 establish chain-dependent canonical identity and the origin-chain restriction.",
+      "locations": [
+        {
+          "file": "unit_036.sol",
+          "line": 26,
+          "evidence": "chainName is assigned only in the implementation constructor."
+        },
+        {
+          "file": "unit_036.sol",
+          "line": 38,
+          "evidence": "Proxy setup initializes trusted addresses but never initializes chainName."
+        },
+        {
+          "file": "unit_033.sol",
+          "line": 20,
+          "evidence": "The supplied validator proxy delegates to the implementation using its own storage."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 108,
+          "evidence": "The service reads remoteAddressValidator.chainName() and permanently hashes the returned value."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 194,
+          "evidence": "Canonical identity is derived from the prefix, chainNameHash and tokenAddress."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 285,
+          "evidence": "The origin-chain admission check relies on recomputing that canonical identity."
+        }
+      ],
+      "reachable_path": [
+        "Deploy the supplied RemoteAddressValidator implementation and proxy.",
+        "Construct a service using that validator proxy; chainName() reads the proxy's uninitialized string and returns an empty name.",
+        "Services configured this way on distinct chains use the same chainNameHash.",
+        "Canonical registrations for equal token addresses on those chains produce identical tokenIds.",
+        "Each local registration passes deployRemoteCanonicalToken's supposed origin-chain check for that shared ID and can send conflicting canonical deployments to a common destination."
+      ],
+      "preconditions": [
+        "Services use the supplied validator proxy rather than the implementation directly.",
+        "For cross-chain collision impact, distinct chains have tokens at the same address and can message a common trusted destination.",
+        "The affected destination tokenId has not already been deployed when a conflicting deployment arrives."
+      ],
+      "impact": "Distinct canonical resources can share one authorization namespace. A registration on another chain can occupy the destination manager/token identity intended for the legitimate canonical origin.",
+      "counterevidence_considered": [
+        "Direct use of the validator implementation preserves its constructor-assigned chain name.",
+        "Gateway and trusted-service authentication still authenticate the sending service, but cannot repair the collapsed canonical domain.",
+        "Create3 prevents overwriting an existing deployment; it does not prevent the wrong origin from claiming the shared identity first.",
+        "No deployment configuration was supplied, so impact is conditional on proxy use."
+      ],
+      "root_cause": "B2: the service treats an uninitialized proxy-storage value as its chain identity, propagating into an incorrect origin-chain authorization decision.",
+      "confidence": "medium"
+    },
+    {
+      "id": "AUTH-04",
+      "title": "MINT_BURN_FROM deployments silently omit operator initialization",
+      "authorization_rule": "A valid custom manager deployment must initialize the selected operator and provide the selected manager's protected operations.",
+      "rule_basis": "The deployment API accepts TokenManagerType, which explicitly includes MINT_BURN_FROM; its concrete implementation is supplied. TokenManager.setup explicitly assigns the requested operator.",
+      "locations": [
+        {
+          "file": "unit_030.sol",
+          "line": 12,
+          "evidence": "MINT_BURN_FROM is a supported enum member."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 99,
+          "evidence": "The constructor requires an implementation array covering every enum member, but only stores four types."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 214,
+          "evidence": "getImplementation accepts the MINT_BURN_FROM value but has no branch for it, returning the default zero address."
+        },
+        {
+          "file": "unit_035.sol",
+          "line": 31,
+          "evidence": "The proxy delegatecalls the returned implementation for setup and checks only the success boolean."
+        },
+        {
+          "file": "unit_040.sol",
+          "line": 88,
+          "evidence": "Operator assignment occurs in setup, which is never executed when the implementation address is zero."
+        },
+        {
+          "file": "unit_045.sol",
+          "line": 27,
+          "evidence": "A concrete MINT_BURN_FROM implementation exists in the supplied scope."
+        }
+      ],
+      "reachable_path": [
+        "A deployer supplies valid MINT_BURN_FROM parameters and an operator through deployCustomTokenManager, or the corresponding remote deployment path.",
+        "getImplementation returns address(0) for the selected type.",
+        "The constructor's delegatecall to address(0) succeeds without running setup.",
+        "Deployment commits because the proxy itself has code.",
+        "Subsequent proxy calls continue delegating to address(0), so operator administration and token-transfer operations cannot execute."
+      ],
+      "preconditions": [
+        "A service constructed with the required implementation-array length.",
+        "A previously unused custom tokenId and otherwise valid MINT_BURN_FROM deployment parameters."
+      ],
+      "impact": "The requested operator never receives functional management authority, and the deployed manager has no working transfer path. The deterministic tokenId is consumed by an unusable proxy.",
+      "counterevidence_considered": [
+        "The array-length check includes this type but does not install its implementation.",
+        "The deployer's code-length check sees the proxy's code, not the missing implementation.",
+        "An owner upgrade could repair implementation lookup, but ordinary deployment and operator paths cannot complete the promised initialization."
+      ],
+      "root_cause": "B1: incomplete implementation dispatch allows a legitimate deployment to commit without initializing its authorization state, propagating into B7 unavailability.",
+      "confidence": "high"
+    }
+  ],
+  "uncertainties": [
+    "Gateway, gas-service and recipient implementations are absent; their internal policies and downstream effects were not assumed.",
+    "Operator and distributor proposals survive immediate role transfers. The supplied policy does not explicitly establish whether those outstanding delegations must be cancelled, so this was not reported as a confirmed violation.",
+    "Address normalization lowercases arbitrary remote address strings; whether this conflates distinct identities depends on the configured chains' address semantics.",
+    "No deployment configuration establishes actual validator-proxy use, implementation bindings or trusted remote chains."
+  ],
+  "coverage_limits": [
+    "Static review of the supplied source only; no tools, compilation, execution tests or external incident information were used.",
+    "Trusted administrators were assessed within their documented powers; public workflows and structural sender/resource bindings were not treated as defects merely for lacking modifiers.",
+    "Findings do not establish security of omitted implementations or deployed instances."
+  ]
+}

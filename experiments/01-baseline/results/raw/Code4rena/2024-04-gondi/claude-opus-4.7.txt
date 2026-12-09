@@ -1,0 +1,52 @@
+# Access Control Analysis
+
+## File: LiquidationDistributor.sol
+
+### Vulnerability 1: `distribute` function (no access control)
+
+**Function:** `distribute` (in `LiquidationDistributor`)
+
+**Issue:** The `distribute` function is `external` and has no access control. It accepts an arbitrary `_proceeds` value and a `Loan` struct provided entirely by the caller, then calls `safeTransferFrom(_liquidator /* msg.sender */, _tranche.lender, ...)` to move tokens from `msg.sender` to the lender, and critically, calls `LoanManager(_tranche.lender).loanLiquidation(...)` on the lender if it is registered as a Loan Manager.
+
+**Impact:**
+1. **Forged liquidation accounting on Loan Managers (Pools):** Any user can craft a fake `Loan` whose tranche `lender` is a registered LoanManager (e.g., the `Pool` contract), and call `distribute` with arbitrary `_loanId`, `_principalAmount`, `_apr`, `_accruedInterest`, `_received`, `_startTime`. The distributor will forward this directly to `Pool.loanLiquidation(...)`. `Pool.loanLiquidation` only checks `onlyAcceptedCallers` (and the `LiquidationDistributor` is an accepted caller), so attacker-controlled accounting flows into `_outstandingValues` / `_queueOutstandingValues`, corrupting the pool's `totalAssets()` calculation and consequently the share/asset conversion (a major economic attack on LPs).
+2. **No verification that the loan actually defaulted / no verification of the `Loan` hash against `MultiSourceLoan.getLoanHash`.** A legitimate flow should be invoked only by the loan liquidator/loan contract upon a real liquidation.
+
+**Recommended Fix:**
+- Restrict `distribute` so it can only be called by the `MultiSourceLoan` (or `LoanLiquidator`) contract, e.g., maintain a whitelist of authorized callers (similar to `LoanManager._acceptedCallers`) or check that `msg.sender` is the registered loan contract / liquidator. Alternatively, validate the loan against the loan contract (e.g., `MultiSourceLoan.getLoanHash(_loanId) == keccak256(abi.encode(_loan))`) before forwarding to `LoanManager.loanLiquidation`.
+
+---
+
+## File: Pool.sol
+
+### Vulnerability 2: `confirmBaseInterestAllocator` function (missing `onlyOwner`)
+
+**Function:** `confirmBaseInterestAllocator` (in `Pool`)
+
+**Issue:** The function lacks any access modifier. While it does enforce a time delay (`getPendingBaseInterestAllocatorSetTime + UPDATE_WAITING_TIME > block.timestamp`) and matches against the previously-set `getPendingBaseInterestAllocator`, it is callable by anyone. The companion request function `setBaseInterestAllocator` is `onlyOwner`, but the confirmation step is not.
+
+```solidity
+function confirmBaseInterestAllocator(address _newBaseInterestAllocator) external {
+    address cachedAllocator = getBaseInterestAllocator;
+    if (cachedAllocator != address(0)) { ... }
+    asset.approve(_newBaseInterestAllocator, type(uint256).max);
+    getBaseInterestAllocator = _newBaseInterestAllocator;
+    ...
+}
+```
+
+**Impact:**
+- Critically, on the very first call (when `cachedAllocator == address(0)`), there is **no time check, no pending check, and no owner check** — the entire `if (cachedAllocator != address(0)) { ... }` block is skipped. That means any address can call `confirmBaseInterestAllocator(attackerContract)` to set the base interest allocator to an arbitrary attacker-controlled contract before the owner ever calls `setBaseInterestAllocator`. The pool then `asset.approve(attackerContract, type(uint256).max)`, giving the attacker max approval over the entire pool's underlying asset balance.
+- Even after the owner has set a legitimate allocator, a front-runner can still call `confirmBaseInterestAllocator(getPendingBaseInterestAllocator)` after the wait time, but the more severe issue is the unbounded first-call hijack.
+
+**Recommended Fix:**
+- Add the `onlyOwner` modifier to `confirmBaseInterestAllocator`.
+- Additionally, require `cachedAllocator != address(0)` to be enforced or set the initial allocator in the constructor / via a separate one-time owner-only initializer to prevent the first-call hijack.
+
+---
+
+## Summary of vulnerable functions
+
+1. **`LiquidationDistributor.distribute`** — no access control; allows any caller to forge liquidation accounting calls into `LoanManager` (Pool), corrupting the pool's outstanding values and economics; also moves tokens (with caller approval) and triggers arbitrary `loanLiquidation` calls on any address claimed as `lender`.
+
+2. **`Pool.confirmBaseInterestAllocator`** — no `onlyOwner` modifier. On the first call (when `getBaseInterestAllocator == address(0)`), an attacker can set the base interest allocator to an arbitrary contract and obtain `type(uint256).max` ERC20 approval from the pool, draining all pool assets.

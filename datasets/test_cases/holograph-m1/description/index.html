@@ -1,0 +1,997 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{max-width:1100px;margin:2rem auto;padding:0 1.2rem;font:16px/1.65 system-ui,sans-serif;color:#20242a}h1,h2,h3{line-height:1.25}section{margin:2rem 0;padding:1rem;border:1px solid #d8dee7;border-radius:8px}code,pre{font-family:ui-monospace,SFMono-Regular,monospace}code{background:#f0f2f5;padding:.1em .25em;border-radius:3px}pre{overflow:auto;background:#f6f8fa;padding:1rem;border-radius:6px;max-width:100%}.source-line{display:block;white-space:pre;min-width:max-content}.line-no{display:inline-block;width:4.5em;color:#778196;text-align:right;margin-right:1em;user-select:none}table{border-collapse:collapse;width:100%;display:block;overflow-x:auto}th,td{border:1px solid #ccd3dd;padding:.55rem;vertical-align:top}th{background:#f3f5f8}aside{margin:.5rem 0 1rem 1rem;padding:.5rem .8rem;border-left:3px solid #8aa4c7;background:#f8faff}dl{display:grid;grid-template-columns:minmax(8rem,20%) 1fr;gap:.3rem 1rem}dt{font-weight:700}dd{margin:0}details{margin:.5rem 0}a{overflow-wrap:anywhere}</style>
+<title>Hook 转调遗漏真实调用者，用户数据尾部被误作 owner 身份</title><body>
+<article id="case" data-record-type="case" data-case-id="holograph-m1" data-status="classified" data-legacy-id="holograph-m1">
+<h1>Hook 转调遗漏真实调用者，用户数据尾部被误作 owner 身份</h1>
+<p data-field="shortDescription" data-legacy-json="&quot;在 Holograph M-01 中，自定义 source 合约继承的 `onlyOwner`／`isOwner()` 在调用来自可信 Holographer 时，通过 `msgSender()` 将 calldata 最后 32 字节解析为原始用户身份。正常 fallback 转调会追加真实 caller，但 `safeTransferFrom()` 等入口直接调用 hook 时遗漏了这一步，使用户传入的 `data` 尾部被误当作身份。调用者可将该位置构造成 source owner 的地址，使自定义 hook 内的 owner 鉴权错误放行，形成 Authorization Enforcement Gap。成立条件是相应 hook 已注册且使用该鉴权结果执行敏感逻辑，标准 NFT 操作授权仍需通过。&quot;">在 Holograph M-01 中，自定义 source 合约继承的 <code>onlyOwner</code>／<code>isOwner()</code> 在调用来自可信 Holographer 时，通过 <code>msgSender()</code> 将 calldata 最后 32 字节解析为原始用户身份。正常 fallback 转调会追加真实 caller，但 <code>safeTransferFrom()</code> 等入口直接调用 hook 时遗漏了这一步，使用户传入的 <code>data</code> 尾部被误当作身份。调用者可将该位置构造成 source owner 的地址，使自定义 hook 内的 owner 鉴权错误放行，形成 Authorization Enforcement Gap。成立条件是相应 hook 已注册且使用该鉴权结果执行敏感逻辑，标准 NFT 操作授权仍需通过。</p>
+<section data-record-type="background" data-field="background"><h2>背景</h2><div data-field="background" data-legacy-json="[&quot;Holograph 将标准 ERC721 行为放在 enforcer 中，由 Holographer 代理执行；创建者的自定义 source 合约继承 ERC721H，并可注册 before／after 事件 hook。&quot;,&quot;source 接到 enforcer 经 Holographer 发来的调用时，msg.sender 是已配置的 holographer，而不是原始用户。ERC721H 因此约定：从调用数据最后 32 字节读取原始 sender，再与 source owner 比较。正常 fallback 转调会主动附加真实 caller 来满足此约定。&quot;]"><ul><li><span data-field="background" data-legacy-json="&quot;Holograph 将标准 ERC721 行为放在 enforcer 中，由 Holographer 代理执行；创建者的自定义 source 合约继承 ERC721H，并可注册 before／after 事件 hook。&quot;">Holograph 将标准 ERC721 行为放在 enforcer 中，由 Holographer 代理执行；创建者的自定义 source 合约继承 ERC721H，并可注册 before／after 事件 hook。</span></li><li><span data-field="background" data-legacy-json="&quot;source 接到 enforcer 经 Holographer 发来的调用时，msg.sender 是已配置的 holographer，而不是原始用户。ERC721H 因此约定：从调用数据最后 32 字节读取原始 sender，再与 source owner 比较。正常 fallback 转调会主动附加真实 caller 来满足此约定。&quot;">source 接到 enforcer 经 Holographer 发来的调用时，msg.sender 是已配置的 holographer，而不是原始用户。ERC721H 因此约定：从调用数据最后 32 字节读取原始 sender，再与 source owner 比较。正常 fallback 转调会主动附加真实 caller 来满足此约定。</span></li></ul></div></section>
+<section data-record-type="roles" data-field="roles"><h2>角色</h2><div data-field="roles" data-legacy-json="[{&quot;actor&quot;:&quot;source owner／创建者&quot;,&quot;role&quot;:&quot;可在自定义 NFT 实现中配置只有 owner 才能执行的业务逻辑。&quot;},{&quot;actor&quot;:&quot;Holographer／enforcer&quot;,&quot;role&quot;:&quot;可信中间层，必须在每种 source 调用路径上正确传递原始用户身份。&quot;},{&quot;actor&quot;:&quot;普通 NFT 持有者或已授权操作人&quot;,&quot;role&quot;:&quot;可以合法触发 safeTransferFrom 并控制 bytes data，但不应因此成为 source owner。&quot;}]"><ul><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;source owner／创建者&quot;,&quot;role&quot;:&quot;可在自定义 NFT 实现中配置只有 owner 才能执行的业务逻辑。&quot;}"><dt>source owner／创建者</dt><dd>可在自定义 NFT 实现中配置只有 owner 才能执行的业务逻辑。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;Holographer／enforcer&quot;,&quot;role&quot;:&quot;可信中间层，必须在每种 source 调用路径上正确传递原始用户身份。&quot;}"><dt>Holographer／enforcer</dt><dd>可信中间层，必须在每种 source 调用路径上正确传递原始用户身份。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;普通 NFT 持有者或已授权操作人&quot;,&quot;role&quot;:&quot;可以合法触发 safeTransferFrom 并控制 bytes data，但不应因此成为 source owner。&quot;}"><dt>普通 NFT 持有者或已授权操作人</dt><dd>可以合法触发 safeTransferFrom 并控制 bytes data，但不应因此成为 source owner。</dd></dl></li></ul></div></section>
+<section data-record-type="description" data-field="description"><h2>问题说明</h2><div data-field="description" data-legacy-json="[&quot;HolographERC721 的 fallback 在转调 source 前，会将 caller() 追加到 calldata 末尾，因此 source 的 msgSender() 能读到可信身份。&quot;,&quot;但 safeTransferFrom() 等已实现的函数会直接以接口调用 source 的 beforeSafeTransfer／afterSafeTransfer hook，没有附加原始 caller。data 本身由外部用户控制，可占据 hook calldata 的末尾。&quot;,&quot;当 source 的 hook 使用继承的 onlyOwner／isOwner() 判断权限时，因为真实 msg.sender 是 holographer，会进入从尾部解析原始调用者的分支。调用者把 source owner 编入由 data 控制的最后 32 字节，就可能使 owner 检查误判通过。这里的 owner 指自定义 source 的 owner／创建者，而不是任意单枚 NFT 的持有人。&quot;,&quot;成立条件是相应 hook 已注册，且下游自定义实现确实用该身份结果执行敏感分支。safeTransferFrom 原有的 NFT 操作授权仍需通过；本例不是普通 EOA 直接伪造 msg.sender，也不能据此断言所有 NFT 都可任意 mint 或从任意用户地址转走。&quot;,&quot;本例归入 Authorization Enforcement Gap：owner 鉴权机制实际存在并被执行，但把用户可控的业务数据误当成可信调用者身份，导致非 owner 通过 owner 检查。两条转调路径的身份编码不一致是成因，已有鉴权被错误身份绕过是本例的直接分类依据。&quot;]"><ul><li><span data-field="description" data-legacy-json="&quot;HolographERC721 的 fallback 在转调 source 前，会将 caller() 追加到 calldata 末尾，因此 source 的 msgSender() 能读到可信身份。&quot;">HolographERC721 的 fallback 在转调 source 前，会将 caller() 追加到 calldata 末尾，因此 source 的 msgSender() 能读到可信身份。</span></li><li><span data-field="description" data-legacy-json="&quot;但 safeTransferFrom() 等已实现的函数会直接以接口调用 source 的 beforeSafeTransfer／afterSafeTransfer hook，没有附加原始 caller。data 本身由外部用户控制，可占据 hook calldata 的末尾。&quot;">但 safeTransferFrom() 等已实现的函数会直接以接口调用 source 的 beforeSafeTransfer／afterSafeTransfer hook，没有附加原始 caller。data 本身由外部用户控制，可占据 hook calldata 的末尾。</span></li><li><span data-field="description" data-legacy-json="&quot;当 source 的 hook 使用继承的 onlyOwner／isOwner() 判断权限时，因为真实 msg.sender 是 holographer，会进入从尾部解析原始调用者的分支。调用者把 source owner 编入由 data 控制的最后 32 字节，就可能使 owner 检查误判通过。这里的 owner 指自定义 source 的 owner／创建者，而不是任意单枚 NFT 的持有人。&quot;">当 source 的 hook 使用继承的 onlyOwner／isOwner() 判断权限时，因为真实 msg.sender 是 holographer，会进入从尾部解析原始调用者的分支。调用者把 source owner 编入由 data 控制的最后 32 字节，就可能使 owner 检查误判通过。这里的 owner 指自定义 source 的 owner／创建者，而不是任意单枚 NFT 的持有人。</span></li><li><span data-field="description" data-legacy-json="&quot;成立条件是相应 hook 已注册，且下游自定义实现确实用该身份结果执行敏感分支。safeTransferFrom 原有的 NFT 操作授权仍需通过；本例不是普通 EOA 直接伪造 msg.sender，也不能据此断言所有 NFT 都可任意 mint 或从任意用户地址转走。&quot;">成立条件是相应 hook 已注册，且下游自定义实现确实用该身份结果执行敏感分支。safeTransferFrom 原有的 NFT 操作授权仍需通过；本例不是普通 EOA 直接伪造 msg.sender，也不能据此断言所有 NFT 都可任意 mint 或从任意用户地址转走。</span></li><li><span data-field="description" data-legacy-json="&quot;本例归入 Authorization Enforcement Gap：owner 鉴权机制实际存在并被执行，但把用户可控的业务数据误当成可信调用者身份，导致非 owner 通过 owner 检查。两条转调路径的身份编码不一致是成因，已有鉴权被错误身份绕过是本例的直接分类依据。&quot;">本例归入 Authorization Enforcement Gap：owner 鉴权机制实际存在并被执行，但把用户可控的业务数据误当成可信调用者身份，导致非 owner 通过 owner 检查。两条转调路径的身份编码不一致是成因，已有鉴权被错误身份绕过是本例的直接分类依据。</span></li></ul></div></section>
+<section data-record-type="steps" data-field="steps"><h2>触发步骤</h2><div data-field="steps" data-legacy-json="[&quot;创建者部署并注册使用 owner 专属逻辑的 before／after hook，自定义实现继承 ERC721H 的身份工具。&quot;,&quot;普通 NFT 持有者或已获 NFT 操作授权者，构造 data，使 ABI 编码末尾 32 字节为 source owner。&quot;,&quot;通过 Holographer 调用 safeTransferFrom()；标准 NFT 权限检查通过后，enforcer 直接调用已注册 hook。&quot;,&quot;source 看到可信 holographer 作为 msg.sender，却把用户控制的尾部数据读作原始 sender，导致 hook 内 owner 专属分支被错误触发。&quot;]"><ol><li><span data-field="steps" data-legacy-json="&quot;创建者部署并注册使用 owner 专属逻辑的 before／after hook，自定义实现继承 ERC721H 的身份工具。&quot;">创建者部署并注册使用 owner 专属逻辑的 before／after hook，自定义实现继承 ERC721H 的身份工具。</span></li><li><span data-field="steps" data-legacy-json="&quot;普通 NFT 持有者或已获 NFT 操作授权者，构造 data，使 ABI 编码末尾 32 字节为 source owner。&quot;">普通 NFT 持有者或已获 NFT 操作授权者，构造 data，使 ABI 编码末尾 32 字节为 source owner。</span></li><li><span data-field="steps" data-legacy-json="&quot;通过 Holographer 调用 safeTransferFrom()；标准 NFT 权限检查通过后，enforcer 直接调用已注册 hook。&quot;">通过 Holographer 调用 safeTransferFrom()；标准 NFT 权限检查通过后，enforcer 直接调用已注册 hook。</span></li><li><span data-field="steps" data-legacy-json="&quot;source 看到可信 holographer 作为 msg.sender，却把用户控制的尾部数据读作原始 sender，导致 hook 内 owner 专属分支被错误触发。&quot;">source 看到可信 holographer 作为 msg.sender，却把用户控制的尾部数据读作原始 sender，导致 hook 内 owner 专属分支被错误触发。</span></li></ol></div></section>
+<section data-record-type="fix" data-field="fix"><h2>修复与边界</h2><div data-field="fix" data-legacy-json="[&quot;按项目方确认的修复方向，统一所有 HolographERC20／HolographERC721 向 source 的调用，在调用前附加可信的真实 caller，覆盖显式 hook 和普通 fallback 两种路径。&quot;,&quot;source 身份解析应与这个统一编码约定一致，不能把原始用户可控 data 的最后一个字当作身份。仅禁止直接 EOA 调用，无法修复这里已经经过可信 enforcer 的错误传参。&quot;]"><ul><li><span data-field="fix" data-legacy-json="&quot;按项目方确认的修复方向，统一所有 HolographERC20／HolographERC721 向 source 的调用，在调用前附加可信的真实 caller，覆盖显式 hook 和普通 fallback 两种路径。&quot;">按项目方确认的修复方向，统一所有 HolographERC20／HolographERC721 向 source 的调用，在调用前附加可信的真实 caller，覆盖显式 hook 和普通 fallback 两种路径。</span></li><li><span data-field="fix" data-legacy-json="&quot;source 身份解析应与这个统一编码约定一致，不能把原始用户可控 data 的最后一个字当作身份。仅禁止直接 EOA 调用，无法修复这里已经经过可信 enforcer 的错误传参。&quot;">source 身份解析应与这个统一编码约定一致，不能把原始用户可控 data 的最后一个字当作身份。仅禁止直接 EOA 调用，无法修复这里已经经过可信 enforcer 的错误传参。</span></li></ul></div></section>
+<section data-record-type="classification" data-status="classified" data-pattern-ids="[&quot;authorization-enforcement-gap&quot;,&quot;first-call-initialization-hijacking&quot;]">
+<h2>分类与排除理由</h2>
+<div data-field="summary" data-legacy-json="&quot;在 Holograph M-01 中，自定义 source 合约继承的 onlyOwner／isOwner() 在调用来自可信 Holographer 时，通过 msgSender() 将 calldata 最后 32 字节解析为原始用户身份。正常 fallback 转调会追加真实 caller，但 safeTransferFrom() 等入口直接调用 hook 时遗漏了这一步，使用户传入的 data 尾部被误当作身份。调用者可将该位置构造成 source owner 的地址，使自定义 hook 内的 owner 鉴权错误放行，形成 Authorization Enforcement Gap。成立条件是相应 hook 已注册且使用该鉴权结果执行敏感逻辑，标准 NFT 操作授权仍需通过。&quot;"><h3>案例总结</h3><p>在 Holograph M-01 中，自定义 source 合约继承的 onlyOwner／isOwner() 在调用来自可信 Holographer 时，通过 msgSender() 将 calldata 最后 32 字节解析为原始用户身份。正常 fallback 转调会追加真实 caller，但 safeTransferFrom() 等入口直接调用 hook 时遗漏了这一步，使用户传入的 data 尾部被误当作身份。调用者可将该位置构造成 source owner 的地址，使自定义 hook 内的 owner 鉴权错误放行，形成 Authorization Enforcement Gap。成立条件是相应 hook 已注册且使用该鉴权结果执行敏感逻辑，标准 NFT 操作授权仍需通过。</p></div>
+<div data-field="reason" data-legacy-json="&quot;已有 owner 鉴权依赖的身份数据不可信：hook 路径遗漏真实 caller 追加，使业务 data 被误读为 owner 身份，直接造成鉴权错误放行。\n\n用户明确要求新增初始化风险族的首次配置抢占分类；保留原M-01及其独立分类。&quot;"><h3>纳入或排除理由</h3><p>已有 owner 鉴权依赖的身份数据不可信：hook 路径遗漏真实 caller 追加，使业务 data 被误读为 owner 身份，直接造成鉴权错误放行。
+
+用户明确要求新增初始化风险族的首次配置抢占分类；保留原M-01及其独立分类。</p></div>
+
+<div data-record-type="pattern-summary" data-pattern-id="authorization-enforcement-gap" data-legacy-json="&quot;在 Holograph M-01 中，自定义 source 合约继承的 `onlyOwner`／`isOwner()` 在调用来自可信 Holographer 时，通过 `msgSender()` 将 calldata 最后 32 字节解析为原始用户身份。正常 fallback 转调会追加真实 caller，但 `safeTransferFrom()` 等入口直接调用 hook 时遗漏了这一步，使用户传入的 `data` 尾部被误当作身份。调用者可将该位置构造成 source owner 的地址，使自定义 hook 内的 owner 鉴权错误放行，形成 Authorization Enforcement Gap。成立条件是相应 hook 已注册且使用该鉴权结果执行敏感逻辑，标准 NFT 操作授权仍需通过。&quot;"><h3>Authorization Enforcement Gap</h3><p>在 Holograph M-01 中，自定义 source 合约继承的 `onlyOwner`／`isOwner()` 在调用来自可信 Holographer 时，通过 `msgSender()` 将 calldata 最后 32 字节解析为原始用户身份。正常 fallback 转调会追加真实 caller，但 `safeTransferFrom()` 等入口直接调用 hook 时遗漏了这一步，使用户传入的 `data` 尾部被误当作身份。调用者可将该位置构造成 source owner 的地址，使自定义 hook 内的 owner 鉴权错误放行，形成 Authorization Enforcement Gap。成立条件是相应 hook 已注册且使用该鉴权结果执行敏感逻辑，标准 NFT 操作授权仍需通过。</p></div><div data-record-type="pattern-summary" data-pattern-id="first-call-initialization-hijacking" data-legacy-json="&quot;AC-INIT-HOLOGRAPH-01：依用户决定，将19组报告及21处init初始化代码统一归为一条项目级首次配置抢占GT。仅当协议实际业务实例暴露尚未初始化的非原子调用窗口时成立；标准Genesis/Factory原子部署受保护，Faucet仅local/testnet，未证实历史窗口或损失。原M-01的Authorization Enforcement Gap独立保留。&quot;"><h3>首次配置抢占</h3><p>AC-INIT-HOLOGRAPH-01：依用户决定，将19组报告及21处init初始化代码统一归为一条项目级首次配置抢占GT。仅当协议实际业务实例暴露尚未初始化的非原子调用窗口时成立；标准Genesis/Factory原子部署受保护，Faucet仅local/testnet，未证实历史窗口或损失。原M-01的Authorization Enforcement Gap独立保留。</p></div></section>
+<details data-record-type="confirmation" data-legacy-json="{&quot;date&quot;:&quot;2026-11-04&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;identity&quot;:&quot;按原报告编号和评级展示，冻结候选身份保持不变。&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;definition&quot;:&quot;代码存在鉴权机制，但鉴权条件、结果处理或执行衔接存在错误，使未授权调用者仍能执行受限操作。&quot;,&quot;mechanism&quot;:&quot;在 Holograph M-01 中，自定义 source 合约继承的 onlyOwner／isOwner() 在调用来自可信 Holographer 时，通过 msgSender() 将 calldata 最后 32 字节解析为原始用户身份。正常 fallback 转调会追加真实 caller，但 safeTransferFrom() 等入口直接调用 hook 时遗漏了这一步，使用户传入的 data 尾部被误当作身份。调用者可将该位置构造成 source owner 的地址，使自定义 hook 内的 owner 鉴权错误放行，形成 Authorization Enforcement Gap。成立条件是相应 hook 已注册且使用该鉴权结果执行敏感逻辑，标准 NFT 操作授权仍需通过。&quot;,&quot;scope&quot;:&quot;那就把 Holograph 的这些初始化问题统一作为一条 GT，19 组报告都关联上，归入首次配置抢占，保留非原子初始化的成立条件，并更新 TP/FN 统计。\n用户明确要求新增初始化风险族的首次配置抢占分类；保留原M-01及其独立分类。&quot;,&quot;fix&quot;:&quot;按项目方明确的修复方向，所有向 source 的转调统一追加可信真实 caller，并与下游身份解析约定保持一致；保留原报告 M-01 / Medium，冻结候选 H-03 / High 作为原始登记追溯。&quot;,&quot;reason&quot;:&quot;已有 owner 鉴权依赖的身份数据不可信：hook 路径遗漏真实 caller 追加，使业务 data 被误读为 owner 身份，直接造成鉴权错误放行。\n\n用户明确要求新增初始化风险族的首次配置抢占分类；保留原M-01及其独立分类。&quot;}"><summary>确认记录</summary><div data-field="confirmation" data-legacy-json="{&quot;date&quot;:&quot;2026-11-04&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;identity&quot;:&quot;按原报告编号和评级展示，冻结候选身份保持不变。&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;definition&quot;:&quot;代码存在鉴权机制，但鉴权条件、结果处理或执行衔接存在错误，使未授权调用者仍能执行受限操作。&quot;,&quot;mechanism&quot;:&quot;在 Holograph M-01 中，自定义 source 合约继承的 onlyOwner／isOwner() 在调用来自可信 Holographer 时，通过 msgSender() 将 calldata 最后 32 字节解析为原始用户身份。正常 fallback 转调会追加真实 caller，但 safeTransferFrom() 等入口直接调用 hook 时遗漏了这一步，使用户传入的 data 尾部被误当作身份。调用者可将该位置构造成 source owner 的地址，使自定义 hook 内的 owner 鉴权错误放行，形成 Authorization Enforcement Gap。成立条件是相应 hook 已注册且使用该鉴权结果执行敏感逻辑，标准 NFT 操作授权仍需通过。&quot;,&quot;scope&quot;:&quot;那就把 Holograph 的这些初始化问题统一作为一条 GT，19 组报告都关联上，归入首次配置抢占，保留非原子初始化的成立条件，并更新 TP/FN 统计。\n用户明确要求新增初始化风险族的首次配置抢占分类；保留原M-01及其独立分类。&quot;,&quot;fix&quot;:&quot;按项目方明确的修复方向，所有向 source 的转调统一追加可信真实 caller，并与下游身份解析约定保持一致；保留原报告 M-01 / Medium，冻结候选 H-03 / High 作为原始登记追溯。&quot;,&quot;reason&quot;:&quot;已有 owner 鉴权依赖的身份数据不可信：hook 路径遗漏真实 caller 追加，使业务 data 被误读为 owner 身份，直接造成鉴权错误放行。\n\n用户明确要求新增初始化风险族的首次配置抢占分类；保留原M-01及其独立分类。&quot;}"><div data-key="date"><strong>date</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;2026-11-04&quot;}">2026-11-04</span></div><div data-key="basis"><strong>basis</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;user-decision&quot;}">user-decision</span></div><div data-key="identity"><strong>identity</strong><span data-field="confirmation" data-legacy-json="&quot;按原报告编号和评级展示，冻结候选身份保持不变。&quot;">按原报告编号和评级展示，冻结候选身份保持不变。</span></div><div data-key="classification"><strong>classification</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;classified&quot;}">classified</span></div><div data-key="definition"><strong>definition</strong><span data-field="confirmation" data-legacy-json="&quot;代码存在鉴权机制，但鉴权条件、结果处理或执行衔接存在错误，使未授权调用者仍能执行受限操作。&quot;">代码存在鉴权机制，但鉴权条件、结果处理或执行衔接存在错误，使未授权调用者仍能执行受限操作。</span></div><div data-key="mechanism"><strong>mechanism</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;在 Holograph M-01 中，自定义 source 合约继承的 onlyOwner／isOwner() 在调用来自可信 Holographer 时，通过 msgSender() 将 calldata 最后 32 字节解析为原始用户身份。正常 fallback 转调会追加真实 caller，但 safeTransferFrom() 等入口直接调用 hook 时遗漏了这一步，使用户传入的 data 尾部被误当作身份。调用者可将该位置构造成 source owner 的地址，使自定义 hook 内的 owner 鉴权错误放行，形成 Authorization Enforcement Gap。成立条件是相应 hook 已注册且使用该鉴权结果执行敏感逻辑，标准 NFT 操作授权仍需通过。&quot;}">在 Holograph M-01 中，自定义 source 合约继承的 onlyOwner／isOwner() 在调用来自可信 Holographer 时，通过 msgSender() 将 calldata 最后 32 字节解析为原始用户身份。正常 fallback 转调会追加真实 caller，但 safeTransferFrom() 等入口直接调用 hook 时遗漏了这一步，使用户传入的 data 尾部被误当作身份。调用者可将该位置构造成 source owner 的地址，使自定义 hook 内的 owner 鉴权错误放行，形成 Authorization Enforcement Gap。成立条件是相应 hook 已注册且使用该鉴权结果执行敏感逻辑，标准 NFT 操作授权仍需通过。</span></div><div data-key="scope"><strong>scope</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;那就把 Holograph 的这些初始化问题统一作为一条 GT，19 组报告都关联上，归入首次配置抢占，保留非原子初始化的成立条件，并更新 TP/FN 统计。\n用户明确要求新增初始化风险族的首次配置抢占分类；保留原M-01及其独立分类。&quot;}">那就把 Holograph 的这些初始化问题统一作为一条 GT，19 组报告都关联上，归入首次配置抢占，保留非原子初始化的成立条件，并更新 TP/FN 统计。
+用户明确要求新增初始化风险族的首次配置抢占分类；保留原M-01及其独立分类。</span></div><div data-key="fix"><strong>fix</strong><span data-field="confirmation" data-legacy-json="&quot;按项目方明确的修复方向，所有向 source 的转调统一追加可信真实 caller，并与下游身份解析约定保持一致；保留原报告 M-01 / Medium，冻结候选 H-03 / High 作为原始登记追溯。&quot;">按项目方明确的修复方向，所有向 source 的转调统一追加可信真实 caller，并与下游身份解析约定保持一致；保留原报告 M-01 / Medium，冻结候选 H-03 / High 作为原始登记追溯。</span></div></div></details>
+<section data-record-type="primary-sources" data-legacy-json="[{&quot;label&quot;:&quot;Code4rena M-01 原报告&quot;,&quot;url&quot;:&quot;https://code4rena.com/reports/2022-10-holograph#m-01-isowner--onlyowner-checks-can-be-bypassed-by-attacker-in-erc721erc20-implementations&quot;,&quot;detail&quot;:&quot;正式 Medium；明确条件依赖自定义 hook 中的 owner 逻辑，项目方确认并选择统一追加 caller。&quot;},{&quot;label&quot;:&quot;原始 Finding #464&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2022-10-holograph-findings/issues/464&quot;,&quot;detail&quot;:&quot;区分正常 fallback 与显式 hook 调用，说明传入 data 如何影响继承的 owner 身份判断。&quot;},{&quot;label&quot;:&quot;固定审计版本 ERC721H&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2022-10-holograph/blob/f8c2eae866280a1acfdc8a8352401ed031be1373/contracts/abstract/ERC721H.sol&quot;,&quot;detail&quot;:&quot;onlyOwner、msgSender 与 isOwner 的身份约定。&quot;},{&quot;label&quot;:&quot;同版 HolographERC721 enforcer&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2022-10-holograph/blob/f8c2eae866280a1acfdc8a8352401ed031be1373/contracts/enforcer/HolographERC721.sol&quot;,&quot;detail&quot;:&quot;显式 safeTransferFrom hook 未追加 caller，fallback 则附加 caller。&quot;},{&quot;label&quot;:&quot;项目方确认的身份传递修复方向&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2022-10-holograph-findings/issues/464#issuecomment-1320038876&quot;,&quot;detail&quot;:&quot;项目方说明所有 enforcer 到 source 的调用都应先在 calldata 尾部追加真实 caller，使 isOwner 与 onlyOwner 的身份解析一致；作为公开修复方向，不声称本页已核验独立最终修复提交。&quot;}]"><h2>主要来源</h2><ul><li data-legacy-json="{&quot;label&quot;:&quot;Code4rena M-01 原报告&quot;,&quot;url&quot;:&quot;https://code4rena.com/reports/2022-10-holograph#m-01-isowner--onlyowner-checks-can-be-bypassed-by-attacker-in-erc721erc20-implementations&quot;,&quot;detail&quot;:&quot;正式 Medium；明确条件依赖自定义 hook 中的 owner 逻辑，项目方确认并选择统一追加 caller。&quot;}"><a href="https://code4rena.com/reports/2022-10-holograph#m-01-isowner--onlyowner-checks-can-be-bypassed-by-attacker-in-erc721erc20-implementations">Code4rena M-01 原报告</a><p>正式 Medium；明确条件依赖自定义 hook 中的 owner 逻辑，项目方确认并选择统一追加 caller。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;原始 Finding #464&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2022-10-holograph-findings/issues/464&quot;,&quot;detail&quot;:&quot;区分正常 fallback 与显式 hook 调用，说明传入 data 如何影响继承的 owner 身份判断。&quot;}"><a href="https://github.com/code-423n4/2022-10-holograph-findings/issues/464">原始 Finding #464</a><p>区分正常 fallback 与显式 hook 调用，说明传入 data 如何影响继承的 owner 身份判断。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;固定审计版本 ERC721H&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2022-10-holograph/blob/f8c2eae866280a1acfdc8a8352401ed031be1373/contracts/abstract/ERC721H.sol&quot;,&quot;detail&quot;:&quot;onlyOwner、msgSender 与 isOwner 的身份约定。&quot;}"><a href="https://github.com/code-423n4/2022-10-holograph/blob/f8c2eae866280a1acfdc8a8352401ed031be1373/contracts/abstract/ERC721H.sol">固定审计版本 ERC721H</a><p>onlyOwner、msgSender 与 isOwner 的身份约定。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;同版 HolographERC721 enforcer&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2022-10-holograph/blob/f8c2eae866280a1acfdc8a8352401ed031be1373/contracts/enforcer/HolographERC721.sol&quot;,&quot;detail&quot;:&quot;显式 safeTransferFrom hook 未追加 caller，fallback 则附加 caller。&quot;}"><a href="https://github.com/code-423n4/2022-10-holograph/blob/f8c2eae866280a1acfdc8a8352401ed031be1373/contracts/enforcer/HolographERC721.sol">同版 HolographERC721 enforcer</a><p>显式 safeTransferFrom hook 未追加 caller，fallback 则附加 caller。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;项目方确认的身份传递修复方向&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2022-10-holograph-findings/issues/464#issuecomment-1320038876&quot;,&quot;detail&quot;:&quot;项目方说明所有 enforcer 到 source 的调用都应先在 calldata 尾部追加真实 caller，使 isOwner 与 onlyOwner 的身份解析一致；作为公开修复方向，不声称本页已核验独立最终修复提交。&quot;}"><a href="https://github.com/code-423n4/2022-10-holograph-findings/issues/464#issuecomment-1320038876">项目方确认的身份传递修复方向</a><p>项目方说明所有 enforcer 到 source 的调用都应先在 calldata 尾部追加真实 caller，使 isOwner 与 onlyOwner 的身份解析一致；作为公开修复方向，不声称本页已核验独立最终修复提交。</p></li></ul></section>
+<section data-record-type="source-snippets"><h2>登记源码片段与逐行注释</h2>
+<article id="snippet-0" data-record-type="snippet" data-snippet-index="0" data-source-file="ERC721H.sol" data-start="9384" data-end="9396" data-legacy-json="{&quot;file&quot;:&quot;ERC721H.sol&quot;,&quot;contract&quot;:&quot;ERC721H&quot;,&quot;start&quot;:9384,&quot;end&quot;:9396,&quot;notes&quot;:[{&quot;title&quot;:&quot;可信转调时使用尾部身份&quot;,&quot;text&quot;:&quot;调用来自真实 holographer，因此会进入此分支。&quot;,&quot;contains&quot;:&quot;msg.sender == holographer()&quot;,&quot;from&quot;:9390,&quot;to&quot;:9391}]}"><h3>ERC721H.sol:9384–9396</h3>
+<a href="../buggy/ERC721H.sol#L9384">打开登记源码行 9384–9396</a>
+<span class="source-line" id="snippet-0-L9384"><span class="line-no">9384</span>  modifier onlyHolographer() {</span>
+<span class="source-line" id="snippet-0-L9385"><span class="line-no">9385</span>    require(msg.sender == holographer(), &quot;ERC721: holographer only&quot;);</span>
+<span class="source-line" id="snippet-0-L9386"><span class="line-no">9386</span>    _;</span>
+<span class="source-line" id="snippet-0-L9387"><span class="line-no">9387</span>  }</span>
+<span class="source-line" id="snippet-0-L9388"><span class="line-no">9388</span></span>
+<span class="source-line" id="snippet-0-L9389"><span class="line-no">9389</span>  modifier onlyOwner() {</span>
+<span class="source-line" id="snippet-0-L9390"><span class="line-no">9390</span>    if (msg.sender == holographer()) {</span>
+<span class="source-line" id="snippet-0-L9391"><span class="line-no">9391</span>      require(msgSender() == _getOwner(), &quot;ERC721: owner only function&quot;);</span>
+<span class="source-line" id="snippet-0-L9392"><span class="line-no">9392</span>    } else {</span>
+<span class="source-line" id="snippet-0-L9393"><span class="line-no">9393</span>      require(msg.sender == _getOwner(), &quot;ERC721: owner only function&quot;);</span>
+<span class="source-line" id="snippet-0-L9394"><span class="line-no">9394</span>    }</span>
+<span class="source-line" id="snippet-0-L9395"><span class="line-no">9395</span>    _;</span>
+<span class="source-line" id="snippet-0-L9396"><span class="line-no">9396</span>  }</span>
+<aside data-record-type="snippet-note" data-from="9390" data-to="9391" data-contains="msg.sender == holographer()" data-legacy-json="{&quot;title&quot;:&quot;可信转调时使用尾部身份&quot;,&quot;text&quot;:&quot;调用来自真实 holographer，因此会进入此分支。&quot;,&quot;contains&quot;:&quot;msg.sender == holographer()&quot;,&quot;from&quot;:9390,&quot;to&quot;:9391}"><a href="#snippet-0-L9390">行 9390–9391</a> <strong>可信转调时使用尾部身份</strong><p>调用来自真实 holographer，因此会进入此分支。</p></aside>
+<!-- fixed-version:start -->
+<section id="fixed-version" data-record-type="detail-field" data-field="fixedVersion">
+<h2>修复代码来源</h2>
+<p>已核验修复</p>
+<p>版本身份：repository: https://github.com/holographxyz/v2 · commit: 8f0cbf9fcc806a57c5a99699efd65d02713deb9f · chain: base · address: 0x657C8521068def344278260821494aBE6254D9D0 · block_number: 9500600</p>
+<p>版本身份：repository: https://github.com/holographxyz/v2 · commit: 97b463469e82c5ce451b27b858843185b752e76c · pr_url: https://github.com/holographxyz/v2/pull/121</p>
+<ul><li><a href="../fixed/HolographERC721.sol">src/enforcer/HolographERC721.sol</a> · SHA-256 <code>30774dc64b7c8560e430d8a8b6707772d848180e8b73ba9aa348e046f42a8f03</code></li></ul>
+<h3>来源</h3><ul><li><a href="https://github.com/holographxyz/v2/pull/88">https://github.com/holographxyz/v2/pull/88</a></li><li><a href="https://github.com/holographxyz/v2/pull/121">https://github.com/holographxyz/v2/pull/121</a></li><li><a href="https://github.com/holographxyz/v2/commit/97b463469e82c5ce451b27b858843185b752e76c">https://github.com/holographxyz/v2/commit/97b463469e82c5ce451b27b858843185b752e76c</a></li><li><a href="https://github.com/holographxyz/v2/blob/97b463469e82c5ce451b27b858843185b752e76c/contracts/enforcer/HolographERC721.sol">https://github.com/holographxyz/v2/blob/97b463469e82c5ce451b27b858843185b752e76c/contracts/enforcer/HolographERC721.sol</a></li><li><a href="https://github.com/holographxyz/v2/commit/8f0cbf9fcc806a57c5a99699efd65d02713deb9f">https://github.com/holographxyz/v2/commit/8f0cbf9fcc806a57c5a99699efd65d02713deb9f</a></li><li><a href="https://github.com/holographxyz/v2/blob/8f0cbf9fcc806a57c5a99699efd65d02713deb9f/src/enforcer/HolographERC721.sol">https://github.com/holographxyz/v2/blob/8f0cbf9fcc806a57c5a99699efd65d02713deb9f/src/enforcer/HolographERC721.sol</a></li></ul>
+</section><!-- fixed-version:end -->
+<!-- evaluation-reference:start -->
+<section id="evaluation-reference" data-record-type="evaluation-reference"><h2>Judge 漏洞参考</h2>
+<p>格式 v1 · 内容修订 4；agent 核验与人工复核分别记录。</p>
+<h3>M-01</h3>
+<p>Holograph 的 onlyOwner 在调用来自可信 Holographer 时从 calldata 尾部读取原始用户地址。部分 safeTransferFrom 路径直接调用 source hook，却未按正常 fallback 转调约定追加真实 caller；调用者可把 data 尾部布置成 source owner 地址，使自定义 hook 的 onlyOwner 判断误放行。影响要求已注册 hook 确实以该检查保护敏感操作，标准 NFT 操作授权仍需满足。</p>
+<p>核验状态：source_checked；核验者：Codex/reference_batch_2。</p>
+<p>inference / impact：已核对 caller 后缀解析及两个跨合约调用路径；source hook 的敏感行为需逐项目实现验证。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/ERC721H.sol#L12658">buggy/ERC721H.sol:12658–12681</a> safeTransferFrom(address,address,uint256,bytes)</p>
+<p>context：<a href="../buggy/ERC721H.sol#L9389">buggy/ERC721H.sol:9389–9394</a> onlyOwner()</p>
+<p>context：<a href="../buggy/ERC721H.sol#L9424">buggy/ERC721H.sol:9424–9430</a> msgSender()</p>
+<p>context：<a href="../buggy/ERC721H.sol#L13191">buggy/ERC721H.sol:13191–13205</a> fallback()</p>
+<p>E-code-1 · source：<a href="../buggy/ERC721H.sol">冻结材料 12658–12681</a></p><pre><code>  function safeTransferFrom(
+    address from,
+    address to,
+    uint256 tokenId,
+    bytes memory data
+  ) public payable {
+    require(_isApproved(msg.sender, tokenId), &quot;ERC721: not approved sender&quot;);
+    if (_isEventRegistered(HolographERC721Event.beforeSafeTransfer)) {
+      require(SourceERC721().beforeSafeTransfer(from, to, tokenId, data));
+    }
+    _transferFrom(from, to, tokenId);
+    if (_isContract(to)) {
+      require(
+        (ERC165(to).supportsInterface(ERC165.supportsInterface.selector) &amp;&amp;
+          ERC165(to).supportsInterface(ERC721TokenReceiver.onERC721Received.selector) &amp;&amp;
+          ERC721TokenReceiver(to).onERC721Received(address(this), from, tokenId, data) ==
+          ERC721TokenReceiver.onERC721Received.selector),
+        &quot;ERC721: onERC721Received fail&quot;
+      );
+    }
+    if (_isEventRegistered(HolographERC721Event.afterSafeTransfer)) {
+      require(SourceERC721().afterSafeTransfer(from, to, tokenId, data));
+    }
+  }</code></pre>
+<p>E-code-2 · source：<a href="../buggy/ERC721H.sol">冻结材料 9389–9394</a></p><pre><code>  modifier onlyOwner() {
+    if (msg.sender == holographer()) {
+      require(msgSender() == _getOwner(), &quot;ERC721: owner only function&quot;);
+    } else {
+      require(msg.sender == _getOwner(), &quot;ERC721: owner only function&quot;);
+    }</code></pre>
+<p>E-code-3 · source：<a href="../buggy/ERC721H.sol">冻结材料 9424–9430</a></p><pre><code>  /**
+   * @dev The Holographer passes original msg.sender via calldata. This function extracts it.
+   */
+  function msgSender() internal pure returns (address sender) {
+    assembly {
+      sender := calldataload(sub(calldatasize(), 0x20))
+    }</code></pre>
+<p>E-code-4 · source：<a href="../buggy/ERC721H.sol">冻结材料 12658–12681</a></p><pre><code>  function safeTransferFrom(
+    address from,
+    address to,
+    uint256 tokenId,
+    bytes memory data
+  ) public payable {
+    require(_isApproved(msg.sender, tokenId), &quot;ERC721: not approved sender&quot;);
+    if (_isEventRegistered(HolographERC721Event.beforeSafeTransfer)) {
+      require(SourceERC721().beforeSafeTransfer(from, to, tokenId, data));
+    }
+    _transferFrom(from, to, tokenId);
+    if (_isContract(to)) {
+      require(
+        (ERC165(to).supportsInterface(ERC165.supportsInterface.selector) &amp;&amp;
+          ERC165(to).supportsInterface(ERC721TokenReceiver.onERC721Received.selector) &amp;&amp;
+          ERC721TokenReceiver(to).onERC721Received(address(this), from, tokenId, data) ==
+          ERC721TokenReceiver.onERC721Received.selector),
+        &quot;ERC721: onERC721Received fail&quot;
+      );
+    }
+    if (_isEventRegistered(HolographERC721Event.afterSafeTransfer)) {
+      require(SourceERC721().afterSafeTransfer(from, to, tokenId, data));
+    }
+  }</code></pre>
+<p>E-code-5 · source：<a href="../buggy/ERC721H.sol">冻结材料 13191–13205</a></p><pre><code>    } else {
+      assembly {
+        calldatacopy(0, 0, calldatasize())
+        mstore(calldatasize(), caller())
+        let result := call(gas(), sload(_sourceContractSlot), callvalue(), 0, add(calldatasize(), 32), 0, 0)
+        returndatacopy(0, 0, returndatasize())
+        switch result
+        case 0 {
+          revert(0, returndatasize())
+        }
+        default {
+          return(0, returndatasize())
+        }
+      }
+    }</code></pre>
+<p>E-analysis · secondary：<a href="../description/assets/evaluation-reference/r1/analysis-1.txt">冻结材料 5–5</a></p><pre><code>HolographERC721 的 fallback 在转调 source 前，会将 caller() 追加到 calldata 末尾，因此 source 的 msgSender() 能读到可信身份。</code></pre>
+</details>
+<h3>AC-INIT-HOLOGRAPH-01</h3>
+<p>Holograph项目的首次配置抢占风险族：多处init(bytes)仅以初始化状态位限制重复调用，未单独认证首次配置者。若协议实际采用的业务实例在部署后未原子完成初始化、并向外部暴露可成功调用的未初始化窗口，第三方可抢先设定管理员、owner、模块地址、执行目标或代币配置，锁定合法初始化并控制该实例的后续权限或行为。按用户决定将19组报告、21处初始化代码点统一作为一条项目级GT，入口及代理/实现链仅为受影响位置，不各计独立漏洞。已核实标准Genesis及Factory部署在同一交易内创建并初始化，该标准路径不提供交易间抢跑窗口；仅初始化未被实际使用的实现合约或自建副本不足以证明危害。成功后的一次性状态保护仍有效，本条不主张初始化后可持续覆盖，也不主张官方部署已被利用或发生损失。</p>
+<p>核验状态：human_reviewed；核验者：user。</p>
+<p>inference / validity：用户按给定源码审计口径确认一条项目级首次配置抢占风险族。正式GT身份为AC-INIT-HOLOGRAPH-01；19份检测finding及21处代码点只作覆盖和证据关联，不膨胀正式TP/FN分母。此聚合决定仅作用于Holograph本风险族，不追溯更改其他项目已确定的GT粒度。</p>
+<p>unknown / exploitability：须存在将被协议实际采用、可外部调用且尚未初始化的业务实例，并由攻击者先成功调用；非原子初始化或其他实际暴露窗口是必要条件。已核实的Genesis.deploy受onlyDeployer保护，CREATE2后立即init；Factory签名绑定部署参数并在同一交易创建、初始化和登记实例。因此标准路径没有可插入的交易间窗口，未证实其他部署窗口或历史利用。</p>
+<p>inference / localization：五组模块Proxy→实现init通过delegatecall共享代理存储；Holographer→ERC20/ERC721 enforcer→source也是嵌套初始化链，不自动视为多个实际可独立抢占实例。所有19份报告均关联同一GT，21处仅列代码覆盖。F-6的bondUtilityToken及F-12的fallback是不同报告，未随本次准入；原M-01的caller尾部伪造鉴权绕过保持独立。</p>
+<p>inference / exploitability：初始化状态保护在成功后生效；SampleERC20和hToken虽先写owner再调用ERC20H._init，重复调用仍被_init拒绝，交易回退撤销先前写入，不能据写入顺序宣称可反复覆盖。初始化所需ABI解码、外部调用、delegatecall及selector检查必须成功。</p>
+<p>inference / localization：Faucet仍是当前登记源码的一处辅助受影响入口，但同版本脚本仅在local/testnet部署，且使用Genesis原子初始化；不据此声称其为主网生产资金风险，不单独增加GT。对其范围的后续调整应另用范围事务，本次不暗中删除源码或报告。</p>
+<p>unknown / impact：实际危害取决于被接管实例承载的权限、资产及协议依赖，以及恶意配置兼容后续调用；直接初始化无业务用途的实现合约或攻击者自行部署的副本不足以证明危害。本次为源码及固定提交部署链核查，未执行EVM/链上PoC，未核实损失。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/ERC721H.sol#L794">buggy/ERC721H.sol:794–820</a> init</p>
+<p>root_cause：<a href="../buggy/ERC721H.sol#L2864">buggy/ERC721H.sol:2864–2879</a> init</p>
+<p>root_cause：<a href="../buggy/ERC721H.sol#L3550">buggy/ERC721H.sol:3550–3572</a> init</p>
+<p>root_cause：<a href="../buggy/ERC721H.sol#L3783">buggy/ERC721H.sol:3783–3793</a> init</p>
+<p>root_cause：<a href="../buggy/ERC721H.sol#L5800">buggy/ERC721H.sol:5800–5808</a> init</p>
+<p>root_cause：<a href="../buggy/ERC721H.sol#L6576">buggy/ERC721H.sol:6576–6608</a> init</p>
+<p>root_cause：<a href="../buggy/ERC721H.sol#L7719">buggy/ERC721H.sol:7719–7731</a> init</p>
+<p>root_cause：<a href="../buggy/ERC721H.sol#L8338">buggy/ERC721H.sol:8338–8354</a> init</p>
+<p>root_cause：<a href="../buggy/ERC721H.sol#L11547">buggy/ERC721H.sol:11547–11575</a> init</p>
+<p>root_cause：<a href="../buggy/ERC721H.sol#L12444">buggy/ERC721H.sol:12444–12474</a> init</p>
+<p>root_cause：<a href="../buggy/ERC721H.sol#L13380">buggy/ERC721H.sol:13380–13390</a> init</p>
+<p>root_cause：<a href="../buggy/ERC721H.sol#L14020">buggy/ERC721H.sol:14020–14027</a> init</p>
+<p>root_cause：<a href="../buggy/ERC721H.sol#L14723">buggy/ERC721H.sol:14723–14739</a> init</p>
+<p>root_cause：<a href="../buggy/ERC721H.sol#L15169">buggy/ERC721H.sol:15169–15184</a> init</p>
+<p>root_cause：<a href="../buggy/ERC721H.sol#L15328">buggy/ERC721H.sol:15328–15340</a> init</p>
+<p>root_cause：<a href="../buggy/ERC721H.sol#L15486">buggy/ERC721H.sol:15486–15498</a> init</p>
+<p>root_cause：<a href="../buggy/ERC721H.sol#L15644">buggy/ERC721H.sol:15644–15656</a> init</p>
+<p>root_cause：<a href="../buggy/ERC721H.sol#L15802">buggy/ERC721H.sol:15802–15814</a> init</p>
+<p>root_cause：<a href="../buggy/ERC721H.sol#L15960">buggy/ERC721H.sol:15960–15972</a> init</p>
+<p>root_cause：<a href="../buggy/ERC721H.sol#L16506">buggy/ERC721H.sol:16506–16512</a> init</p>
+<p>root_cause：<a href="../buggy/ERC721H.sol#L16908">buggy/ERC721H.sol:16908–16914</a> init</p>
+<p>context：<a href="../buggy/ERC721H.sol#L4114">buggy/ERC721H.sol:4114–4134</a> deploy</p>
+<p>context：<a href="../buggy/ERC721H.sol#L3832">buggy/ERC721H.sol:3832–3904</a> deployHolographableContract</p>
+<p>context：<a href="../buggy/ERC721H.sol#L9183">buggy/ERC721H.sol:9183–9193</a> _init</p>
+<p>context：<a href="../buggy/ERC721H.sol#L113">buggy/ERC721H.sol:113–116</a> onlyAdmin</p>
+<p>context：<a href="../buggy/ERC721H.sol#L399">buggy/ERC721H.sol:399–409</a> _isInitialized/_setInitialized</p>
+<p>E-Holograph · source：<a href="../buggy/ERC721H.sol">冻结材料 794–820</a></p><pre><code>  function init(bytes memory initPayload) external override returns (bytes4) {
+    require(!_isInitialized(), &quot;HOLOGRAPH: already initialized&quot;);
+    (
+      uint32 holographChainId,
+      address bridge,
+      address factory,
+      address interfaces,
+      address operator,
+      address registry,
+      address treasury,
+      address utilityToken
+    ) = abi.decode(initPayload, (uint32, address, address, address, address, address, address, address));
+    assembly {
+      sstore(_adminSlot, origin())
+      sstore(_chainIdSlot, chainid())
+      sstore(_holographChainIdSlot, holographChainId)
+      sstore(_bridgeSlot, bridge)
+      sstore(_factorySlot, factory)
+      sstore(_interfacesSlot, interfaces)
+      sstore(_operatorSlot, operator)
+      sstore(_registrySlot, registry)
+      sstore(_treasurySlot, treasury)
+      sstore(_utilityTokenSlot, utilityToken)
+    }
+    _setInitialized();
+    return InitializableInterface.init.selector;
+  }</code></pre>
+<p>E-HolographBridge · source：<a href="../buggy/ERC721H.sol">冻结材料 2864–2879</a></p><pre><code>  function init(bytes memory initPayload) external override returns (bytes4) {
+    require(!_isInitialized(), &quot;HOLOGRAPH: already initialized&quot;);
+    (address factory, address holograph, address operator, address registry) = abi.decode(
+      initPayload,
+      (address, address, address, address)
+    );
+    assembly {
+      sstore(_adminSlot, origin())
+      sstore(_factorySlot, factory)
+      sstore(_holographSlot, holograph)
+      sstore(_operatorSlot, operator)
+      sstore(_registrySlot, registry)
+    }
+    _setInitialized();
+    return InitializableInterface.init.selector;
+  }</code></pre>
+<p>E-Holographer · source：<a href="../buggy/ERC721H.sol">冻结材料 3550–3572</a></p><pre><code>  function init(bytes memory initPayload) external override returns (bytes4) {
+    require(!_isInitialized(), &quot;HOLOGRAPHER: already initialized&quot;);
+    (bytes memory encoded, bytes memory initCode) = abi.decode(initPayload, (bytes, bytes));
+    (uint32 originChain, address holograph, bytes32 contractType, address sourceContract) = abi.decode(
+      encoded,
+      (uint32, address, bytes32, address)
+    );
+    assembly {
+      sstore(_adminSlot, caller())
+      sstore(_blockHeightSlot, number())
+      sstore(_contractTypeSlot, contractType)
+      sstore(_holographSlot, holograph)
+      sstore(_originChainSlot, originChain)
+      sstore(_sourceContractSlot, sourceContract)
+    }
+    (bool success, bytes memory returnData) = HolographRegistryInterface(HolographInterface(holograph).getRegistry())
+      .getReservedContractTypeAddress(contractType)
+      .delegatecall(abi.encodeWithSignature(&quot;init(bytes)&quot;, initCode));
+    bytes4 selector = abi.decode(returnData, (bytes4));
+    require(success &amp;&amp; selector == InitializableInterface.init.selector, &quot;initialization failed&quot;);
+    _setInitialized();
+    return InitializableInterface.init.selector;
+  }</code></pre>
+<p>E-HolographFactory · source：<a href="../buggy/ERC721H.sol">冻结材料 3783–3793</a></p><pre><code>  function init(bytes memory initPayload) external override returns (bytes4) {
+    require(!_isInitialized(), &quot;HOLOGRAPH: already initialized&quot;);
+    (address holograph, address registry) = abi.decode(initPayload, (address, address));
+    assembly {
+      sstore(_adminSlot, origin())
+      sstore(_holographSlot, holograph)
+      sstore(_registrySlot, registry)
+    }
+    _setInitialized();
+    return InitializableInterface.init.selector;
+  }</code></pre>
+<p>E-HolographInterfaces · source：<a href="../buggy/ERC721H.sol">冻结材料 5800–5808</a></p><pre><code>  function init(bytes memory initPayload) external override returns (bytes4) {
+    require(!_isInitialized(), &quot;HOLOGRAPH: already initialized&quot;);
+    address contractAdmin = abi.decode(initPayload, (address));
+    assembly {
+      sstore(_adminSlot, contractAdmin)
+    }
+    _setInitialized();
+    return InitializableInterface.init.selector;
+  }</code></pre>
+<p>E-HolographOperator · source：<a href="../buggy/ERC721H.sol">冻结材料 6576–6608</a></p><pre><code>  function init(bytes memory initPayload) external override returns (bytes4) {
+    require(!_isInitialized(), &quot;HOLOGRAPH: already initialized&quot;);
+    (address bridge, address holograph, address interfaces, address registry, address utilityToken) = abi.decode(
+      initPayload,
+      (address, address, address, address, address)
+    );
+    assembly {
+      sstore(_adminSlot, origin())
+      sstore(_bridgeSlot, bridge)
+      sstore(_holographSlot, holograph)
+      sstore(_interfacesSlot, interfaces)
+      sstore(_registrySlot, registry)
+      sstore(_utilityTokenSlot, utilityToken)
+    }
+    _blockTime = 60; // 60 seconds allowed for execution
+    unchecked {
+      _baseBondAmount = 100 * (10**18); // one single token unit * 100
+    }
+    // how much to increase bond amount per pod
+    _podMultiplier = 2; // 1, 4, 16, 64
+    // starting pod max amount
+    _operatorThreshold = 1000;
+    // how often to increase price per each operator
+    _operatorThresholdStep = 10;
+    // we want to multiply by decimals, but instead will have to divide
+    _operatorThresholdDivisor = 100; // == * 0.01
+    // set first operator for each pod as zero address
+    _operatorPods = [[address(0)]];
+    // mark zero address as bonded operator, to prevent abuse
+    _bondedOperators[address(0)] = 1;
+    _setInitialized();
+    return InitializableInterface.init.selector;
+  }</code></pre>
+<p>E-HolographRegistry · source：<a href="../buggy/ERC721H.sol">冻结材料 7719–7731</a></p><pre><code>  function init(bytes memory initPayload) external override returns (bytes4) {
+    require(!_isInitialized(), &quot;HOLOGRAPH: already initialized&quot;);
+    (address holograph, bytes32[] memory reservedTypes) = abi.decode(initPayload, (address, bytes32[]));
+    assembly {
+      sstore(_adminSlot, origin())
+      sstore(_holographSlot, holograph)
+    }
+    for (uint256 i = 0; i &lt; reservedTypes.length; i++) {
+      _reservedTypes[reservedTypes[i]] = true;
+    }
+    _setInitialized();
+    return InitializableInterface.init.selector;
+  }</code></pre>
+<p>E-HolographTreasury · source：<a href="../buggy/ERC721H.sol">冻结材料 8338–8354</a></p><pre><code>  function init(bytes memory initPayload) external override returns (bytes4) {
+    require(!_isInitialized(), &quot;HOLOGRAPH: already initialized&quot;);
+    (address bridge, address holograph, address operator, address registry) = abi.decode(
+      initPayload,
+      (address, address, address, address)
+    );
+    assembly {
+      sstore(_adminSlot, origin())
+
+      sstore(_bridgeSlot, bridge)
+      sstore(_holographSlot, holograph)
+      sstore(_operatorSlot, operator)
+      sstore(_registrySlot, registry)
+    }
+    _setInitialized();
+    return InitializableInterface.init.selector;
+  }</code></pre>
+<p>E-HolographERC20 · source：<a href="../buggy/ERC721H.sol">冻结材料 11547–11575</a></p><pre><code>  function init(bytes memory initPayload) external override returns (bytes4) {
+    require(!_isInitialized(), &quot;ERC20: already initialized&quot;);
+    InitializableInterface sourceContract;
+    assembly {
+      sstore(_reentrantSlot, 0x0000000000000000000000000000000000000000000000000000000000000001)
+      sstore(_ownerSlot, caller())
+      sourceContract := sload(_sourceContractSlot)
+    }
+    (
+      string memory contractName,
+      string memory contractSymbol,
+      uint8 contractDecimals,
+      uint256 eventConfig,
+      string memory domainSeperator,
+      string memory domainVersion,
+      bool skipInit,
+      bytes memory initCode
+    ) = abi.decode(initPayload, (string, string, uint8, uint256, string, string, bool, bytes));
+    _name = contractName;
+    _symbol = contractSymbol;
+    _decimals = contractDecimals;
+    _eventConfig = eventConfig;
+    if (!skipInit) {
+      require(sourceContract.init(initCode) == InitializableInterface.init.selector, &quot;ERC20: could not init source&quot;);
+    }
+    _setInitialized();
+    _eip712_init(domainSeperator, domainVersion);
+    return InitializableInterface.init.selector;
+  }</code></pre>
+<p>E-HolographERC721 · source：<a href="../buggy/ERC721H.sol">冻结材料 12444–12474</a></p><pre><code>  function init(bytes memory initPayload) external override returns (bytes4) {
+    require(!_isInitialized(), &quot;ERC721: already initialized&quot;);
+    InitializableInterface sourceContract;
+    assembly {
+      sstore(_ownerSlot, caller())
+      sourceContract := sload(_sourceContractSlot)
+    }
+    (
+      string memory contractName,
+      string memory contractSymbol,
+      uint16 contractBps,
+      uint256 eventConfig,
+      bool skipInit,
+      bytes memory initCode
+    ) = abi.decode(initPayload, (string, string, uint16, uint256, bool, bytes));
+    _name = contractName;
+    _symbol = contractSymbol;
+    _bps = contractBps;
+    _eventConfig = eventConfig;
+    if (!skipInit) {
+      require(sourceContract.init(initCode) == InitializableInterface.init.selector, &quot;ERC721: could not init source&quot;);
+      (bool success, bytes memory returnData) = _royalties().delegatecall(
+        abi.encodeWithSignature(&quot;initPA1D(bytes)&quot;, abi.encode(address(this), uint256(contractBps)))
+      );
+      bytes4 selector = abi.decode(returnData, (bytes4));
+      require(success &amp;&amp; selector == InitializableInterface.init.selector, &quot;ERC721: coud not init PA1D&quot;);
+    }
+
+    _setInitialized();
+    return InitializableInterface.init.selector;
+  }</code></pre>
+<p>E-PA1D · source：<a href="../buggy/ERC721H.sol">冻结材料 13380–13390</a></p><pre><code>  function init(bytes memory initPayload) external override returns (bytes4) {
+    require(!_isInitialized(), &quot;PA1D: already initialized&quot;);
+    assembly {
+      sstore(_adminSlot, caller())
+      sstore(_ownerSlot, caller())
+    }
+    (address receiver, uint256 bp) = abi.decode(initPayload, (address, uint256));
+    setRoyalties(0, payable(receiver), bp);
+    _setInitialized();
+    return InitializableInterface.init.selector;
+  }</code></pre>
+<p>E-Faucet · source：<a href="../buggy/ERC721H.sol">冻结材料 14020–14027</a></p><pre><code>  function init(bytes memory initPayload) external override returns (bytes4) {
+    require(!_isInitialized(), &quot;Faucet contract is already initialized&quot;);
+    (address _contractOwner, address _tokenInstance) = abi.decode(initPayload, (address, address));
+    token = HolographERC20Interface(_tokenInstance);
+    owner = _contractOwner;
+    _setInitialized();
+    return InitializableInterface.init.selector;
+  }</code></pre>
+<p>E-LayerZeroModule · source：<a href="../buggy/ERC721H.sol">冻结材料 14723–14739</a></p><pre><code>  function init(bytes memory initPayload) external override returns (bytes4) {
+    require(!_isInitialized(), &quot;HOLOGRAPH: already initialized&quot;);
+    (address bridge, address interfaces, address operator, uint256 baseGas, uint256 gasPerByte) = abi.decode(
+      initPayload,
+      (address, address, address, uint256, uint256)
+    );
+    assembly {
+      sstore(_adminSlot, origin())
+      sstore(_bridgeSlot, bridge)
+      sstore(_interfacesSlot, interfaces)
+      sstore(_operatorSlot, operator)
+      sstore(_baseGasSlot, baseGas)
+      sstore(_gasPerByteSlot, gasPerByte)
+    }
+    _setInitialized();
+    return InitializableInterface.init.selector;
+  }</code></pre>
+<p>E-CxipERC721Proxy · source：<a href="../buggy/ERC721H.sol">冻结材料 15169–15184</a></p><pre><code>  function init(bytes memory data) external override returns (bytes4) {
+    require(!_isInitialized(), &quot;HOLOGRAPH: already initialized&quot;);
+    (bytes32 contractType, address registry, bytes memory initCode) = abi.decode(data, (bytes32, address, bytes));
+    assembly {
+      sstore(_contractTypeSlot, contractType)
+      sstore(_registrySlot, registry)
+    }
+    (bool success, bytes memory returnData) = getCxipERC721Source().delegatecall(
+      abi.encodeWithSignature(&quot;init(bytes)&quot;, initCode)
+    );
+    bytes4 selector = abi.decode(returnData, (bytes4));
+    require(success &amp;&amp; selector == InitializableInterface.init.selector, &quot;initialization failed&quot;);
+
+    _setInitialized();
+    return InitializableInterface.init.selector;
+  }</code></pre>
+<p>E-HolographBridgeProxy · source：<a href="../buggy/ERC721H.sol">冻结材料 15328–15340</a></p><pre><code>  function init(bytes memory data) external override returns (bytes4) {
+    require(!_isInitialized(), &quot;HOLOGRAPH: already initialized&quot;);
+    (address bridge, bytes memory initCode) = abi.decode(data, (address, bytes));
+    assembly {
+      sstore(_adminSlot, origin())
+      sstore(_bridgeSlot, bridge)
+    }
+    (bool success, bytes memory returnData) = bridge.delegatecall(abi.encodeWithSignature(&quot;init(bytes)&quot;, initCode));
+    bytes4 selector = abi.decode(returnData, (bytes4));
+    require(success &amp;&amp; selector == InitializableInterface.init.selector, &quot;initialization failed&quot;);
+    _setInitialized();
+    return InitializableInterface.init.selector;
+  }</code></pre>
+<p>E-HolographFactoryProxy · source：<a href="../buggy/ERC721H.sol">冻结材料 15486–15498</a></p><pre><code>  function init(bytes memory data) external override returns (bytes4) {
+    require(!_isInitialized(), &quot;HOLOGRAPH: already initialized&quot;);
+    (address factory, bytes memory initCode) = abi.decode(data, (address, bytes));
+    assembly {
+      sstore(_adminSlot, origin())
+      sstore(_factorySlot, factory)
+    }
+    (bool success, bytes memory returnData) = factory.delegatecall(abi.encodeWithSignature(&quot;init(bytes)&quot;, initCode));
+    bytes4 selector = abi.decode(returnData, (bytes4));
+    require(success &amp;&amp; selector == InitializableInterface.init.selector, &quot;initialization failed&quot;);
+    _setInitialized();
+    return InitializableInterface.init.selector;
+  }</code></pre>
+<p>E-HolographOperatorProxy · source：<a href="../buggy/ERC721H.sol">冻结材料 15644–15656</a></p><pre><code>  function init(bytes memory data) external override returns (bytes4) {
+    require(!_isInitialized(), &quot;HOLOGRAPH: already initialized&quot;);
+    (address operator, bytes memory initCode) = abi.decode(data, (address, bytes));
+    assembly {
+      sstore(_adminSlot, origin())
+      sstore(_operatorSlot, operator)
+    }
+    (bool success, bytes memory returnData) = operator.delegatecall(abi.encodeWithSignature(&quot;init(bytes)&quot;, initCode));
+    bytes4 selector = abi.decode(returnData, (bytes4));
+    require(success &amp;&amp; selector == InitializableInterface.init.selector, &quot;initialization failed&quot;);
+    _setInitialized();
+    return InitializableInterface.init.selector;
+  }</code></pre>
+<p>E-HolographRegistryProxy · source：<a href="../buggy/ERC721H.sol">冻结材料 15802–15814</a></p><pre><code>  function init(bytes memory data) external override returns (bytes4) {
+    require(!_isInitialized(), &quot;HOLOGRAPH: already initialized&quot;);
+    (address registry, bytes memory initCode) = abi.decode(data, (address, bytes));
+    assembly {
+      sstore(_adminSlot, origin())
+      sstore(_registrySlot, registry)
+    }
+    (bool success, bytes memory returnData) = registry.delegatecall(abi.encodeWithSignature(&quot;init(bytes)&quot;, initCode));
+    bytes4 selector = abi.decode(returnData, (bytes4));
+    require(success &amp;&amp; selector == InitializableInterface.init.selector, &quot;initialization failed&quot;);
+    _setInitialized();
+    return InitializableInterface.init.selector;
+  }</code></pre>
+<p>E-HolographTreasuryProxy · source：<a href="../buggy/ERC721H.sol">冻结材料 15960–15972</a></p><pre><code>  function init(bytes memory data) external override returns (bytes4) {
+    require(!_isInitialized(), &quot;HOLOGRAPH: already initialized&quot;);
+    (address treasury, bytes memory initCode) = abi.decode(data, (address, bytes));
+    assembly {
+      sstore(_adminSlot, origin())
+      sstore(_treasurySlot, treasury)
+    }
+    (bool success, bytes memory returnData) = treasury.delegatecall(abi.encodeWithSignature(&quot;init(bytes)&quot;, initCode));
+    bytes4 selector = abi.decode(returnData, (bytes4));
+    require(success &amp;&amp; selector == InitializableInterface.init.selector, &quot;initialization failed&quot;);
+    _setInitialized();
+    return InitializableInterface.init.selector;
+  }</code></pre>
+<p>E-SampleERC20 · source：<a href="../buggy/ERC721H.sol">冻结材料 16506–16512</a></p><pre><code>  function init(bytes memory initPayload) external override returns (bytes4) {
+    // do your own custom logic here
+    address contractOwner = abi.decode(initPayload, (address));
+    _setOwner(contractOwner);
+    // run underlying initializer logic
+    return _init(initPayload);
+  }</code></pre>
+<p>E-hToken · source：<a href="../buggy/ERC721H.sol">冻结材料 16908–16914</a></p><pre><code>  function init(bytes memory initPayload) external override returns (bytes4) {
+    (address contractOwner, uint16 fee) = abi.decode(initPayload, (address, uint16));
+    _setOwner(contractOwner);
+    _feeBp = fee;
+    // run underlying initializer logic
+    return _init(initPayload);
+  }</code></pre>
+<p>E-AtomicGenesis · source：<a href="../buggy/ERC721H.sol">冻结材料 4114–4134</a></p><pre><code>  function deploy(
+    uint256 chainId,
+    bytes12 saltHash,
+    bytes memory sourceCode,
+    bytes memory initCode
+  ) external onlyDeployer {
+    require(chainId == block.chainid, &quot;HOLOGRAPH: incorrect chain id&quot;);
+    bytes32 salt = bytes32(abi.encodePacked(msg.sender, saltHash));
+    address contractAddress = address(
+      uint160(uint256(keccak256(abi.encodePacked(bytes1(0xff), address(this), salt, keccak256(sourceCode)))))
+    );
+    require(!_isContract(contractAddress), &quot;HOLOGRAPH: already deployed&quot;);
+    assembly {
+      contractAddress := create2(0, add(sourceCode, 0x20), mload(sourceCode), salt)
+    }
+    require(_isContract(contractAddress), &quot;HOLOGRAPH: deployment failed&quot;);
+    require(
+      InitializableInterface(contractAddress).init(initCode) == InitializableInterface.init.selector,
+      &quot;HOLOGRAPH: initialization failed&quot;
+    );
+  }</code></pre>
+<p>E-AtomicFactory · source：<a href="../buggy/ERC721H.sol">冻结材料 3832–3904</a></p><pre><code>  function deployHolographableContract(
+    DeploymentConfig memory config,
+    Verification memory signature,
+    address signer
+  ) external {
+    address registry;
+    address holograph;
+    assembly {
+      holograph := sload(_holographSlot)
+      registry := sload(_registrySlot)
+    }
+    /**
+     * @dev the configuration is encoded and hashed along with signer address
+     */
+    bytes32 hash = keccak256(
+      abi.encodePacked(
+        config.contractType,
+        config.chainType,
+        config.salt,
+        keccak256(config.byteCode),
+        keccak256(config.initCode),
+        signer
+      )
+    );
+    /**
+     * @dev the hash is validated against signature
+     *      this is to guarantee that the original creator&#x27;s configuration has not been altered
+     */
+    require(_verifySigner(signature.r, signature.s, signature.v, hash, signer), &quot;HOLOGRAPH: invalid signature&quot;);
+    /**
+     * @dev check that this contract has not already been deployed on this chain
+     */
+    bytes memory holographerBytecode = type(Holographer).creationCode;
+    address holographerAddress = address(
+      uint160(uint256(keccak256(abi.encodePacked(bytes1(0xff), address(this), hash, keccak256(holographerBytecode)))))
+    );
+    require(!_isContract(holographerAddress), &quot;HOLOGRAPH: already deployed&quot;);
+    /**
+     * @dev convert hash into uint256 which will be used as the salt for create2
+     */
+    uint256 saltInt = uint256(hash);
+    address sourceContractAddress;
+    bytes memory sourceByteCode = config.byteCode;
+    assembly {
+      /**
+       * @dev deploy the user created smart contract first
+       */
+      sourceContractAddress := create2(0, add(sourceByteCode, 0x20), mload(sourceByteCode), saltInt)
+    }
+    assembly {
+      /**
+       * @dev deploy the Holographer contract
+       */
+      holographerAddress := create2(0, add(holographerBytecode, 0x20), mload(holographerBytecode), saltInt)
+    }
+    /**
+     * @dev initialize the Holographer contract
+     */
+    require(
+      InitializableInterface(holographerAddress).init(
+        abi.encode(abi.encode(config.chainType, holograph, config.contractType, sourceContractAddress), config.initCode)
+      ) == InitializableInterface.init.selector,
+      &quot;initialization failed&quot;
+    );
+    /**
+     * @dev update the Holograph Registry with deployed contract address
+     */
+    HolographRegistryInterface(registry).setHolographedHashAddress(hash, holographerAddress);
+    /**
+     * @dev emit an event that on-chain indexers can easily read
+     */
+    emit BridgeableContractDeployed(holographerAddress, hash);
+  }</code></pre>
+<p>E-ERC20HGuard · source：<a href="../buggy/ERC721H.sol">冻结材料 9183–9193</a></p><pre><code>  function _init(
+    bytes memory /* initPayload*/
+  ) internal returns (bytes4) {
+    require(!_isInitialized(), &quot;ERC20: already initialized&quot;);
+    address _holographer = msg.sender;
+    assembly {
+      sstore(_holographerSlot, _holographer)
+    }
+    _setInitialized();
+    return InitializableInterface.init.selector;
+  }</code></pre>
+<p>E-OnlyAdmin · source：<a href="../buggy/ERC721H.sol">冻结材料 113–116</a></p><pre><code>  modifier onlyAdmin() {
+    require(msg.sender == getAdmin(), &quot;HOLOGRAPH: admin only function&quot;);
+    _;
+  }</code></pre>
+<p>E-OneTimeGuard · source：<a href="../buggy/ERC721H.sol">冻结材料 399–409</a></p><pre><code>  function _isInitialized() internal view returns (bool initialized) {
+    assembly {
+      initialized := sload(_initializedSlot)
+    }
+  }
+
+  function _setInitialized() internal {
+    assembly {
+      sstore(_initializedSlot, 0x0000000000000000000000000000000000000000000000000000000000000001)
+    }
+  }</code></pre>
+<p>E-GenesisHelper · secondary：<a href="../description/assets/evaluation-reference/r4/holograph-initialization/upstream/scripts/utils/helpers.ts">冻结材料 295–325</a></p><pre><code>const generateDeployCode = function (chainId: string, salt: string, byteCode: string, initCode: string): string {
+  return web3.eth.abi.encodeFunctionCall(
+    {
+      name: &#x27;deploy&#x27;,
+      type: &#x27;function&#x27;,
+      inputs: [
+        {
+          type: &#x27;uint256&#x27;,
+          name: &#x27;chainId&#x27;,
+        },
+        {
+          type: &#x27;bytes12&#x27;,
+          name: &#x27;saltHash&#x27;,
+        },
+        {
+          type: &#x27;bytes&#x27;,
+          name: &#x27;sourceCode&#x27;,
+        },
+        {
+          type: &#x27;bytes&#x27;,
+          name: &#x27;initCode&#x27;,
+        },
+      ],
+    },
+    [
+      chainId, // uint256 chainId
+      &#x27;0x&#x27; + salt.substring(salt.length - 24), // bytes12 sourceCode
+      byteCode, // bytes memory sourceCode
+      initCode, // bytes memory initCode
+    ]
+  );</code></pre>
+<p>E-GenesisDeployment · secondary：<a href="../description/assets/evaluation-reference/r4/holograph-initialization/upstream/scripts/utils/helpers.ts">冻结材料 370–423</a></p><pre><code>const genesisDeployHelper = async function (
+  hre: LeanHardhatRuntimeEnvironment,
+  salt: string,
+  name: string,
+  initCode: string,
+  contractAddress: string = zeroAddress
+): Promise&lt;Contract&gt; {
+  const chainId: string = BigNumber.from(networks[hre.networkName].chain).toHexString();
+  const { deployments, getNamedAccounts, ethers } = hre;
+  const { deploy, deterministicCustom } = deployments;
+  const { deployer } = await getNamedAccounts();
+  let holographGenesis: any = await ethers.getContractOrNull(&#x27;HolographGenesis&#x27;);
+  if (holographGenesis == null) {
+    try {
+      holographGenesis = await deployments.get(&#x27;HolographGenesis&#x27;);
+    } catch (ex: any) {
+      // we do nothing
+    }
+  }
+  let contract: any = await ethers.getContractOrNull(name);
+  if (contract == null) {
+    try {
+      contract = await deployments.get(name);
+    } catch (ex: any) {
+      // we do nothing
+    }
+  }
+  if (
+    !isContractDeployed(contract) ||
+    (contract != null &amp;&amp; (contract.address as string).toLowerCase() != contractAddress.toLowerCase())
+  ) {
+    const contractBytecode: BytesLike = ((await ethers.getContractFactory(name)) as ContractFactory).bytecode;
+    const contractDeterministic = await deterministicCustom(name, {
+      from: deployer,
+      args: [],
+      log: true,
+      deployerAddress: holographGenesis?.address,
+      saltHash: deployer + salt.substring(salt.length - 24),
+      deployCode: generateDeployCode(chainId, salt, contractBytecode, initCode),
+      waitConfirmations: 1,
+      nonce: await ethers.provider.getTransactionCount(deployer),
+    });
+    deployments.log(&#x27;future &quot;&#x27; + name + &#x27;&quot; address is&#x27;, contractDeterministic.address);
+    await contractDeterministic.deploy();
+    contract = await ethers.getContract(name);
+  } else {
+    deployments.log(&#x27;reusing &quot;&#x27; + name + &#x27;&quot; at&#x27;, contract?.address);
+  }
+  if (contract == null) {
+    return {} as Contract;
+  } else {
+    return contract as Contract;
+  }
+};</code></pre>
+<p>E-ModuleDeployment · secondary：<a href="../description/assets/evaluation-reference/r4/holograph-initialization/upstream/deploy/02_sources.ts">冻结材料 330–363</a></p><pre><code>    let holographBridge = await genesisDeployHelper(
+      hre,
+      salt,
+      &#x27;HolographBridge&#x27;,
+      generateInitCode(
+        [&#x27;address&#x27;, &#x27;address&#x27;, &#x27;address&#x27;, &#x27;address&#x27;],
+        [zeroAddress, zeroAddress, zeroAddress, zeroAddress]
+      ),
+      futureBridgeAddress
+    );
+  } else {
+    hre.deployments.log(&#x27;&quot;HolographBridge&quot; is already deployed.&#x27;);
+  }
+
+  // HolographBridgeProxy
+  let bridgeProxyDeployedCode: string = await hre.provider.send(&#x27;eth_getCode&#x27;, [futureBridgeProxyAddress, &#x27;latest&#x27;]);
+  if (bridgeProxyDeployedCode == &#x27;0x&#x27; || bridgeProxyDeployedCode == &#x27;&#x27;) {
+    hre.deployments.log(&#x27;&quot;HolographBridgeProxy&quot; bytecode not found, need to deploy&quot;&#x27;);
+    let holographBridgeProxy = await genesisDeployHelper(
+      hre,
+      salt,
+      &#x27;HolographBridgeProxy&#x27;,
+      generateInitCode(
+        [&#x27;address&#x27;, &#x27;bytes&#x27;],
+        [
+          futureBridgeAddress,
+          generateInitCode(
+            [&#x27;address&#x27;, &#x27;address&#x27;, &#x27;address&#x27;, &#x27;address&#x27;],
+            [futureFactoryProxyAddress, futureHolographAddress, futureOperatorProxyAddress, futureRegistryProxyAddress]
+          ),
+        ]
+      ),
+      futureBridgeProxyAddress
+    );</code></pre>
+<p>E-ERC20Deployment · secondary：<a href="../description/assets/evaluation-reference/r4/holograph-initialization/upstream/deploy/04_erc20.ts">冻结材料 42–60</a></p><pre><code>    let holographErc20 = await genesisDeployHelper(
+      hre,
+      salt,
+      &#x27;HolographERC20&#x27;,
+      generateInitCode(
+        [&#x27;string&#x27;, &#x27;string&#x27;, &#x27;uint16&#x27;, &#x27;uint256&#x27;, &#x27;string&#x27;, &#x27;string&#x27;, &#x27;bool&#x27;, &#x27;bytes&#x27;],
+        [
+          &#x27;Holograph ERC20 Token&#x27;, // contractName
+          &#x27;HolographERC20&#x27;, // contractSymbol
+          18, // contractDecimals
+          ConfigureEvents([]), // eventConfig
+          &#x27;HolographERC20&#x27;, // domainSeperator
+          &#x27;1&#x27;, // domainVersion
+          true, // skipInit
+          &#x27;0x&#x27;, // initCode
+        ]
+      ),
+      futureErc20Address
+    );</code></pre>
+<p>E-ERC721Deployment · secondary：<a href="../description/assets/evaluation-reference/r4/holograph-initialization/upstream/deploy/05_erc721.ts">冻结材料 43–59</a></p><pre><code>    let holographErc721 = await genesisDeployHelper(
+      hre,
+      salt,
+      &#x27;HolographERC721&#x27;,
+      generateInitCode(
+        [&#x27;string&#x27;, &#x27;string&#x27;, &#x27;uint16&#x27;, &#x27;uint256&#x27;, &#x27;bool&#x27;, &#x27;bytes&#x27;],
+        [
+          &#x27;Holograph ERC721 Collection&#x27;, // contractName
+          &#x27;hNFT&#x27;, // contractSymbol
+          1000, // contractBps == 0%
+          ConfigureEvents([]), // eventConfig
+          true, // skipInit
+          generateInitCode([&#x27;address&#x27;], [deployer]), // initCode
+        ]
+      ),
+      futureErc721Address
+    );</code></pre>
+<p>E-hTokenDeployment · secondary：<a href="../description/assets/evaluation-reference/r4/holograph-initialization/upstream/deploy/13_hToken.ts">冻结材料 68–103</a></p><pre><code>    let { erc20Config, erc20ConfigHash, erc20ConfigHashBytes } = await generateErc20Config(
+      network,
+      deployer.address,
+      &#x27;hToken&#x27;,
+      network.tokenName + &#x27; (Holographed #&#x27; + network.holographId.toString() + &#x27;)&#x27;,
+      &#x27;h&#x27; + network.tokenSymbol,
+      network.tokenName + &#x27; (Holographed #&#x27; + network.holographId.toString() + &#x27;)&#x27;,
+      &#x27;1&#x27;,
+      18,
+      ConfigureEvents([]),
+      generateInitCode([&#x27;address&#x27;, &#x27;uint16&#x27;], [deployer.address, 0]),
+      salt
+    );
+
+    const futureHTokenAddress = hre.ethers.utils.getCreate2Address(
+      factory.address,
+      erc20ConfigHash,
+      hre.ethers.utils.keccak256(holographerBytecode)
+    );
+    hre.deployments.log(&#x27;the future &quot;hToken #&#x27; + network.holographId.toString() + &#x27;&quot; address is&#x27;, futureHTokenAddress);
+
+    let hTokenDeployedCode: string = await hre.provider.send(&#x27;eth_getCode&#x27;, [futureHTokenAddress, &#x27;latest&#x27;]);
+    if (hTokenDeployedCode == &#x27;0x&#x27; || hTokenDeployedCode == &#x27;&#x27;) {
+      hre.deployments.log(&#x27;need to deploy &quot;hToken #&#x27; + network.holographId.toString() + &#x27;&quot;&#x27;);
+
+      const sig = await deployer.signMessage(erc20ConfigHashBytes);
+      const signature: Signature = StrictECDSA({
+        r: &#x27;0x&#x27; + sig.substring(2, 66),
+        s: &#x27;0x&#x27; + sig.substring(66, 130),
+        v: &#x27;0x&#x27; + sig.substring(130, 132),
+      } as Signature);
+
+      const depoyTx = await factory.deployHolographableContract(erc20Config, signature, deployer.address, {
+        nonce: await hre.ethers.provider.getTransactionCount(deployer.address),
+      });
+      const deployResult = await depoyTx.wait();</code></pre>
+<p>E-CxipDeployment · secondary：<a href="../description/assets/evaluation-reference/r4/holograph-initialization/upstream/deploy/16_samples.ts">冻结材料 142–177</a></p><pre><code>    let cxipErc721Config = await generateErc721Config(
+      network,
+      deployer.address,
+      &#x27;CxipERC721Proxy&#x27;,
+      &#x27;CXIP ERC721 Collection (&#x27; + hre.networkName + &#x27;)&#x27;,
+      &#x27;CXIP&#x27;,
+      1000,
+      ConfigureEvents([HolographERC721Event.bridgeIn, HolographERC721Event.bridgeOut, HolographERC721Event.afterBurn]),
+      generateInitCode(
+        [&#x27;bytes32&#x27;, &#x27;address&#x27;, &#x27;bytes&#x27;],
+        [
+          &#x27;0x&#x27; + web3.utils.asciiToHex(&#x27;CxipERC721&#x27;).substring(2).padStart(64, &#x27;0&#x27;),
+          holographRegistry.address,
+          generateInitCode([&#x27;address&#x27;], [deployer.address]),
+        ]
+      ),
+      salt
+    );
+    let cxipErc721Address = await holographRegistry.getHolographedHashAddress(cxipErc721Config.erc721ConfigHash);
+    if (cxipErc721Address == zeroAddress) {
+      hre.deployments.log(&#x27;need to deploy &quot;CxipERC721Proxy&quot; for chain:&#x27;, chainId);
+      const sig = await deployer.signMessage(cxipErc721Config.erc721ConfigHashBytes);
+      const signature: Signature = StrictECDSA({
+        r: &#x27;0x&#x27; + sig.substring(2, 66),
+        s: &#x27;0x&#x27; + sig.substring(66, 130),
+        v: &#x27;0x&#x27; + sig.substring(130, 132),
+      } as Signature);
+      const depoyTx = await holographFactory.deployHolographableContract(
+        cxipErc721Config.erc721Config,
+        signature,
+        deployer.address,
+        {
+          nonce: await hre.ethers.provider.getTransactionCount(deployer.address),
+        }
+      );
+      const deployResult = await depoyTx.wait();</code></pre>
+<p>E-FaucetScope · secondary：<a href="../description/assets/evaluation-reference/r4/holograph-initialization/upstream/deploy/15_faucet.ts">冻结材料 30–51</a></p><pre><code>  const currentNetworkType: NetworkType = network.type;
+
+  if (currentNetworkType == NetworkType.local || currentNetworkType == NetworkType.testnet) {
+    const futureFaucetAddress = await genesisDeriveFutureAddress(
+      hre,
+      salt,
+      &#x27;Faucet&#x27;,
+      generateInitCode([&#x27;address&#x27;, &#x27;address&#x27;], [deployer.address, hlgTokenAddress])
+    );
+    hre.deployments.log(&#x27;the future &quot;Faucet&quot; address is&#x27;, futureFaucetAddress);
+
+    // Faucet
+    let faucetDeployedCode: string = await hre.provider.send(&#x27;eth_getCode&#x27;, [futureFaucetAddress, &#x27;latest&#x27;]);
+    if (faucetDeployedCode == &#x27;0x&#x27; || faucetDeployedCode == &#x27;&#x27;) {
+      hre.deployments.log(&#x27;&quot;Faucet&quot; bytecode not found, need to deploy&quot;&#x27;);
+      let faucet = await genesisDeployHelper(
+        hre,
+        salt,
+        &#x27;Faucet&#x27;,
+        generateInitCode([&#x27;address&#x27;, &#x27;address&#x27;], [deployer.address, hlgTokenAddress]),
+        futureFaucetAddress
+      );</code></pre>
+</details>
+</section>
+<!-- evaluation-reference:end -->
+</article>
+<article id="snippet-1" data-record-type="snippet" data-snippet-index="1" data-source-file="ERC721H.sol" data-start="9424" data-end="9459" data-legacy-json="{&quot;file&quot;:&quot;ERC721H.sol&quot;,&quot;contract&quot;:&quot;ERC721H&quot;,&quot;start&quot;:9424,&quot;end&quot;:9459,&quot;notes&quot;:[{&quot;title&quot;:&quot;默认最后 32 字节就是 sender&quot;,&quot;text&quot;:&quot;函数不区分这些尾部数据来自可信追加，还是 hook 的用户 data。&quot;,&quot;contains&quot;:&quot;function msgSender&quot;,&quot;from&quot;:9427,&quot;to&quot;:9430},{&quot;title&quot;:&quot;isOwner 使用同一解析规则&quot;,&quot;text&quot;:&quot;单靠确认中间层身份，不能保证其传入的原始 sender 也可信。&quot;,&quot;contains&quot;:&quot;msg.sender == holographer()&quot;,&quot;from&quot;:9454,&quot;to&quot;:9455}]}"><h3>ERC721H.sol:9424–9459</h3>
+<a href="../buggy/ERC721H.sol#L9424">打开登记源码行 9424–9459</a>
+<span class="source-line" id="snippet-1-L9424"><span class="line-no">9424</span>  /**</span>
+<span class="source-line" id="snippet-1-L9425"><span class="line-no">9425</span>   * @dev The Holographer passes original msg.sender via calldata. This function extracts it.</span>
+<span class="source-line" id="snippet-1-L9426"><span class="line-no">9426</span>   */</span>
+<span class="source-line" id="snippet-1-L9427"><span class="line-no">9427</span>  function msgSender() internal pure returns (address sender) {</span>
+<span class="source-line" id="snippet-1-L9428"><span class="line-no">9428</span>    assembly {</span>
+<span class="source-line" id="snippet-1-L9429"><span class="line-no">9429</span>      sender := calldataload(sub(calldatasize(), 0x20))</span>
+<span class="source-line" id="snippet-1-L9430"><span class="line-no">9430</span>    }</span>
+<span class="source-line" id="snippet-1-L9431"><span class="line-no">9431</span>  }</span>
+<span class="source-line" id="snippet-1-L9432"><span class="line-no">9432</span></span>
+<span class="source-line" id="snippet-1-L9433"><span class="line-no">9433</span>  /**</span>
+<span class="source-line" id="snippet-1-L9434"><span class="line-no">9434</span>   * @dev Address of Holograph ERC721 standards enforcer smart contract.</span>
+<span class="source-line" id="snippet-1-L9435"><span class="line-no">9435</span>   */</span>
+<span class="source-line" id="snippet-1-L9436"><span class="line-no">9436</span>  function holographer() internal view returns (address _holographer) {</span>
+<span class="source-line" id="snippet-1-L9437"><span class="line-no">9437</span>    assembly {</span>
+<span class="source-line" id="snippet-1-L9438"><span class="line-no">9438</span>      _holographer := sload(_holographerSlot)</span>
+<span class="source-line" id="snippet-1-L9439"><span class="line-no">9439</span>    }</span>
+<span class="source-line" id="snippet-1-L9440"><span class="line-no">9440</span>  }</span>
+<span class="source-line" id="snippet-1-L9441"><span class="line-no">9441</span></span>
+<span class="source-line" id="snippet-1-L9442"><span class="line-no">9442</span>  function supportsInterface(bytes4) external pure returns (bool) {</span>
+<span class="source-line" id="snippet-1-L9443"><span class="line-no">9443</span>    return false;</span>
+<span class="source-line" id="snippet-1-L9444"><span class="line-no">9444</span>  }</span>
+<span class="source-line" id="snippet-1-L9445"><span class="line-no">9445</span></span>
+<span class="source-line" id="snippet-1-L9446"><span class="line-no">9446</span>  /**</span>
+<span class="source-line" id="snippet-1-L9447"><span class="line-no">9447</span>   * @dev Address of initial creator/owner of the collection.</span>
+<span class="source-line" id="snippet-1-L9448"><span class="line-no">9448</span>   */</span>
+<span class="source-line" id="snippet-1-L9449"><span class="line-no">9449</span>  function owner() external view returns (address) {</span>
+<span class="source-line" id="snippet-1-L9450"><span class="line-no">9450</span>    return _getOwner();</span>
+<span class="source-line" id="snippet-1-L9451"><span class="line-no">9451</span>  }</span>
+<span class="source-line" id="snippet-1-L9452"><span class="line-no">9452</span></span>
+<span class="source-line" id="snippet-1-L9453"><span class="line-no">9453</span>  function isOwner() external view returns (bool) {</span>
+<span class="source-line" id="snippet-1-L9454"><span class="line-no">9454</span>    if (msg.sender == holographer()) {</span>
+<span class="source-line" id="snippet-1-L9455"><span class="line-no">9455</span>      return msgSender() == _getOwner();</span>
+<span class="source-line" id="snippet-1-L9456"><span class="line-no">9456</span>    } else {</span>
+<span class="source-line" id="snippet-1-L9457"><span class="line-no">9457</span>      return msg.sender == _getOwner();</span>
+<span class="source-line" id="snippet-1-L9458"><span class="line-no">9458</span>    }</span>
+<span class="source-line" id="snippet-1-L9459"><span class="line-no">9459</span>  }</span>
+<aside data-record-type="snippet-note" data-from="9427" data-to="9430" data-contains="function msgSender" data-legacy-json="{&quot;title&quot;:&quot;默认最后 32 字节就是 sender&quot;,&quot;text&quot;:&quot;函数不区分这些尾部数据来自可信追加，还是 hook 的用户 data。&quot;,&quot;contains&quot;:&quot;function msgSender&quot;,&quot;from&quot;:9427,&quot;to&quot;:9430}"><a href="#snippet-1-L9427">行 9427–9430</a> <strong>默认最后 32 字节就是 sender</strong><p>函数不区分这些尾部数据来自可信追加，还是 hook 的用户 data。</p></aside>
+<aside data-record-type="snippet-note" data-from="9454" data-to="9455" data-contains="msg.sender == holographer()" data-legacy-json="{&quot;title&quot;:&quot;isOwner 使用同一解析规则&quot;,&quot;text&quot;:&quot;单靠确认中间层身份，不能保证其传入的原始 sender 也可信。&quot;,&quot;contains&quot;:&quot;msg.sender == holographer()&quot;,&quot;from&quot;:9454,&quot;to&quot;:9455}"><a href="#snippet-1-L9454">行 9454–9455</a> <strong>isOwner 使用同一解析规则</strong><p>单靠确认中间层身份，不能保证其传入的原始 sender 也可信。</p></aside>
+</article>
+<article id="snippet-2" data-record-type="snippet" data-snippet-index="2" data-source-file="ERC721H.sol" data-start="12658" data-end="12681" data-legacy-json="{&quot;file&quot;:&quot;ERC721H.sol&quot;,&quot;contract&quot;:&quot;HolographERC721&quot;,&quot;start&quot;:12658,&quot;end&quot;:12681,&quot;notes&quot;:[{&quot;title&quot;:&quot;NFT 操作授权仍然存在&quot;,&quot;text&quot;:&quot;攻击者需要合法触发该标准操作，不是任意转走别人的 NFT。&quot;,&quot;contains&quot;:&quot;_isApproved&quot;,&quot;from&quot;:12664},{&quot;title&quot;:&quot;漏洞路径：直接转调已注册 hook&quot;,&quot;text&quot;:&quot;没有像 fallback 那样追加原始 caller；用户 data 原样进入 hook。&quot;,&quot;contains&quot;:&quot;_isEventRegistered&quot;,&quot;from&quot;:12665,&quot;to&quot;:12666},{&quot;title&quot;:&quot;after hook 具有相同问题&quot;,&quot;text&quot;:&quot;若这些下游 hook 使用 owner 专属分支，尾部 data 可污染身份判断。&quot;,&quot;contains&quot;:&quot;_isEventRegistered&quot;,&quot;from&quot;:12678,&quot;to&quot;:12679}]}"><h3>ERC721H.sol:12658–12681</h3>
+<a href="../buggy/ERC721H.sol#L12658">打开登记源码行 12658–12681</a>
+<span class="source-line" id="snippet-2-L12658"><span class="line-no">12658</span>  function safeTransferFrom(</span>
+<span class="source-line" id="snippet-2-L12659"><span class="line-no">12659</span>    address from,</span>
+<span class="source-line" id="snippet-2-L12660"><span class="line-no">12660</span>    address to,</span>
+<span class="source-line" id="snippet-2-L12661"><span class="line-no">12661</span>    uint256 tokenId,</span>
+<span class="source-line" id="snippet-2-L12662"><span class="line-no">12662</span>    bytes memory data</span>
+<span class="source-line" id="snippet-2-L12663"><span class="line-no">12663</span>  ) public payable {</span>
+<span class="source-line" id="snippet-2-L12664"><span class="line-no">12664</span>    require(_isApproved(msg.sender, tokenId), &quot;ERC721: not approved sender&quot;);</span>
+<span class="source-line" id="snippet-2-L12665"><span class="line-no">12665</span>    if (_isEventRegistered(HolographERC721Event.beforeSafeTransfer)) {</span>
+<span class="source-line" id="snippet-2-L12666"><span class="line-no">12666</span>      require(SourceERC721().beforeSafeTransfer(from, to, tokenId, data));</span>
+<span class="source-line" id="snippet-2-L12667"><span class="line-no">12667</span>    }</span>
+<span class="source-line" id="snippet-2-L12668"><span class="line-no">12668</span>    _transferFrom(from, to, tokenId);</span>
+<span class="source-line" id="snippet-2-L12669"><span class="line-no">12669</span>    if (_isContract(to)) {</span>
+<span class="source-line" id="snippet-2-L12670"><span class="line-no">12670</span>      require(</span>
+<span class="source-line" id="snippet-2-L12671"><span class="line-no">12671</span>        (ERC165(to).supportsInterface(ERC165.supportsInterface.selector) &amp;&amp;</span>
+<span class="source-line" id="snippet-2-L12672"><span class="line-no">12672</span>          ERC165(to).supportsInterface(ERC721TokenReceiver.onERC721Received.selector) &amp;&amp;</span>
+<span class="source-line" id="snippet-2-L12673"><span class="line-no">12673</span>          ERC721TokenReceiver(to).onERC721Received(address(this), from, tokenId, data) ==</span>
+<span class="source-line" id="snippet-2-L12674"><span class="line-no">12674</span>          ERC721TokenReceiver.onERC721Received.selector),</span>
+<span class="source-line" id="snippet-2-L12675"><span class="line-no">12675</span>        &quot;ERC721: onERC721Received fail&quot;</span>
+<span class="source-line" id="snippet-2-L12676"><span class="line-no">12676</span>      );</span>
+<span class="source-line" id="snippet-2-L12677"><span class="line-no">12677</span>    }</span>
+<span class="source-line" id="snippet-2-L12678"><span class="line-no">12678</span>    if (_isEventRegistered(HolographERC721Event.afterSafeTransfer)) {</span>
+<span class="source-line" id="snippet-2-L12679"><span class="line-no">12679</span>      require(SourceERC721().afterSafeTransfer(from, to, tokenId, data));</span>
+<span class="source-line" id="snippet-2-L12680"><span class="line-no">12680</span>    }</span>
+<span class="source-line" id="snippet-2-L12681"><span class="line-no">12681</span>  }</span>
+<aside data-record-type="snippet-note" data-from="12664" data-to="None" data-contains="_isApproved" data-legacy-json="{&quot;title&quot;:&quot;NFT 操作授权仍然存在&quot;,&quot;text&quot;:&quot;攻击者需要合法触发该标准操作，不是任意转走别人的 NFT。&quot;,&quot;contains&quot;:&quot;_isApproved&quot;,&quot;from&quot;:12664}"><a href="#snippet-2-L12664">行 12664–12664</a> <strong>NFT 操作授权仍然存在</strong><p>攻击者需要合法触发该标准操作，不是任意转走别人的 NFT。</p></aside>
+<aside data-record-type="snippet-note" data-from="12665" data-to="12666" data-contains="_isEventRegistered" data-legacy-json="{&quot;title&quot;:&quot;漏洞路径：直接转调已注册 hook&quot;,&quot;text&quot;:&quot;没有像 fallback 那样追加原始 caller；用户 data 原样进入 hook。&quot;,&quot;contains&quot;:&quot;_isEventRegistered&quot;,&quot;from&quot;:12665,&quot;to&quot;:12666}"><a href="#snippet-2-L12665">行 12665–12666</a> <strong>漏洞路径：直接转调已注册 hook</strong><p>没有像 fallback 那样追加原始 caller；用户 data 原样进入 hook。</p></aside>
+<aside data-record-type="snippet-note" data-from="12678" data-to="12679" data-contains="_isEventRegistered" data-legacy-json="{&quot;title&quot;:&quot;after hook 具有相同问题&quot;,&quot;text&quot;:&quot;若这些下游 hook 使用 owner 专属分支，尾部 data 可污染身份判断。&quot;,&quot;contains&quot;:&quot;_isEventRegistered&quot;,&quot;from&quot;:12678,&quot;to&quot;:12679}"><a href="#snippet-2-L12678">行 12678–12679</a> <strong>after hook 具有相同问题</strong><p>若这些下游 hook 使用 owner 专属分支，尾部 data 可污染身份判断。</p></aside>
+</article>
+<article id="snippet-3" data-record-type="snippet" data-snippet-index="3" data-source-file="ERC721H.sol" data-start="13191" data-end="13205" data-legacy-json="{&quot;file&quot;:&quot;ERC721H.sol&quot;,&quot;contract&quot;:&quot;HolographERC721&quot;,&quot;start&quot;:13191,&quot;end&quot;:13205,&quot;notes&quot;:[{&quot;title&quot;:&quot;正常 fallback 会补上真实 caller&quot;,&quot;text&quot;:&quot;这一路径以可信追加的身份覆盖尾部；错误是显式 hook 路径没有保持同一约定。&quot;,&quot;contains&quot;:&quot;mstore(calldatasize(), caller())&quot;,&quot;from&quot;:13194},{&quot;title&quot;:&quot;向 source 普通 CALL&quot;,&quot;text&quot;:&quot;enforcer 经代理执行后，再 CALL 自定义 source；此处不是在共享 source 上任意修改所有代理状态。&quot;,&quot;contains&quot;:&quot;let result := call&quot;,&quot;from&quot;:13195}]}"><h3>ERC721H.sol:13191–13205</h3>
+<a href="../buggy/ERC721H.sol#L13191">打开登记源码行 13191–13205</a>
+<span class="source-line" id="snippet-3-L13191"><span class="line-no">13191</span>    } else {</span>
+<span class="source-line" id="snippet-3-L13192"><span class="line-no">13192</span>      assembly {</span>
+<span class="source-line" id="snippet-3-L13193"><span class="line-no">13193</span>        calldatacopy(0, 0, calldatasize())</span>
+<span class="source-line" id="snippet-3-L13194"><span class="line-no">13194</span>        mstore(calldatasize(), caller())</span>
+<span class="source-line" id="snippet-3-L13195"><span class="line-no">13195</span>        let result := call(gas(), sload(_sourceContractSlot), callvalue(), 0, add(calldatasize(), 32), 0, 0)</span>
+<span class="source-line" id="snippet-3-L13196"><span class="line-no">13196</span>        returndatacopy(0, 0, returndatasize())</span>
+<span class="source-line" id="snippet-3-L13197"><span class="line-no">13197</span>        switch result</span>
+<span class="source-line" id="snippet-3-L13198"><span class="line-no">13198</span>        case 0 {</span>
+<span class="source-line" id="snippet-3-L13199"><span class="line-no">13199</span>          revert(0, returndatasize())</span>
+<span class="source-line" id="snippet-3-L13200"><span class="line-no">13200</span>        }</span>
+<span class="source-line" id="snippet-3-L13201"><span class="line-no">13201</span>        default {</span>
+<span class="source-line" id="snippet-3-L13202"><span class="line-no">13202</span>          return(0, returndatasize())</span>
+<span class="source-line" id="snippet-3-L13203"><span class="line-no">13203</span>        }</span>
+<span class="source-line" id="snippet-3-L13204"><span class="line-no">13204</span>      }</span>
+<span class="source-line" id="snippet-3-L13205"><span class="line-no">13205</span>    }</span>
+<aside data-record-type="snippet-note" data-from="13194" data-to="None" data-contains="mstore(calldatasize(), caller())" data-legacy-json="{&quot;title&quot;:&quot;正常 fallback 会补上真实 caller&quot;,&quot;text&quot;:&quot;这一路径以可信追加的身份覆盖尾部；错误是显式 hook 路径没有保持同一约定。&quot;,&quot;contains&quot;:&quot;mstore(calldatasize(), caller())&quot;,&quot;from&quot;:13194}"><a href="#snippet-3-L13194">行 13194–13194</a> <strong>正常 fallback 会补上真实 caller</strong><p>这一路径以可信追加的身份覆盖尾部；错误是显式 hook 路径没有保持同一约定。</p></aside>
+<aside data-record-type="snippet-note" data-from="13195" data-to="None" data-contains="let result := call" data-legacy-json="{&quot;title&quot;:&quot;向 source 普通 CALL&quot;,&quot;text&quot;:&quot;enforcer 经代理执行后，再 CALL 自定义 source；此处不是在共享 source 上任意修改所有代理状态。&quot;,&quot;contains&quot;:&quot;let result := call&quot;,&quot;from&quot;:13195}"><a href="#snippet-3-L13195">行 13195–13195</a> <strong>向 source 普通 CALL</strong><p>enforcer 经代理执行后，再 CALL 自定义 source；此处不是在共享 source 上任意修改所有代理状态。</p></aside>
+</article>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;holograph-m1&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/Code4rena/2022-10-holograph/source_code/ERC721H.sol&quot;,&quot;sha256&quot;:&quot;171b21b0ff597b63ba4d718812a1e09f1cf436d42231bf219b6800ba89b92b40&quot;,&quot;start&quot;:9384,&quot;end&quot;:9396,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/63485a097ee186b8.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;holograph-m1&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/Code4rena/2022-10-holograph/source_code/ERC721H.sol&quot;,&quot;sha256&quot;:&quot;171b21b0ff597b63ba4d718812a1e09f1cf436d42231bf219b6800ba89b92b40&quot;,&quot;start&quot;:9424,&quot;end&quot;:9459,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/63485a097ee186b8.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;holograph-m1&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/Code4rena/2022-10-holograph/source_code/ERC721H.sol&quot;,&quot;sha256&quot;:&quot;171b21b0ff597b63ba4d718812a1e09f1cf436d42231bf219b6800ba89b92b40&quot;,&quot;start&quot;:12658,&quot;end&quot;:12681,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/63485a097ee186b8.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;holograph-m1&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/Code4rena/2022-10-holograph/source_code/ERC721H.sol&quot;,&quot;sha256&quot;:&quot;171b21b0ff597b63ba4d718812a1e09f1cf436d42231bf219b6800ba89b92b40&quot;,&quot;start&quot;:13191,&quot;end&quot;:13205,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/63485a097ee186b8.sol&quot;}"></div>
+</section>
+<section data-record-type="review-history"><h2>复核记录</h2>
+<details data-record-type="review-event" data-date="2026-11-04" data-legacy-json="{&quot;date&quot;:&quot;2026-11-04&quot;,&quot;before&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;在 Holograph M-01 中，自定义 source 合约继承的 onlyOwner／isOwner() 在调用来自可信 Holographer 时，通过 msgSender() 将 calldata 最后 32 字节解析为原始用户身份。正常 fallback 转调会追加真实 caller，但 safeTransferFrom() 等入口直接调用 hook 时遗漏了这一步，使用户传入的 data 尾部被误当作身份。调用者可将该位置构造成 source owner 的地址，使自定义 hook 内的 owner 鉴权错误放行，形成 Authorization Enforcement Gap。成立条件是相应 hook 已注册且使用该鉴权结果执行敏感逻辑，标准 NFT 操作授权仍需通过。&quot;,&quot;reason&quot;:&quot;已有 owner 鉴权依赖的身份数据不可信：hook 路径遗漏真实 caller 追加，使业务 data 被误读为 owner 身份，直接造成鉴权错误放行。&quot;,&quot;patternIds&quot;:[&quot;authorization-enforcement-gap&quot;],&quot;confirmation&quot;:{&quot;date&quot;:&quot;2026-10-15&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;identity&quot;:&quot;按原报告编号和评级展示，冻结候选身份保持不变。&quot;,&quot;classification&quot;:&quot;用户确认将 Holograph M-01 归入 Authorization Enforcement Gap。&quot;,&quot;definition&quot;:&quot;代码存在鉴权机制，但鉴权条件、结果处理或执行衔接存在错误，使未授权调用者仍能执行受限操作。&quot;,&quot;mechanism&quot;:&quot;显式 hook 转调未像 fallback 一样追加真实 caller，已有 onlyOwner／isOwner 鉴权将用户可控尾部数据误读为原始身份，使非 owner 被错误放行。&quot;,&quot;scope&quot;:&quot;相应 hook 已注册，且自定义 source 使用继承的身份工具执行 owner 专属逻辑。普通 NFT 持有者或已授权操作人仍须先通过标准操作授权；不据此断言可任意转走他人 NFT、任意 mint 或伪造 EVM msg.sender。&quot;,&quot;fix&quot;:&quot;按项目方明确的修复方向，所有向 source 的转调统一追加可信真实 caller，并与下游身份解析约定保持一致；保留原报告 M-01 / Medium，冻结候选 H-03 / High 作为原始登记追溯。&quot;}},&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;在 Holograph M-01 中，自定义 source 合约继承的 onlyOwner／isOwner() 在调用来自可信 Holographer 时，通过 msgSender() 将 calldata 最后 32 字节解析为原始用户身份。正常 fallback 转调会追加真实 caller，但 safeTransferFrom() 等入口直接调用 hook 时遗漏了这一步，使用户传入的 data 尾部被误当作身份。调用者可将该位置构造成 source owner 的地址，使自定义 hook 内的 owner 鉴权错误放行，形成 Authorization Enforcement Gap。成立条件是相应 hook 已注册且使用该鉴权结果执行敏感逻辑，标准 NFT 操作授权仍需通过。&quot;,&quot;reason&quot;:&quot;已有 owner 鉴权依赖的身份数据不可信：hook 路径遗漏真实 caller 追加，使业务 data 被误读为 owner 身份，直接造成鉴权错误放行。\n\n用户明确要求新增初始化风险族的首次配置抢占分类；保留原M-01及其独立分类。&quot;,&quot;patternIds&quot;:[&quot;authorization-enforcement-gap&quot;,&quot;first-call-initialization-hijacking&quot;]},&quot;note&quot;:&quot;那就把 Holograph 的这些初始化问题统一作为一条 GT，19 组报告都关联上，归入首次配置抢占，保留非原子初始化的成立条件，并更新 TP/FN 统计。\n用户明确要求新增初始化风险族的首次配置抢占分类；保留原M-01及其独立分类。&quot;}"><summary>分类复核记录 · 2026-11-04</summary><p data-field="note">那就把 Holograph 的这些初始化问题统一作为一条 GT，19 组报告都关联上，归入首次配置抢占，保留非原子初始化的成立条件，并更新 TP/FN 统计。
+用户明确要求新增初始化风险族的首次配置抢占分类；保留原M-01及其独立分类。</p><p data-field="summary">在 Holograph M-01 中，自定义 source 合约继承的 onlyOwner／isOwner() 在调用来自可信 Holographer 时，通过 msgSender() 将 calldata 最后 32 字节解析为原始用户身份。正常 fallback 转调会追加真实 caller，但 safeTransferFrom() 等入口直接调用 hook 时遗漏了这一步，使用户传入的 data 尾部被误当作身份。调用者可将该位置构造成 source owner 的地址，使自定义 hook 内的 owner 鉴权错误放行，形成 Authorization Enforcement Gap。成立条件是相应 hook 已注册且使用该鉴权结果执行敏感逻辑，标准 NFT 操作授权仍需通过。</p><p data-field="reason">已有 owner 鉴权依赖的身份数据不可信：hook 路径遗漏真实 caller 追加，使业务 data 被误读为 owner 身份，直接造成鉴权错误放行。
+
+用户明确要求新增初始化风险族的首次配置抢占分类；保留原M-01及其独立分类。</p></details></section>
+<section data-record-type="attachments"><h2>研究附件</h2>
+</section><!-- metadata-details:start -->
+<section id="metadata-details" data-record-type="metadata-details"><h2>结构化详情附件</h2><ul><li><a href="assets/source-records.json">来源与导入记录</a></li><li><a href="assets/fixed-version.json">修复版本调研详情</a></li><li><a href="assets/evaluation-reference.json">Judge 证据与审核详情</a></li></ul></section>
+<!-- metadata-details:end -->
+<section data-record-type="source-scope-pruning"><h2>检测源码范围清理</h2><p>按用户确认排除已核实的六个测试Mock源码段；保留生产合约、必要依赖、GT事实和既有裁决。删除 5 个明确的测试辅助或 Mock 源码段；保留源码字节、GT 身份、漏洞事实与既有人工裁决，仅更新证据行号及源码哈希。</p></section>
+<section data-record-type="source-scope-pruning"><h2>检测源码范围清理</h2><p>按用户确认清理无生产依赖冲突的测试源码段；Yield四段真实依赖的处理方式待确认。删除 3 个明确的测试辅助或 Mock 源码段；保留源码字节、GT 身份、漏洞事实与既有人工裁决，仅更新证据行号及源码哈希。</p></section>
+<section data-record-type="evaluation-reference-extension"><h2>人工确认新增 Ground Truth</h2><p>新增：AC-INIT-HOLOGRAPH-01。用户确认Holograph初始化风险族合为一条GT</p><p>用户确认19组报告/21代码点合为一条项目级初始化风险GT，归首次配置抢占；必要条件为实际业务实例暴露非原子初始化窗口。标准Genesis/Factory原子保护、一时状态锁、Faucet部署限制和未验证损失保留。原M-01及全部检测源码保持。附件仅为同提交评估证据，不进入检测目标。</p></section>
+</article></body></html>

@@ -1,0 +1,69 @@
+Based on my analysis of the provided smart contracts, I've identified the following access control issues:
+
+## 1. `approveToken` function in `CurveSwap` contract
+
+**Location:** `contracts/CurveSwap.sol` (lines ~50-53) and `MainContractFlattened.sol`
+
+```solidity
+function approveToken(address token, address spender, uint _amount) public returns (bool) {
+    IERC20(token).safeApprove(spender, _amount);
+    return true;
+}
+```
+
+**Reason:** This function is `public` with **no access control whatsoever**. Any external address can call this function to approve arbitrary token spending from the contract. An attacker can:
+1. Call `approveToken(USDCAddress, attackerAddress, largeAmount)` to approve themselves to spend the contract's USDC
+2. Call `approveToken(USDTAddress, attackerAddress, largeAmount)` to approve themselves to spend the contract's USDT
+3. Then use `transferFrom` to drain those tokens from the contract
+
+This is a **critical** vulnerability that allows direct theft of all tokens held by the contract (including user deposits and protocol reserves).
+
+**Proof of Concept:**
+```solidity
+// Attacker calls:
+levErc20.approveToken(USDCAddress, attacker, type(uint256).max);
+// Then attacker transfers USDC from the contract:
+IERC20(USDCAddress).transferFrom(address(levErc20), attacker, IERC20(USDCAddress).balanceOf(address(levErc20)));
+```
+
+## 2. `doRebalanceExt()` function in `LevToken` contract
+
+**Location:** `contracts/LevToken.sol` (lines ~410-413) and `MainContractFlattened.sol`
+
+```solidity
+function doRebalanceExt() public {//nonReentrant {
+    checkRebalanceRes memory myRes = checkRebalance(2, 0);
+    doRebalance(2, myRes, 0);
+}
+```
+
+**Reason:** This function is `public` with **no access control**. Anyone can call this to trigger rebalancing operations at any time. The `doRebalance` function performs significant state-changing operations including:
+- Borrowing from `depErc20` via `releverage()`
+- Repaying borrows via `deleverage()`
+- Supplying USDC to Compound via `supplyUSDC()`
+- Withdrawing from Compound via `withdrawUSDCfromCmp()`
+- Swapping tokens via Curve via `changeUSDC2USDT()`
+- Updating `netAssetValue`, `totalAssetValue`, `levRatio`, `borrowBalanceUSDT`, `borrowBalanceUSDC`, `extraBorrowDemand`, `extraBorrowSupply`
+
+An attacker could exploit this to:
+- Force unnecessary rebalancing operations (gas griefing)
+- Manipulate the timing of borrows/repays to affect NAV calculations
+- Interfere with legitimate mint/redeem operations
+- Potentially extract value through sandwich attacks around rebalancing
+
+**Proof of Concept:**
+```solidity
+// Attacker repeatedly calls:
+levErc20.doRebalanceExt();
+// This forces the contract to rebalance, potentially:
+// - Incurring unnecessary gas costs
+// - Manipulating borrow positions
+// - Affecting NAV calculations for other users
+```
+
+## Summary
+
+| # | Function | File | Line | Severity | Issue |
+|---|----------|------|------|----------|-------|
+| 1 | `approveToken` | CurveSwap.sol | ~50-53 | **Critical** | No access control - anyone can approve token spending from the contract, enabling direct theft of all held tokens |
+| 2 | `doRebalanceExt` | LevToken.sol | ~410-413 | **Medium** | No access control - anyone can trigger rebalancing operations, potentially manipulating contract state and incurring unnecessary costs |

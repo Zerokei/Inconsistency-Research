@@ -1,0 +1,137 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "findings": [
+    {
+      "id": "M-19",
+      "description": "`restakeToken()` 在存在旧激励记录时调用 `_unstakeToken(..., true)`，但该布尔参数 `isNotRestake` 表示“不是续押”。鉴权条件 `(isNotRestake || block.timestamp < endTime) && owner != msg.sender` 因而在续押时总要求调用者为仓位 owner；这与函数注释明确写明“激励结束后任何人可调用 restakeToken”相冲突。旧激励结束后，非 owner 自动化执行者仍会因 `NotCalledByOwner` 回滚，无法为已存入 NFT 仓位触发下一周期质押。该限制只涉及触发权；源码路径仍以仓位、新激励及后续质押业务条件满足为前提，owner 本人仍可调用。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "到期后允许第三方代为续押是协议预设行为；此边界由 _unstakeToken 中的明确注释及续押与普通解除质押的分支区分支持。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "statement": "因续押失败造成的奖励减少取决于新激励持续时间、仓位条件及执行延迟，当前代码未证明具体损失。",
+          "affects": "impact",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/UniswapV3Staker.sol",
+          "contract": "UniswapV3Staker",
+          "function": "restakeToken(uint256)",
+          "start_line": 9973,
+          "end_line": 9981,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/UniswapV3Staker.sol",
+          "contract": "UniswapV3Staker",
+          "function": "_unstakeToken(IncentiveKey,uint256,bool)",
+          "start_line": 9998,
+          "end_line": 10008,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/UniswapV3Staker.sol",
+          "contract": "UniswapV3Staker",
+          "function": "unstakeToken(uint256)",
+          "start_line": 9988,
+          "end_line": 9991,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/UniswapV3Staker.sol",
+            "sha256": "3147b05e79defb1c2d0ee5c37e4f7e6c84ffdfeabad0ebe49922b5a719988c8b"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/UniswapV3Staker.sol",
+          "sha256": "3147b05e79defb1c2d0ee5c37e4f7e6c84ffdfeabad0ebe49922b5a719988c8b",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 9973,
+          "end_line": 9981,
+          "quote": "    function restakeToken(uint256 tokenId) external {\n        IncentiveKey storage incentiveId = stakedIncentiveKey[tokenId];\n        if (incentiveId.startTime != 0) _unstakeToken(incentiveId, tokenId, true);\n\n        (IUniswapV3Pool pool, int24 tickLower, int24 tickUpper, uint128 liquidity) =\n            NFTPositionInfo.getPositionInfo(factory, nonfungiblePositionManager, tokenId);\n\n        _stakeToken(tokenId, pool, tickLower, tickUpper, liquidity);\n    }",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/UniswapV3Staker.sol",
+          "sha256": "3147b05e79defb1c2d0ee5c37e4f7e6c84ffdfeabad0ebe49922b5a719988c8b",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 9998,
+          "end_line": 10008,
+          "quote": "    function _unstakeToken(IncentiveKey memory key, uint256 tokenId, bool isNotRestake) private {\n        Deposit storage deposit = deposits[tokenId];\n\n        (uint96 endTime, uint256 stakedDuration) =\n            IncentiveTime.getEndAndDuration(key.startTime, deposit.stakedTimestamp, block.timestamp);\n\n        address owner = deposit.owner;\n\n        // anyone can call restakeToken if the block time is after the end time of the incentive\n        if ((isNotRestake || block.timestamp < endTime) && owner != msg.sender) revert NotCalledByOwner();\n",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/UniswapV3Staker.sol",
+          "sha256": "3147b05e79defb1c2d0ee5c37e4f7e6c84ffdfeabad0ebe49922b5a719988c8b",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 9988,
+          "end_line": 9991,
+          "quote": "    function unstakeToken(uint256 tokenId) external {\n        IncentiveKey storage incentiveId = stakedIncentiveKey[tokenId];\n        if (incentiveId.startTime != 0) _unstakeToken(incentiveId, tokenId, true);\n    }",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "bed7e05db70aa6c59dd58099abf72e8742873b30de32eaeb87155ffd25fe303c",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "在仍有旧激励记录（incentiveId.startTime != 0）的正常跨期续押路径中，restakeToken() 先调用 _unstakeToken(incentiveId, tokenId, true)，再调用 _stakeToken()。第三个参数名为 isNotRestake，true 表示本次不是重新质押，和实际操作相反。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_3",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "71a488252e8f7ad0254b875fcd51e8463d28aaf0c2d656b8d74efb60c2880802",
+        "note": "已核对 restakeToken 传入 true、_unstakeToken 参数语义、组合鉴权条件，以及相邻 unstakeToken 调用。源码注释直接记载到期后任何人可触发续押；未声称触发者取得 NFT 或奖励所有权。"
+      }
+    }
+  ]
+}

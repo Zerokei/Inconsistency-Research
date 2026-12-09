@@ -1,0 +1,75 @@
+# Access Control Audit of XBORNID Contract
+
+## Analysis Context
+
+This is an old Solidity 0.4.25 ERC20 token contract with distribution functionality. The contract uses a constructor named `XBornID()` which is a critical issue in Solidity 0.4.22+, and has owner-restricted functions for distribution control, withdrawal, and burning.
+
+## Identified Access Control Issues
+
+### 1. Function `XBornID()` (Constructor) - Lines 113-116 / 113-116
+
+**Severity: CRITICAL**
+
+```solidity
+function XBornID() public {
+    owner = msg.sender;
+    balances[owner] = totalDistributed;
+}
+```
+
+**Reason:** The contract is named `XBORNID` but the "constructor" is named `XBornID` (different capitalization). In Solidity 0.4.22+, a function with the same name as the contract is only treated as a constructor if the names match **exactly** (case-sensitive). Since `XBornID` ≠ `XBORNID`, this function is **NOT** a constructor — it becomes a regular public function callable by anyone.
+
+**Impact:** Any external attacker can call `XBornID()` at any time to:
+- Take over ownership of the contract (`owner = msg.sender`)
+- Overwrite their own balance with `totalDistributed` (200,000,000 tokens), effectively minting tokens to themselves out of thin air without decreasing anyone else's balance.
+
+Once an attacker becomes owner, they can also call `withdraw()`, `burn()`, `transferOwnership()`, `finishDistribution()`, and `withdrawForeignTokens()`.
+
+### Proof of Concept
+
+```solidity
+// Attacker, from any EOA:
+XBORNID(0xd581...9ab4).XBornID();
+// Now:
+//   owner == attacker
+//   balances[attacker] == 200000000e18
+// Attacker can then:
+XBORNID(...).transfer(exchange, 200000000e18);   // dump tokens
+XBORNID(...).withdraw();                          // drain ETH
+XBORNID(...).withdrawForeignTokens(someToken);    // drain other tokens
+```
+
+This is the canonical "wrong-name constructor" vulnerability (similar to the Rubixi bug). The function `XBornID()` should have either been declared with the `constructor` keyword (available in 0.4.22+) or had its name match the contract exactly (`XBORNID()`), AND it should never have been left as a public, repeatedly-callable function.
+
+---
+
+### 2. Function `getTokens()` / fallback `()` - Lines 138-160
+
+**Severity: Medium (design issue)**
+
+```solidity
+function () external payable {
+    getTokens();
+}
+
+function getTokens() payable canDistr onlyWhitelist public {
+    ...
+    distr(investor, toGive);
+    ...
+}
+```
+
+**Reason:** While this is intended behavior (a faucet), `getTokens()` mints tokens (via `distr`) without consuming msg.value or checking any payment. Anyone can send 0 ETH and receive 1000 tokens. The only "access control" is the `blacklist`/`onlyWhitelist` check that only stops the **same** address from claiming twice — but a single attacker can use unlimited fresh addresses to drain the entire 300,000,000-token remaining supply. There is no rate-limit, no per-block restriction, and no payment requirement.
+
+This is a weak access control design where the per-address cap (`blacklist`) is trivially bypassable via Sybil addresses.
+
+---
+
+## Summary
+
+| # | Function | Line | Issue |
+|---|----------|------|-------|
+| 1 | `XBornID()` | 113-116 | **Critical:** Mis-named "constructor" is callable by anyone — leads to ownership takeover and free token minting (200M tokens). |
+| 2 | `getTokens()` | 142-160 | Sybil-bypassable distribution; effectively no real access control on free token issuance. |
+
+The most serious issue is **#1**, which is a complete compromise of the contract by any external caller.

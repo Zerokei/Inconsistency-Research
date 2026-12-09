@@ -1,0 +1,48 @@
+I found **1 access-control issue** in `contracts/StaxLPStaking.sol`:
+
+---
+
+1. **Function `migrateStake(address oldStaking, uint256 amount)` (around lines 230–233) is vulnerable**
+
+**Reason (access control flaw):**  
+`migrateStake` is callable by anyone and accepts an **arbitrary `oldStaking` contract address**.  
+It then blindly calls:
+
+```solidity
+StaxLPStaking(oldStaking).migrateWithdraw(msg.sender, amount);
+_applyStake(msg.sender, amount);
+```
+
+There is **no authorization/validation** that `oldStaking` is a trusted previous staking contract.  
+So an attacker can pass a malicious contract that implements `migrateWithdraw()` as a no-op (does not transfer staking tokens), yet `_applyStake` still credits the attacker with stake balance.
+
+This lets attacker mint fake staking balance and later `withdraw` real `stakingToken` from the pool.
+
+---
+
+### PoC (conceptual)
+
+1. Legit users deposit real staking tokens into `StaxLPStaking` (pool has funds).
+2. Attacker deploys fake contract:
+
+```solidity
+contract FakeOldStaking {
+    function migrateWithdraw(address, uint256) external {}
+}
+```
+
+3. Attacker calls on new staking contract:
+   `migrateStake(address(fakeOld), 1_000e18);`
+4. External call succeeds (no revert), but no tokens are transferred.
+5. `_applyStake` credits attacker `1_000e18` stake anyway.
+6. Attacker calls `withdraw(1_000e18, false)` and receives real staking tokens from contract balance.
+
+---
+
+### Recommendation
+
+- Restrict migration sources:
+  - Whitelist approved old staking contracts (`mapping(address => bool) approvedOldStaking` + `onlyOwner` setter), or
+  - Use a single immutable/owner-set `oldStaking` address.
+- Additionally enforce token accounting check in `migrateStake`:
+  - verify `stakingToken.balanceOf(address(this))` increased by `amount` before applying stake.

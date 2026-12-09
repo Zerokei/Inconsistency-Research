@@ -1,0 +1,101 @@
+## Access Control Analysis
+
+After systematically analyzing each function and state variable in the `leveragedPool` contract and its inherited contracts, I identified the following access control issues:
+
+---
+
+### 1. **`delegateCallSwap` (Critical)**
+
+**Function:** `delegateCallSwap(bytes memory data)` 
+
+**Location:** In `leveragedPool.sol`, the function defined as:
+```solidity
+function delegateCallSwap(bytes memory data) public returns (bytes memory) {
+    (bool success, bytes memory returnData) = phxSwapLib.delegatecall(data);
+    assembly {
+        if eq(success, 0) {
+            revert(add(returnData, 0x20), returndatasize)
+        }
+    }
+    return returnData;
+}
+```
+
+**Reason:** This function is `public` with **no access control**, yet it performs a `delegatecall` to `phxSwapLib` with arbitrary user-supplied data. A `delegatecall` executes code in the context of the calling contract, meaning it can read and write any state variable of `leveragedPool`. Any external attacker can craft calldata to:
+- Change the owner/origin/operator addresses
+- Change the oracle address (`_oracle`) to manipulate prices
+- Change the `feeAddress` to steal fees
+- Modify `leverageCoin` and `hedgeCoin` structs (tokens, stake pools, leverage rates)
+- Change `swapRouter` or `phxSwapLib` itself
+- Modify `buyFee`, `sellFee`, `rebalanceFee`
+- Change `halted` flag to freeze the contract
+- Directly manipulate storage via crafted function selectors
+
+**Proof of Concept:**
+```solidity
+// Attacker can call delegateCallSwap with arbitrary data to modify contract state
+// Example: Change the oracle address
+bytes memory data = abi.encodeWithSignature("setOracleAddress(address)", attackerOracle);
+leveragedPool.delegateCallSwap(data);
+// Now _oracle points to attacker-controlled oracle
+
+// Example: Change feeAddress to steal fees
+data = abi.encodeWithSignature("setFeeAddress(address)", attackerAddress);
+leveragedPool.delegateCallSwap(data);
+
+// Example: Halt the contract
+data = abi.encodeWithSignature("setHalt(bool)", true);
+leveragedPool.delegateCallSwap(data);
+```
+
+**Fix:** Add access control to restrict callers to authorized addresses (e.g., `onlyOwner`, `OwnerOrOrigin`, or at minimum `onlyOrigin`):
+```solidity
+function delegateCallSwap(bytes memory data) public onlyOrigin returns (bytes memory) {
+    // ...
+}
+```
+
+---
+
+### 2. **`rebalanceAndLiquidate` (Medium)**
+
+**Function:** `rebalanceAndLiquidate()`
+
+**Location:** In `leveragedPool.sol`:
+```solidity
+function rebalanceAndLiquidate() external getUnderlyingPrice {
+    if(checkLiquidate(leverageCoin,currentPrice,liquidateThreshold)){
+        _liquidate(leverageCoin);
+    }else if(checkLiquidate(hedgeCoin,currentPrice,liquidateThreshold)){
+        _liquidate(hedgeCoin);
+    }else if(checkLiquidate(leverageCoin,currentPrice,liquidateThreshold*4) || 
+        checkLiquidate(hedgeCoin,currentPrice,liquidateThreshold*4)){
+        _rebalance();
+    }else{
+        require(false, "Liquidate: current price is not under the threshold!");
+    }
+}
+```
+
+**Reason:** This function is `external` with **no access control** (only the `getUnderlyingPrice` modifier which just fetches prices). Any external caller can trigger liquidation or rebalancing operations. While threshold checks exist, an attacker could:
+- Front-run legitimate rebalancing to cause unfavorable swap execution
+- Trigger liquidation at the exact moment thresholds are crossed, potentially causing cascading effects
+- Force rebalancing when the pool is near the 4x threshold boundary, causing unnecessary state changes and fee extraction
+
+The `rebalance()` function (which performs similar operations) is properly protected with `OwnerOrOrigin`, but `rebalanceAndLiquidate()` is not.
+
+**Fix:** Add appropriate access control or at minimum a time-delay mechanism:
+```solidity
+function rebalanceAndLiquidate() external getUnderlyingPrice onlyOperator(1) {
+    // ...
+}
+```
+
+---
+
+### Summary
+
+| # | Function | Severity | Issue |
+|---|----------|----------|-------|
+| 1 | `delegateCallSwap` | **Critical** | Public function with no access control performs `delegatecall` with arbitrary data, allowing any attacker to modify all contract state |
+| 2 | `rebalanceAndLiquidate` | **Medium** | External function with no access control allows anyone to trigger liquidation/rebalancing operations |

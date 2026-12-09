@@ -1,0 +1,626 @@
+Repository: https://github.com/Maia-DAO/eco-c4-contest
+Commit: aa031158d25a0c3c0bcfd8f6febacb5dc8254793
+Fetched with official GitHub connector; exact line ranges from immutable commit.
+
+===== src/ulysses-omnichain/BaseBranchRouter.sol:1-115 | git_blob=4ef1023b3607391f05b80a29f6c840695a15f6ab =====
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.0;
+
+import {Ownable} from "solady/auth/Ownable.sol";
+
+import {IBranchRouter} from "./interfaces/IBranchRouter.sol";
+
+import {
+    IBranchBridgeAgent as IBridgeAgent,
+    Deposit,
+    DepositStatus,
+    DepositInput,
+    DepositParams,
+    DepositMultipleInput,
+    DepositMultipleParams,
+    SettlementParams,
+    SettlementMultipleParams
+} from "./interfaces/IBranchBridgeAgent.sol";
+
+/// @title Base Branch Router Contract
+contract BaseBranchRouter is IBranchRouter, Ownable {
+    /// @inheritdoc IBranchRouter
+    address public localBridgeAgentAddress;
+
+    /// @inheritdoc IBranchRouter
+    address public bridgeAgentExecutorAddress;
+
+    constructor() {
+        _initializeOwner(msg.sender);
+    }
+
+    /*///////////////////////////////////////////////////////////////
+                        OWNER FUNCTIONS
+    //////////////////////////////////////////////////////////////*/
+
+    /// @notice Contract state initialization function.
+    function initialize(address _localBridgeAgentAddress) external onlyOwner {
+        require(_localBridgeAgentAddress != address(0), "Bridge Agent address cannot be 0");
+        localBridgeAgentAddress = _localBridgeAgentAddress;
+        bridgeAgentExecutorAddress = IBridgeAgent(localBridgeAgentAddress).bridgeAgentExecutorAddress();
+        renounceOwnership();
+    }
+
+    /*///////////////////////////////////////////////////////////////
+                        VIEW FUNCTIONS
+    //////////////////////////////////////////////////////////////*/
+
+    /// @inheritdoc IBranchRouter
+    function getDepositEntry(uint32 _depositNonce) external view returns (Deposit memory) {
+        return IBridgeAgent(localBridgeAgentAddress).getDepositEntry(_depositNonce);
+    }
+
+    /*///////////////////////////////////////////////////////////////
+                        EXTERNAL FUNCTIONS
+    //////////////////////////////////////////////////////////////*/
+
+    /// @inheritdoc IBranchRouter
+    function callOut(bytes calldata params, uint128 remoteExecutionGas) external payable lock {
+        IBridgeAgent(localBridgeAgentAddress).performCallOut{value: msg.value}(
+            msg.sender, params, 0, remoteExecutionGas
+        );
+    }
+
+    /// @inheritdoc IBranchRouter
+    function callOutAndBridge(bytes calldata params, DepositInput memory dParams, uint128 remoteExecutionGas)
+        external
+        payable
+        lock
+    {
+        IBridgeAgent(localBridgeAgentAddress).performCallOutAndBridge{value: msg.value}(
+            msg.sender, params, dParams, 0, remoteExecutionGas
+        );
+    }
+
+    /// @inheritdoc IBranchRouter
+    function callOutAndBridgeMultiple(
+        bytes calldata params,
+        DepositMultipleInput memory dParams,
+        uint128 remoteExecutionGas
+    ) external payable lock {
+        IBridgeAgent(localBridgeAgentAddress).performCallOutAndBridgeMultiple{value: msg.value}(
+            msg.sender, params, dParams, 0, remoteExecutionGas
+        );
+    }
+
+    /// @inheritdoc IBranchRouter
+    function retrySettlement(uint32 _settlementNonce, uint128 _gasToBoostSettlement) external payable lock {
+        IBridgeAgent(localBridgeAgentAddress).retrySettlement{value: msg.value}(_settlementNonce, _gasToBoostSettlement);
+    }
+
+    /// @inheritdoc IBranchRouter
+    function redeemDeposit(uint32 _depositNonce) external lock {
+        IBridgeAgent(localBridgeAgentAddress).redeemDeposit(_depositNonce);
+    }
+
+    /*///////////////////////////////////////////////////////////////
+                        ANYCALL EXTERNAL FUNCTIONS
+    //////////////////////////////////////////////////////////////*/
+
+    /// @inheritdoc IBranchRouter
+    function anyExecuteNoSettlement(bytes calldata)
+        external
+        virtual
+        requiresAgentExecutor
+        returns (bool success, bytes memory result)
+    {
+        /// Unrecognized Function Selector
+        return (false, "unknown selector");
+    }
+
+    /// @inheritdoc IBranchRouter
+    function anyExecuteSettlement(bytes calldata, SettlementParams memory)
+        external
+        virtual
+        requiresAgentExecutor
+
+===== src/ulysses-omnichain/BranchBridgeAgent.sol:435-490 | git_blob=929c621a6f5aa0c0bea650c327a13fc44ddd67be =====
+        bytes memory packedData = abi.encodePacked(bytes1(0x08), _depositNonce, msg.value.toUint128(), uint128(0));
+
+        //Update State and Perform Call
+        _sendRetrieveOrRetry(packedData);
+    }
+
+    function _sendRetrieveOrRetry(bytes memory _data) internal {
+        //Deposit Gas for call.
+        _createGasDeposit(msg.sender, msg.value.toUint128());
+
+        //Perform Call
+        _performCall(_data);
+    }
+
+    /// @inheritdoc IBranchBridgeAgent
+    function redeemDeposit(uint32 _depositNonce) external lock {
+        //Update Deposit
+        if (getDeposit[_depositNonce].status != DepositStatus.Failed) {
+            revert DepositRedeemUnavailable();
+        }
+        _redeemDeposit(_depositNonce);
+    }
+
+    /*///////////////////////////////////////////////////////////////
+                    BRANCH ROUTER EXTERNAL FUNCTIONS
+    //////////////////////////////////////////////////////////////*/
+
+    /// @inheritdoc IBranchBridgeAgent
+    function performSystemCallOut(
+        address _depositor,
+        bytes calldata _params,
+        uint128 _gasToBridgeOut,
+        uint128 _remoteExecutionGas
+    ) external payable lock requiresRouter {
+        //Get remote call execution deposited gas.
+        (uint128 gasToBridgeOut, bool isRemote) =
+            (remoteCallDepositedGas > 0 ? (_gasToBridgeOut, true) : (msg.value.toUint128(), false));
+
+        //Wrap the gas allocated for omnichain execution.
+        if (!isRemote && gasToBridgeOut > 0) wrappedNativeToken.deposit{value: msg.value}();
+
+        //Check Fallback Gas
+        _requiresFallbackGas(gasToBridgeOut);
+
+        //Encode Data for cross-chain call.
+        bytes memory packedData =
+            abi.encodePacked(bytes1(0x00), depositNonce, _params, gasToBridgeOut, _remoteExecutionGas);
+
+        //Perform Call
+        _noDepositCall(_depositor, packedData, gasToBridgeOut);
+    }
+
+    /// @inheritdoc IBranchBridgeAgent
+    function performCallOut(
+        address _depositor,
+        bytes calldata _params,
+
+===== src/ulysses-omnichain/BranchBridgeAgent.sol:1350-1395 | git_blob=929c621a6f5aa0c0bea650c327a13fc44ddd67be =====
+        internal
+        view
+        returns (uint256[] memory deposits)
+    {
+        for (uint256 i = 0; i < _deposits.length; i++) {
+            deposits[i] = _normalizeDecimals(_deposits[i], ERC20(_tokens[i]).decimals());
+        }
+    }
+
+    /*///////////////////////////////////////////////////////////////
+                                MODIFIERS
+    //////////////////////////////////////////////////////////////*/
+
+    uint256 internal _unlocked = 1;
+
+    /// @notice Modifier for a simple re-entrancy check.
+    modifier lock() {
+        require(_unlocked == 1);
+        _unlocked = 2;
+        _;
+        _unlocked = 1;
+    }
+
+    /// @notice Modifier that verifies caller is the Bridge Agent Executor.
+    modifier requiresAgentExecutor() {
+        if (msg.sender != bridgeAgentExecutorAddress) revert UnrecognizedBridgeAgentExecutor();
+        _;
+    }
+
+    /// @notice Modifier verifies the caller is the Anycall Executor. 
+    modifier requiresExecutor() {
+        _requiresExecutor();
+        _;
+    }
+
+    /// @notice Verifies the caller is the Anycall Executor. Internal function used in modifier to reduce contract bytesize.
+    function _requiresExecutor() internal view virtual {
+        if (msg.sender != localAnyCallExecutorAddress) revert AnycallUnauthorizedCaller();
+        (address from,,) = IAnycallExecutor(localAnyCallExecutorAddress).context();
+        if (from != rootBridgeAgentAddress) revert AnycallUnauthorizedCaller();
+    }
+
+    /// @notice Modifier that verifies caller is Branch Bridge Agent's Router.
+    modifier requiresRouter() {
+        _requiresRouter();
+        _;
+
+===== src/ulysses-omnichain/RootBridgeAgent.sol:875-990 | git_blob=34f42866648199f578b628798402256223290276 =====
+            initialGas = _initialGas;
+
+            //Get fromChainId from AnyExecutor Context
+            (, uint256 _fromChainId) = _getContext();
+
+            //Save fromChainId
+            fromChainId = _fromChainId.toUint24();
+
+            //Swap in all deposited Gas
+            _userFeeInfo.depositedGas = _gasSwapIn(
+                uint256(uint128(bytes16(data[data.length - PARAMS_GAS_IN:data.length - PARAMS_GAS_OUT]))), fromChainId
+            ).toUint128();
+
+            //Save Gas to Swap out to destination chain
+            _userFeeInfo.gasToBridgeOut = uint128(bytes16(data[data.length - PARAMS_GAS_OUT:data.length]));
+        } else {
+            //Local Chain initiated call
+            fromChainId = localChainId;
+
+            //Save depositedGas
+            _userFeeInfo.depositedGas = uint128(bytes16(data[data.length - 32:data.length - 16]));
+
+            //Save Gas to Swap out to destination chain
+            _userFeeInfo.gasToBridgeOut = _userFeeInfo.depositedGas;
+        }
+
+        if (_userFeeInfo.depositedGas < _userFeeInfo.gasToBridgeOut) {
+            _forceRevert();
+            //Return true to avoid triggering anyFallback in case of `_forceRevert()` failure
+            return (true, "Not enough gas to bridge out");
+        }
+
+        //Store User Fee Info
+        userFeeInfo = _userFeeInfo;
+
+        //Read Bridge Agent Action Flag attached from cross-chain message header.
+        bytes1 flag = data[0];
+
+        //DEPOSIT FLAG: 0 (System request / response)
+        if (flag == 0x00) {
+            //Get nonce
+            uint32 nonce = uint32(bytes4(data[PARAMS_START:PARAMS_TKN_START]));
+
+            //Check if tx has already been executed
+            if (executionHistory[fromChainId][nonce]) {
+                _forceRevert();
+                //Return true to avoid triggering anyFallback in case of `_forceRevert()` failure
+                return (true, "already executed tx");
+            }
+
+            //Try to execute remote request
+            try RootBridgeAgentExecutor(bridgeAgentExecutorAddress).executeSystemRequest(
+                localRouterAddress, data, fromChainId
+            ) returns (bool, bytes memory res) {
+                (success, result) = (true, res);
+            } catch (bytes memory reason) {
+                //Interaction failure trigger fallback
+                (success, result) = (false, reason);
+            }
+
+            //Update tx state as executed
+            executionHistory[fromChainId][nonce] = true;
+
+            //DEPOSIT FLAG: 1 (Call without Deposit)
+        } else if (flag == 0x01) {
+            //Get Deposit Nonce
+            uint32 nonce = uint32(bytes4(data[PARAMS_START:PARAMS_TKN_START]));
+
+            //Check if tx has already been executed
+            if (executionHistory[fromChainId][nonce]) {
+                _forceRevert();
+                //Return true to avoid triggering anyFallback in case of `_forceRevert()` failure
+                return (true, "already executed tx");
+            }
+
+            //Try to execute remote request
+            try RootBridgeAgentExecutor(bridgeAgentExecutorAddress).executeNoDeposit(
+                localRouterAddress, data, fromChainId
+            ) returns (bool, bytes memory res) {
+                (success, result) = (true, res);
+            } catch (bytes memory reason) {
+                //No new asset deposit no need to trigger fallback
+                (success, result) = (true, reason);
+            }
+
+            //Update tx state as executed
+            executionHistory[fromChainId][nonce] = true;
+
+            //DEPOSIT FLAG: 2 (Call with Deposit)
+        } else if (flag == 0x02) {
+            //Get Deposit Nonce
+            uint32 nonce = uint32(bytes4(data[PARAMS_START:PARAMS_TKN_START]));
+
+            //Check if tx has already been executed
+            if (executionHistory[fromChainId][nonce]) {
+                _forceRevert();
+                //Return true to avoid triggering anyFallback in case of `_forceRevert()` failure
+                return (true, "already executed tx");
+            }
+
+            //Try to execute remote request
+            try RootBridgeAgentExecutor(bridgeAgentExecutorAddress).executeWithDeposit(
+                localRouterAddress, data, fromChainId
+            ) returns (bool, bytes memory res) {
+                (success, result) = (true, res);
+            } catch (bytes memory reason) {
+                result = reason;
+            }
+
+            //Update tx state as executed
+            executionHistory[fromChainId][nonce] = true;
+
+            //DEPOSIT FLAG: 3 (Call with multiple asset Deposit)
+        } else if (flag == 0x03) {
+            //Get deposit nonce
+            uint32 nonce = uint32(bytes4(data[2:6]));
+
+===== src/ulysses-omnichain/RootBridgeAgent.sol:1280-1345 | git_blob=34f42866648199f578b628798402256223290276 =====
+    /// @notice Modifier verifies the caller is the Anycall Executor or Local Branch Bridge Agent.
+    modifier requiresExecutor() {
+        _requiresExecutor();
+        _;
+    }
+
+    /// @notice Verifies the caller is the Anycall Executor or Local Branch Bridge Agent. Internal function used in modifier to reduce contract bytesize.
+    function _requiresExecutor() internal view {
+        if (msg.sender == getBranchBridgeAgent[localChainId]) return;
+
+        if (msg.sender != localAnyCallExecutorAddress) revert AnycallUnauthorizedCaller();
+        (address from, uint256 fromChainId,) = IAnycallExecutor(localAnyCallExecutorAddress).context();
+        if (getBranchBridgeAgent[fromChainId] != from) revert AnycallUnauthorizedCaller();
+    }
+
+    /// @notice Modifier that verifies msg sender is the Bridge Agent's Router
+    modifier requiresRouter() {
+        _requiresRouter();
+        _;
+    }
+
+    /// @notice Internal function to verify msg sender is Bridge Agent's Router. Reuse to reduce contract bytesize.
+    function _requiresRouter() internal view {
+        if (msg.sender != localRouterAddress) revert UnrecognizedCallerNotRouter();
+    }
+
+    /// @notice Modifier that verifies msg sender is Bridge Agent Executor.
+    modifier requiresAgentExecutor() {
+        if (msg.sender != bridgeAgentExecutorAddress) revert UnrecognizedExecutor();
+        _;
+    }
+
+    /// @notice Modifier that verifies msg sender is Local Branch Bridge Agent.
+    modifier requiresLocalBranchBridgeAgent() {
+        if (msg.sender != getBranchBridgeAgent[localChainId]) {
+            revert UnrecognizedExecutor();
+        }
+        _;
+    }
+
+    /// @notice Modifier that verifies msg sender is the Local Port.
+    modifier requiresPort() {
+        if (msg.sender != localPortAddress) revert UnrecognizedPort();
+        _;
+    }
+
+    /// @notice Modifier that verifies msg sender is the Bridge Agent's Manager.
+    modifier requiresManager() {
+        if (msg.sender != IPort(localPortAddress).getBridgeAgentManager(address(this))) {
+            revert UnrecognizedBridgeAgentManager();
+        }
+        _;
+    }
+
+    fallback() external payable {}
+}
+
+===== src/ulysses-omnichain/RootBridgeAgentExecutor.sol:1-100 | git_blob=f49aac0f8144da4d04e5c9ef8eed7767caef4c2d =====
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.0;
+
+import {Ownable} from "solady/auth/Ownable.sol";
+
+import {IRootRouter as IRouter} from "./interfaces/IRootRouter.sol";
+import {IRootBridgeAgent} from "./interfaces/IRootBridgeAgent.sol";
+
+import {DepositParams, DepositMultipleParams} from "./interfaces/IRootBridgeAgent.sol";
+import {RootBridgeAgent} from "./RootBridgeAgent.sol";
+
+/// @title Library for Root Bridge Agent Executor Deployment
+library DeployRootBridgeAgentExecutor {
+    function deploy(address _owner) external returns (address) {
+        return address(new RootBridgeAgentExecutor(_owner));
+    }
+}
+
+/**
+ * @title  Root Bridge Agent Executor Contract
+ * @notice This contract is used for requesting token settlement clearance and
+ *         executing transaction requests from the branch chains.
+ * @dev    Execution is "sandboxed" meaning upon tx failure both token settlements
+ *         and interactions with external contracts should be reverted and caught.
+ */
+contract RootBridgeAgentExecutor is Ownable {
+    /*///////////////////////////////////////////////////////////////
+                            ENCODING CONSTS
+    //////////////////////////////////////////////////////////////*/
+
+    /// Remote Execution Consts
+
+    uint8 internal constant PARAMS_START = 1;
+
+    uint8 internal constant PARAMS_START_SIGNED = 21;
+
+    uint8 internal constant PARAMS_END_OFFSET = 9;
+
+    uint8 internal constant PARAMS_END_SIGNED_OFFSET = 29;
+
+    uint8 internal constant PARAMS_ENTRY_SIZE = 32;
+
+    uint8 internal constant PARAMS_ADDRESS_SIZE = 20;
+
+    uint8 internal constant PARAMS_TKN_SET_SIZE = 104;
+
+    uint8 internal constant PARAMS_TKN_SET_SIZE_MULTIPLE = 128;
+
+    uint8 internal constant PARAMS_GAS_IN = 32;
+
+    uint8 internal constant PARAMS_GAS_OUT = 16;
+
+    /// BridgeIn Consts
+
+    uint8 internal constant PARAMS_TKN_START = 5;
+
+    uint8 internal constant PARAMS_AMT_OFFSET = 64;
+
+    uint8 internal constant PARAMS_DEPOSIT_OFFSET = 96;
+
+    constructor(address owner) {
+        _initializeOwner(owner);
+    }
+
+    /*///////////////////////////////////////////////////////////////
+                        EXECUTOR EXTERNAL FUNCTIONS
+    //////////////////////////////////////////////////////////////*/
+
+    /**
+     * @notice Execute a system request from a remote chain
+     * @param _router The router contract address
+     * @param _data The encoded request data
+     * @param _fromChainId The chain id of the chain that sent the request
+     * @return success Whether the request was successful
+     * @return result The result of the request
+     * @dev DEPOSIT FLAG: 0 (System request / response)
+     */
+    function executeSystemRequest(address _router, bytes calldata _data, uint24 _fromChainId)
+        external
+        onlyOwner
+        returns (bool success, bytes memory result)
+    {
+        //Try to execute remote request
+        (success, result) = IRouter(_router).anyExecuteResponse(
+            bytes1(_data[PARAMS_TKN_START]), _data[6:_data.length - PARAMS_GAS_IN], _fromChainId
+        );
+    }
+
+    /**
+     * @notice Execute a remote request from a remote chain
+     * @param _router The router contract address
+     * @param _data The encoded request data
+     * @param _fromChainId The chain id of the chain that sent the request
+     * @return success Whether the request was successful
+     * @return result The result of the request
+     * @dev DEPOSIT FLAG: 1 (Call without Deposit)
+     */
+    function executeNoDeposit(address _router, bytes calldata _data, uint24 _fromChainId)
+        external
+        onlyOwner
+
+===== src/ulysses-omnichain/factories/ERC20hTokenBranchFactory.sol:1-95 | git_blob=e0ba37e050ac5e5a96a06d7afced2a40fc27ace7 =====
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.0;
+
+import {Ownable} from "solady/auth/Ownable.sol";
+
+import {ERC20} from "../token/ERC20hTokenBranch.sol";
+
+import {IERC20hTokenBranchFactory, ERC20hTokenBranch} from "../interfaces/IERC20hTokenBranchFactory.sol";
+
+/// @title ERC20hTokenBranch Factory Contract
+contract ERC20hTokenBranchFactory is Ownable, IERC20hTokenBranchFactory {
+    /// @notice Local Network Identifier.
+    uint24 public immutable localChainId;
+
+    /// @notice Local Port Address
+    address immutable localPortAddress;
+
+    /// @notice Local Branch Core Router Address responsible for the addition of new tokens to the system.
+    address localCoreRouterAddress;
+
+    /// @notice Local hTokens deployed in current chain.
+    ERC20hTokenBranch[] public hTokens;
+
+    /// @notice Number of hTokens deployed in current chain.
+    uint256 public hTokensLenght;
+
+    constructor(uint24 _localChainId, address _localPortAddress) {
+        require(_localPortAddress != address(0), "Port address cannot be 0");
+
+        localChainId = _localChainId;
+        localPortAddress = _localPortAddress;
+        _initializeOwner(msg.sender);
+    }
+
+    function initialize(address _wrappedNativeTokenAddress, address _coreRouter) external onlyOwner {
+        require(_coreRouter != address(0), "CoreRouter address cannot be 0");
+
+        ERC20hTokenBranch newToken = new ERC20hTokenBranch(
+            ERC20(_wrappedNativeTokenAddress).name(),
+            ERC20(_wrappedNativeTokenAddress).symbol(),
+            localPortAddress
+        );
+
+        hTokens.push(newToken);
+        hTokensLenght++;
+
+        localCoreRouterAddress = _coreRouter;
+
+        renounceOwnership();
+    }
+
+    /*///////////////////////////////////////////////////////////////
+                            hTOKEN FUNCTIONS
+    //////////////////////////////////////////////////////////////*/
+    /**
+     * @notice Function to create a new hToken.
+     * @param _name Name of the Token.
+     * @param _symbol Symbol of the Token.
+     */
+    function createToken(string memory _name, string memory _symbol)
+        external
+        requiresCoreRouter
+        returns (ERC20hTokenBranch newToken)
+    {
+        newToken = new ERC20hTokenBranch(_name, _symbol, localPortAddress);
+        hTokens.push(newToken);
+        hTokensLenght++;
+    }
+
+    /*///////////////////////////////////////////////////////////////
+                                MODIFIERS
+    //////////////////////////////////////////////////////////////*/
+
+    /// @notice Modifier that verifies msg sender is the RootInterface Contract from Root Chain.
+    modifier requiresCoreRouter() {
+        if (msg.sender != localCoreRouterAddress) revert UnrecognizedCoreRouter();
+        _;
+    }
+
+    /// @notice Modifier that verifies msg sender is the Branch Port Contract from Local Chain.
+    modifier requiresPort() {
+        if (msg.sender != localPortAddress) revert UnrecognizedPort();
+        _;
+    }
+}
+
+===== src/ulysses-omnichain/token/ERC20hTokenBranch.sol:1-60 | git_blob=5a592818b504caa8386a26c4376ec104775e8da0 =====
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.0;
+
+import {Ownable} from "solady/auth/Ownable.sol";
+
+import {ERC20} from "solmate/tokens/ERC20.sol";
+
+import {IERC20hTokenBranch} from "../interfaces/IERC20hTokenBranch.sol";
+
+/// @title ERC20 hToken Branch Contract
+contract ERC20hTokenBranch is ERC20, Ownable, IERC20hTokenBranch {
+    constructor(string memory _name, string memory _symbol, address _owner)
+        ERC20(string(string.concat("Hermes - ", _name)), string(string.concat("h-", _symbol)), 18)
+    {
+        _initializeOwner(_owner);
+    }
+
+    /*///////////////////////////////////////////////////////////////
+                        ERC20 LOGIC
+    //////////////////////////////////////////////////////////////*/
+
+    /// @inheritdoc IERC20hTokenBranch
+    function mint(address account, uint256 amount) external override onlyOwner returns (bool) {
+        _mint(account, amount);
+        return true;
+    }
+
+    /// @inheritdoc IERC20hTokenBranch
+    function burn(uint256 value) public override onlyOwner {
+        _burn(msg.sender, value);
+    }
+}
+

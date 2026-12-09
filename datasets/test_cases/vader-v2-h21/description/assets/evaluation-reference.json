@@ -1,0 +1,160 @@
+{
+  "schema_version": 1,
+  "revision": 2,
+  "findings": [
+    {
+      "id": "H-21",
+      "description": "`VaderPoolV2.mintFungible()` 接受调用者指定的付款账户 `from` 与 LP 接收者 `to`，并以池合约身份从 `from` 执行两种代币的 `transferFrom` 后铸造 LP；`mintSynth()` 也允许指定 `from`/`to`，从该账户转入 nativeAsset 并铸造合成代币。两入口未限制必须由 Router 或资产主体调用，因此在受害者对池已有 allowance、余额充足且业务检查可通过时，第三方可以令受害者出资而把 LP/synth 发给自己。Allowance 只授权池作为 spender，不证明当前外部调用者有权决定资金用途和权益受益人。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "代表用户投入资金的铸造应由可信 Router 或资产主体授权，且投入对应权益应归付款用户；其他池操作的 onlyRouter 约束支持此区别。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "statement": "受害者 token allowance 与余额、池支持状态和成功铸造量依赖链上状态，源码不证明实际损失。",
+          "affects": "exploitability",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/VaderPoolV2.sol",
+          "contract": "VaderPoolV2",
+          "function": "mintSynth(IERC20,uint256,address,address)",
+          "start_line": 5964,
+          "end_line": 6005,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/VaderPoolV2.sol",
+          "contract": "VaderPoolV2",
+          "function": "mintFungible(IERC20,uint256,uint256,address,address)",
+          "start_line": 6122,
+          "end_line": 6173,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/VaderPoolV2.sol",
+          "contract": "BasePoolV2",
+          "function": "onlyRouter()",
+          "start_line": 5702,
+          "end_line": 5718,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/VaderPoolV2.sol",
+            "sha256": "d146799738c70f39f15d24739b21d1e1510117057e2402f195f0fed791ae8976"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/VaderPoolV2.sol",
+          "sha256": "d146799738c70f39f15d24739b21d1e1510117057e2402f195f0fed791ae8976",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 5964,
+          "end_line": 6005,
+          "quote": "    function mintSynth(\n        IERC20 foreignAsset,\n        uint256 nativeDeposit,\n        address from,\n        address to\n    )\n        external\n        override\n        nonReentrant\n        supportedToken(foreignAsset)\n        returns (uint256 amountSynth)\n    {\n        nativeAsset.safeTransferFrom(from, address(this), nativeDeposit);\n\n        ISynth synth = synthFactory.synths(foreignAsset);\n\n        if (synth == ISynth(_ZERO_ADDRESS))\n            synth = synthFactory.createSynth(\n                IERC20Extended(address(foreignAsset))\n            );\n\n        (uint112 reserveNative, uint112 reserveForeign, ) = getReserves(\n            foreignAsset\n        ); // gas savings\n\n        amountSynth = VaderMath.calculateSwap(\n            nativeDeposit,\n            reserveNative,\n            reserveForeign\n        );\n\n        // TODO: Clarify\n        _update(\n            foreignAsset,\n            reserveNative + nativeDeposit,\n            reserveForeign,\n            reserveNative,\n            reserveForeign\n        );\n\n        synth.mint(to, amountSynth);\n    }",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/VaderPoolV2.sol",
+          "sha256": "d146799738c70f39f15d24739b21d1e1510117057e2402f195f0fed791ae8976",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 6122,
+          "end_line": 6173,
+          "quote": "    function mintFungible(\n        IERC20 foreignAsset,\n        uint256 nativeDeposit,\n        uint256 foreignDeposit,\n        address from,\n        address to\n    ) external override nonReentrant returns (uint256 liquidity) {\n        IERC20Extended lp = wrapper.tokens(foreignAsset);\n\n        require(\n            lp != IERC20Extended(_ZERO_ADDRESS),\n            \"VaderPoolV2::mintFungible: Unsupported Token\"\n        );\n\n        (uint112 reserveNative, uint112 reserveForeign, ) = getReserves(\n            foreignAsset\n        ); // gas savings\n\n        nativeAsset.safeTransferFrom(from, address(this), nativeDeposit);\n        foreignAsset.safeTransferFrom(from, address(this), foreignDeposit);\n\n        PairInfo storage pair = pairInfo[foreignAsset];\n        uint256 totalLiquidityUnits = pair.totalSupply;\n        if (totalLiquidityUnits == 0) liquidity = nativeDeposit;\n        else\n            liquidity = VaderMath.calculateLiquidityUnits(\n                nativeDeposit,\n                reserveNative,\n                foreignDeposit,\n                reserveForeign,\n                totalLiquidityUnits\n            );\n\n        require(\n            liquidity > 0,\n            \"VaderPoolV2::mintFungible: Insufficient Liquidity Provided\"\n        );\n\n        pair.totalSupply = totalLiquidityUnits + liquidity;\n\n        _update(\n            foreignAsset,\n            reserveNative + nativeDeposit,\n            reserveForeign + foreignDeposit,\n            reserveNative,\n            reserveForeign\n        );\n\n        lp.mint(to, liquidity);\n\n        emit Mint(from, to, nativeDeposit, foreignDeposit);\n    }",
+          "supports": [
+            "root_cause",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/VaderPoolV2.sol",
+          "sha256": "d146799738c70f39f15d24739b21d1e1510117057e2402f195f0fed791ae8976",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 5702,
+          "end_line": 5718,
+          "quote": "    function _onlyRouter() private view {\n        require(\n            msg.sender == router,\n            \"BasePoolV2::_onlyRouter: Only Router is allowed to call\"\n        );\n    }\n\n    /* ========== MODIFIERS ========== */\n\n    /*\n     * @dev Modifier that only allows continuation of execution\n     * if {msg.sender} is Router.\n     **/\n    modifier onlyRouter() {\n        _onlyRouter();\n        _;\n    }",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "edf6f11c3909e96a54c94ad39345c08ba126812aa6dc5cb667fd57e00be3efbc",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "ERC-20 allowance 只表示用户允许池扣款，不表示任意第三方都能决定资金用途和权益归属。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_3",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "de0161ae039231bb18282fdfc2c1e5415dc74fef2599607cf5e337d6cc5f26c3",
+        "note": "已逐行核对两种铸造入口的 from/to 参数、转账调用主体及 Router modifier 的定义/使用差异。描述保留 ERC20 allowance 与调用者资金处置授权的区别。",
+        "source_rebindings": [
+          {
+            "type": "mechanical_source_rebind",
+            "agent": "Codex/source_scope_pruning_v2",
+            "at": "2026-11-01T11:33:42.220767Z",
+            "run": "misc/dataset-workbench/source-scope-pruning-runs/20261101-vader-test-code-v2/vader-v2-h21",
+            "source_path": "buggy/VaderPoolV2.sol",
+            "old_source_sha256": "3d1b89a4481fa3d97709ffde3f3676931a02d1d15aa9b6a01bbe668ebede5e88",
+            "source_sha256": "d146799738c70f39f15d24739b21d1e1510117057e2402f195f0fed791ae8976",
+            "parent_review": {
+              "status": "source_checked",
+              "review_type": "agent_source_review",
+              "reviewer": "Codex/reference_batch_3",
+              "reviewed_at": "2026-10-29T12:26:33.761908Z",
+              "reviewed_content_sha256": "cbecd0383a582937231ef3c9775e42c12976a2059ceb729d58e944cd1902a976",
+              "note": "已逐行核对两种铸造入口的 from/to 参数、转账调用主体及 Router modifier 的定义/使用差异。描述保留 ERC20 allowance 与调用者资金处置授权的区别。"
+            },
+            "new_content_sha256": "de0161ae039231bb18282fdfc2c1e5415dc74fef2599607cf5e337d6cc5f26c3",
+            "prior_decision_preserved": true,
+            "new_human_review": false,
+            "facts_quotes_and_qualifications_unchanged": true
+          }
+        ]
+      }
+    }
+  ]
+}

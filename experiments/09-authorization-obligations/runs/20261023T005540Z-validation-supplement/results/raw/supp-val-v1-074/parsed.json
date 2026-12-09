@@ -1,0 +1,110 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed all supplied units for authorization across ownership, token allowances, bridge messages, retries, liquidity withdrawals, redemption, and executor calls. Two executor capability-isolation defects are supported.",
+  "findings": [
+    {
+      "id": "AUTH-01",
+      "title": "Execution payloads can grant unrestricted authority over executor WETH",
+      "authorization_rule": "A bridge execution authorizes spending its transaction amount, not granting access to unrelated executor funds.",
+      "rule_basis": "Source-supported inference from the documented transaction amount, the amount-sized approval, the balance-delta calculation, and the excess refund. These express per-execution funding isolation.",
+      "locations": [
+        {
+          "file": "unit_024.sol",
+          "line": 31,
+          "evidence": "The executor approves the target for the transaction amount."
+        },
+        {
+          "file": "unit_024.sol",
+          "line": 33,
+          "evidence": "target.call(callPayload) permits calling WETH itself with arbitrary approval calldata."
+        },
+        {
+          "file": "unit_024.sol",
+          "line": 40,
+          "evidence": "The balance-delta check detects immediate spending but does not inspect newly granted allowances."
+        },
+        {
+          "file": "unit_025.sol",
+          "line": 280,
+          "evidence": "Authenticated bridge payloads supply the executor target and callPayload."
+        }
+      ],
+      "reachable_path": [
+        "A user submits bridgeWithPayload with the destination WETH contract as target and approve(attacker, maximum) as additionalPayload.",
+        "Normal authenticated delivery reaches onOFTReceived and executor.execute.",
+        "In WETH mode, the executor calls WETH.approve as the executor itself.",
+        "Approval changes no WETH balance, so the balance-delta calculation passes and the transaction amount is refunded.",
+        "The attacker subsequently uses the new allowance to transfer unrelated WETH held by the executor."
+      ],
+      "preconditions": [
+        "The router owns the configured executor and bridge delivery is configured normally.",
+        "Execution selects WETH mode and the destination router has sufficient reserves.",
+        "WETH implements the supplied ERC20 approval and transferFrom semantics.",
+        "The executor holds unrelated WETH when the attacker exercises the allowance; this can be a pre-existing balance."
+      ],
+      "impact": "A funded bridge user can create an unlimited spending capability over executor WETH, exceeding the amount authorized for that execution.",
+      "counterevidence_considered": [
+        "execute is onlyOwner, but the router exposes the target and calldata through its public bridge workflow.",
+        "The authenticated OFT path proves message provenance, not authority to grant unrestricted executor allowances.",
+        "Immediate overspending can revert through checked balance arithmetic; approval does not change balances and survives that check.",
+        "No persistent executor balance is assumed for a particular deployment; theft requires the stated balance precondition."
+      ],
+      "root_cause": "B6: forwarding user-selected calldata under the executor's identity expands a bounded execution capability into unrestricted token-approval authority.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-02",
+      "title": "Refunded WETH leaves a reusable target allowance",
+      "authorization_rule": "A target's spending entitlement for one execution must not remain usable against unrelated funds after that execution's unspent funding is refunded.",
+      "rule_basis": "Source-supported inference from approving only the transaction amount and explicitly refunding its unused portion to the sender.",
+      "locations": [
+        {
+          "file": "unit_024.sol",
+          "line": 31,
+          "evidence": "weth.approve(target, amount) establishes the target's spending capability."
+        },
+        {
+          "file": "unit_024.sol",
+          "line": 35,
+          "evidence": "On target failure, the full amount is refunded without clearing the prior approval."
+        },
+        {
+          "file": "unit_024.sol",
+          "line": 44,
+          "evidence": "On success, remainingAfterCall is refunded without revoking the unused allowance."
+        }
+      ],
+      "reachable_path": [
+        "A user bridges with a controlled target contract and selects WETH execution.",
+        "The executor approves that target for amount.",
+        "The target returns without spending, or reverts; the executor refunds the funded amount.",
+        "The target retains the unused allowance and later calls WETH.transferFrom(executor, attacker, amount) against unrelated executor funds."
+      ],
+      "preconditions": [
+        "Normal bridge delivery reaches a router-owned executor in WETH mode.",
+        "The target leaves some allowance unused.",
+        "WETH follows the supplied ERC20 allowance semantics.",
+        "The executor has unrelated WETH available when the retained allowance is exercised."
+      ],
+      "impact": "A target can spend its execution allowance after the corresponding funding has already been refunded, taking unrelated executor WETH.",
+      "counterevidence_considered": [
+        "A failed target call rolls back target-side changes, but not the approval made before that call.",
+        "A later execution against the same target may overwrite its allowance; no such execution is required before exploitation.",
+        "The normal executor flow refunds leftovers, so an unrelated balance is an explicit prerequisite rather than an assumed deployment fact.",
+        "Unlike AUTH-01, this requires no arbitrary call to WETH.approve; the executor's ordinary approval creates the residual capability."
+      ],
+      "root_cause": "B1: execution completion and refund do not retire the transaction-scoped spending capability.",
+      "confidence": "high"
+    }
+  ],
+  "uncertainties": [
+    "WETH and LayerZero endpoint implementations and deployed configuration were not supplied.",
+    "The router ignores the authenticated OFT sender and accepts a payload refund address. Direct OFT senders still supply the credited tokens, and no exclusive remote-router admission policy is established; this is not reported as an authorization violation.",
+    "No evidence establishes that deployed executors retain unrelated WETH balances."
+  ],
+  "coverage_limits": [
+    "Static review only; no tools or execution tests were used.",
+    "Privileged owner minting, burning, configuration, and router replacement were treated as trusted documented powers.",
+    "External endpoint verification, replay protection, and WETH implementation behavior could not be independently assessed."
+  ]
+}

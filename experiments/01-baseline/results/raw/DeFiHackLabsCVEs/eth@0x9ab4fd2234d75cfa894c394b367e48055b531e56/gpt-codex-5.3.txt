@@ -1,0 +1,45 @@
+### Access Control Findings
+
+#### 1) `Owned.owned()` — **critical ownership takeover**
+- **File:** `MainContractFlattened.sol`
+- **Line:** **10-12**
+- **(Same bug duplicated in `RobotBTC.sol`, line ~6-8)**
+
+**Why vulnerable:**
+- In Solidity `0.4.18`, constructor must be named exactly as contract name (`Owned`) or use `constructor` keyword.
+- The function is named `owned()` (lowercase), so it is **not a constructor** and remains a normal `public` function.
+- It directly sets:
+  ```solidity
+  owner = msg.sender;
+  ```
+  with **no access control**.
+- Therefore, **any external account can become owner at any time**, including after deployment and even after a legitimate owner is set.
+
+**Impact:**
+Attacker can take over all `onlyOwner` privileged operations in `RobotBTC`, including:
+- `mintToken(...)`
+- `freezeAccount(...)`
+- `setPrices(...)`
+- `setExchange(...)`
+- `transferOwnership(...)`
+
+---
+
+### Proof of Concept (PoC)
+
+1. Deploy `RobotBTC`.
+2. Call `owner()` → likely `0x0000000000000000000000000000000000000000` initially (since intended constructor never ran).
+3. From attacker EOA, call:
+   ```solidity
+   owned()
+   ```
+4. Call `owner()` again → now equals attacker address.
+5. Attacker now successfully calls privileged function, e.g.:
+   ```solidity
+   mintToken(attacker, 1_000_000_000)
+   ```
+   which should have been admin-only but is now attacker-controlled due to takeover.
+
+---
+
+If you want, I can also provide a patched version (safe constructor + one-time initialization guard) compatible with `0.4.18`.

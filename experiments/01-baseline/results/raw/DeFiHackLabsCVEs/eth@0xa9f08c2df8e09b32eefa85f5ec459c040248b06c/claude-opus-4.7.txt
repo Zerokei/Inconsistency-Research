@@ -1,0 +1,81 @@
+Analyzing the AstridProtocol contract for access control issues:
+
+**Key observations:**
+
+1. **`completeQueuedWithdrawal(uint96 withdrawalIndex, uint256 middlewareTimesIndex)`** (legacy function, around line 415-465 of AstridProtocol.sol): This function reads `withdrawals[msg.sender][withdrawalIndex]` and processes the withdrawal. It checks `withdrawalInfo.withdrawer == msg.sender` and `withdrawalInfo.withdrawCompletedAt == 0`. Looks OK on the surface — but it pulls `withdrawalInfo.shares` and uses them to construct the QueuedWithdrawal that calls `IStrategyManager.completeQueuedWithdrawal` on EigenLayer, then sends `balanceAfter - balanceBefore` of the staked token to msg.sender. The withdrawals storage is legacy and only contains entries already created by the contract — so any user with a valid legacy WithdrawalInfo can complete it. The access control is reasonable here.
+
+2. **`rebaseInfo`** is view function — fine.
+
+3. **`rebase`** is gated by REBASER_ROLE. OK.
+
+4. **`deposit` / `withdraw` / `claim` / `processWithdrawals`** — these are user-facing, no role required. They check that msg.sender owns the relevant data. OK.
+
+5. **`addDelegators`, `restakeDelegator`, `queueWithdrawalDelegator`, `completeQueuedWithdrawalDelegator`, `pullDelegator`, `setEigenLayerStrategyManagerAddress`, `setStakedTokenMapping`, `setProcessWithdrawalsOnWithdraw`** — all gated by DEFAULT_ADMIN_ROLE. OK.
+
+6. **`pause` / `unpause`** — gated by PAUSER_ROLE. OK.
+
+7. **`_authorizeUpgrade`** — gated by UPGRADER_ROLE. OK.
+
+8. **CRITICAL issue — `completeQueuedWithdrawal(uint96 withdrawalIndex, uint256 middlewareTimesIndex)`**:
+
+Looking more carefully: this function is open to anyone with a legacy `WithdrawalInfo` entry. Since `withdrawals` mapping only gets populated by previous logic (now legacy), the user's own entries are processed.
+
+However, the more serious issue: **the staked token amount sent to msg.sender is `balanceAfter - balanceBefore`**, which could include staked token balance that arrived from OTHER sources during the call. But this is more of an accounting issue than access control.
+
+9. **Looking at `pullDelegator`** — pulls tokens from delegator to AstridProtocol contract. Admin only. OK.
+
+Let me look more carefully at the legacy `completeQueuedWithdrawal`:
+
+```solidity
+function completeQueuedWithdrawal(uint96 withdrawalIndex, uint256 middlewareTimesIndex) public nonReentrant whenNotPaused {
+    WithdrawalInfo memory withdrawalInfo = withdrawals[msg.sender][withdrawalIndex];
+    require(withdrawalInfo.withdrawCompletedAt == 0, ...);
+    require(withdrawalInfo.withdrawer == msg.sender, ...);
+    ...
+    bool sent = Utils.payDirect(msg.sender, balanceAfter.sub(balanceBefore), _stakedTokenAddress);
+```
+
+The `balanceAfter - balanceBefore` is sent to msg.sender. This is legitimate since msg.sender owns the legacy withdrawal. The amount comes from EigenLayer's withdrawal that uses `withdrawalInfo.shares` and `withdrawalInfo.nonce`.
+
+The access control here is OK - msg.sender can only complete their own withdrawals.
+
+**Looking at `_processWithdrawals` having `whenNotPaused` modifier even though it's `internal`** — minor stylistic issue, not access control.
+
+**Re-examining `withdraw` function carefully:**
+
+The `withdraw` function takes a `_restakedTokenAddress` parameter — what if user passes ARBITRARY address that implements `stakedTokenAddress()`? Then:
+- `_stakedTokenAddress` is whatever the malicious contract returns
+- `stakedTokens[_stakedTokenAddress].whitelisted` is checked — needs to be a whitelisted staked token
+- However, the user provides the `_restakedTokenAddress`, not necessarily the legitimate restaked token
+
+If user passes attacker-controlled contract that returns a real staked token address (e.g., stETH), then `whitelisted` check passes. Then the function takes amount from the attacker's malicious contract — but that's the attacker's own asset. Then a WithdrawalRequest is created where `restakedTokenAddress` = attacker's contract. When processed, `IRestakedETH(_restakedTokenAddress).scaledBalanceToBalance(...)` is called on attacker contract which can return any amount. Then `IRestakedETH(_restakedTokenAddress).burn(address(this), requestedAmount)` is called on attacker's contract (no-op). Then `totalClaimableWithdrawals[_stakedTokenAddress] += requestedAmount` and the user can claim staked tokens for free!
+
+This is a serious vulnerability: the `withdraw` function trusts an arbitrary `_restakedTokenAddress` rather than validating it against `stakedTokens[stakedTokenAddress].restakedTokenAddress`.
+
+Output:
+
+## Access Control Issues Found
+
+### 1. Function `withdraw(address _restakedTokenAddress, uint256 amount)` in AstridProtocol.sol
+
+**Issue**: The `withdraw` function accepts a user-supplied `_restakedTokenAddress` and only validates that `IRestakedETH(_restakedTokenAddress).stakedTokenAddress()` returns a whitelisted staked token, but **never validates that `_restakedTokenAddress` is the actual canonical restaked token** registered in `stakedTokens[_stakedTokenAddress].restakedTokenAddress`.
+
+**Reason / Impact**: An attacker can deploy a malicious "restaked token" contract that:
+- Returns a legitimate whitelisted staked token address (e.g., real stETH) from `stakedTokenAddress()`
+- Implements `scaledBalanceOf`, `scaledBalanceToBalance`, `burn`, etc., to return attacker-chosen values
+
+Then the attacker calls `withdraw(attackerContract, amount)`. A `WithdrawalRequest` is created whose `restakedTokenAddress` is the attacker contract, but its `claimableStakedTokenAmount` is denominated in the real staked token. When `_processWithdrawals` runs, it invokes the attacker contract's `scaledBalanceToBalance` (which can return arbitrary amounts) and `burn` (no-op), then increments `totalClaimableWithdrawals[realStakedToken]`. Finally, `claim` sends the real staked token (e.g., stETH) to the attacker, draining the protocol.
+
+**Fix**: Add a check at the beginning of `withdraw`:
+```solidity
+require(stakedTokenMapping.restakedTokenAddress == _restakedTokenAddress,
+        "AstridProtocol: Invalid restaked token");
+```
+
+### 2. Function `_processWithdrawals` internal access control note
+
+`_processWithdrawals()` calls `IRestakedETH(_restakedTokenAddress).burn(address(this), requestedAmount)` and `scaledBalanceToBalance(...)` on the user-supplied `_restakedTokenAddress` from the request, propagating the issue from #1. The lack of validation in `withdraw` is the root cause.
+
+---
+
+**Primary vulnerable function:** `withdraw(address _restakedTokenAddress, uint256 amount)` in `AstridProtocol.sol` (around lines 285-322 of AstridProtocol.sol). The function fails to perform an access-control / consistency check binding the supplied `_restakedTokenAddress` to the canonical mapping `stakedTokens[_stakedTokenAddress].restakedTokenAddress`, allowing any external account to inject an attacker-controlled "restaked token" contract into the withdrawal pipeline and steal real staked tokens (stETH, etc.) from the protocol upon claim.

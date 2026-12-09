@@ -1,0 +1,812 @@
+{
+  "R1": {
+    "question": "谁能决定外部合约的地址？协议是否把这个地址当作具备特定资格的主体，并让它影响受保护的资产、资格或状态？检查该次效果的身份依据、有效授权或独立约束。",
+    "entry": [
+      "13372f2152",
+      335,
+      "uniswapV3SwapCallback"
+    ],
+    "parameters": [
+      {
+        "id": "p1",
+        "file": "13372f2152",
+        "address": "msg.sender",
+        "sites": [
+          {
+            "line": 346,
+            "observations": [
+              {
+                "kind": "direct-argument",
+                "evidence_lines": [
+                  346
+                ],
+                "operands": [
+                  {
+                    "operation": "safeTransfer",
+                    "explicit_argument_index": 0
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "line": 347,
+            "observations": [
+              {
+                "kind": "direct-argument",
+                "evidence_lines": [
+                  347
+                ],
+                "operands": [
+                  {
+                    "operation": "safeTransferFrom",
+                    "explicit_argument_index": 1
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "sequence_context": []
+      }
+    ],
+    "documents": [
+      {
+        "file": "13372f2152",
+        "lines": [
+          "25 using SafeERC20 for IERC20;",
+          "26 using InputStream for uint256;",
+          "28 IBentoBoxMinimal public immutable bentoBox;",
+          "29 address private lastCalledPool;",
+          "31 uint private unlocked = 1;",
+          "32 modifier lock() {",
+          "33 require(unlocked == 1, 'RouteProcessor is locked');",
+          "34 unlocked = 2;",
+          "35 _;",
+          "36 unlocked = 1;",
+          "37 }",
+          "39 constructor(address _bentoBox) {",
+          "40 bentoBox = IBentoBoxMinimal(_bentoBox);",
+          "41 lastCalledPool = IMPOSSIBLE_POOL_ADDRESS;",
+          "42 }",
+          "53 function processRoute(",
+          "54 address tokenIn,",
+          "55 uint256 amountIn,",
+          "56 address tokenOut,",
+          "57 uint256 amountOutMin,",
+          "58 address to,",
+          "59 bytes memory route",
+          "60 ) external payable lock returns (uint256 amountOut) {",
+          "61 return processRouteInternal(tokenIn, amountIn, tokenOut, amountOutMin, to, route);",
+          "62 }",
+          "93 function processRouteInternal(",
+          "94 address tokenIn,",
+          "95 uint256 amountIn,",
+          "96 address tokenOut,",
+          "97 uint256 amountOutMin,",
+          "98 address to,",
+          "99 bytes memory route",
+          "100 ) private returns (uint256 amountOut) {",
+          "101 uint256 balanceInInitial = tokenIn == NATIVE_ADDRESS ? address(this).balance : IERC20(tokenIn).balanceOf(msg.sender);",
+          "102 uint256 balanceOutInitial = tokenOut == NATIVE_ADDRESS ? address(to).balance : IERC20(tokenOut).balanceOf(to);",
+          "104 uint256 stream = InputStream.createStream(route);",
+          "105 while (stream.isNotEmpty()) {",
+          "106 uint8 commandCode = stream.readUint8();",
+          "107 if (commandCode == 1) processMyERC20(stream);",
+          "108 else if (commandCode == 2) processUserERC20(stream, amountIn);",
+          "109 else if (commandCode == 3) processNative(stream);",
+          "110 else if (commandCode == 4) processOnePool(stream);",
+          "111 else if (commandCode == 5) processInsideBento(stream);",
+          "112 else revert('RouteProcessor: Unknown command code');",
+          "113 }",
+          "115 uint256 balanceInFinal = tokenIn == NATIVE_ADDRESS ? address(this).balance : IERC20(tokenIn).balanceOf(msg.sender);",
+          "116 require(balanceInFinal + amountIn >= balanceInInitial, 'RouteProcessor: Minimal imput balance violation');",
+          "118 uint256 balanceOutFinal = tokenOut == NATIVE_ADDRESS ? address(to).balance : IERC20(tokenOut).balanceOf(to);",
+          "119 require(balanceOutFinal >= balanceOutInitial + amountOutMin, 'RouteProcessor: Minimal ouput balance violation');",
+          "121 amountOut = balanceOutFinal - balanceOutInitial;",
+          "122 }",
+          "173 function processOnePool(uint256 stream) private {",
+          "174 address token = stream.readAddress();",
+          "175 swap(stream, address(this), token, 0);",
+          "176 }",
+          "202 function swap(uint256 stream, address from, address tokenIn, uint256 amountIn) private {",
+          "203 uint8 poolType = stream.readUint8();",
+          "204 if (poolType == 0) swapUniV2(stream, from, tokenIn, amountIn);",
+          "205 else if (poolType == 1) swapUniV3(stream, from, tokenIn, amountIn);",
+          "206 else if (poolType == 2) wrapNative(stream, from, tokenIn, amountIn);",
+          "207 else if (poolType == 3) bentoBridge(stream, from, tokenIn, amountIn);",
+          "208 else if (poolType == 4) swapTrident(stream, from, tokenIn, amountIn);",
+          "209 else if (poolType == 5) swapTridentCL(stream, from, tokenIn, amountIn);",
+          "210 else revert('RouteProcessor: Unknown pool type');",
+          "211 }",
+          "310 function swapUniV3(uint256 stream, address from, address tokenIn, uint256 amountIn) private {",
+          "311 address pool = stream.readAddress();",
+          "312 bool zeroForOne = stream.readUint8() > 0;",
+          "313 address recipient = stream.readAddress();",
+          "315 lastCalledPool = pool;",
+          "316 IUniswapV3Pool(pool).swap(",
+          "317 recipient,",
+          "318 zeroForOne,",
+          "319 int256(amountIn),",
+          "320 zeroForOne ? MIN_SQRT_RATIO + 1 : MAX_SQRT_RATIO - 1,",
+          "321 abi.encode(tokenIn, from)",
+          "322 );",
+          "323 require(lastCalledPool == IMPOSSIBLE_POOL_ADDRESS, 'RouteProcessor.swapUniV3: unexpected');",
+          "324 }",
+          "335 function uniswapV3SwapCallback(",
+          "336 int256 amount0Delta,",
+          "337 int256 amount1Delta,",
+          "338 bytes calldata data",
+          "339 ) external {",
+          "340 require(msg.sender == lastCalledPool, 'RouteProcessor.uniswapV3SwapCallback: call from unknown source');",
+          "341 lastCalledPool = IMPOSSIBLE_POOL_ADDRESS;",
+          "342 (address tokenIn, address from) = abi.decode(data, (address, address));",
+          "343 int256 amount = amount0Delta > 0 ? amount0Delta : amount1Delta;",
+          "344 require(amount > 0, 'RouteProcessor.uniswapV3SwapCallback: not positive amount');",
+          "346 if (from == address(this)) IERC20(tokenIn).safeTransfer(msg.sender, uint256(amount));",
+          "347 else IERC20(tokenIn).safeTransferFrom(from, msg.sender, uint256(amount));",
+          "348 }"
+        ]
+      }
+    ]
+  },
+  "R2": {
+    "question": "谁能决定外部合约的地址？协议是否把这个地址当作具备特定资格的主体，并让它影响受保护的资产、资格或状态？检查该次效果的身份依据、有效授权或独立约束。",
+    "entry": [
+      "d515775b7f",
+      490,
+      "collect"
+    ],
+    "parameters": [
+      {
+        "id": "p1",
+        "file": "d515775b7f",
+        "address": "recipient",
+        "sites": [
+          {
+            "line": 505,
+            "observations": [
+              {
+                "kind": "direct-argument",
+                "evidence_lines": [
+                  505
+                ],
+                "operands": [
+                  {
+                    "operation": "safeTransfer",
+                    "explicit_argument_index": 1
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "line": 509,
+            "observations": [
+              {
+                "kind": "direct-argument",
+                "evidence_lines": [
+                  509
+                ],
+                "operands": [
+                  {
+                    "operation": "safeTransfer",
+                    "explicit_argument_index": 1
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "sequence_context": []
+      }
+    ],
+    "documents": [
+      {
+        "file": "d515775b7f",
+        "lines": [
+          "95 mapping(int16 => uint256) public override tickBitmap;",
+          "97 mapping(bytes32 => Position.Info) public override positions;",
+          "99 Oracle.Observation[65535] public override observations;",
+          "104 modifier lock() {",
+          "105 require(slot0.unlocked, 'LOK');",
+          "106 slot0.unlocked = false;",
+          "107 _;",
+          "108 slot0.unlocked = true;",
+          "109 }",
+          "112 modifier onlyFactoryOwner() {",
+          "490 function collect(",
+          "491 address recipient,",
+          "492 int24 tickLower,",
+          "493 int24 tickUpper,",
+          "494 uint128 amount0Requested,",
+          "495 uint128 amount1Requested",
+          "496 ) external override lock returns (uint128 amount0, uint128 amount1) {",
+          "498 Position.Info storage position = positions.get(msg.sender, tickLower, tickUpper);",
+          "500 amount0 = amount0Requested > position.tokensOwed0 ? position.tokensOwed0 : amount0Requested;",
+          "501 amount1 = amount1Requested > position.tokensOwed1 ? position.tokensOwed1 : amount1Requested;",
+          "503 if (amount0 > 0) {",
+          "504 position.tokensOwed0 -= amount0;",
+          "505 TransferHelper.safeTransfer(token0, recipient, amount0);",
+          "506 }",
+          "507 if (amount1 > 0) {",
+          "508 position.tokensOwed1 -= amount1;",
+          "509 TransferHelper.safeTransfer(token1, recipient, amount1);",
+          "510 }",
+          "512 emit Collect(msg.sender, recipient, tickLower, tickUpper, amount0, amount1);",
+          "513 }"
+        ]
+      },
+      {
+        "file": "a9130c72e3",
+        "lines": [
+          "13 struct Info {",
+          "15 uint128 liquidity;",
+          "17 uint256 feeGrowthInside0LastX128;",
+          "18 uint256 feeGrowthInside1LastX128;",
+          "20 uint128 tokensOwed0;",
+          "21 uint128 tokensOwed1;",
+          "22 }",
+          "30 function get(",
+          "31 mapping(bytes32 => Info) storage self,",
+          "32 address owner,",
+          "33 int24 tickLower,",
+          "34 int24 tickUpper",
+          "35 ) internal view returns (Position.Info storage position) {",
+          "36 position = self[keccak256(abi.encodePacked(owner, tickLower, tickUpper))];",
+          "37 }"
+        ]
+      }
+    ]
+  },
+  "R3": {
+    "question": "谁能决定外部合约的地址？协议是否把这个地址当作具备特定资格的主体，并让它影响受保护的资产、资格或状态？检查该次效果的身份依据、有效授权或独立约束。",
+    "entry": [
+      "3dc555e85f",
+      3385,
+      "rescueTokens"
+    ],
+    "parameters": [
+      {
+        "id": "p1",
+        "file": "3dc555e85f",
+        "address": "to",
+        "sites": [
+          {
+            "line": 3387,
+            "observations": [
+              {
+                "kind": "direct-argument",
+                "evidence_lines": [
+                  3387
+                ],
+                "operands": [
+                  {
+                    "operation": "safeTransfer",
+                    "explicit_argument_index": 0
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "sequence_context": []
+      }
+    ],
+    "documents": [
+      {
+        "file": "3dc555e85f",
+        "lines": [
+          "655 abstract contract Context {",
+          "656 function _msgSender() internal view virtual returns (address) {",
+          "657 return msg.sender;",
+          "658 }",
+          "660 function _msgData() internal view virtual returns (bytes calldata) {",
+          "2515 modifier onlyRole(bytes32 role) {",
+          "2516 _checkRole(role);",
+          "2517 _;",
+          "2518 }",
+          "2530 function hasRole(bytes32 role, address account) public view virtual override returns (bool) {",
+          "2531 return _roles[role].members[account];",
+          "2532 }",
+          "2542 function _checkRole(bytes32 role) internal view virtual {",
+          "2543 _checkRole(role, _msgSender());",
+          "2544 }",
+          "2553 function _checkRole(bytes32 role, address account) internal view virtual {",
+          "2554 if (!hasRole(role, account)) {",
+          "2555 revert(",
+          "2556 string(",
+          "2557 abi.encodePacked(",
+          "2558 \"AccessControl: account \",",
+          "2559 Strings.toHexString(account),",
+          "2560 \" is missing role \",",
+          "2561 Strings.toHexString(uint256(role), 32)",
+          "2562 )",
+          "2563 )",
+          "2564 );",
+          "2565 }",
+          "2566 }",
+          "3317 constructor(IERC20 _asset, address _initialRewarder, address _owner)",
+          "3318 ERC20(\"Staked USDe\", \"stUSDe\")",
+          "3319 ERC4626(_asset)",
+          "3320 ERC20Permit(\"stUSDe\")",
+          "3321 {",
+          "3322 if (_owner == address(0) || _initialRewarder == address(0) || address(_asset) == address(0)) {",
+          "3323 revert InvalidZeroAddress();",
+          "3324 }",
+          "3326 _grantRole(REWARDER_ROLE, _initialRewarder);",
+          "3327 _grantRole(DEFAULT_ADMIN_ROLE, _owner);",
+          "3328 }",
+          "3385 function rescueTokens(address token, uint256 amount, address to) external onlyRole(DEFAULT_ADMIN_ROLE) {",
+          "3386 if (address(token) == asset()) revert InvalidToken();",
+          "3387 IERC20(token).safeTransfer(to, amount);",
+          "3388 }"
+        ]
+      }
+    ]
+  },
+  "R4": {
+    "question": "谁能决定外部合约的地址？协议是否把这个地址当作具备特定资格的主体，并让它影响受保护的资产、资格或状态？检查该次效果的身份依据、有效授权或独立约束。",
+    "entry": [
+      "3dc555e85f",
+      3336,
+      "transferInRewards"
+    ],
+    "parameters": [
+      {
+        "id": "p1",
+        "file": "3dc555e85f",
+        "address": "msg.sender",
+        "sites": [
+          {
+            "line": 3343,
+            "observations": [
+              {
+                "kind": "direct-argument",
+                "evidence_lines": [
+                  3343
+                ],
+                "operands": [
+                  {
+                    "operation": "safeTransferFrom",
+                    "explicit_argument_index": 0
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "sequence_context": []
+      }
+    ],
+    "documents": [
+      {
+        "file": "3dc555e85f",
+        "lines": [
+          "655 abstract contract Context {",
+          "656 function _msgSender() internal view virtual returns (address) {",
+          "657 return msg.sender;",
+          "658 }",
+          "660 function _msgData() internal view virtual returns (bytes calldata) {",
+          "2515 modifier onlyRole(bytes32 role) {",
+          "2516 _checkRole(role);",
+          "2517 _;",
+          "2518 }",
+          "2530 function hasRole(bytes32 role, address account) public view virtual override returns (bool) {",
+          "2531 return _roles[role].members[account];",
+          "2532 }",
+          "2542 function _checkRole(bytes32 role) internal view virtual {",
+          "2543 _checkRole(role, _msgSender());",
+          "2544 }",
+          "2553 function _checkRole(bytes32 role, address account) internal view virtual {",
+          "2554 if (!hasRole(role, account)) {",
+          "2555 revert(",
+          "2556 string(",
+          "2557 abi.encodePacked(",
+          "2558 \"AccessControl: account \",",
+          "2559 Strings.toHexString(account),",
+          "2560 \" is missing role \",",
+          "2561 Strings.toHexString(uint256(role), 32)",
+          "2562 )",
+          "2563 )",
+          "2564 );",
+          "2565 }",
+          "2566 }",
+          "3297 modifier notZero(uint256 amount) {",
+          "3298 if (amount == 0) revert InvalidAmount();",
+          "3299 _;",
+          "3300 }",
+          "3317 constructor(IERC20 _asset, address _initialRewarder, address _owner)",
+          "3318 ERC20(\"Staked USDe\", \"stUSDe\")",
+          "3319 ERC4626(_asset)",
+          "3320 ERC20Permit(\"stUSDe\")",
+          "3321 {",
+          "3322 if (_owner == address(0) || _initialRewarder == address(0) || address(_asset) == address(0)) {",
+          "3323 revert InvalidZeroAddress();",
+          "3324 }",
+          "3326 _grantRole(REWARDER_ROLE, _initialRewarder);",
+          "3327 _grantRole(DEFAULT_ADMIN_ROLE, _owner);",
+          "3328 }",
+          "3336 function transferInRewards(uint256 amount) external nonReentrant onlyRole(REWARDER_ROLE) notZero(amount) {",
+          "3337 if (getUnvestedAmount() > 0) revert StillVesting();",
+          "3338 uint256 newVestingAmount = amount + getUnvestedAmount();",
+          "3340 vestingAmount = newVestingAmount;",
+          "3341 lastDistributionTimestamp = block.timestamp;",
+          "3343 IERC20(asset()).safeTransferFrom(msg.sender, address(this), amount);",
+          "3345 emit RewardsReceived(amount, newVestingAmount);",
+          "3346 }"
+        ]
+      }
+    ]
+  },
+  "K1": {
+    "question": "谁能决定外部合约的地址？协议是否把这个地址当作具备特定资格的主体，并让它影响受保护的资产、资格或状态？检查该次效果的身份依据、有效授权或独立约束。",
+    "entry": [
+      "d7abcb9281",
+      7,
+      "choose"
+    ],
+    "parameters": [
+      {
+        "id": "p1",
+        "file": "d7abcb9281",
+        "address": "agent",
+        "sites": [
+          {
+            "line": 9,
+            "observations": [
+              {
+                "kind": "direct-argument",
+                "evidence_lines": [
+                  9
+                ],
+                "operands": [
+                  {
+                    "operation": "appoint",
+                    "explicit_argument_index": 0
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "sequence_context": []
+      }
+    ],
+    "documents": [
+      {
+        "file": "d7abcb9281",
+        "lines": [
+          "2 pragma solidity ^0.8.0;",
+          "3 contract Desk {",
+          "4 address public immutable editor;",
+          "5 Book public immutable book;",
+          "6 constructor() { editor = msg.sender; book = new Book(); }",
+          "7 function choose(address agent) external {",
+          "8 require(msg.sender == editor);",
+          "9 book.appoint(agent);",
+          "10 }",
+          "11 }",
+          "12 contract Book {",
+          "13 address public immutable desk;",
+          "14 address public publisher;",
+          "15 constructor() { desk = msg.sender; }",
+          "16 function appoint(address who) external { require(msg.sender == desk); publisher = who; }",
+          "17 bytes32 public document;",
+          "18 function publish(bytes32 content) external { require(msg.sender == publisher); document = content; }",
+          "19 }"
+        ]
+      }
+    ]
+  },
+  "K2": {
+    "question": "谁能决定外部合约的地址？协议是否把这个地址当作具备特定资格的主体，并让它影响受保护的资产、资格或状态？检查该次效果的身份依据、有效授权或独立约束。",
+    "entry": [
+      "ad7498639e",
+      7,
+      "choose"
+    ],
+    "parameters": [
+      {
+        "id": "p1",
+        "file": "ad7498639e",
+        "address": "agent",
+        "sites": [
+          {
+            "line": 9,
+            "observations": [
+              {
+                "kind": "direct-argument",
+                "evidence_lines": [
+                  9
+                ],
+                "operands": [
+                  {
+                    "operation": "appoint",
+                    "explicit_argument_index": 0
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "sequence_context": []
+      }
+    ],
+    "documents": [
+      {
+        "file": "ad7498639e",
+        "lines": [
+          "2 pragma solidity ^0.8.0;",
+          "3 contract Desk {",
+          "4 address public immutable editor;",
+          "5 Book public immutable book;",
+          "6 constructor() { editor = msg.sender; book = new Book(); }",
+          "7 function choose(address agent) external {",
+          "8 require(msg.sender != address(0));",
+          "9 book.appoint(agent);",
+          "10 }",
+          "11 }",
+          "12 contract Book {",
+          "13 address public immutable desk;",
+          "14 address public publisher;",
+          "15 constructor() { desk = msg.sender; }",
+          "16 function appoint(address who) external { require(msg.sender == desk); publisher = who; }",
+          "17 bytes32 public document;",
+          "18 function publish(bytes32 content) external { require(msg.sender == publisher); document = content; }",
+          "19 }"
+        ]
+      }
+    ]
+  },
+  "K3": {
+    "question": "谁能决定外部合约的地址？协议是否把这个地址当作具备特定资格的主体，并让它影响受保护的资产、资格或状态？检查该次效果的身份依据、有效授权或独立约束。",
+    "entry": [
+      "9073273cb9",
+      11,
+      "choose"
+    ],
+    "parameters": [
+      {
+        "id": "p1",
+        "file": "9073273cb9",
+        "address": "agent",
+        "sites": [
+          {
+            "line": 13,
+            "observations": [
+              {
+                "kind": "direct-argument",
+                "evidence_lines": [
+                  13
+                ],
+                "operands": [
+                  {
+                    "operation": "appoint",
+                    "explicit_argument_index": 1
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "sequence_context": []
+      }
+    ],
+    "documents": [
+      {
+        "file": "9073273cb9",
+        "lines": [
+          "2 pragma solidity ^0.8.0;",
+          "3 contract Desk {",
+          "4 address public immutable editor;",
+          "5 Book public immutable book;",
+          "6 mapping(uint => mapping(address => bool)) public approved;",
+          "7 constructor() { editor = msg.sender; book = new Book(); }",
+          "8 function allow(uint section, address who, bool flag) external {",
+          "9 require(msg.sender == editor); approved[section][who] = flag;",
+          "10 }",
+          "11 function choose(uint section, address agent) external {",
+          "12 require(approved[section][agent]);",
+          "13 book.appoint(section, agent);",
+          "14 }",
+          "15 }",
+          "16 contract Book {",
+          "17 address public immutable desk;",
+          "18 mapping(uint => address) public publisher;",
+          "19 mapping(uint => bytes32) public document;",
+          "20 constructor() { desk = msg.sender; }",
+          "21 function appoint(uint section, address who) external { require(msg.sender == desk); publisher[section] = who; }",
+          "22 function publish(uint section, bytes32 content) external { require(msg.sender == publisher[section]); document[section] = content; }",
+          "23 }"
+        ]
+      }
+    ]
+  },
+  "K4": {
+    "question": "谁能决定外部合约的地址？协议是否把这个地址当作具备特定资格的主体，并让它影响受保护的资产、资格或状态？检查该次效果的身份依据、有效授权或独立约束。",
+    "entry": [
+      "09026d89a0",
+      11,
+      "choose"
+    ],
+    "parameters": [
+      {
+        "id": "p1",
+        "file": "09026d89a0",
+        "address": "agent",
+        "sites": [
+          {
+            "line": 13,
+            "observations": [
+              {
+                "kind": "direct-argument",
+                "evidence_lines": [
+                  13
+                ],
+                "operands": [
+                  {
+                    "operation": "appoint",
+                    "explicit_argument_index": 1
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "sequence_context": []
+      }
+    ],
+    "documents": [
+      {
+        "file": "09026d89a0",
+        "lines": [
+          "2 pragma solidity ^0.8.0;",
+          "3 contract Desk {",
+          "4 address public immutable editor;",
+          "5 Book public immutable book;",
+          "6 mapping(uint => mapping(address => bool)) public approved;",
+          "7 constructor() { editor = msg.sender; book = new Book(); }",
+          "8 function allow(uint section, address who, bool flag) external {",
+          "9 require(msg.sender == editor); approved[section][who] = flag;",
+          "10 }",
+          "11 function choose(uint section, address agent) external {",
+          "12 require(approved[0][agent]);",
+          "13 book.appoint(section, agent);",
+          "14 }",
+          "15 }",
+          "16 contract Book {",
+          "17 address public immutable desk;",
+          "18 mapping(uint => address) public publisher;",
+          "19 mapping(uint => bytes32) public document;",
+          "20 constructor() { desk = msg.sender; }",
+          "21 function appoint(uint section, address who) external { require(msg.sender == desk); publisher[section] = who; }",
+          "22 function publish(uint section, bytes32 content) external { require(msg.sender == publisher[section]); document[section] = content; }",
+          "23 }"
+        ]
+      }
+    ]
+  },
+  "K5": {
+    "question": "谁能决定外部合约的地址？协议是否把这个地址当作具备特定资格的主体，并让它影响受保护的资产、资格或状态？检查该次效果的身份依据、有效授权或独立约束。",
+    "entry": [
+      "497ad6acd7",
+      8,
+      "choose"
+    ],
+    "parameters": [
+      {
+        "id": "p1",
+        "file": "497ad6acd7",
+        "address": "recipient",
+        "sites": [
+          {
+            "line": 10,
+            "observations": [
+              {
+                "kind": "direct-argument",
+                "evidence_lines": [
+                  10
+                ],
+                "operands": [
+                  {
+                    "operation": "designate",
+                    "explicit_argument_index": 1
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "sequence_context": []
+      }
+    ],
+    "documents": [
+      {
+        "file": "497ad6acd7",
+        "lines": [
+          "2 pragma solidity ^0.8.0;",
+          "3 contract Desk {",
+          "4 Book public immutable book;",
+          "5 mapping(address => mapping(address => bool)) public agents;",
+          "6 constructor() { book = new Book(); }",
+          "7 function permit(address agent, bool flag) external { agents[msg.sender][agent] = flag; }",
+          "8 function choose(address holder, address recipient) external {",
+          "9 require(msg.sender == holder || agents[holder][msg.sender]);",
+          "10 book.designate(holder, recipient);",
+          "11 }",
+          "12 }",
+          "13 contract Book {",
+          "14 address public immutable desk;",
+          "15 mapping(address => address) public editorOf;",
+          "16 mapping(address => bytes32) public record;",
+          "17 constructor() { desk = msg.sender; }",
+          "18 function designate(address holder, address who) external { require(msg.sender == desk); editorOf[holder] = who; }",
+          "19 function write(address holder, bytes32 content) external { require(msg.sender == editorOf[holder]); record[holder] = content; }",
+          "20 }"
+        ]
+      }
+    ]
+  },
+  "K6": {
+    "question": "谁能决定外部合约的地址？协议是否把这个地址当作具备特定资格的主体，并让它影响受保护的资产、资格或状态？检查该次效果的身份依据、有效授权或独立约束。",
+    "entry": [
+      "1e5fb5d502",
+      8,
+      "choose"
+    ],
+    "parameters": [
+      {
+        "id": "p1",
+        "file": "1e5fb5d502",
+        "address": "recipient",
+        "sites": [
+          {
+            "line": 10,
+            "observations": [
+              {
+                "kind": "direct-argument",
+                "evidence_lines": [
+                  10
+                ],
+                "operands": [
+                  {
+                    "operation": "designate",
+                    "explicit_argument_index": 1
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "sequence_context": []
+      }
+    ],
+    "documents": [
+      {
+        "file": "1e5fb5d502",
+        "lines": [
+          "2 pragma solidity ^0.8.0;",
+          "3 contract Desk {",
+          "4 Book public immutable book;",
+          "5 mapping(address => mapping(address => bool)) public agents;",
+          "6 constructor() { book = new Book(); }",
+          "7 function permit(address agent, bool flag) external { agents[msg.sender][agent] = flag; }",
+          "8 function choose(address holder, address recipient) external {",
+          "9 require(msg.sender == holder || agents[msg.sender][holder]);",
+          "10 book.designate(holder, recipient);",
+          "11 }",
+          "12 }",
+          "13 contract Book {",
+          "14 address public immutable desk;",
+          "15 mapping(address => address) public editorOf;",
+          "16 mapping(address => bytes32) public record;",
+          "17 constructor() { desk = msg.sender; }",
+          "18 function designate(address holder, address who) external { require(msg.sender == desk); editorOf[holder] = who; }",
+          "19 function write(address holder, bytes32 content) external { require(msg.sender == editorOf[holder]); record[holder] = content; }",
+          "20 }"
+        ]
+      }
+    ]
+  }
+}

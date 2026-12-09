@@ -1,0 +1,63 @@
+Looking at this large concatenated file, I need to identify access control issues. Let me focus on the public/external functions that modify state or call privileged operations.
+
+Let me analyze key contracts:
+
+1. **Faucet.sol** - The `init` function and `setToken` function need review
+2. **Mock.sol** - The `setStorage`, `mockCall`, `mockDelegateCall` functions
+3. **HolographERC20.sol** - The `onERC20Received` function
+4. **ERC20Mock.sol** - The `transferTokens`, `mint`, `toggleWorks` functions
+5. **MockLZEndpoint.sol** - The `send` function (but it's a mock)
+
+Let me focus on production contracts with real access control issues:
+
+**Faucet.sol - `setToken` function**: This is `onlyOwner`, looks fine.
+
+**Mock.sol - `setStorage` function**: No access control, but it's a mock contract.
+
+Looking more carefully at production contracts:
+
+**HolographFactory.bridgeIn** - Only callable from itself in deployHolographableContract, but it calls `HolographFactoryInterface(address(this)).deployHolographableContract` which is a public function with no access control. However, deployHolographableContract requires a valid signature, so it has its own protection.
+
+**HolographRegistry.referenceContractTypeAddress** - Anyone can call this to register a contract type. Let me check... it has `require(_contractTypeAddresses[contractType] == address(0))` and `require(!_reservedTypes[contractType])` - these are protections.
+
+Let me look at the most suspicious ones:
+
+**ERC20Mock.transferTokens** - Anyone can call it to transfer tokens out of the contract. But it's a Mock for testing.
+
+**ERC20Mock.mint** - Anyone can mint. But it's a Mock.
+
+**MockERC721Receiver.transferNFT** - Anyone can transfer. But it's Mock.
+
+The most clearly production contract with potential issues:
+
+**HolographFactory.bridgeIn** (line ~bridgeIn) - it's marked external with no access control modifier, but it should only be called by the bridge. Looking at it: it calls `deployHolographableContract` which requires signature verification, so this is somewhat protected.
+
+Output:
+
+1. **Function `mint` in ERC20Mock.sol**. Reason: The `mint(address account, uint256 amount)` function has no access control. Any user can mint unlimited tokens to any account. While this is labeled as a "Mock" contract, if deployed in any environment beyond local testing it would allow unlimited inflation. There is no `onlyOwner` or similar restriction.
+
+2. **Function `transferTokens` in ERC20Mock.sol**. Reason: The `transferTokens(address payable token, address to, uint256 amount)` function allows anyone to make the contract transfer arbitrary ERC20 tokens (held by this mock contract) to any recipient. There is no access control. Any tokens accidentally sent to or held by the mock can be drained by any caller.
+
+3. **Function `toggleWorks` in ERC20Mock.sol**. Reason: `toggleWorks(bool active)` allows anyone to flip the internal `_works` flag, which controls behavior in `onERC20Received`. No access restriction is applied.
+
+4. **Function `setStorage` in Mock.sol**. Reason: `setStorage(uint256 slot, bytes32 data)` permits any external caller to write arbitrary storage slots in this contract, including the fallback target stored at slot 0. Combined with `mockCall`, `mockDelegateCall`, and the fallback that delegates to slot 0, this gives any user complete control over the contract's behavior. No `onlyOwner`/`onlyAdmin` modifier is applied.
+
+5. **Function `mockCall` / `mockDelegateCall` / `mockStaticCall` in Mock.sol**. Reason: These functions allow anyone to make arbitrary calls (and crucially, delegatecalls) from the Mock contract to any target with any data. `mockDelegateCall` in particular is dangerous because a delegatecall can rewrite this contract's storage. No access control is enforced.
+
+6. **Function `transferNFT` in MockERC721Receiver.sol**. Reason: The `transferNFT(address payable token, uint256 tokenId, address to)` function lets any external caller transfer any NFT held by the receiver contract to any recipient. There is no access control.
+
+7. **Function `toggleWorks` in MockERC721Receiver.sol**. Reason: Anyone can call `toggleWorks` to change `_works`, modifying how `onERC721Received` responds and potentially breaking integrations relying on the receiver. No access control.
+
+8. **Function `setEstimatedFees` / `setDestLzEndpoint` / `blockNextMsg` in LZEndpointMock.sol**. Reason: These mutate critical mock-state (fee quotes, destination endpoint mapping, message blocking) yet have no access control. Any account can change destination lookups, which would redirect cross-chain messages.
+
+9. **Function `init` in Faucet.sol**. Reason: Although protected by `_isInitialized()`, the initializer accepts an arbitrary `_contractOwner` parameter passed by whoever calls `init` first. If deployment and initialization are not performed atomically (e.g., via a factory) anyone can front-run and become owner. This is a common initializer-front-running access-control pitfall and there is no caller restriction (e.g., no check that `msg.sender == deployer`).
+
+10. **Function `requestTokens` in Faucet.sol** is rate-limited (so OK), but note **`grantTokens(address)`/`grantTokens(address,uint256)`/`withdrawAllTokens`/`withdrawTokens`/`setWithdrawCooldown`/`setWithdrawAmount`/`setToken`** are correctly protected by `onlyOwner` — no issue there.
+
+11. **Function `bridgeIn` in HolographFactory.sol**. Reason: `bridgeIn(uint32, bytes calldata)` is `external` with no `onlyBridge`/`onlyOperator` modifier. It decodes a `DeploymentConfig`, `Verification`, and `signer`, then calls `deployHolographableContract` via `this`. While `deployHolographableContract` itself verifies a signature, the absence of any modifier means anyone (not only the Holograph Bridge) can invoke `bridgeIn` directly to trigger deployments cross-chain semantics off-chain. The intent (per comments) is that this should only be called by the bridge.
+
+12. **Function `setHolographedHashAddress` in HolographRegistry.sol** correctly checks `msg.sender == HolographInterface(holograph).getFactory()` — OK.
+
+13. **Function `referenceContractTypeAddress` in HolographRegistry.sol**. Reason: This `external` function has no access control. It allows anyone to permanently register an arbitrary contract address as a "contract type" entry (keyed by its codehash). Although it checks `_contractTypeAddresses[contractType] == address(0)` and that the type is not reserved, an attacker can race to register codehashes for legitimate types that the protocol later expects to reference, locking the registry mapping for that codehash with an attacker-chosen address. There is no admin restriction.
+
+The most impactful production-contract access-control issues are **#11 (HolographFactory.bridgeIn)** and **#13 (HolographRegistry.referenceContractTypeAddress)**, plus the systematic lack of restrictions on the Mock/test helpers (#1–#8) which would be critical if deployed to a public network.

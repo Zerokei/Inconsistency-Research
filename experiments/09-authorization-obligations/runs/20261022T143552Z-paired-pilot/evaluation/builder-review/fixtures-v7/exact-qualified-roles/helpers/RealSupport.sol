@@ -1,0 +1,2 @@
+interface IReal {}
+contract WholeBodyRetained {}

@@ -1,0 +1,58 @@
+Looking at the contracts, I need to analyze access controls, particularly focusing on functions that modify state or move funds.
+
+Let me examine the key contracts, especially the `Dao.sol` (main DAO contract):
+
+## Analysis
+
+### 1. `Dao.depositLPForMember` (around line where `depositLPForMember` is defined)
+
+```solidity
+function depositLPForMember(address pool, uint256 amount, address member) public {
+    require(_POOLFACTORY.isCuratedPool(pool) == true, "!curated");
+    require(amount > 0, "!amount");
+    if (isMember[member] != true) {
+        arrayMembers.push(member);
+        isMember[member] = true;
+    }
+    if((_DAOVAULT.getMemberWeight(member) + _BONDVAULT.getMemberWeight(member)) > 0) {
+        harvest();  // <-- harvests for msg.sender, not member!
+    }
+    require(iBEP20(pool).transferFrom(msg.sender, address(_DAOVAULT), amount), "!funds");
+    _DAOVAULT.depositLP(pool, amount, member);
+    mapMember_lastTime[member] = block.timestamp;  // <-- resets `member`'s lastTime
+    emit MemberDeposits(member, pool, amount);
+}
+```
+
+This function is `public`, so anyone can call it. The issue: an attacker can call `depositLPForMember(pool, smallAmount, victim)` and reset the victim's `mapMember_lastTime[member] = block.timestamp`. This effectively griefs the victim by zeroing out their accumulated reward time without harvesting on their behalf (because `harvest()` harvests for `msg.sender`, not `member`).
+
+The attacker pays a tiny amount of LP tokens (transferred from msg.sender) but resets the victim's harvest timer, destroying their pending rewards.
+
+### 2. `BondVault.depositForMember` 
+Protected by `onlyDAO` ✓
+
+### 3. `Synth.mintSynth`
+The modifier `onlyPool` checks `isCuratedPool(msg.sender) == true`. This is OK because the check is whether the caller is a curated pool. But actually any curated pool can mint any amount of synths to anyone — this might be intended.
+
+### 4. `Pool.mintSynth(address synthOut, address member)` 
+Anyone can call this and provide a `synthOut` address. The check is `isSynth(synthOut)`. Looking at the flow: if a user transfers SPARTA to the pool then anyone can call `mintSynth` to mint synths to themselves with that SPARTA. This is a sandwich/MEV concern but not strictly access control.
+
+### 5. `Dao.harvest()` 
+The harvest function uses `msg.sender` directly, but the issue is it can be triggered indirectly via `depositLPForMember` which resets timestamps for arbitrary members.
+
+## Output
+
+**1. Function `depositLPForMember` (in `Dao.sol`) has an access control issue.**
+
+Reason: The function is declared `public` with no access control on the `member` parameter. Any external caller can deposit a tiny amount of LP tokens on behalf of a victim member. While doing so, the function executes `mapMember_lastTime[member] = block.timestamp;`, which resets the victim's reward-accrual timer. Critically, when `member` already has weight > 0, the function calls `harvest()`—but `harvest()` operates on `msg.sender` (the attacker) rather than `member`. As a result, the victim's accrued (but unclaimed) rewards are effectively destroyed, since their `mapMember_lastTime` is reset to now without any harvest being credited to them. An attacker can grief any member, repeatedly nuking their pending rewards. The function should either restrict the caller (e.g., only allow `msg.sender == member` or whitelist trusted callers like the Router), or it should call `harvest` for the actual `member` rather than `msg.sender` before resetting their lastTime.
+
+**Proof of Concept:**
+1. Victim deposits LP tokens in DAOVault and waits multiple eras to accrue substantial rewards.
+2. Just before the victim calls `harvest()`, the attacker calls `dao.depositLPForMember(pool, 1 wei of LP, victim)`.
+3. Inside the function: since `member`(victim) has weight > 0, `harvest()` is invoked but it harvests for `msg.sender` (attacker, who has no weight, so receives ~0).
+4. Then `mapMember_lastTime[victim] = block.timestamp` is set, wiping out the victim's reward timer.
+5. The victim's pending rewards are lost; subsequent `harvest()` returns near-zero because `secondsSinceClaim` is now ~0.
+
+**2. Function `harvest()` (in `Dao.sol`) – contributing factor.**
+
+Reason: `harvest()` only operates on `msg.sender`. When called from `depositLPForMember`, it harvests for the depositor rather than the `member` whose `lastTime` is about to be reset. This asymmetry enables the grief described above. Either `harvest` should accept a `member` parameter (with proper access control allowing only `member` or DAO-internal callers), or `depositLPForMember` should invoke a member-specific harvest path.

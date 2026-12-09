@@ -1,0 +1,279 @@
+{
+  "job": "formal-c4-lybra",
+  "cases": [
+    "test_cases/lybra-h3"
+  ],
+  "alerts": [
+    {
+      "id": "11597311ff91f720efbe90d9a600934af5212d37fa35f14bffe52da3cf06583d",
+      "detector": "D1",
+      "contract": "Configurator",
+      "entry": "checkRole",
+      "line": 90,
+      "path": "contracts/lybra/configuration/LybraConfigurator.sol",
+      "source_sha256": "d62b25931251ea7a1cb97ced5daa50950b3937de5f8ef928276c0d8f97c4e5f2",
+      "task_id": "5294415f635ea98c7d4351b44d12a3ddb0a67799996f286a1138a4bd00b75a87",
+      "answer": {
+        "task_id": "9e2f9efe9f3b2aa9c91fb13b5ae17456e0858049c47425845be3569b47f5f99c",
+        "verdict": "confirmed",
+        "root": "Configurator.checkRole 调用 GovernanceTimelock.checkRole(role, msg.sender)，但丢弃其 bool 返回值，也没有 require 或其他基于返回值的拒绝逻辑。因此，角色检查结果为 false 本身不会阻止执行。",
+        "effect": "在该外部调用正常返回的前提下，不持有指定角色且不是 DAO 的调用者仍可到达使用此 modifier 的函数体，并修改奖励池地址、暂停标志、交易开关、费用、抵押率、APY、奖励比例、tokenMiner 等配置（s3–s14）。这些函数中的数值范围或业务 require 仍然生效，但不构成身份授权门禁。",
+        "conditions": "判断依赖于 Configurator 的 GovernanceTimelock 接口实际绑定到兼容 s2 的实现，且未授权调用该实现时调用能够正常返回 false。s2 展示了角色或 DAO 的资格判定，但 hasRole 的实现及实际部署绑定未提供；若它会对无权调用 revert，或实际目标实现另有拒绝行为，则相应调用仍会被阻止。",
+        "evidence_ids": [
+          "s1",
+          "s2",
+          "s3",
+          "s4",
+          "s5",
+          "s6",
+          "s7",
+          "s8",
+          "s9",
+          "s10",
+          "s11",
+          "s12",
+          "s13",
+          "s14",
+          "s15",
+          "s17"
+        ]
+      },
+      "historical_matches": {
+        "test_cases/lybra-h3": {
+          "basis": "Configurator 的修饰器丢弃 GovernanceTimelock 角色查询的 bool，查询正常返回 false 时仍执行受保护配置，匹配 H3。",
+          "roots": [
+            "96"
+          ]
+        }
+      },
+      "locations": [
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "39615949a256ec7cef5ba81a05278cd20275b349dc3556bf678855005f506be4",
+      "detector": "E1",
+      "contract": "PeUSDMainnet",
+      "entry": "burn(address,uint256)",
+      "line": 69,
+      "path": "contracts/lybra/token/PeUSDMainnetStableVision.sol",
+      "source_sha256": "3ce78561e0a56da886a4d8882cca12be0e06fb2c42b4f06e212cc5bd97da391c",
+      "task_id": "888c0089ce194daae109dd7450a19a849187db68bfe49e49ed2bf143cc6d8b52",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "account 是被扣余额的持有人；msg.sender 是调用者，须为配置的 mintVault。",
+        "effect": "调用者通过暂停检查后，可令合约从 account 扣除 amount；金额受余额限制。",
+        "authorization": "configurator 授予的是 vault 角色，源码未将其权限绑定到该 account 或 amount。",
+        "legal_explanation": "入口为 external。vault 指定可解释其协议操作权限，但不足以证明持有人授权其扣款；成功路径允许扣减非调用者账户，故存在超出持有人授权的效果。",
+        "missing": "未见账户级委托或协议明示 vault 可代表该持有人扣款；若存在此类授权，结论可能改变。",
+        "source_lines": [
+          43,
+          51,
+          70,
+          283,
+          285
+        ]
+      },
+      "historical_matches": {
+        "test_cases/lybra-h3": {
+          "basis": "报警针对已获 vault 或 tokenMiner 角色的余额扣减范围。冻结 H3 涉及 Configurator 丢弃角色查询的拒绝结果。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          9
+        ]
+      ]
+    },
+    {
+      "id": "d41a9edcc203e7e5cf6aee7620f885c3bdaaa37dd3de8260a023dd704b3e8b2b",
+      "detector": "E1",
+      "contract": "PeUSDMainnet",
+      "entry": "transferFrom(address,address,uint256)",
+      "line": 141,
+      "path": "contracts/lybra/token/PeUSDMainnetStableVision.sol",
+      "source_sha256": "3ce78561e0a56da886a4d8882cca12be0e06fb2c42b4f06e212cc5bd97da391c",
+      "task_id": "7a17f1eabe70fd8644954f893e1561516da9ce4d61a7d944e5367226076a51f1",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "编译器声明该入口为 public 函数；调用者经 _msgSender() 成为 spender。",
+        "effect": "若 configurator.mintVault(spender) 为真，入口跳过 allowance 扣减，仍将 from 和 amount 传入转账，成功时扣减 _balances[from]。",
+        "authorization": "actor 获得的是 configurator 的 mintVault 角色；代码未显示 from 持有人授予该角色或授权本次扣款。",
+        "legal_explanation": "持有人本人、有效委托或协议明确授权可使具体转账合法；但 mintVault 条件未将持有人、金额与此类授权绑定，故该分支允许超出持有人授权范围的扣款。",
+        "missing": "未见 configurator 的角色授予语义或持有人授权证据；若外部协议对特定 from、amount 有效授权，可改变该笔转账的判断。",
+        "source_lines": [
+          141,
+          143,
+          144,
+          146,
+          231
+        ]
+      },
+      "historical_matches": {
+        "test_cases/lybra-h3": {
+          "basis": "报警针对已获 vault 或 tokenMiner 角色的余额扣减范围。冻结 H3 涉及 Configurator 丢弃角色查询的拒绝结果。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          10
+        ]
+      ]
+    },
+    {
+      "id": "0a69d6721194bb874538700ed5a235005a4fd8f5aff3c76ba47ecb8061a743ac",
+      "detector": "E1",
+      "contract": "esLBR",
+      "entry": "burn(address,uint256)",
+      "line": 38,
+      "path": "contracts/lybra/token/esLBR.sol",
+      "source_sha256": "cfb988d62b5c234858bf175dcc394e17bad2905bbd0698b1b1f2d3d2e8496a47",
+      "task_id": "9664b43b3879ce55f5322cd1c29e0114d17fc8143367cfc37a9505ad5cc908a5",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "入口为 external 函数；msg.sender 是调用者，address(this) 执行账本扣减。",
+        "effect": "成功时从参数 user 的余额扣除参数 amount，最多受其现有余额限制。",
+        "authorization": "configurator 仅验证调用者是否为 tokenMiner；未见持有人授权检查。",
+        "legal_explanation": "该角色门槛授权调用者进入销毁路径，但效果可指向任意 user、任意不超过余额的数量，未绑定到持有人同意或委托。故在所示路径中，角色权限不能证明对该持有人扣款的授权，存在超出其授权范围的效果。",
+        "missing": "未见持有人授权、委托或协议的依据；仅凭 tokenMiner 身份不能确认其存在。",
+        "source_lines": [
+          38,
+          39,
+          41,
+          283,
+          285
+        ]
+      },
+      "historical_matches": {
+        "test_cases/lybra-h3": {
+          "basis": "报警针对已获 vault 或 tokenMiner 角色的余额扣减范围。冻结 H3 涉及 Configurator 丢弃角色查询的拒绝结果。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          14
+        ]
+      ]
+    },
+    {
+      "id": "a381c257a881a46c310b4e1a66b1ec3bec2f58f7636f268e0cf3ac93afad1e69",
+      "detector": "E2",
+      "contract": "LybraRETHVault",
+      "entry": "liquidation(address,address,uint256)",
+      "line": 125,
+      "path": "contracts/lybra/pools/base/LybraPeUSDVaultBase.sol",
+      "source_sha256": "bca827cd2aa97622343a87373bcb7823d40c5a6b2dc96099eaa1028eda7f2808",
+      "task_id": "8b2ac38ffe5f73f8914bfc1ae32baed7d037b412f5243ccc237a8636a4bd99fb",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "入口按编译器声明为 external；msg.sender 可提交 provider、onBehalfOf 与 assetAmount。",
+        "effect": "满足清算条件时，_repay 会按分支从 provider 向 configurator 转 feeStored 或 amount（effect:11、14）；调用者另可取得 keeper 部分抵押物。",
+        "authorization": "provider 对 address(this) 的 allowance 授权执行合约代扣，不等于授权任意 msg.sender 决定以其资产清算；源码未绑定调用者与 provider。",
+        "legal_explanation": "若 provider 本人发起，或另有有效委托，路径可合法；但普通第三方也可指定有 allowance 的 provider 发起，且源码仅检查 allowance 大于零，未核验该委托。",
+        "missing": "PeUSD 外部实现未绑定，无法确认其转账具体限额；但缺少调用者授权校验已由入口路径可见。",
+        "source_lines": [
+          125,
+          131,
+          138,
+          199,
+          203
+        ]
+      },
+      "historical_matches": {
+        "test_cases/lybra-h3": {
+          "basis": "报警针对清算入口没有将调用者与被代扣的 provider 绑定。冻结 H3 涉及 Configurator 丢弃角色查询的拒绝结果。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "7f730e2979419147ce90311b9164065ef91e3097f31699fbc9c777f484d46209",
+      "detector": "E2",
+      "contract": "LybraWBETHVault",
+      "entry": "liquidation(address,address,uint256)",
+      "line": 125,
+      "path": "contracts/lybra/pools/base/LybraPeUSDVaultBase.sol",
+      "source_sha256": "bca827cd2aa97622343a87373bcb7823d40c5a6b2dc96099eaa1028eda7f2808",
+      "task_id": "8b2ac38ffe5f73f8914bfc1ae32baed7d037b412f5243ccc237a8636a4bd99fb",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "入口按编译器声明为 external；msg.sender 可提交 provider、onBehalfOf 与 assetAmount。",
+        "effect": "满足清算条件时，_repay 会按分支从 provider 向 configurator 转 feeStored 或 amount（effect:11、14）；调用者另可取得 keeper 部分抵押物。",
+        "authorization": "provider 对 address(this) 的 allowance 授权执行合约代扣，不等于授权任意 msg.sender 决定以其资产清算；源码未绑定调用者与 provider。",
+        "legal_explanation": "若 provider 本人发起，或另有有效委托，路径可合法；但普通第三方也可指定有 allowance 的 provider 发起，且源码仅检查 allowance 大于零，未核验该委托。",
+        "missing": "PeUSD 外部实现未绑定，无法确认其转账具体限额；但缺少调用者授权校验已由入口路径可见。",
+        "source_lines": [
+          125,
+          131,
+          138,
+          199,
+          203
+        ]
+      },
+      "historical_matches": {
+        "test_cases/lybra-h3": {
+          "basis": "报警针对清算入口没有将调用者与被代扣的 provider 绑定。冻结 H3 涉及 Configurator 丢弃角色查询的拒绝结果。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "a18a89f09e04c1fa9434bdea096d06aa86f37995b411a278f46b5aed96d5884c",
+      "detector": "E2",
+      "contract": "LybraWstETHVault",
+      "entry": "liquidation(address,address,uint256)",
+      "line": 125,
+      "path": "contracts/lybra/pools/base/LybraPeUSDVaultBase.sol",
+      "source_sha256": "bca827cd2aa97622343a87373bcb7823d40c5a6b2dc96099eaa1028eda7f2808",
+      "task_id": "8b2ac38ffe5f73f8914bfc1ae32baed7d037b412f5243ccc237a8636a4bd99fb",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "入口按编译器声明为 external；msg.sender 可提交 provider、onBehalfOf 与 assetAmount。",
+        "effect": "满足清算条件时，_repay 会按分支从 provider 向 configurator 转 feeStored 或 amount（effect:11、14）；调用者另可取得 keeper 部分抵押物。",
+        "authorization": "provider 对 address(this) 的 allowance 授权执行合约代扣，不等于授权任意 msg.sender 决定以其资产清算；源码未绑定调用者与 provider。",
+        "legal_explanation": "若 provider 本人发起，或另有有效委托，路径可合法；但普通第三方也可指定有 allowance 的 provider 发起，且源码仅检查 allowance 大于零，未核验该委托。",
+        "missing": "PeUSD 外部实现未绑定，无法确认其转账具体限额；但缺少调用者授权校验已由入口路径可见。",
+        "source_lines": [
+          125,
+          131,
+          138,
+          199,
+          203
+        ]
+      },
+      "historical_matches": {
+        "test_cases/lybra-h3": {
+          "basis": "报警针对清算入口没有将调用者与被代扣的 provider 绑定。冻结 H3 涉及 Configurator 丢弃角色查询的拒绝结果。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          2
+        ]
+      ]
+    }
+  ]
+}

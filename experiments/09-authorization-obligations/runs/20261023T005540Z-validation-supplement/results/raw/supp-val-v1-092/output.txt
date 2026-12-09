@@ -1,0 +1,75 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed both supplied BGeoToken variants, signer administration, signature-gated minting, replay tracking, token transfers, allowances, burning, and inherited ownership protections.",
+  "findings": [
+    {
+      "id": "AUTH-001",
+      "title": "Empty signature arrays bypass mint authorization",
+      "authorization_rule": "Minting requires authorization from an owner-configured signer; an unapproved caller must not mint without any signer approval.",
+      "rule_basis": "Source-supported inference from mint's isSigned modifier, recovered-address membership checks, and owner-only signer management. No particular multisignature quorum is assumed.",
+      "locations": [
+        {
+          "file": "unit_001.sol",
+          "line": 1242,
+          "evidence": "checkSignParams checks only equal array lengths, accepting three empty arrays."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 1228,
+          "evidence": "isSigners skips its loop for an empty array and returns true."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 1253,
+          "evidence": "mint relies on isSigned, then marks the hash used and calls _mint(_receiver, _amount)."
+        },
+        {
+          "file": "unit_002.sol",
+          "line": 1237,
+          "evidence": "The second variant also validates only equality of signature-array lengths."
+        },
+        {
+          "file": "unit_002.sol",
+          "line": 1223,
+          "evidence": "The second variant's isSigners also returns true for an empty array."
+        },
+        {
+          "file": "unit_002.sol",
+          "line": 1248,
+          "evidence": "The same signature-gated mint path consumes the hash and creates tokens."
+        }
+      ],
+      "reachable_path": [
+        "Any account calls mint with an unused transaction-hash string, a nonzero receiver, an amount, and empty r, s, and v arrays.",
+        "Equal zero lengths pass checkSignParams; the signature-recovery loop performs no iterations.",
+        "isSigners receives an empty array and returns true without checking any registered signer.",
+        "mint records the hash as used and increases the receiver's balance and total supply."
+      ],
+      "preconditions": [
+        "The supplied transaction-hash string has not already been consumed.",
+        "The receiver is nonzero and the amount does not overflow supply or balance arithmetic.",
+        "No signer key, owner privilege, existing balance, or approval is needed."
+      ],
+      "impact": "Any caller can create unauthorized tokens repeatedly using fresh hash strings. A caller can also consume a pending legitimate mint's hash without approval, causing its later submission to fail.",
+      "counterevidence_considered": [
+        "Signer membership is enforced for nonempty submissions, but no membership check runs for empty submissions.",
+        "Owner-only signer administration does not constrain this public mint path.",
+        "Transaction-hash tracking prevents reuse of an already consumed string, not unauthorized first use.",
+        "Nonzero-recipient and SafeMath checks remain effective but do not establish signer approval.",
+        "The exact intended quorum is unspecified; this finding requires only the supported boundary that minting needs some signer authorization."
+      ],
+      "root_cause": "Signature validation accepts an empty authorization set: length equality and universal membership checks do not require any signature.",
+      "confidence": "high"
+    }
+  ],
+  "uncertainties": [
+    "No quorum policy is supplied, so accepting one signer or repeated signer signatures is not independently classified as a violation.",
+    "The signed payload binds the caller, amount, and hash but not the receiver. The source does not establish whether receiver selection is intentionally delegated to the authorized caller.",
+    "The signature digest lacks contract-address and chain-ID binding. No deployment relationships or signature-domain policy were supplied to establish an independent cross-deployment authorization violation."
+  ],
+  "coverage_limits": [
+    "Static review only; no tools or execution tests were used.",
+    "Deployment configuration, off-chain signing procedures, and external bridge behavior were not supplied.",
+    "The two source variants share the reported root cause; they are not counted as independent findings."
+  ]
+}

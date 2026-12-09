@@ -1,0 +1,58 @@
+Analyzing the `ZeroXStargateLPSwapper` contract for access control issues:
+
+## Context Analysis
+
+This is a swapper contract designed to be invoked by the BentoBox/Cauldron system during liquidation/deleverage. The flow is:
+1. Withdraw Stargate LP from BentoBox (held by this swapper)
+2. Redeem LP for underlying token via Stargate
+3. Swap underlying → MIM via 0x exchange proxy
+4. Deposit MIM into BentoBox for `recipient`
+
+The swapper holds approvals: `underlyingToken → zeroXExchangeProxy (max)` and `mim → bentoBox (max)`.
+
+## Identified Issue
+
+### Function `swap` (lines ~62-86 in `ZeroXStargateLPSwapper.sol`)
+
+**Reason**: The `swap` function is `public` and has no access control. The caller-supplied `swapData` is forwarded as a raw low-level call to `zeroXExchangeProxy`:
+
+```solidity
+(bool success, ) = zeroXExchangeProxy.call(swapData);
+```
+
+Since the swapper has granted `type(uint256).max` allowance of `underlyingToken` to `zeroXExchangeProxy`, an attacker can:
+
+1. Call `swap(...)` directly with `shareFrom = 0` (so no LP needs to be in BentoBox).
+2. The `bentoBox.withdraw(..., 0, 0)` call succeeds (no-op).
+3. `instantRedeemLocal(poolId, 0, ...)` is a no-op.
+4. Provide arbitrary `swapData` invoking `zeroXExchangeProxy`'s `transformERC20` / `fillRfqOrder` / etc., or even a function like `transferFrom(underlyingToken, swapper, attacker, X)` style call routed through the proxy.
+
+More directly, 0x ExchangeProxy supports functions where it pulls tokens from `msg.sender` (which would be the swapper) using the granted allowance, and routes them according to attacker-controlled order data — the attacker can craft `swapData` such that the proceeds go to the attacker and the swapper's underlying token (if any was sitting there from a stuck previous run, or from any donation) gets drained.
+
+Additionally, even without pre-existing balance, since `mim.balanceOf(address(this))` is read and deposited to `recipient` controlled by the caller, any MIM that happens to be in the contract (e.g., dust, or accidental transfers) would be stolen by passing `recipient = attacker`.
+
+The `extraShare = shareReturned - shareToMin;` underflow check provides no security: an attacker passes `shareToMin = 0`.
+
+### Proof of Concept
+
+```solidity
+// Attacker calls directly:
+swapper.swap(
+    address(0),           // fromToken (ignored)
+    address(0),           // toToken (ignored)
+    attacker,             // recipient — receives any MIM in contract
+    0,                    // shareToMin
+    0,                    // shareFrom — no LP needed
+    maliciousSwapData     // arbitrary call to 0x proxy using swapper's allowance
+);
+```
+
+With the unlimited approval to `zeroXExchangeProxy`, the attacker can supply `swapData` that sells the swapper's `underlyingToken` allowance/balance to the attacker's address. Any `underlyingToken` balance left in the contract (e.g., from incomplete prior swaps, donations, or as a result of multi-step routes) is stolen.
+
+### Recommendation
+
+Restrict `swap()` to be callable only by the trusted Cauldron/BentoBox liquidation flow (e.g., `require(msg.sender == cauldron)` or check `bentoBox.masterContractOf(msg.sender)` etc.), or at minimum validate `swapData` (e.g., decode and verify the target function selector / parameters), and avoid leaving allowances open to arbitrary user-controlled calls.
+
+## Summary
+
+1. **Function `swap` (ZeroXStargateLPSwapper.sol)** — Missing access control. The function is publicly callable by anyone, and forwards arbitrary `swapData` to `zeroXExchangeProxy` with which the contract holds an unlimited `underlyingToken` allowance. Combined with attacker-controlled `recipient`, this allows draining of any tokens the contract holds and abuse of the granted allowance. It should restrict callers to the trusted Cauldron/liquidation contract.

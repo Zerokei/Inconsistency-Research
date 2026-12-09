@@ -1,0 +1,68 @@
+I found **1 concrete access-control/authentication issue** in the custom protocol logic.
+
+---
+
+### 1) `withdraw` (AstridProtocol.sol, ~lines 309–352) — **missing authorization of `_restakedTokenAddress`**
+
+**Why this is an access-control issue**
+
+`withdraw` accepts any `_restakedTokenAddress` from the caller and only checks:
+
+- `IRestakedETH(_restakedTokenAddress).stakedTokenAddress()` points to a whitelisted staked token
+- caller balance/allowance on that `_restakedTokenAddress`
+
+But it does **not** enforce:
+
+```solidity
+_restakedTokenAddress == stakedTokens[_stakedTokenAddress].restakedTokenAddress
+```
+
+So an attacker can use a **malicious fake restaked token contract** that pretends to map to a whitelisted staked token, and then get a withdrawal request processed against real protocol reserves.
+
+This is effectively missing access control over which token contracts are allowed to drive withdrawal accounting.
+
+---
+
+### Exploit PoC (high level)
+
+1. Protocol has real balance of a whitelisted staked token (e.g., from honest deposits).
+2. Attacker deploys `FakeRestakedToken` implementing `IRestakedETH`:
+   - `stakedTokenAddress()` returns a whitelisted staked token.
+   - `balanceOf/allowance/transferFrom` always satisfy checks.
+   - `scaledBalanceOf` / `scaledBalanceToBalance` crafted so requested amount is attacker-chosen.
+   - `burn` is no-op.
+3. Attacker calls:
+   - `withdraw(address(FakeRestakedToken), amount)`
+4. Anyone calls `processWithdrawals()`.
+5. Attacker calls `claim(index)`.
+6. Protocol transfers **real whitelisted staked tokens** to attacker.
+
+---
+
+### Additional affected flow
+
+- `_processWithdrawals` (AstridProtocol.sol, ~lines 358–395) also trusts `request.restakedTokenAddress` and calls:
+  - `stakedTokenAddress()`
+  - `scaledBalanceToBalance()`
+  - `burn()`
+  
+  without validating that restaked token is the configured one for that staked asset.
+
+---
+
+### Recommended fix
+
+In `withdraw` (and defensively in `_processWithdrawals`), require strict mapping consistency:
+
+```solidity
+require(
+    _restakedTokenAddress == stakedTokenMapping.restakedTokenAddress,
+    "AstridProtocol: Invalid restaked token"
+);
+```
+
+Also consider storing `stakedTokenAddress` directly inside `WithdrawalRequest` at creation time (after validation), instead of re-querying untrusted token contracts later.
+
+---
+
+If you want, I can also provide a minimal malicious `FakeRestakedToken` Solidity PoC contract and Foundry test skeleton.

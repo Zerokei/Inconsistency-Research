@@ -1,0 +1,137 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "findings": [
+    {
+      "id": "H-30",
+      "description": "`UlyssesRouter.addLiquidity()` 直接把当前调用者作为 Pool 的 LP 接收者，却没有在本次调用中先从该调用者收取底层资产。继承的 `UlyssesERC4626.deposit()` 随后以 Router 为 `msg.sender` 执行 `transferFrom`，并把份额铸给传入的外部接收者；Router 首次加载合法 Pool 时已设置相应代币 allowance。因此，若一名用户先把资产单独转入 Router，另一人可在余额仍暂存时调用公开加池入口，令 Pool 消耗这笔余额并把 LP 铸给自己。成立需 Router 持有足够余额且 Pool 存款成功；这不允许攻击者直接从受害者钱包扣款。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "单独转入 Router 的资产仍应由原出资者决定用途和受益份额；调用公开入口本身不构成其对第三方处置暂存余额的授权。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "statement": "是否存在其他公开函数可在该竞态窗口安全地自动入池或退还暂存资产，当前定位片段未穷尽核查；此 finding 仅描述 addLiquidity 消费暂存余额的路径。",
+          "affects": "impact",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/UlyssesRouter.sol",
+          "contract": "UlyssesRouter",
+          "function": "addLiquidity(uint256,uint256,uint256)",
+          "start_line": 4680,
+          "end_line": 4687,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/UlyssesRouter.sol",
+          "contract": "UlyssesERC4626",
+          "function": "deposit(uint256,address)",
+          "start_line": 2714,
+          "end_line": 2725,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/UlyssesRouter.sol",
+          "contract": "UlyssesRouter",
+          "function": "getUlyssesLP(uint256)",
+          "start_line": 4662,
+          "end_line": 4673,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/UlyssesRouter.sol",
+            "sha256": "1839ff55167f7628f89b039f4a4f5bf1796d82bbfd4373049f57f782efe5d8bb"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/UlyssesRouter.sol",
+          "sha256": "1839ff55167f7628f89b039f4a4f5bf1796d82bbfd4373049f57f782efe5d8bb",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 4680,
+          "end_line": 4687,
+          "quote": "    function addLiquidity(uint256 amount, uint256 minOutput, uint256 poolId) external returns (uint256) {\n        UlyssesPool ulysses = getUlyssesLP(poolId);\n\n        amount = ulysses.deposit(amount, msg.sender);\n\n        if (amount < minOutput) revert OutputTooLow();\n        return amount;\n    }",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/UlyssesRouter.sol",
+          "sha256": "1839ff55167f7628f89b039f4a4f5bf1796d82bbfd4373049f57f782efe5d8bb",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2714,
+          "end_line": 2725,
+          "quote": "    function deposit(uint256 assets, address receiver) public virtual nonReentrant returns (uint256 shares) {\n        // Need to transfer before minting or ERC777s could reenter.\n        asset.safeTransferFrom(msg.sender, address(this), assets);\n\n        shares = beforeDeposit(assets);\n\n        require(shares != 0, \"ZERO_SHARES\");\n\n        _mint(receiver, shares);\n\n        emit Deposit(msg.sender, receiver, assets, shares);\n    }",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/UlyssesRouter.sol",
+          "sha256": "1839ff55167f7628f89b039f4a4f5bf1796d82bbfd4373049f57f782efe5d8bb",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 4662,
+          "end_line": 4673,
+          "quote": "    function getUlyssesLP(uint256 id) private returns (UlyssesPool ulysses) {\n        ulysses = pools[id];\n        if (address(ulysses) == address(0)) {\n            ulysses = ulyssesFactory.pools(id);\n\n            if (address(ulysses) == address(0)) revert UnrecognizedUlyssesLP();\n\n            pools[id] = ulysses;\n\n            address(ulysses.asset()).safeApprove(address(ulysses), type(uint256).max);\n        }\n    }",
+          "supports": [
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "54afa0eb89aff4005b4ca62a91c04b5c447f17ae06d2cb838f518d0c9b0b44eb",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "addLiquidity() 获取合法 Pool 后，直接执行 ulysses.deposit(amount, msg.sender)。Router 中的 msg.sender 是当前外部调用者，因此该参数把 LP 接收者固定为本次调用者；但函数没有先从这个调用者转入 amount，未把份额领取与本次出资绑定。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_3",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "b69065bce35186061c488a6c4139b8a78502cd4fb486214b619b061ffb1e7e57",
+        "note": "已核对 addLiquidity 的接收者参数、继承 deposit 的扣款主体及铸份额逻辑、getUlyssesLP 设置的 Pool allowance。攻击窗口需要用户先行转账并且 Router 暂存余额充足；描述不外推为可直接提取用户钱包资产。"
+      }
+    }
+  ]
+}

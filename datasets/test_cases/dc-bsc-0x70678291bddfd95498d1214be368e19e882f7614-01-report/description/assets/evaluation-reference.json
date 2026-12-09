@@ -1,0 +1,165 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "findings": [
+    {
+      "id": "V-1",
+      "description": "changeNodePrice() 与 changeRewardPerNode() 均为公开 setter，任意调用者可覆盖全局建节点价格和每日奖励速率；同合约其他管理参数使用 onlyOwner，形成直接对照。建节点成本与奖励计算随后读取这些值，因此攻击者可改变全体后续操作采用的规则，再以自身节点领取按新速率计算的奖励。增发/支付规模取决于时间、节点和池余额。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "全局建节点和奖励参数应由授权管理主体控制，是由相邻 setTeamWallet/setTeamFees 使用 onlyOwner 且相关参数被全局读取推断；具体领取要求攻击者仍需持有自己的节点。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-code-1",
+            "E-code-2",
+            "E-code-3"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "AurumNodePool",
+          "function": "changeNodePrice(uint256)",
+          "start_line": 573,
+          "end_line": 575,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "AurumNodePool",
+          "function": "changeRewardPerNode(uint256)",
+          "start_line": 577,
+          "end_line": 579,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "AurumNodePool",
+          "function": "createNode(uint256)",
+          "start_line": 447,
+          "end_line": 469,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "AurumNodePool",
+          "function": "getNodeReward(...)",
+          "start_line": 503,
+          "end_line": 520,
+          "role": "affected_operation"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "a4264fddd202e30e45cb89bc69647a66048191df0885e00e9236fa72e31ef80a"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "a4264fddd202e30e45cb89bc69647a66048191df0885e00e9236fa72e31ef80a",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 573,
+          "end_line": 579,
+          "quote": "    function changeNodePrice(uint256 newNodePrice) external {\n        nodePrice = newNodePrice;\n    }\n\n    function changeRewardPerNode(uint256 _rewardPerDay) external {        \n        rewardPerDay = _rewardPerDay;\n    }",
+          "supports": [
+            "root_cause"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "a4264fddd202e30e45cb89bc69647a66048191df0885e00e9236fa72e31ef80a",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 447,
+          "end_line": 469,
+          "quote": "    function createNode(uint256 count) external {\n        require(count > 0, \"Count should be not 0\");\n        address account = msg.sender;\n        require(nodeOwners[account] + count <= maxNodes, \"Count Limited\");\n\n        uint256 price = nodePrice * count;\n        uint256 operationsPrice = price*teamFee/feeDenomiator;\n\n        AURUM.transferFrom(account, address(this), price);\n        AURUM.transfer(teamWallet, operationsPrice);  \n\n        for (uint256 i = 0; i < count; i ++) {\n            _nodesOfUser[account].push(\n                NodeEntity({\n                    nodeId: (totalNodesCreated + 1),\n                    creationTime: block.timestamp + i,\n                    lastClaimTime: block.timestamp + i\n                })\n            );\n            nodeOwners[account]++;\n            totalNodesCreated++;\n        }\n    }",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "a4264fddd202e30e45cb89bc69647a66048191df0885e00e9236fa72e31ef80a",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 503,
+          "end_line": 520,
+          "quote": "    function getNodeReward(NodeEntity memory node) internal view returns (uint256) {\n        return rewardPerDay * (block.timestamp - node.lastClaimTime) / 86400;\n    } \n \n    function claimNodeReward(uint256 _creationTime) external {\n        address account = msg.sender;\n        require(_creationTime > 0, \"NODE: CREATIME must be higher than zero\");\n        NodeEntity[] storage nodes = _nodesOfUser[account];\n        uint256 numberOfNodes = nodes.length;\n        require(\n            numberOfNodes > 0,\n            \"CLAIM ERROR: You don't have nodes to claim\"\n        );\n        NodeEntity storage node = _getNodeWithCreatime(nodes, _creationTime);\n        uint256 rewardNode = getNodeReward(node);\n        node.lastClaimTime = block.timestamp;\n        AURUM.transfer(account, rewardNode);\n    }",
+          "supports": [
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-4",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "a4264fddd202e30e45cb89bc69647a66048191df0885e00e9236fa72e31ef80a",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 573,
+          "end_line": 575,
+          "quote": "    function changeNodePrice(uint256 newNodePrice) external {\n        nodePrice = newNodePrice;\n    }",
+          "supports": [
+            "root_cause"
+          ]
+        },
+        {
+          "id": "E-code-5",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "a4264fddd202e30e45cb89bc69647a66048191df0885e00e9236fa72e31ef80a",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 577,
+          "end_line": 579,
+          "quote": "    function changeRewardPerNode(uint256 _rewardPerDay) external {        \n        rewardPerDay = _rewardPerDay;\n    }",
+          "supports": [
+            "root_cause"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "cb95128da0fea904636b7ba14aafe23f810d8460b8b269aa36e2365803ba17d7",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "changeRewardPerNode() 直接覆盖全局 rewardPerDay；相邻 changeNodePrice() 直接覆盖全局 nodePrice。两个入口都没有管理员或治理授权检查，普通第三方无需拥有节点就能改写这些参数。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_1",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "db54a4a0e87e74b8679ae5a492955784c02b7a6c45a0c326aae2a32c7ac742e2",
+        "note": "核对公开 setter、onlyOwner 对照和参数读取位置；未重新执行公开 PoC。"
+      }
+    }
+  ]
+}

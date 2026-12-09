@@ -1,0 +1,120 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed the supplied Solidity sources for authorization integrity, vault isolation, delegation, prize eligibility, claim consumption, manager powers, and reward withdrawals. Identified two supported authorization defects.",
+  "findings": [
+    {
+      "id": "AUTH-01",
+      "title": "Zero-address delegation corrupts the effective delegation state",
+      "authorization_rule": "Changing a delegate must move the user's winning balance consistently with the delegate subsequently resolved by the controller.",
+      "rule_basis": "Source-supported invariant: delegation forwards the balance to the chosen delegate, while an unset (zero) delegate explicitly resolves to the user. Sponsorship is the documented mechanism for revoking winning chances.",
+      "locations": [
+        {
+          "file": "unit_033.sol",
+          "line": 491,
+          "evidence": "delegate calls _delegate(_vault, msg.sender, _to), without excluding address(0)."
+        },
+        {
+          "file": "unit_033.sol",
+          "line": 596,
+          "evidence": "A stored zero delegate is resolved to the user."
+        },
+        {
+          "file": "unit_033.sol",
+          "line": 654,
+          "evidence": "_delegate stores _to and passes the raw _to into _transferDelegateBalance."
+        },
+        {
+          "file": "unit_033.sol",
+          "line": 624,
+          "evidence": "Delegation to zero decreases delegated total supply; lines 630–636 do not credit zero."
+        }
+      ],
+      "reachable_path": [
+        "A user with positive balance B and ordinary self-delegation calls delegate(vault, address(0)).",
+        "_delegate stores zero, removes B from the user's delegateBalance, and removes B from delegated total supply.",
+        "_delegateOf subsequently reports the user as self-delegated despite that removal.",
+        "Calling delegate(vault, user) reverts with SameDelegateAlreadySet; choosing another delegate attempts to subtract B from the now-empty delegateBalance and reverts.",
+        "Vault transfers or burns of that balance likewise attempt to subtract the missing delegated balance."
+      ],
+      "preconditions": [
+        "The user has a positive vault balance and no incoming delegation sufficient to cover the missing balance.",
+        "Normal observation timing and arithmetic prerequisites hold."
+      ],
+      "impact": "A permitted delegation update leaves winning rights inconsistent with their effective owner and blocks subsequent delegation and balance-transfer operations that otherwise have sufficient balances.",
+      "counterevidence_considered": [
+        "Users are authorized to change their own delegation; the defect is state integrity, not missing caller authentication.",
+        "Zero could conceivably mean revocation, but the reader explicitly interprets it as self-delegation and sponsorship already provides a consistent revocation mechanism.",
+        "The initial update commits successfully; later reverts do not undo it.",
+        "Additional incoming delegation may permit some subsequent operations, but does not repair the inconsistent state or provide an unconditional user recovery path."
+      ],
+      "root_cause": "B1: the update uses zero as an inactive destination while the effective-delegate reader uses zero as the self-delegation sentinel. Subsequent authorization-dependent operations inherit the corrupted state.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-02",
+      "title": "Next-draw contributions change eligibility for an already closed draw",
+      "authorization_rule": "Contributions credited to the next draw must not grant or remove winning eligibility for the preceding closed draw.",
+      "rule_basis": "The contribution event documents drawId as the first draw to which tokens apply. Contributions are recorded at lastClosedDrawId + 1, whereas claims are explicitly for the last closed draw.",
+      "locations": [
+        {
+          "file": "unit_038.sol",
+          "line": 180,
+          "evidence": "ContributePrizeTokens documents drawId as the first draw that the tokens will be applied to."
+        },
+        {
+          "file": "unit_038.sol",
+          "line": 316,
+          "evidence": "Contributions are added to vault and total accumulators at lastClosedDrawId + 1."
+        },
+        {
+          "file": "unit_038.sol",
+          "line": 903,
+          "evidence": "_computeVaultTierDetails passes _lastClosedDrawId + 1 as the contribution range end."
+        },
+        {
+          "file": "unit_040.sol",
+          "line": 157,
+          "evidence": "getDisbursedBetween includes both start and end draw IDs."
+        },
+        {
+          "file": "unit_038.sol",
+          "line": 429,
+          "evidence": "claimPrize uses the resulting vault portion in its winning-eligibility gate."
+        }
+      ],
+      "reachable_path": [
+        "Draw D closes with funded prize liquidity and a published winning random number.",
+        "A vault with historical user TWAB but no contributions through D receives a contribution recorded for D + 1.",
+        "claimPrize computes the vault portion over a range that incorrectly includes D + 1.",
+        "The new contribution gives the vault a positive winning zone for draw D.",
+        "For a user and prize index satisfying that zone, the claim records consumption and transfers draw-D prize liquidity."
+      ],
+      "preconditions": [
+        "A closed draw has available prize liquidity.",
+        "The claiming vault has positive historical user and total-supply TWAB for the queried interval.",
+        "The contribution has positive disbursement in D + 1, and the selected prize satisfies the resulting winning predicate.",
+        "The prize has not already been claimed."
+      ],
+      "impact": "Next-draw funding can authorize claims against an earlier draw for a vault whose closed-draw contribution portion was zero. It can also reduce other vaults' eligibility after the draw closes.",
+      "counterevidence_considered": [
+        "Public contribution on behalf of any vault is an expressly supported workflow and is not itself the defect.",
+        "Caller-to-vault binding, historical TWAB, prize-index checks, liquidity checks, and duplicate-claim protection remain enforced.",
+        "Smoothing legitimately distributes funding over later draws, but does not justify applying a contribution before its documented first draw.",
+        "The accumulator explicitly uses an inclusive endpoint, ruling out an exclusive-end interpretation."
+      ],
+      "root_cause": "B3: the prize admission decision includes one extra, still-open draw in its contribution eligibility window.",
+      "confidence": "high"
+    }
+  ],
+  "uncertainties": [
+    "Vault implementations and prize-token behavior were not supplied; their authorization and integration guarantees cannot be assessed.",
+    "Draw timing relative to TWAB observation periods was not configured. Historical lookup safety therefore remains an integration uncertainty.",
+    "TWAB storage uses wider current balances than historical observations and delegation amounts; practical compatibility limits were not supplied."
+  ],
+  "coverage_limits": [
+    "Source-only review; no tools or execution tests were used.",
+    "Public initial manager selection is explicitly documented, including its front-running risk, and was not treated as an unauthorized takeover.",
+    "Manager reserve withdrawals and draw closure were treated as trusted documented powers. Vault-scoped writes and caller-owned reward withdrawals have structural authorization.",
+    "This review does not establish general arithmetic, economic, or deployment security."
+  ]
+}

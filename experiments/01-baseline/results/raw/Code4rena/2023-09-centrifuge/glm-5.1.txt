@@ -1,0 +1,29 @@
+Based on my analysis of the `InvestmentManager.sol` contract, I found the following access control issue:
+
+1. **Function `_calculatePrice` (approximately lines 383-393) has an access control issue.**
+
+**Reason:** The function `_calculatePrice` is declared as `public` with no access control modifier, despite its underscore prefix convention indicating it should be an `internal` helper function. This function is used internally by `_updateLiquidityPoolPrice` (which is called from `onlyGateway`-protected functions like `handleExecutedCollectInvest` and `handleExecutedCollectRedeem`) to calculate prices that directly influence `LiquidityPool.updatePrice()` calls. By being `public`, any external address can call this function with arbitrary `currencyAmount`, `trancheTokenAmount`, and `liquidityPool` parameters. While it is a `view` function and doesn't directly modify state, exposing this internal price calculation logic publicly:
+- Violates the intended encapsulation (underscore prefix convention means internal)
+- Allows arbitrary price calculations with manipulated inputs that could be used to find exploitation vectors
+- Is inconsistent with other underscore-prefixed functions in the contract (`_deposit`, `_redeem`, `_decreaseDepositLimits`, `_decreaseRedemptionLimits`, `_isAllowedToInvest`, `_toUint128`, `_toPriceDecimals`, `_fromPriceDecimals`, `_getPoolDecimals`) which are all properly marked as `internal`
+
+It should be changed to `internal` to match the naming convention and restrict access, consistent with all other underscore-prefixed helper functions in the contract.
+
+**Proof of Concept:**
+```solidity
+// Any external address can call _calculatePrice with arbitrary parameters
+// This should not be possible if the function is meant to be internal
+
+// Deploy InvestmentManager
+InvestmentManager im = new InvestmentManager(escrow, userEscrow);
+
+// Any address (not just authorized contracts) can calculate prices
+// with arbitrary parameters, exposing internal calculation logic
+uint256 price = im._calculatePrice(
+    1000000,  // arbitrary currencyAmount
+    500000,   // arbitrary trancheTokenAmount  
+    address(maliciousLiquidityPool)  // arbitrary liquidityPool address
+);
+// This call succeeds even though the caller is not authorized
+// If the function were internal, this would not compile
+```

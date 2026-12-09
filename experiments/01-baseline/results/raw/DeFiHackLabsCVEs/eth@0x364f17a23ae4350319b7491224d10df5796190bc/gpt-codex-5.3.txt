@@ -1,0 +1,81 @@
+I reviewed `LiquidXv2Zap` (same code appears in both files), focusing only on **access control**.
+
+## Context (what should be restricted)
+This zap contract can move user funds via:
+- `IERC20(token).safeTransferFrom(account, address(this), amount)` in `deposit`
+- `IERC20(pair).safeTransferFrom(account, address(this), amount)` in `withdraw` (`basketId == 0` path)
+
+So any function that spends from an arbitrary `account` should normally enforce:
+- `msg.sender == account`, or
+- `operators[msg.sender] == true`, or
+- a signed authorization flow.
+
+---
+
+## Findings
+
+### 1) `deposit(...)` lacks caller authorization for arbitrary `account`
+- **Function:** `deposit`
+- **Location:** `contracts/LiquidXv2Zap.sol` ~lines **352–393** (same in `MainContractFlattened.sol`)
+- **Issue:** Function is `public` and accepts arbitrary `account`, then directly executes:
+  - `IERC20(token).safeTransferFrom(account, address(this), amount[0]);`
+- **Missing check:** No `require(account == msg.sender || operators[msg.sender])`.
+
+**Why this is an access control issue**
+Any external caller can spend tokens from any user who has approved this zap contract, and force strategy actions (swap/add-liquidity/reward-claim) on that user’s funds without the user initiating the tx.
+
+Even if funds are returned to the same `account`, this is still unauthorized control over victim funds (forced trading/slippage exposure/griefing).
+
+**PoC (conceptual)**
+1. Victim previously gave `token` allowance to zap (`approve(zap, type(uint256).max)`).
+2. Attacker calls:
+   ```solidity
+   zap.deposit(
+       victim, token, tokenM, attackerChosenPath,
+       token0, token1,
+       [victimAmount, 0, 0],   // permissive mins
+       0 or nonzero basketId
+   );
+   ```
+3. Contract pulls victim tokens and executes swaps/liquidity operations, although victim never called.
+
+---
+
+### 2) `withdraw(...)` lacks caller authorization when `basketId == 0`
+- **Function:** `withdraw`
+- **Location:** `contracts/LiquidXv2Zap.sol` ~lines **395–472** (same in `MainContractFlattened.sol`)
+- **Issue:** For `basketId == 0`, function does:
+  - `IERC20(pair).safeTransferFrom(account, address(this), amount);`
+  - then removes liquidity, swaps, and sends output to `account`.
+- **Missing check:** No `require(account == msg.sender || operators[msg.sender])` in this branch.  
+  (Authorization exists only for `basketId != 0`.)
+
+**Why this is an access control issue**
+Any attacker can trigger withdrawals/conversions of another user’s LP position (if user approved zap for LP token), controlling timing and swap params (`amountMin`), potentially forcing poor execution and losses.
+
+**PoC (conceptual)**
+1. Victim approved zap to spend LP token (`pair.approve(zap, max)`).
+2. Attacker calls:
+   ```solidity
+   zap.withdraw(
+       victim, token0, token1,
+       victimLpAmount,
+       tokenOut,              // attacker-chosen exit token
+       0,                     // vulnerable branch
+       address(0),
+       emptyPathOrChosenPath,
+       [0, 0, 0]              // permissive mins
+   );
+   ```
+3. Contract pulls victim LP and unwinds/sells it without victim authorization.
+
+---
+
+## Recommended fix
+For both `deposit` and `withdraw` (including `basketId == 0`), add explicit authorization:
+
+```solidity
+require(account == msg.sender || operators[msg.sender], "LiquidXv2Zap: no access");
+```
+
+If third-party execution is intended, use signed permits/meta-tx authorization scoped to params and nonce.

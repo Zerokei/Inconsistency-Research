@@ -1,0 +1,229 @@
+{
+  "caseId": "dc-eth-0xa5564a2d1190a141cac438c9fde686ac48a18a79-01-report",
+  "status": "excluded",
+  "patternIds": [],
+  "summary": "Swapper 假设资金在原子兑换中结清，但旧实现仅回存 MIM，未退还剩余 USDT。后续调用者借公开兑换与自定义 0x 参数将滞留余额兑换给自己，暴露残留资金处理与原子结算假设的问题。",
+  "reason": "用户确认将 Abracadabra / ZeroXStargateLPSwapper 剔除出访问控制 GroundTruth，核心按残留资金处理与原子结算假设分析。官方文档将 Swapper 定位为可组合原子交易中的兑换组件，支持用户提供聚合器路由数据，不能仅凭 public、任意 swapData 或使用既有 allowance 推定遗漏了某个角色检查。旧实现仅回存 MIM，未退还兑换后的底层 USDT，PoC 可借少量 LP 完成前置步骤，处置此前滞留余额并把兑换收益付给攻击者。已核实项目仓库2023-07-04提交36ea1ffb1fa436358f050a2b0f0964065660a2ea对同一源码路径增加将全部剩余底层余额退给调用者指定recipient的处理，仍保留公开调用、自定义swapData及已有授权，没有新增onlyBentoBox等调用者限制。数据集模块化源码与该提交父版本除合约重命名外一致，前后源码差异仅为退款处理。上述设计与后续改动更支持避免跨交易资金留存的结算约定，现有证据不足以把残留余额被取走确认为违反独占资产处置权限的源码根因。不能将其解释成项目方鼓励或认可资金损失，也不证明整份合约没有其他缺陷。尚未确认该提交是本事件官方补丁，未验证部署代码或在用Cauldron迁移，不能称为已确认事件修复。保留PoC、原始源码与历史模型标注，仅更新本地网站；本次未执行EVM、历史RPC或发布。",
+  "record": {
+    "title": "原子兑换未结清残留 USDT，后续调用可取走余额",
+    "snippets": [
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "ZeroXStargateLPSwapper · 既有兑换授权",
+        "start": 660,
+        "end": 674,
+        "notes": [
+          {
+            "from": 672,
+            "contains": "underlyingToken.safeApprove",
+            "title": "0x使用Swapper已有授权",
+            "text": "授权供兑换流程使用。它使滞留USDT可经0x被处理，但无限额度本身不足以证明某个调用者角色检查缺失；应结合资金留存约定判断。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "ZeroXStargateLPSwapper · 原子流程与残留资金",
+        "start": 677,
+        "end": 703,
+        "notes": [
+          {
+            "from": 683,
+            "to": 684,
+            "contains": "bytes calldata swapData",
+            "title": "公开兑换与聚合器参数",
+            "text": "接口支持调用者提供兑换数据。项目文档描述可组合原子交易和任意聚合器路线，不能仅凭公开入口或可控数据认定应加onlyBentoBox。"
+          },
+          {
+            "from": 685,
+            "to": 691,
+            "contains": "bentoBox.withdraw(IERC20(address(pool)), address(this), address(this), 0, shareFrom);",
+            "title": "先提取LP并赎回底层资产",
+            "text": "PoC准备少量LP以完成这段前置流程；随后指定处理的是合约此前持有的USDT余额，不限于这部分LP本次赎回的金额。"
+          },
+          {
+            "from": 695,
+            "contains": "zeroXExchangeProxy.call(swapData)",
+            "title": "PoC将滞留余额兑换给攻击者",
+            "text": "PoC编码sellToLiquidityProvider，卖出数量取Swapper已有USDT余额，输出接收人设为攻击者。这证明余额可被取走，但不独立证明违反了协议承诺的独占保管权限。"
+          },
+          {
+            "from": 700,
+            "contains": "mim.balanceOf(address(this))",
+            "title": "旧实现只回存MIM，未退还剩余USDT",
+            "text": "这里只处理MIM余额，底层USDT可能留到交易结束之后。2023-07-04后续版本在此之前增加底层余额退款；改动原文与对照见补充证据。"
+          },
+          {
+            "from": 701,
+            "contains": "extraShare = shareReturned - shareToMin;",
+            "title": "零最低份额允许零回存完成",
+            "text": "PoC把shareToMin设为0，收益直接流向攻击者后，零MIM回存不会因此触发下溢回滚。这是利用流程的一部分，不能据此推定必须存在特定调用者白名单。"
+          }
+        ]
+      }
+    ],
+    "evidenceFiles": [
+      {
+        "file": "refund-change.txt",
+        "label": "后续退款改动 · 差异与证据边界",
+        "detail": "2023-07-04的同路径源码仅新增剩余底层余额退款，仍保留公开调用。尚未确认此提交为本事件官方补丁。"
+      },
+      {
+        "file": "StargateLPSwapper.36ea1ffb.sol",
+        "label": "项目方后续版本完整源码 · 非攻击时版本",
+        "detail": "固定提交36ea1ffb中的StargateLPSwapper，L73–74增加退款。作为后续代码证据，不冒充攻击时源码、已验证部署或已确认事件补丁。"
+      },
+      {
+        "file": "source-comparison.json",
+        "label": "源码延续关系与退款差异核验",
+        "detail": "数据集模块化源码与提交父版本除合约重命名外一致；后续版本相对父版本仅增加退款处理。静态源码比对，非EVM复现。"
+      },
+      {
+        "file": "refund-commit.json",
+        "label": "2023-07-04项目提交 · 原始API记录",
+        "detail": "保留提交信息、源码diff及仓库部署记录；提交说明未明确关联本事件，部署记录也不等于已核验在用合约迁移。"
+      },
+      {
+        "file": "rename-commit.json",
+        "label": "ZeroXStargateLPSwapper重命名记录",
+        "detail": "2023-02-06项目提交将该源码路径重命名为StargateLPSwapper，用于确认后续退款改动的代码延续关系。"
+      },
+      {
+        "file": "official-design-notes.json",
+        "label": "官方原子流程与聚合器设计说明",
+        "detail": "保存官方架构与Swapper文档的核验要点、原始链接和获取边界，不将设计推断写成项目方明确认可任何资金损失。"
+      },
+      {
+        "file": "design-review-provenance.json",
+        "label": "设计复核来源与未确认事项",
+        "detail": "保留此前只读复核的来源记录；其中未改网站的字段描述该次复核时点，本次剔除状态以上方结论为准。"
+      }
+    ],
+    "detail": {
+      "background": [
+        "ZeroXStargateLPSwapper是Abracadabra用于Stargate LP清算或去杠杆的兑换组件：从自己的BentoBox份额提取LP，赎回底层USDT，经0x兑换为MIM，再按recipient回存BentoBox。",
+        "官方架构文档将Swapper描述为杠杆或去杠杆原子交易中的动作，SwapperV2文档允许用户提供聚合器路由数据。公开调用与自定义路线本身不能证明应由特定角色独占该入口。",
+        "该事件暴露的是交易结束后仍有底层资金滞留、可被后续调用取走的风险。以下区分可确认的资金流、设计约定、后续退款改动，以及尚未确认的事件补丁关系。"
+      ],
+      "roles": [
+        {
+          "actor": "原子交易的用户或清算流程",
+          "role": "组合LP提取、赎回、兑换与回存，并为本次操作指定recipient、最低返回份额和聚合器数据。"
+        },
+        {
+          "actor": "Swapper",
+          "role": "临时承接资产并使用预设0x授权；旧实现仅回存MIM，没有把剩余底层USDT退回当前流程。"
+        },
+        {
+          "actor": "后续调用者／攻击者",
+          "role": "PoC准备少量LP以完成前置步骤，再通过自定义0x参数处理此前留存的USDT并将兑换收益付给自己。"
+        },
+        {
+          "actor": "固定0x聚合器",
+          "role": "依据Swapper给予的allowance及传入参数执行兑换；它遵循已有授权，不据此认定ERC20 allowance检查被绕过。"
+        }
+      ],
+      "description": [
+        "旧实现的swap()完成LP提取与赎回后，直接向固定zeroXExchangeProxy转交swapData，最后仅把Swapper当时持有的MIM存回BentoBox。对于未用于兑换的底层USDT，函数没有执行退款，因而可能跨交易留存余额。",
+        "公开PoC先准备少量LP，使前段提取及赎回能够完成，再构造sellToLiquidityProvider：卖出数量取构造数据时Swapper已有的USDT余额，0x输出接收人设为攻击者。shareToMin设为0，使收益直接付给攻击者、Swapper没有相应MIM回存时仍能完成调用。本轮保留原PoC证据，未重新运行fork。",
+        "这些行为证明滞留余额可被后续调用者取走，但不能单凭资产损失反推出本应存在onlyBentoBox、onlyOwner或原出资人的独占提款权限。官方设计描述可组合的原子兑换；当前证据更支持当次操作应结清资金、避免在公开组件中跨交易留存余额的业务约定。",
+        "项目仓库2023-02-06将ZeroXStargateLPSwapper重命名为StargateLPSwapper。2023-07-04提交36ea1ffb1fa436358f050a2b0f0964065660a2ea在该路径增加：underlyingToken.safeTransfer(recipient, underlyingToken.balanceOf(address(this)))，把全部剩余底层余额退给本次调用指定的recipient。数据集模块化源码与提交父版本除合约重命名外一致，前后源码差异仅为这项退款处理。",
+        "后续版本仍保留public swap()、调用者提供的swapData与既有授权，没有新增调用者白名单。按源码可推导，若仍有残留余额，能完成前置流程的当前调用仍可指定recipient接收退款；该组件没有因此建立跨交易的残留余额独占账户。这里不把公开可取解释为项目方鼓励或认可资金损失。",
+        "**已剔除出访问控制 GroundTruth。** 核心按残留资金处理与原子结算假设分析，现有证据不足以将本条确认为缺失调用者权限或Unauthorized Asset Disposition。原报告将public及任意swapData直接等同于权限漏洞、建议添加onlyBentoBox的归因不再作为当前结论。",
+        "**尚未确认上述提交是本事件官方补丁。** 已核实的是项目方同一路径的后续退款改动；未找到将它明确关联该事件的项目复盘或提交说明，也未核验部署字节码或在用Cauldron迁移，不能称为已确认事件修复。",
+        "本次剔除不否认历史事件、资金损失或残留资金处理缺陷，也不证明全合约安全。原PoC、攻击时源码、原始候选身份和历史模型材料继续保留；此次仅更新本地网站，未执行新的EVM、历史RPC或发布。"
+      ],
+      "steps": [
+        "旧版兑换流程结束后可能留有底层USDT，Swapper仍保有对固定0x聚合器的授权。",
+        "PoC为Swapper准备少量LP，构造处理已有USDT余额并把输出付给攻击者的0x调用数据。",
+        "调用swap()，shareToMin设为0；前置赎回完成后执行自定义兑换，后续MIM回存没有阻止这条残留余额取走路径。",
+        "复核官方原子流程说明及项目后续源码，确认新增退款而未新增调用者约束，据此按残留资金与结算假设处理，撤销未经充分证明的权限控制正样本归因。"
+      ],
+      "fix": [
+        "可核验的后续处理是：在兑换后、回存MIM前，将remaining underlying balance退给本次recipient，使未花完的底层资产在原子操作内结清。完整后续源码与三行diff已附于补充证据。",
+        "该后续版本保留公开调用和聚合器数据，不应把添加onlyBentoBox描述为项目已采用的修复。若要主张跨交易余额必须受到某一身份的独占保护，需要额外设计或业务证据。",
+        "此处只记录后续代码改动及其与资金留存问题的关系；尚未确认提交为事件官方补丁，未验证在用部署迁移，也未执行新EVM复现。"
+      ],
+      "operationComparison": {
+        "title": "原实现、原子流程约定与后续退款改动",
+        "context": "后续版本固定于2023-07-04提交36ea1ffb。完整源码、diff及静态比对记录可在“来源与原文”查看和下载；尚未确认该提交是本事件官方补丁。",
+        "columns": [
+          "核对事项",
+          "原实现",
+          "后续改动或复核含义",
+          "原实现源码依据"
+        ],
+        "rows": [
+          {
+            "values": [
+              "调用者与路由数据",
+              "公开swap()，调用者提供swapData。",
+              "后续仍保持公开与自定义路由，没有新增onlyBentoBox等角色约束。"
+            ],
+            "evidence": [
+              {"snippet": 1, "line": 683, "label": "路由数据"},
+              {"snippet": 1, "line": 684, "label": "公开入口"}
+            ]
+          },
+          {
+            "values": [
+              "底层代币授权与兑换",
+              "预先授权固定0x，并转交调用者的数据。",
+              "这两项在后续版本继续保留；仅凭授权与公开调用不能证明独占资产处置规则被违反。"
+            ],
+            "evidence": [
+              {"snippet": 0, "line": 672, "label": "已有授权"},
+              {"snippet": 1, "line": 695, "label": "兑换调用"}
+            ]
+          },
+          {
+            "values": [
+              "残留资金结清",
+              "只回存MIM，没有退回未花完的底层USDT。",
+              "后续L73–74新增退款，将全部剩余底层余额转给本次recipient；变化针对资金留存。"
+            ],
+            "evidence": [
+              {"snippet": 1, "line": 700, "label": "原MIM回存"},
+              {"snippet": 1, "line": 701, "label": "最低份额结算"}
+            ]
+          }
+        ]
+      },
+      "primarySources": [
+        {
+          "label": "DeFiHackLabs · 原始复现",
+          "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2023-06/MIMSpell_exp.sol",
+          "detail": "保留原PoC中的少量LP前置步骤、Swapper已有USDT余额卖出与攻击者收款路径；本次未重新执行链上fork。"
+        },
+        {
+          "label": "项目官方架构 · 原子交易中的Swapper",
+          "url": "https://dev.abracadabra.money/getting-started/architecture-overview",
+          "detail": "将Swapper描述为杠杆与去杠杆原子交易中的动作。复核读取了该官方页面的索引内容；直接页面抓取曾超时。"
+        },
+        {
+          "label": "项目官方SwapperV2设计说明",
+          "url": "https://dev.abracadabra.money/periphery-contracts/swappers",
+          "detail": "支持用户组合兑换并通过data指定聚合器路线，不据此认定公开调用或自定义路由本身是权限缺陷。"
+        },
+        {
+          "label": "2023-07-04后续退款提交 · 非确认官方补丁",
+          "url": "https://github.com/Abracadabra-money/abracadabra-money-contracts/commit/36ea1ffb1fa436358f050a2b0f0964065660a2ea",
+          "detail": "同一路径增加剩余底层余额退款，保留公开调用。尚未确认此提交与本事件的官方修复关系。"
+        },
+        {
+          "label": "后续退款版本完整源码 · 固定提交",
+          "url": "https://github.com/Abracadabra-money/abracadabra-money-contracts/blob/36ea1ffb1fa436358f050a2b0f0964065660a2ea/src/swappers/StargateLPSwapper.sol",
+          "detail": "L73–74增加退款，仍为公开入口并转交swapData；不是攻击时部署源码，也未核验在用部署迁移。"
+        },
+        {
+          "label": "项目源码重命名记录 · 代码延续关系",
+          "url": "https://github.com/Abracadabra-money/abracadabra-money-contracts/commit/7115237cb7088e64460eb212e919dee305dbc6be",
+          "detail": "ZeroXStargateLPSwapper改名为StargateLPSwapper；配合前后源码比对，避免将无关后续合约当成本例证据。"
+        }
+      ]
+    }
+  },
+  "evidence": {
+    "verification": "2026-10-22：用户确认剔除。依据原实现、PoC、官方原子流程说明及项目后续退款源码，按残留资金处理与原子结算假设分析；旧源码与退款提交父版本除合约改名外一致，后续仅新增退款，保留公开调用。尚未确认该提交为事件官方补丁，未核验在用部署迁移或执行新EVM，仅保存本地。"
+  }
+}

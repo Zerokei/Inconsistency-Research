@@ -1,0 +1,56 @@
+I found **2 access-control weaknesses** in the provided flattened file.
+
+---
+
+### 1) `JoinFactory.createJoin` — **missing authorization on privileged deployment/ownership assignment**
+- **Function:** `createJoin(address asset)`
+- **Location:** `JoinFactory` contract, `createJoin` body (around the `new Join{salt: ...}()` and `grantRole(ROOT, msg.sender)` lines; ~lines 50–66 within the `JoinFactory` section).
+
+#### Why this is an access-control issue
+`createJoin` is fully permissionless, but it:
+1. Deploys the canonical deterministic `Join` for an asset (CREATE2 singleton per asset).
+2. Grants `ROOT` on that Join to `msg.sender`.
+3. Removes factory’s own `ROOT`.
+
+So the **first caller** becomes owner/admin of the canonical Join for that asset.
+
+This can break protocol governance flows:
+- `Wand.addAsset()` expects to create that Join itself.  
+- If attacker pre-creates it, governance call reverts (CREATE2 collision), causing **DoS of asset onboarding**.
+- If governance later decides to use the attacker-owned Join, attacker controls permissions (`join/exit/retrieve/setFlashFeeFactor` role grants/revokes), i.e., operational hostage risk.
+
+#### PoC (conceptual)
+1. Attacker calls `JoinFactory.createJoin(USDC)`.
+2. Attacker now has `ROOT` on Join(USDC).
+3. Governance calls `Wand.addAsset(USDC_ID, USDC)` → internally calls `createJoin(USDC)` → reverts because Join already exists.
+4. Asset cannot be onboarded via normal governance path.
+
+---
+
+### 2) `PoolFactory.createPool` — **missing authorization on privileged deployment/ownership assignment**
+- **Function:** `createPool(address base, address fyToken)`
+- **Location:** `PoolFactory` contract, `createPool` body (around `new Pool{salt: ...}()` and `pool.transferOwnership(msg.sender)`; ~lines 60–77 within the `PoolFactory` section).
+
+#### Why this is an access-control issue
+`createPool` is permissionless, but it:
+1. Deploys canonical deterministic pool for `(base, fyToken)`.
+2. Transfers pool ownership to caller (`msg.sender`).
+
+Pool owner can call `setParameter(...)` (k/g1/g2), which directly affects pricing behavior.
+
+As with Join:
+- First caller can pre-create the canonical pool and own it.
+- `Wand.addSeries()` later calls `poolFactory.createPool(...)`; if pre-created, governance flow reverts (**DoS of series onboarding**).
+- If governance ever integrates attacker-owned pool, attacker can arbitrarily tune pricing parameters.
+
+#### PoC (conceptual)
+1. Attacker calls `PoolFactory.createPool(base, fyToken)` before governance launch.
+2. `Pool(pool).owner() == attacker`.
+3. Governance calls `Wand.addSeries(...)` → reverts at `createPool(base, fyToken)`.
+4. Series onboarding cannot complete through intended flow.
+
+---
+
+## Summary
+These are **factory-level authorization gaps**: permissionless creation is combined with **exclusive ownership assignment** of canonical protocol components.  
+If intentional, it still introduces governance DoS / hostile ownership risk and should be mitigated by restricting creation rights (e.g., `auth`/owner/governance-only) or by changing ownership logic to trusted governance recipient only.

@@ -1,0 +1,990 @@
+{
+  "job": "formal-c4-benddao",
+  "cases": [
+    "test_cases/benddao-h7"
+  ],
+  "alerts": [
+    {
+      "id": "a7c42b573c6c5ecbc9eaa8a6999d3a2cdaf20212c393bcf3fe37782819c38be3",
+      "detector": "A2",
+      "contract": "Yield",
+      "entry": "yieldBorrowERC20(uint32,address,uint256)",
+      "line": 22,
+      "path": "src/modules/Yield.sol",
+      "source_sha256": "7e272c1852f14c4f7ae5e5acddc62ddbf084a5a7c9da949b43ada12b8c8d6150",
+      "task_id": "6833193fa1cb8753a825e408f9f3fd2ce1cf3293ccc7d99d4fa68ab11beff99c",
+      "answer": {
+        "task_id": "xcc116-8536386ffda7f2f850f3c5c1",
+        "effects": [
+          {
+            "effect": "绕过 NFT 质押流程进行 ERC20 借款：给所选账户增加 cross-borrow 债务，并向该账户转出流动性。",
+            "obligation": "正常流程把该借款作为 NFT 质押的一部分：质押调用检查调用者是 NFT 所有人、供给模式及 NFT 的既有状态和可借额度，随后才借款、存入协议并记录债务份额及 NFT 使用状态。可据此将有相应 NFT 权益的主体在满足质押条件后发起该借款，作为此效果的授权依据；源码没有证明任何人都可以脱离质押条件借款。",
+            "authorized_sources": "正常生产路径为 YieldStakingBase._stake：读取 NFT 数据并要求 nftOwner == msg.sender、要求隔离模式，核验 NFT 状态和基于 NFT 价值的最大债务后，调用 poolYield.yieldBorrowERC20；借款后才存入协议、登记债务份额并设置 NFT 数据。配置初始化将 poolYield 指向 YIELD 模块代理。证据：evidence-0002、evidence-0011。",
+            "current_checks": "接收入口是 public，只有暂停及重入保护；它从 calldata 尾部读取 msgSender，并以 isExternalCaller=true 调用借款逻辑。逻辑以该地址作为 stakerAddr，检查池、资产、金额、流动性、资产级及账户级 yield cap，然后登记账户借款并向 stakerAddr 转账；这些检查没有核验 NFT 所有权、NFT 抵押或质押状态。尾部地址读取本身不是授权校验。证据：evidence-0001、evidence-0017、evidence-0019、evidence-0025、evidence-0031、evidence-0033、evidence-0037。",
+            "entry_difference": "经正常上游进入时，借款受 _stake 的 NFT 权属、状态及抵押额度检查约束，并与存入、债务份额及 NFT 状态更新处于同一调用路径。独立进入接收函数则可绕过这些前置检查；若入口接受调用者提供的尾随地址，借款债务和收款对象由该地址决定。池/资产启用、暂停、余额、额度等借款条件仍适用。",
+            "repair_and_legal_paths": "最小修复方向是在借款入口校验经配置的质押模块调用者，并确保 staker 身份来自可信的调用上下文，而非未经认证的尾随数据；保留合法 _stake 调用。仅限制调用者而不验证身份绑定，或仅信任尾随地址，不能消除伪造账户的差异。配置初始化及正常调用点支持此修复方向，但输入未包含代理分发及调用者认证代码，不能断言部署中已有或没有该层校验。",
+            "conditions_or_gaps": "这是条件性源码结论，不表示实际部署发生过借款。成立条件包括：poolYield 所指 YIELD 模块代理将该 selector 分发到此 Yield 实现并共享相应池状态；该代理允许独立调用到达入口而没有额外调用者校验；调用时池、资产、账户额度及流动性满足借款条件，且尾随身份可由独立调用者控制。源码展示了 interface 实现及模块代理配置方向，但未给出实际代理到实现的绑定、代理分发/校验或部署配置；这些均是待核实事实。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0007",
+              "evidence-0011",
+              "evidence-0017",
+              "evidence-0019",
+              "evidence-0025",
+              "evidence-0031",
+              "evidence-0033",
+              "evidence-0037"
+            ]
+          },
+          {
+            "effect": "独立借款后，同一账户对同一 NFT 发起原本合法的质押借款可能在账户级额度检查处失败。该结论仅涉及这一步质押操作失败，不表示整个功能不可用或发生不可恢复损失。",
+            "obligation": "有资格使用该 NFT 的主体可在满足质押条件时通过 stake 使用该对象；正常路径会为该操作执行借款额度检查。此项判断不要求独立调用者取得额外权限，只要求独立借款改变的账户借款状态使后续合法操作不再满足额度条件。",
+            "authorized_sources": "_stake 以 msg.sender 核验 NFT 所有人，并在检查 NFT 状态和抵押额度后调用借款入口；同一路径之后登记 stake 数据及 NFT 使用状态。因此，同一所有人在其他前提满足时可合法对同一 NFT 执行 stake。证据：evidence-0002、evidence-0005。",
+            "current_checks": "借款逻辑按 stakerAddr 读取账户 cross-borrow，并要求 stakerBorrow + amount 不超过 totalSupply.percentMul(ymData.yieldCap)；成功后增加该账户的 scaled borrow。后续合法 _stake 对同一账户再借款时会重新经过此检查。证据：evidence-0019、evidence-0031、evidence-0033。",
+            "entry_difference": "在可比起始状态下，若独立借款成功并使用该合法主体的地址，账户 cross-borrow 状态增加，但它没有执行 _stake 中的 NFT 权属及额度检查、协议存入、stake 数据登记或 NFT 数据更新。随后该主体对同一 NFT 执行 stake，仍可通过 NFT 权属/状态检查并到达 poolYield 借款；若剩余账户级 yield cap 小于该次借款额，则会在上述账户级检查失败。正常上游路径不会预先包含这笔独立增加的账户借款。",
+            "repair_and_legal_paths": "对借款入口施加可信质押模块及身份绑定限制，可避免由不受信任的独立进入消耗某主体额度，同时保留正常 stake 路径。若协议设计允许账户独立借款，额度被合法使用后导致后续借款失败可能是额度规则本身的结果，不能仅凭状态差异归因于跨合约入口缺陷。失败后 stake 的其他配套写入未在该次调用中完成；输入未显示可绕过账户级 cap 的其他分支。",
+            "conditions_or_gaps": "条件性结论：独立借款与后续 stake 使用同一 stakerAddr；该账户配置了正的、足以支持首次借款但不足以同时支持后续借款的 yield cap；两次借款金额、供应量及其他池/资产条件使首次检查通过而后续检查失败；同一 NFT 在独立借款后仍满足 stake 条件。源码展示这些状态转换和失败分支，但实际账户 cap、尾随身份是否由代理认证，以及部署代理绑定均未知。结论仅是后续该次 stake 借款被拒绝，不是 NFT 永久无法使用；可在额度恢复或其他前置条件变化后重试。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0005",
+              "evidence-0011",
+              "evidence-0019",
+              "evidence-0031",
+              "evidence-0033"
+            ]
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/benddao-h7": {
+          "basis": "报警涉及独立借款与质押流程。冻结 H-07 的授权遗漏发生在已结算拍卖抵押品交付，接收方未绑定 lastBidder。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "d359e990c65643c025ebb6ba202600337aa970271c533fb845d608136322790d",
+      "detector": "A2",
+      "contract": "Yield",
+      "entry": "yieldSetERC721TokenData(uint32,address,uint256,bool,address)",
+      "line": 48,
+      "path": "src/modules/Yield.sol",
+      "source_sha256": "7e272c1852f14c4f7ae5e5acddc62ddbf084a5a7c9da949b43ada12b8c8d6150",
+      "task_id": "215dab7a33134775e2690c6d1dff70111c87f03fb2d20f04bc7d700cb2d672f3",
+      "answer": {
+        "task_id": "xcc116-9f5b325943bc6dcdef3c169e",
+        "effects": [
+          {
+            "effect": "对尚未锁定的 ERC721 写入 lockerAddr（使后续新 staking 不能按正常路径使用该 token）。",
+            "obligation": "正常 stake 由 NFT 所有人发起；Yield setter 另要求 locker 身份对应的 yieldCap 大于零。可支持的授权约束是：变更应来自具备该 cap 的、经过认证的身份，而不能仅凭调用者自报该身份；源码不足以证明所有锁定都必须由 NFT 所有人亲自完成。",
+            "authorized_sources": "YieldStakingBase._stake 先要求 token owner 等于发起者、供给模式为 isolate，并在新 stake 时要求 lockerAddr 为零；之后才借款、存入协议、更新 stake 状态并调用 setter。Yield setter 的执行逻辑要求所报 locker 身份有正 yieldCap。",
+            "current_checks": "接收入口从 calldata 尾部提取 msgSender 并以 isExternalCaller=true 传入；执行逻辑检查 pool、asset、供给模式、当前 locker 为所报 msgSender 或零，以及该身份的 yieldCap 大于零。但这些证据没有显示将所报 msgSender 与真实调用者或可信转发上下文绑定，也没有在 setter 中检查 NFT owner。",
+            "entry_difference": "正常上游路径是 owner 经 _stake 完成所有权和状态检查及配套借款、协议存入后调用 poolYield。独立调用可在相同 tokenData.lockerAddr 为零的状态下，将带有伪造尾随 msgSender 的调用送入入口；若该身份有正 yieldCap，setter 会把 lockerAddr 写成该身份，而不会执行上游的 owner 检查或配套 stake 动作。",
+            "repair_and_legal_paths": "最小修复边界是验证 msgSender 来自可信转发/调用上下文，或使用能绑定此次操作的授权凭据，同时保留合法 staking 上游所需的身份传递。锁定后正常新 stake 会因 lockerAddr 非零而失败；可清除 locker 的合法恢复路径及其授权规则，源码未完整证明。",
+            "conditions_or_gaps": "条件性源码结论：token 未锁定、相关 pool/asset/yield 未暂停且有效、伪造身份对应的 yieldCap 大于零，并且部署中的 Yield 入口可被独立调用且绑定到此实现。配置事实未说明实际 cap、代理绑定及生产部署，因此不表示发生过实际调用。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0024",
+              "evidence-0026",
+              "evidence-0030",
+              "evidence-0042"
+            ]
+          },
+          {
+            "effect": "清除一项正常 stake 留下的 lockerAddr，使 token 的锁定状态与 YieldStakingBase 的 stake 状态不一致。",
+            "obligation": "成功的正常 stake 会为后续操作留下由 YieldStakingBase 持有的锁；正常 unstake 和 repay 都要求该 lockerAddr 仍等于 address(this)。正常 repay 还要求先满足 owner/bot、unstake 状态和领取就绪等条件。因此，对该锁的清除应受既有锁身份或等价授权约束。",
+            "authorized_sources": "_stake 由 NFT owner 发起并调用 setter 锁定；后续 _unstake 要求 owner 或 botAdmin，且检查 lockerAddr == address(this)。_repay 同样检查 owner 或 botAdmin 及该 locker，并在领取、偿债等动作后才调用 setter 解锁。",
+            "current_checks": "setter 允许调用者提交尾随 msgSender；当 token 当前 locker 等于该值时，校验通过。它还要求该身份有正 yieldCap，但没有源码证据表明此身份与真实调用者绑定。isLock=false 时，逻辑直接把 lockerAddr 写为零。",
+            "entry_difference": "在正常成功 stake 留下 lockerAddr == address(this) 且该身份 cap 为正的可比状态下，独立调用可提交 msgSender=address(this)、isLock=false。入口会清除锁，但不调用 _unstake/_repay，不改变 stakeDatas、提款状态或债务份额，也不执行正常 repay 所需的领取、转账和偿债。",
+            "repair_and_legal_paths": "应使接收端认证此次调用的 locker 身份，并对解锁要求相应的可信授权；不能只信任尾随参数。正常解锁仍可通过符合条件的 unstake/repay 流程完成。源码还显示可再次调用 setter 尝试重锁，但这不是已证明的正常分阶段业务流程。",
+            "conditions_or_gaps": "需要相同 token 已成功 stake、lockerAddr 为 address(this)、该 locker 的 yieldCap 大于零，并且独立入口可达且部署绑定到此实现。成功的正常锁定路径本身要求相应 cap 检查通过；实际部署绑定和状态仍未知。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0003",
+              "evidence-0024",
+              "evidence-0026",
+              "evidence-0030",
+              "evidence-0033",
+              "evidence-0047"
+            ]
+          },
+          {
+            "effect": "在上述独立解锁后，合法 NFT owner 对同一 token 执行具体后续操作 unstake 会失败。",
+            "obligation": "同一 owner 在成功 stake 后应能按协议的 unstake 条件推进该 active stake；源码明确要求调用者为 NFT owner 或 botAdmin，并要求 lockerAddr 为 staking 合约地址。此处确认的是该次 unstake 被拒，不是整个功能永久不可用或不可恢复。",
+            "authorized_sources": "正常 stake 的 owner 检查在 evidence-0002；_unstake 中 owner/bot 检查、locker 检查以及 active 状态检查在 evidence-0047。",
+            "current_checks": "_unstake 读取同一 NFT 的 locker 状态；调用者通过 owner/bot 检查后，若 lockerAddr 不等于 address(this)，就在写入 unstake 状态、请求协议提款及更新份额之前失败。",
+            "entry_difference": "可比路径一：owner 正常 stake 成功，lockerAddr 留为 address(this)，随后 owner 对同一 pool、NFT 和 tokenId 调用 _unstake，可通过该 locker 检查。路径二：独立 setter 成功清锁后，stakeDatas 仍为 active，但 lockerAddr 为零；owner 在其他前提相同下调用同一 _unstake，会在 locker 检查处失败。",
+            "repair_and_legal_paths": "在重试 unstake 前，若配置和入口允许，可先把 locker 恢复为 address(this)；随后具体 unstake 操作可能正常继续。因此证据支持的是恢复前该次 unstake 被拒，不支持永久丧失、不可恢复损失或整个功能不可用。源码没有证明这是协议明确规定的分阶段流程。",
+            "conditions_or_gaps": "要求此前存在成功的 owner stake、独立解锁已提交、owner 在 unstake 时仍满足其余前提，并且在尝试前尚未重锁。代理/实现绑定及实际部署状态未知；结论为条件性源码结果。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0002",
+              "evidence-0003",
+              "evidence-0047",
+              "evidence-0001",
+              "evidence-0024",
+              "evidence-0026",
+              "evidence-0030"
+            ]
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/benddao-h7": {
+          "basis": "报警涉及ERC-721 质押锁状态的写入和清除。冻结 H-07 的授权遗漏发生在已结算拍卖抵押品交付，接收方未绑定 lastBidder。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          2
+        ]
+      ]
+    },
+    {
+      "id": "1929a114f04b57fdac89349cc516b7911cc204347c34a1e4442f73a6397ed26f",
+      "detector": "A2",
+      "contract": "YieldAccount",
+      "entry": "initialize(address,address)",
+      "line": 36,
+      "path": "src/yield/YieldAccount.sol",
+      "source_sha256": "70991909a896a9f8f5c969e50d1b0ac475007ecf0612c44efeae2ff4f32f7673",
+      "task_id": "6c905d61ec002c8ebb3394ea95c81e9d446bcc7eb10f55d2f9a9369d08f81223",
+      "answer": {
+        "task_id": "xcc116-72a9725497bddb0dea56f843",
+        "effects": [
+          {
+            "effect": "在未初始化的 YieldAccount 实例上设置 yieldManager，并因此把该实例的 safeApprove 调用资格赋给调用者选择的地址。",
+            "obligation": "正常路径由 YieldRegistry 验证传入的 manager 已登记，再把该 manager 写入新账户；Etherfi 路径中，staking 合约作为 manager，之后由它对账户调用 safeApprove。onlyManager 检查后续调用者必须等于 yieldManager，支持 manager 身份受约束的授权义务。",
+            "authorized_sources": "正常生产路径是：用户调用 staking 的 createYieldAccount(user)；staking 调用 YieldRegistry.createYieldAccount(address(this))；Registry 克隆账户并以自身地址和已验证的 manager 调用 initialize。用户是账户映射的受益人，不是 initialize 的实际调用者。",
+            "current_checks": "initialize 只有 initializer 一次性检查；没有校验 msg.sender、_manager 是否登记或 _registry 是否可信。manager 登记检查只在 Registry.createYieldAccount 中执行。设置后的 manager 可通过 onlyManager 调用 safeApprove。",
+            "entry_difference": "独立调用者可在实例尚未初始化时直接调用公开的 initialize，并传入任意 manager；这绕过 Registry 的 manager 登记检查。若该实例之后持有相关 token，所证明的能力是设置 allowance 的权限，不等同于已发生批准或资产损失。",
+            "repair_and_legal_paths": "修复应在写入前将初始化调用绑定到可信 Registry，并由该可信来源验证 manager；不能仅把现有 onlyRegistry 直接加到 initialize 上，因为新克隆的 yieldRegistry 尚未写入，现有 modifier 会读取该空值。保持 Registry 克隆并初始化的正常流程可作为合法路径。",
+            "conditions_or_gaps": "此条件性结论要求存在调用者可独立触达、尚未初始化的 YieldAccount 实例，并且传入的 manager 不等于预期的已授权 manager。Registry 标准路径在同一交易中克隆后立即初始化，源码未证明该路径会暴露可被抢先初始化的窗口；输入也未给出实际部署、其他实例来源或资产状态，故不表示实际部署中已发生此事。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0004",
+              "evidence-0005",
+              "evidence-0011",
+              "evidence-0014",
+              "evidence-0015"
+            ]
+          },
+          {
+            "effect": "在未初始化的 YieldAccount 实例上写入调用者选择的 yieldRegistry，从而改变该实例上 onlyRegistry 所认可的调用者身份。",
+            "obligation": "正常创建时，Registry 将自身地址写入账户；onlyRegistry 的检查依据正是账户保存的 yieldRegistry 地址。这支持该配置应指向协议 Registry 的授权约束。",
+            "authorized_sources": "YieldRegistry 是生产调用点：它克隆账户后以 address(this) 作为 _registry 调用 initialize。",
+            "current_checks": "initialize 未检查调用者，也未验证 _registry；initializer 只防止重复初始化。onlyRegistry 会将 msg.sender 与已保存的 yieldRegistry 比较，但提供的源码没有展示哪些业务入口实际使用该 modifier。",
+            "entry_difference": "独立调用者可在首次初始化时设置任意 yieldRegistry，区别于正常路径写入的 Registry 地址。这证明可改写权限边界配置；不据此推断未提供源码中的任何 onlyRegistry 保护操作已被调用或被利用。",
+            "repair_and_legal_paths": "初始化时应验证调用者是预先可信绑定的 Registry，并由其写入 Registry 地址；验证机制须适配克隆实例尚未设置 yieldRegistry 的初始状态。合法的 Registry 克隆、初始化流程应继续可用。",
+            "conditions_or_gaps": "条件是存在可独立触达的未初始化实例。实际部署及其可达性未知。输入没有展示受 onlyRegistry 保护的具体状态转换，因此无法进一步确认改写该指针会使哪项后续业务操作获授权。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0009",
+              "evidence-0012"
+            ]
+          },
+          {
+            "effect": "独立初始化后，预期的 staking manager 对同一账户执行 safeApprove 可能因 manager 不匹配而失败。",
+            "obligation": "Etherfi 的正常创建路径在 Registry 初始化账户、staking 将账户写入 yieldAccounts[user] 后，由 staking 合约调用 safeApprove；该调用受 onlyManager 约束。若同一账户被独立初始化为其他 manager，源码中的检查将拒绝该 staking 调用。",
+            "authorized_sources": "合法后续调用来自 YieldEthStakingEtherfi.createYieldAccount；其从 yieldAccounts[user] 取账户并调用 safeApprove。Lido 与 DAI 变体也展示了对应的后续批准步骤。",
+            "current_checks": "safeApprove 要求调用者等于 yieldManager。直接 initialize 可改变 yieldManager，但不会写入 staking 的 yieldAccounts 映射，也不会执行各变体的后续批准。",
+            "entry_difference": "若独立初始化的实例后来被同一合法流程作为 yieldAccounts[user] 中的账户使用，且它记录的 manager 不同，则 staking 的 safeApprove 会失败。可比正常路径中，该账户先由 Registry 设为 staking manager，再执行该调用。",
+            "repair_and_legal_paths": "保持 manager 与可信 Registry 的绑定可保留现有批准流程。若错误初始化已提交，源码未显示重置 manager 或重新初始化的路径；不能据此断言该账户必然无法恢复。",
+            "conditions_or_gaps": "同一对象的失败条件由 onlyManager 与后续调用点支持，但输入没有显示独立初始化的实例能被写入 yieldAccounts[user] 或进入这些后续调用。标准路径创建新克隆并在同一交易中立即初始化；是否存在其他可行绑定路径或独立可达实例未知。因此无法建立该失败在协议业务路径中实际可达，亦不表示整个功能不可用。",
+            "verdict": "unresolved",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0004",
+              "evidence-0005",
+              "evidence-0006",
+              "evidence-0007",
+              "evidence-0014",
+              "evidence-0015"
+            ]
+          },
+          {
+            "effect": "仅直接调用 initialize 不会创建并登记一个面向特定用户的 yield account，也不会执行创建路径的配套批准。",
+            "obligation": "正常 staking 流程由 Registry 创建克隆，随后由 staking 将返回地址写入 yieldAccounts[user]；具体变体再执行 token/spender 批准。",
+            "authorized_sources": "用户调用 staking 的 createYieldAccount(user)，staking 调用 Registry；Registry 的 createYieldAccount 负责克隆和初始化。",
+            "current_checks": "initialize 只写入 yieldRegistry 和 yieldManager；没有克隆、用户映射、创建事件或批准步骤。",
+            "entry_difference": "独立进入可提交配置写入，但该入口本身不能提交上述用户账户登记或配套批准效果。",
+            "repair_and_legal_paths": "保留由 staking 和 Registry 执行的完整创建流程；不要把直接 initialize 的配置写入等同于完成用户账户创建。",
+            "conditions_or_gaps": "结论限于输入展示的入口与创建代码，不排除未提供源码中存在其他入口。",
+            "verdict": "excluded",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0004",
+              "evidence-0005",
+              "evidence-0006",
+              "evidence-0007"
+            ]
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/benddao-h7": {
+          "basis": "报警涉及Yield 账户的管理人和注册表初始化。冻结 H-07 的授权遗漏发生在已结算拍卖抵押品交付，接收方未绑定 lastBidder。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          3
+        ]
+      ]
+    },
+    {
+      "id": "0f86217395e88e27b33da19800be1ae002c7187c92e28b18d5490b090094a0e1",
+      "detector": "B1",
+      "contract": "PriceOracle",
+      "entry": "initialize",
+      "line": 54,
+      "path": "src/PriceOracle.sol",
+      "source_sha256": "394d2a45891e27803ffedbee20f1f828fd78f6aa483211ea9a6b2566e9a21679",
+      "task_id": "e37e459b1ad6e5bccd87cf8ea66d6c9faadf2def35379b99dc3e6d7fbc586176",
+      "answer": {
+        "opportunity_id": "1694eb73a2a8fbfc1db6158dd552a2b90b5fdb68a8b214f441ed4aed748c2674",
+        "decisions": [
+          {
+            "entry_id": "67e96f78ae79124b064a54a5fe92a5e635cb16a9a1417bbfad3fa2278ba26abd",
+            "source": "established",
+            "preconditions": "对处于尚未初始化状态的 PriceOracle 代理实例，调用者提供非零 addressProvider_。initializer 要求顶层调用且 _initialized < 1；成功后将版本设为 1，并在函数执行期间设置、随后清除 _initializing。若函数回滚，这些状态及配置写入也回滚。该修饰器另有分支：当 address(this) 尚无合约代码且 _initialized == 1 时也可通过；因此代理仍在创建期间的可重复调用可能性取决于具体创建路径。PriceOracle 实现本体的 constructor 调用 _disableInitializers，不能据此推断代理存储已初始化。",
+            "authorization": "initialize 是 public，函数体只检查 addressProvider_ 非零，没有调用 _onlyOracleAdmin，也没有其他身份或既有授权检查。_onlyOracleAdmin 虽要求调用者是当前 addressProvider 的 ACL 中的 oracle admin，但证据显示它没有被用于此初始化入口；代理尚未配置 addressProvider 时，该检查也不能证明初始化调用者已获授权。",
+            "effect": "调用者决定该 PriceOracle 实例的初始 addressProvider、BASE_CURRENCY、BASE_CURRENCY_UNIT、NFT_BASE_CURRENCY 和 NFT_BASE_CURRENCY_UNIT，即该实例最初采用的管理来源及基础货币配置。成功调用同时消耗通常代理状态下版本 1 的初始化机会，使其他主体不能再通过通常的首次初始化路径提交自己的选择。受影响的是该实例本身；实现本体的构造状态与代理实例的独立存储不能混同。",
+            "evidence_ids": [
+              "67e96f78ae79124b064a54a5fe92a5e635cb16a9a1417bbfad3fa2278ba26abd"
+            ],
+            "creation_window": "unknown",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/benddao-h7": {
+          "basis": "报警涉及预言机地址提供者和基准计价配置初始化。冻结 H-07 的授权遗漏发生在已结算拍卖抵押品交付，接收方未绑定 lastBidder。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "7eebc374a4901385d6137d5158d19bc83e7b42bf1178b18953ea385dfb1d60a8",
+      "detector": "B1",
+      "contract": "YieldAccount",
+      "entry": "initialize",
+      "line": 36,
+      "path": "src/yield/YieldAccount.sol",
+      "source_sha256": "70991909a896a9f8f5c969e50d1b0ac475007ecf0612c44efeae2ff4f32f7673",
+      "task_id": "3fa88ff9a14d06520d8e499eacf30d641c6d85622c771d70cd2d0f71219de254",
+      "answer": {
+        "opportunity_id": "1736ccbbd3aa9d272a9f98f9b5343feed26feb303ec812adaf66142c1b8b9eb0",
+        "decisions": [
+          {
+            "entry_id": "a7e21b13d9fef60c396472a57fad89035b9c7bb3e581aededf1edabaf5b4b373",
+            "source": "established",
+            "preconditions": "在可调用的 YieldAccount 实例上，若 Initializable 的 modifier 条件成立：顶层调用且 _initialized < 1，或 address(this) 尚无代码且 _initialized == 1。modifier 先将 _initialized 设为 1，再进入初始化函数；函数依次写入 yieldRegistry 与 yieldManager。若执行回滚，这些状态写入及初始化标记一并回滚。无代码的构造期分支可能允许再次初始化，但证据未提供相应创建路径，不能据此确定其可达性。",
+            "authorization": "initialize 为 public，源码未检查 msg.sender 身份，也未要求调用者持有既有授权。initializer 只限制可执行阶段/次数，不授权参数选择；调用者可提供 _registry 与 _manager。",
+            "effect": "调用者可在符合 initializer 条件时决定该实例的初始 yieldRegistry 和 yieldManager；同一次执行也将初始化机会标记为已使用。源码证据显示 yieldRegistry 被 onlyRegistry 用作身份比较，yieldManager 被 _onlyManager 用作身份比较。",
+            "evidence_ids": [
+              "a7e21b13d9fef60c396472a57fad89035b9c7bb3e581aededf1edabaf5b4b373"
+            ],
+            "creation_window": "unknown",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/benddao-h7": {
+          "basis": "报警涉及Yield 账户的管理人和注册表初始化。冻结 H-07 的授权遗漏发生在已结算拍卖抵押品交付，接收方未绑定 lastBidder。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          2
+        ]
+      ]
+    },
+    {
+      "id": "2d836ebfcd065254c2c1eabb04c2b8b60d4efa9ae474eea556f318a0aa764c66",
+      "detector": "B1",
+      "contract": "YieldRegistry",
+      "entry": "initialize",
+      "line": 51,
+      "path": "src/yield/YieldRegistry.sol",
+      "source_sha256": "59f1350de1d99a4cfc31c83ee0f71cc7ce30569edeb49c00187f855ca5f03038",
+      "task_id": "91648b0210da655425ac2251cd74ee9088fb041179eb54f28adafa5f96b610a4",
+      "answer": {
+        "opportunity_id": "a4a3be37a8732c1bee55bcf2772da33e2c55d0d9012ae4fb700f3f17993c521f",
+        "decisions": [
+          {
+            "entry_id": "2725c003a22d32061dad4a5cca6230f736949578e496be92b152d2474542c9d5",
+            "source": "established",
+            "preconditions": "在 YieldRegistry 代理实例的初始化存储尚未初始化、且调用者能调用其公开入口时成立。入口先要求 addressProvider_ 非零；随后执行 initializer 的顶层调用条件，要求 _initialized < 1。若入口执行失败，整笔调用回滚；成功后该实例的初始化机会被消耗。已初始化的部署合约不能通过普通再次调用重走该入口。",
+            "authorization": "initialize 没有身份或角色检查。源码中的 __onlyPoolAdmin 会检查 ACL，但该修饰器未应用于 initialize（modifier_users 为空）；initializer 只限制初始化状态，不证明调用者获得了配置授权。因此，缺乏相应授权的调用者仍可在上述未初始化状态下选择非零 addressProvider。",
+            "effect": "入口将 addressProvider 写为调用者提供的地址，决定该实例的初始 AddressProvider；同时初始化 Pausable 状态为未暂停、初始化 ReentrancyGuard，并将 initializer 版本设为 1，因而同一次执行既写入配置，也关闭后续首次配置机会。实现合约的 constructor 调用 _disableInitializers，禁止在实现本体上初始化；这不等同于代理实例的初始化存储。所给源码没有代理创建路径，不能据此确认代理是否在创建时已原子初始化。",
+            "evidence_ids": [
+              "2725c003a22d32061dad4a5cca6230f736949578e496be92b152d2474542c9d5"
+            ],
+            "creation_window": "unknown",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/benddao-h7": {
+          "basis": "报警涉及YieldRegistry 的地址提供者初始化。冻结 H-07 的授权遗漏发生在已结算拍卖抵押品交付，接收方未绑定 lastBidder。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          3
+        ]
+      ]
+    },
+    {
+      "id": "fee1235fc95ed11d54489e02279a8ccc3b56491a127edfc7958820343579f91c",
+      "detector": "B1",
+      "contract": "YieldEthStakingEtherfi",
+      "entry": "initialize",
+      "line": 38,
+      "path": "src/yield/etherfi/YieldEthStakingEtherfi.sol",
+      "source_sha256": "0bbf93bc64538552a967947200c05baafcc4341ba6cf32f6b461166a8bc6e390",
+      "task_id": "da31e016350ade1bc76a56f1c43e8d33ca2000bde0b5b4ca54aee40b667245b0",
+      "answer": {
+        "opportunity_id": "93d92e504ccac9773a1840b746b8962defab173025bb1bb4b4e0dd386a4a559e",
+        "decisions": [
+          {
+            "entry_id": "e7eb7a05973576d604fa3fc82fd36e75cd5136948b892f4910de5707a0bd8672",
+            "source": "established",
+            "preconditions": "对代理实例而言，若其自身存储尚未初始化，initializer 的常规分支要求 !_initializing 且 _initialized < 1；另一个源码分支是 !_initializing 为假时，仅在 address(this) 尚非合约且 _initialized == 1 的构造期状态下允许调用。函数按顺序要求 addressProvider_、weth_、liquidityPool_ 均非零；随后调用 __YieldStakingBase_init，再设置 liquidityPool 并从其读取 eETH 和 withdrawRequestNFT。initializer 先将 _initialized 设为 1、在顶层调用时设 _initializing 为 true，成功后清除 _initializing 并发出 Initialized(1)；若函数内任一步回滚，初始化标记和本次写入也一并回滚。合约构造函数调用 _disableInitializers()，故实现合约自身存储被锁定；该构造函数不证明代理实例也已初始化。证据包没有代理创建点，无法确认实际代理是否存在或是否在创建时已初始化。",
+            "authorization": "initialize 是 public，源码未施加身份检查或授权修饰器。initializer 只限制初始化状态和调用次数，不判定调用者是否有权决定配置。__YieldStakingBase_init 为 internal onlyInitializing；所给 __onlyPoolAdmin 检查虽要求 isPoolAdmin(msg.sender)，但该检查没有应用于此入口。",
+            "effect": "首次成功调用者决定 addressProvider 和底层资产 weth，并据此写入 addressProvider、poolManager、poolYield、yieldRegistry、underlyingAsset；随后决定 liquidityPool，并由该池读取结果写入 eETH 和 withdrawRequestNFT。这是同一存储对象上的初始配置选择；在代理存储仍未初始化时，缺乏授权的调用者可抢先选择这些值并消耗一次初始化机会。实现合约本体则因构造时禁用初始化而不能通过该入口完成配置。",
+            "evidence_ids": [
+              "e7eb7a05973576d604fa3fc82fd36e75cd5136948b892f4910de5707a0bd8672"
+            ],
+            "creation_window": "unknown",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/benddao-h7": {
+          "basis": "报警涉及Yield 策略首次设置池依赖和代币额度。冻结 H-07 的授权遗漏发生在已结算拍卖抵押品交付，接收方未绑定 lastBidder。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          4
+        ]
+      ]
+    },
+    {
+      "id": "8fd218d25072a3cdcc828d027281a2d0bf2d673e661d184351df59c9bc30315a",
+      "detector": "B1",
+      "contract": "YieldEthStakingLido",
+      "entry": "initialize",
+      "line": 36,
+      "path": "src/yield/lido/YieldEthStakingLido.sol",
+      "source_sha256": "d9c11121b1491c07128a809360a8c28e98d7dafceabd1f503ee862073eaa0d16",
+      "task_id": "8f2e4566f53ef000e9394cb91cfc05056469bc5140ec02202ffc9581c23b87de",
+      "answer": {
+        "opportunity_id": "94d1da487e00b9a246dafec6c31920299be5d3e3f87efdf2a05a81601dbe3017",
+        "decisions": [
+          {
+            "entry_id": "6c79c0f03d799a055b6ddce1ee423ba04433d1eb654f5f2742b5e25225a6d96a",
+            "source": "established",
+            "preconditions": "条件性缺口限于尚未初始化的代理存储：通过代理调用时，initializer 要求顶层调用且 _initialized < 1。调用参数 addressProvider_、weth_、stETH_、unstETH_ 均须非零；基类初始化及其外部调用也须成功。实现本体不同：构造函数调用 _disableInitializers()，其初始化机会已关闭。",
+            "authorization": "initialize 是 public，入口没有调用者身份或角色检查。initializer 只限制初始化状态；__YieldStakingBase_init 的 onlyInitializing 只要求处于初始化过程中，不授权调用者。__onlyPoolAdmin 虽检查 pool-admin 身份，但没有用于此入口。实现本体的禁用不等于代理存储已有授权初始化。",
+            "effect": "成功时，调用者选择并写入该实例的 addressProvider、underlyingAsset（weth_）、stETH 和 unstETH；基类还据 addressProvider 解析并写入 poolManager、poolYield、yieldRegistry，并对 poolManager 执行 underlyingAsset.approve。initializer 在函数体执行前将 _initialized 设为 1，因此同一次成功执行既写入初始配置，也消耗该实例的首次初始化机会，后续主体不能再以此入口改选。若参数检查、基类初始化或其外部调用导致回滚，写入及初始化标记一并回滚。",
+            "evidence_ids": [
+              "6c79c0f03d799a055b6ddce1ee423ba04433d1eb654f5f2742b5e25225a6d96a"
+            ],
+            "creation_window": "unknown",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/benddao-h7": {
+          "basis": "报警涉及Yield 策略首次设置池依赖和代币额度。冻结 H-07 的授权遗漏发生在已结算拍卖抵押品交付，接收方未绑定 lastBidder。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          5
+        ]
+      ]
+    },
+    {
+      "id": "8fd600c8b8e6b237462c964dba5aa72f9eab4de5637e2f6510a37ff267121c36",
+      "detector": "B1",
+      "contract": "YieldSavingsDai",
+      "entry": "initialize",
+      "line": 37,
+      "path": "src/yield/sdai/YieldSavingsDai.sol",
+      "source_sha256": "2d07eacb46fcfe1f8b802201d7c6d42e137ef57e6571046f587a47f3cc70204c",
+      "task_id": "9e334ae43760db2ec2799ac85dfae05fef674be371497978aa1a8c9ce8ef6263",
+      "answer": {
+        "opportunity_id": "287dd0e1f3c6d5a65ccb1b94beca6dbc9dc1e69ab91657202beb8f7b91a74359",
+        "decisions": [
+          {
+            "entry_id": "c936d822deefdbc70f3cde137e280c813bafc08304d390bc6f970fd8b7cf299e",
+            "source": "established",
+            "preconditions": "在 YieldSavingsDai 的代理存储上，若该次 initializer 尚未执行，且传入的 addressProvider_、dai_、sdai_ 均非零、初始化调用未回滚，调用者可完成首设。直接部署的实现合约不同：其构造函数调用 _disableInitializers()，因此该实现本体的首设机会在创建时已关闭。证据包未提供代理创建路径，无法确认代理是否在创建时原子初始化。",
+            "authorization": "initialize 是 public，源码未见调用者身份或 ACL 检查。initializer 只限制初始化次数；__YieldStakingBase_init 的 onlyInitializing 仅要求处于初始化阶段，不授予调用者授权。",
+            "effect": "未获授权的首位调用者可为该代理选择 addressProvider、dai 和 sdai；基类初始化还据 addressProvider 设置相关管理器、yield 模块及注册表，并将 dai 设为 underlyingAsset。这决定该实例的初始配置并消耗其一次性初始化机会。",
+            "evidence_ids": [
+              "c936d822deefdbc70f3cde137e280c813bafc08304d390bc6f970fd8b7cf299e"
+            ],
+            "creation_window": "unknown",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/benddao-h7": {
+          "basis": "报警涉及Yield 策略首次设置池依赖和代币额度。冻结 H-07 的授权遗漏发生在已结算拍卖抵押品交付，接收方未绑定 lastBidder。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          6
+        ]
+      ]
+    },
+    {
+      "id": "8803ca5a17a255068120d0c9ba41e3371e23158b4e73f56269e39026808787f2",
+      "detector": "B2",
+      "contract": "YieldAccount",
+      "entry": "initialize",
+      "line": 36,
+      "path": "src/yield/YieldAccount.sol",
+      "source_sha256": "70991909a896a9f8f5c969e50d1b0ac475007ecf0612c44efeae2ff4f32f7673",
+      "task_id": "d0925c2e0140aa90ec8f8ec82be2576192cb0738002cd45fe2950a9ab244039c",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "yieldManager 与 yieldRegistry 均被写入鉴权地址。",
+        "effect": "未初始化时，任意调用者可调用 initialize 指定两者；随后分别由 onlyManager、onlyRegistry 用于鉴权。",
+        "authorization": "没有调用者身份、已有角色或提名接受检查；有效调用者是首次调用 initialize 的地址。",
+        "legal_explanation": "initializer 的一次性限制阻止后续改写，但不限制首次调用者；这不能证明首次设置由授权方完成。",
+        "missing": "实际部署是否已先行初始化未知；这只影响该入口当前能否触发。",
+        "source_lines": [
+          22,
+          23,
+          27,
+          33,
+          36,
+          37,
+          38
+        ]
+      },
+      "historical_matches": {
+        "test_cases/benddao-h7": {
+          "basis": "报警涉及Yield 账户的管理人和注册表初始化。冻结 H-07 的授权遗漏发生在已结算拍卖抵押品交付，接收方未绑定 lastBidder。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          3
+        ]
+      ]
+    },
+    {
+      "id": "49fc12a7800399594fa4306d47ac2ece1df855ed57a679c0cc930797b2b2c821",
+      "detector": "B3",
+      "contract": "PriceOracle",
+      "entry": "initialize",
+      "line": 54,
+      "path": "src/PriceOracle.sol",
+      "source_sha256": "394d2a45891e27803ffedbee20f1f828fd78f6aa483211ea9a6b2566e9a21679",
+      "task_id": "2b43d60e4525f955ce84c89c567913e7751e626475cb0dc25c923c2d0d881bed",
+      "answer": {
+        "address_role": "initialize 的调用者提供 addressProvider_；它成为后续管理员校验所调用的外部地址。",
+        "effect": "若实例尚未初始化，任意调用者可先设置该地址及基础币种参数。此入口不直接设置 Chainlink aggregator 或 BendNFT oracle。",
+        "authorization": "后续配置 aggregator、NFT oracle 的权限是 addressProvider 所指 ACLManager 认定的 Oracle Admin。此处没有该权限检查；调用者自行选择校验依据，代码未见独立授权其选择 provider 的机制。",
+        "legal_explanation": "最强合法解释是 initialize 供部署时一次性初始化：initializer 限制成功一次，且构造函数禁用实现合约初始化。但这些限制不证明代理上的首次调用者获授权；若代理仍未初始化，源码允许无角色检查者设置 provider。后续管理员入口虽有校验，不能补足此处授权。",
+        "missing": "需核实实际调用对象是否为代理、其初始化状态及首次调用者是否获部署方授权；源码未证明这些运行状态。若已初始化，则此路径不能再次成功。",
+        "verdict": "confirmed",
+        "source_lines": [
+          17,
+          38,
+          43,
+          44,
+          47,
+          48,
+          54,
+          55,
+          60,
+          61,
+          62,
+          65,
+          68,
+          69,
+          73,
+          76,
+          81,
+          94,
+          96,
+          105,
+          110,
+          114,
+          717,
+          720,
+          723,
+          727,
+          730
+        ]
+      },
+      "historical_matches": {
+        "test_cases/benddao-h7": {
+          "basis": "报警涉及预言机地址提供者和基准计价配置初始化。冻结 H-07 的授权遗漏发生在已结算拍卖抵押品交付，接收方未绑定 lastBidder。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "07237ef600bcac2681e5f58d1165fe07cfcf5ab6a6524883710cfe78fae768bd",
+      "detector": "B3",
+      "contract": "YieldRegistry",
+      "entry": "initialize",
+      "line": 51,
+      "path": "src/yield/YieldRegistry.sol",
+      "source_sha256": "59f1350de1d99a4cfc31c83ee0f71cc7ce30569edeb49c00187f855ca5f03038",
+      "task_id": "7a554acaf36320e9fa9ed2055384bdb98848d6faa238529c5ee57607cf96f521",
+      "answer": {
+        "address_role": "addressProvider 是后续权限查询的外部调用目标；initialize 将其设为调用者提供的地址。",
+        "effect": "未初始化实例上，任何调用者可设任意非零地址。后续仅池管理员入口经该地址查询权限，可能影响实现、经理名单及救援操作。",
+        "authorization": "这些操作原则上仅池管理员有权执行，依据是 addressProvider 返回的 ACL 管理器对 msg.sender 的 isPoolAdmin 检查（44）。但 initialize 不检查调用者；调用者自行选择权限依据，源码未见独立授权或可信性验证。",
+        "legal_explanation": "最强合法解释是受信部署者首次初始化并配置真实 AddressProvider；initializer 也限制只能初始化一次（673–675）。但这不能排除未初始化实例上的无权限调用：仅要求地址非零（51–57），且后续权限依据由该调用者选择。若所选目标及其 ACL 返回调用者为管理员，受限操作即可通过；此行为取决于目标响应。",
+        "missing": "需核实实际实例是否已初始化、部署是否经可信初始化，以及所设 Provider/ACL 的实现与响应；构造函数禁用的是该合约自身初始化（47–49），不能据此确认代理状态。",
+        "verdict": "confirmed",
+        "source_lines": [
+          27,
+          44,
+          47,
+          48,
+          49,
+          51,
+          52,
+          57,
+          72,
+          79,
+          94,
+          673,
+          674,
+          675,
+          13980,
+          13981,
+          13982
+        ]
+      },
+      "historical_matches": {
+        "test_cases/benddao-h7": {
+          "basis": "报警涉及YieldRegistry 的地址提供者初始化。冻结 H-07 的授权遗漏发生在已结算拍卖抵押品交付，接收方未绑定 lastBidder。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          2
+        ]
+      ]
+    },
+    {
+      "id": "6ae5d6e1a1ad56160703caadd51e009e20a535d3b1208de71b22945431cb77f4",
+      "detector": "B3",
+      "contract": "YieldEthStakingEtherfi",
+      "entry": "initialize",
+      "line": 38,
+      "path": "src/yield/etherfi/YieldEthStakingEtherfi.sol",
+      "source_sha256": "0bbf93bc64538552a967947200c05baafcc4341ba6cf32f6b461166a8bc6e390",
+      "task_id": "623a0634162bf1e8686df29ab415a1519f03291cd5194478f037f40c395c4a9a",
+      "answer": {
+        "address_role": "initialize 可由任何调用者公开调用；参数 liquidityPool_ 由调用者提供并写入 liquidityPool（38、41、45行）。",
+        "effect": "成功初始化时立即向该地址读取 eETH 与 withdrawRequestNFT（46—47行）；后续存款、提款及领取分别对配置的池和 NFT 地址发起外部调用（73—77、85—88、98—100行），可能改变资金交互目标。",
+        "authorization": "源码仅显示 pool admin 可执行带 onlyPoolAdmin 的操作，权限依据是 addressProvider 所指 ACLManager 的 isPoolAdmin 检查（14214—14220行）；initialize 未使用该检查。调用者还可提供 addressProvider_，不能据此证明其获授权。",
+        "legal_explanation": "最强合法解释是由可信部署方在部署时一次性初始化；initializer 限制只能初始化一次（714—724行），实现合约构造时也禁用初始化（34—36行）。但这些约束不核验调用者身份，也不限制其所选目标，不能排除代理尚未初始化时的未授权路径。",
+        "missing": "需核实代理是否仍未初始化、初始化是否原子完成，以及所选池及其 getter 是否可用；源码未证明实际部署状态。",
+        "verdict": "confirmed",
+        "source_lines": [
+          34,
+          35,
+          38,
+          39,
+          41,
+          43,
+          45,
+          46,
+          47,
+          73,
+          74,
+          75,
+          76,
+          77,
+          85,
+          86,
+          87,
+          88,
+          98,
+          99,
+          100,
+          714,
+          716,
+          717,
+          718,
+          720,
+          724,
+          14214,
+          14219,
+          14220
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          3
+        ]
+      ]
+    },
+    {
+      "id": "0f7966d41412b496c61a62ff368806339899141d13d7c16a54d6e870c1b08eef",
+      "detector": "B3",
+      "contract": "YieldEthStakingLido",
+      "entry": "initialize",
+      "line": 36,
+      "path": "src/yield/lido/YieldEthStakingLido.sol",
+      "source_sha256": "d9c11121b1491c07128a809360a8c28e98d7dafceabd1f503ee862073eaa0d16",
+      "task_id": "fed59586f39c086f2ed3fd9561b9515a069373ffe5da99b35837d805cc44ebda",
+      "answer": {
+        "address_role": "initialize公开且带initializer；未初始化的代理存储可由首个调用者执行，直接实现合约则被构造函数禁用初始化。",
+        "effect": "调用者提供并写入stETH、unstETH、underlyingAsset及addressProvider；后者还决定poolManager、poolYield、yieldRegistry。初始化会调用provider及所选underlyingAsset；后续存款、提款和余额查询会调用所选stETH/unstETH。",
+        "authorization": "源码未给initialize设置角色权限；非零检查和一次性状态检查不证明调用者获授权。参数由调用者选择，未见独立授权约束；其他管理函数的onlyPoolAdmin不适用于此入口。",
+        "legal_explanation": "最强合法解释是部署时由可信方原子初始化，且实现合约已锁定。但锁定只约束实现；一次性限制不能排除未初始化代理被无权者先行配置，故在该前提下未授权路径成立。",
+        "missing": "未提供实际部署形态、代理是否已初始化、是否原子初始化及参数来源；也未给出外部目标合约行为，后续业务影响需这些条件成立。",
+        "verdict": "confirmed",
+        "source_lines": [
+          32,
+          33,
+          36,
+          37,
+          38,
+          39,
+          40,
+          42,
+          44,
+          45,
+          71,
+          72,
+          73,
+          74,
+          75,
+          86,
+          87,
+          88,
+          99,
+          121,
+          714,
+          717,
+          720,
+          724,
+          14214,
+          14219,
+          14220,
+          14223,
+          14227,
+          14229,
+          14230,
+          14231,
+          14233,
+          14235
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          4
+        ]
+      ]
+    },
+    {
+      "id": "584600e516127d1ef682ae59881e26ca53b6d12a41d3c561afca7a5333cdfc65",
+      "detector": "B3",
+      "contract": "YieldSavingsDai",
+      "entry": "initialize",
+      "line": 37,
+      "path": "src/yield/sdai/YieldSavingsDai.sol",
+      "source_sha256": "2d07eacb46fcfe1f8b802201d7c6d42e137ef57e6571046f587a47f3cc70204c",
+      "task_id": "d1a35c2b1266b4d03e32338118f0708f117b989f63886cc43c4119dbab9bc37a",
+      "answer": {
+        "address_role": "initialize 的任意调用者；参数由调用者提供。",
+        "effect": "首次成功调用可写入 sdai、dai、addressProvider、underlyingAsset。之后 sdai 被用于查询余额及 yieldAccount 对 deposit/redeem 的外部调用；底层初始化还据 addressProvider 解析依赖并授权 underlyingAsset。",
+        "authorization": "应由获授权的部署方配置，但本入口未验证其身份。成功路径只证明 initializer 尚未初始化；调用者自行选择参数，不能作为授权证据。",
+        "legal_explanation": "最强合法解释是供代理部署时初始化：构造函数禁用实现合约初始化，initializer 也限制仅成功一次。但这只约束实现合约及调用时机，不能排除未初始化代理被无权者先行配置。",
+        "missing": "需核实实际部署是代理还是实现合约、代理是否已初始化或原子初始化，以及 yieldAccount.execute 对目标的限制；这些影响路径是否可达及后续调用效果。",
+        "verdict": "confirmed",
+        "source_lines": [
+          33,
+          34,
+          37,
+          40,
+          41,
+          43,
+          45,
+          46,
+          83,
+          86,
+          103,
+          106,
+          133,
+          724,
+          727,
+          730,
+          734,
+          14237,
+          14239,
+          14240,
+          14243,
+          14245
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          5
+        ]
+      ]
+    },
+    {
+      "id": "7dfb3cafc0f30bea7f9c6ea7ac07b8b165db0f732b1f2378ed02bb209e65f345",
+      "detector": "E2",
+      "contract": "YieldEthStakingEtherfi",
+      "entry": "repayETH(uint32,address,uint256)",
+      "line": 59,
+      "path": "src/yield/etherfi/YieldEthStakingEtherfi.sol",
+      "source_sha256": "0bbf93bc64538552a967947200c05baafcc4341ba6cf32f6b461166a8bc6e390",
+      "task_id": "a57735370ef75168597c3976153eba46559de93150e91a1341e70e07635d6de9",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "入口为 public 的 repayETH，转调 repay；actor 是 msg.sender，付款人是该 NFT 的 owner。",
+        "effect": "当 botAdmin 与 NFT owner 不同且 extraAmount>0 时，仍可触发合约从 owner 扣款并转入合约。",
+        "authorization": "owner 可自行发起；代码也允许 botAdmin 发起，但未见 owner 对该 botAdmin 的逐笔授权。ERC20 allowance 授予的是合约，不等同于授权 botAdmin 决定使用。",
+        "legal_explanation": "最强合法解释是 owner 已授权合约代扣，且 botAdmin 仅促成同一 NFT 的还债：金额限于债务及罚金扣除已领收益后的差额，并非任意金额。但这不能证明 owner 授权 botAdmin 发起该动作，因此该分支存在超越授权的效果。",
+        "missing": "未见 botAdmin 职责或 owner 委托证据；成立条件为 botAdmin 非 owner 且差额大于零、代扣成功。",
+        "source_lines": [
+          59,
+          65,
+          398,
+          413,
+          418
+        ]
+      },
+      "historical_matches": {
+        "test_cases/benddao-h7": {
+          "basis": "BotAdmin 触发额外还债时从 NFT 所有者扣款，冻结根因是拍卖结束后资产接收人未绑定中标者。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          2
+        ]
+      ]
+    },
+    {
+      "id": "c54d8c3853b28f31a1043a1ab02d245cff30d203d2004e1347803524ca5eaba6",
+      "detector": "E2",
+      "contract": "YieldSavingsDai",
+      "entry": "repay(uint32,address,uint256)",
+      "line": 377,
+      "path": "src/yield/YieldStakingBase.sol",
+      "source_sha256": "35130929c8285331a751aa610663a08a866777f8b48666c269dce3b57ee860a5",
+      "task_id": "4956707519b1433432aa3764d5108a9c48248f3ebfd8670eaa10f7a5c1944120",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "入口是 public repay；msg.sender 可为 NFT 持有人，也可为 botAdmin，付款人则是 vars.nftOwner。",
+        "effect": "当 claimedYield 不足以覆盖债务及罚金时，合约从持有人处扣取差额。",
+        "authorization": "若 botAdmin 非持有人且差额大于零，botAdmin 可触发扣款；ERC20 allowance 授权的 spender 是 address(this)，并未证明 botAdmin 获持有人授权来决定本次调用。",
+        "legal_explanation": "直接由持有人调用是合法路径；但 botAdmin 分支允许其决定启动扣款，金额虽按债务差额计算，仍可能超出持有人授予该调用者的决定权限。",
+        "missing": "源码未显示 botAdmin 的职责或持有人对其的委托；成立以 botAdmin 调用、差额为正且 transferFrom 成功为条件。",
+        "source_lines": [
+          377,
+          398,
+          413,
+          418
+        ]
+      },
+      "historical_matches": {
+        "test_cases/benddao-h7": {
+          "basis": "YieldSavingsDai.repay 涉及 botAdmin 发起从持有人扣除还款差额，冻结根因为隔离借贷拍卖结算未将抵押资产接收人绑定到最后出价者。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          11
+        ]
+      ]
+    },
+    {
+      "id": "65d177d62f405991ec180996c42217b93506d4de7ec4413ebf896c3a4bb339cb",
+      "detector": "E3",
+      "contract": "YieldEthStakingEtherfi",
+      "entry": "initialize(address,address,address)",
+      "line": 38,
+      "path": "src/yield/etherfi/YieldEthStakingEtherfi.sol",
+      "source_sha256": "0bbf93bc64538552a967947200c05baafcc4341ba6cf32f6b461166a8bc6e390",
+      "task_id": "716abd31728704e0430eee949cfd1dee9393d1ef44edc264503c3f90e6434787",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "公开初始化入口；执行者是首次成功调用 initialize 的 msg.sender，授权效果由合约自身发出。",
+        "effect": "若实例尚未初始化，调用者可指定底层资产和 addressProvider；后者决定 poolManager，合约随即对其写入最大额度授权。",
+        "authorization": "initializer 只限制初始化次数，不限定调用者；源码未显示部署者校验或其他授权约束。",
+        "legal_explanation": "首次调用者可替合约决定对所选 poolManager 的无限额度授权，超出源码可证的授权范围；若由获授权部署者初始化则属合法路径，但此约束未见于本入口。",
+        "missing": "未见代理部署及合法初始化者身份的外部约定；不影响入口本身缺少调用者绑定。",
+        "source_lines": [
+          38,
+          86,
+          90,
+          100,
+          106
+        ]
+      },
+      "historical_matches": {
+        "test_cases/benddao-h7": {
+          "basis": "报警涉及Yield 策略首次设置池依赖和代币额度。冻结 H-07 的授权遗漏发生在已结算拍卖抵押品交付，接收方未绑定 lastBidder。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "4de3861d686f3b40ccf022067f874f1440a9643b3e7cfa8d97fbb57175ab9491",
+      "detector": "E3",
+      "contract": "YieldEthStakingLido",
+      "entry": "initialize(address,address,address,address)",
+      "line": 36,
+      "path": "src/yield/lido/YieldEthStakingLido.sol",
+      "source_sha256": "d9c11121b1491c07128a809360a8c28e98d7dafceabd1f503ee862073eaa0d16",
+      "task_id": "cab9d7b13a6ef8d0b9ed8ba1775ddc95871ab338e2d79988f9d90b704bc5130e",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "msg.sender 是公开初始化入口的调用者；授权记在本合约持有的 underlyingAsset 上，受益人为 poolManager。",
+        "effect": "成功初始化时，调用者提供的地址经 addressProvider 解析出 poolManager，并使所选 underlyingAsset 对其 allowance 写入 uint256 最大值。",
+        "authorization": "源码未限定调用者身份；initializer 仅限制初始化一次，不构成权利人对特定调用者或额度的授权。",
+        "legal_explanation": "public initializer 在未初始化的代理上下文中可由任意先到调用者执行；该调用者可决定配置并触发无限额度授权，超出源码可见的授权范围。",
+        "missing": "未见部署方授权或受信任工厂约束；implementation 自身初始化状态不影响代理上下文的上述路径。",
+        "source_lines": [
+          36,
+          100,
+          104,
+          106
+        ]
+      },
+      "historical_matches": {
+        "test_cases/benddao-h7": {
+          "basis": "报警涉及Yield 策略首次设置池依赖和代币额度。冻结 H-07 的授权遗漏发生在已结算拍卖抵押品交付，接收方未绑定 lastBidder。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          2
+        ]
+      ]
+    },
+    {
+      "id": "2e838f2f74acbdf84938d1220edd0743ff5865206d5af7dfe0c8aa2049f62abb",
+      "detector": "E3",
+      "contract": "YieldSavingsDai",
+      "entry": "initialize(address,address,address)",
+      "line": 37,
+      "path": "src/yield/sdai/YieldSavingsDai.sol",
+      "source_sha256": "2d07eacb46fcfe1f8b802201d7c6d42e137ef57e6571046f587a47f3cc70204c",
+      "task_id": "22cdcc91747637c7f4bea22441db903970069c6da98bf9847b04fd4943b28733",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "YieldSavingsDai 合约持有 underlyingAsset；approve 的实际执行者是该代币合约。",
+        "effect": "首次成功初始化时，调用者可设定地址提供者及资产，间接确定 poolManager，并为其写入最大额度 allowance。",
+        "authorization": "入口是 public initializer；源码未将调用者绑定为部署者、权利人或受托人。",
+        "legal_explanation": "若代理尚未初始化，普通调用者可先行设定参数并触发授权；一次性初始化限制不能证明其获权。可信部署者代初始化是可能的合法路径，但源码未强制该路径。",
+        "missing": "未见外部部署流程或委托证明；若存在可信部署约束，需由源码外证据确认。",
+        "source_lines": [
+          37,
+          43,
+          87,
+          100,
+          106
+        ]
+      },
+      "historical_matches": {
+        "test_cases/benddao-h7": {
+          "basis": "报警涉及Yield 策略首次设置池依赖和代币额度。冻结 H-07 的授权遗漏发生在已结算拍卖抵押品交付，接收方未绑定 lastBidder。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          3
+        ]
+      ]
+    }
+  ]
+}

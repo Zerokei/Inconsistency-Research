@@ -1,0 +1,84 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed the supplied TokenERC20, inherited authorization and token operations, signature workflows, multicall, forwarders, and supporting libraries. Identified one authorization root cause, conditional on a usable trusted forwarder being configured.",
+  "findings": [
+    {
+      "id": "AUTH-001",
+      "title": "Forwarded multicalls can substitute an arbitrary authenticated sender",
+      "authorization_rule": "Direct minting requires the caller's MINTER_ROLE; role administration requires the caller's admin role; token-owner operations must act on the authenticated owner's resources. Forwarding must preserve that authenticated identity through batched execution.",
+      "rule_basis": "Explicit caller requirements appear in unit_012.sol lines 145–156 and unit_014.sol lines 126–137. ERC20 owner binding appears in unit_020.sol lines 118–120 and 141–143. Identity preservation across batching is inferred from these requirements and the forwarder's signed request and appended sender.",
+      "locations": [
+        {
+          "file": "unit_042.sol",
+          "line": 47,
+          "evidence": "execute verifies the signed request, then calls req.to with abi.encodePacked(req.data, req.from) at lines 51–53. The equivalent flattened implementation is unit_041.sol lines 363–369."
+        },
+        {
+          "file": "unit_030.sol",
+          "line": 26,
+          "evidence": "multicall delegates each caller-controlled data[i] without carrying over the authenticated outer sender suffix; line 41 executes target.delegatecall(data)."
+        },
+        {
+          "file": "unit_010.sol",
+          "line": 34,
+          "evidence": "When msg.sender is trusted, _msgSender extracts the last 20 bytes of the current calldata."
+        },
+        {
+          "file": "unit_012.sol",
+          "line": 279,
+          "evidence": "TokenERC20 resolves _msgSender through ERC2771ContextUpgradeable; it also inherits MulticallUpgradeable at line 38."
+        },
+        {
+          "file": "unit_012.sol",
+          "line": 155,
+          "evidence": "mintTo checks MINTER_ROLE against _msgSender(), then mints to the supplied recipient."
+        },
+        {
+          "file": "unit_014.sol",
+          "line": 76,
+          "evidence": "onlyRole checks _msgSender(); grantRole uses this modifier at line 136."
+        },
+        {
+          "file": "unit_020.sol",
+          "line": 119,
+          "evidence": "transfer treats _msgSender() as the token owner and transfers that owner's tokens."
+        }
+      ],
+      "reachable_path": [
+        "An unprivileged account signs its own valid ForwardRequest targeting TokenERC20.multicall, with zero value and a current nonce.",
+        "A batch element contains an ABI-encoded mintTo call followed by the address of an existing minter.",
+        "Forwarder.execute authenticates the actual signing account and appends that account to the outer multicall calldata.",
+        "multicall delegatecalls the batch element unchanged. The trusted forwarder remains msg.sender, but the inner calldata ends in the attacker-selected minter address.",
+        "_msgSender returns the substituted minter, so mintTo passes its role check and commits minting to the attacker's chosen recipient.",
+        "The same substitution can target an administrator through grantRole or target a token owner through transfer, approve, burn, or delegate."
+      ],
+      "preconditions": [
+        "An initialized TokenERC20 instance trusts a forwarder that permits user-signed multicall requests, such as the supplied Forwarder.",
+        "For minting or role escalation, the substituted address holds the relevant role.",
+        "Ordinary business conditions must hold, including supply limits for minting and balances plus endpoint transfer restrictions for transfers.",
+        "Sufficient execution gas is provided."
+      ],
+      "impact": "An unprivileged signer can mint without minter authorization, acquire administrative roles by impersonating an administrator, or manipulate another holder's tokens and delegation. These are manifestations of the same sender-substitution defect.",
+      "counterevidence_considered": [
+        "The forwarder correctly authenticates the outer request, including its data and nonce; the attacker needs only their own signature, not the impersonated account's signature.",
+        "Direct calls from an untrusted sender cannot activate suffix-based identity recovery.",
+        "Role checks and owner bindings exist, but consume the substituted identity.",
+        "Transfer restrictions still apply to endpoints; they do not protect minting or role administration.",
+        "Delegatecall failures revert, but a valid inner call with a privileged suffix succeeds and commits.",
+        "No configured forwarder addresses were supplied, so deployment-specific exposure is not established."
+      ],
+      "root_cause": "B6: batching replaces calldata without preserving the authenticated sender context while retaining the trusted forwarding caller. This propagates into B2 when inner _msgSender treats attacker-controlled bytes as authenticated identity.",
+      "confidence": "high"
+    }
+  ],
+  "uncertainties": [
+    "Trusted-forwarder configuration and deployed instance state were not supplied; the finding establishes a conditional source-supported path, not confirmed deployment exposure.",
+    "Proxy and deployment initialization procedures were not supplied, so no initialization takeover is asserted.",
+    "External payment-token implementations were not supplied; their behavior cannot be assessed."
+  ],
+  "coverage_limits": [
+    "Static review only; no tools, compilation, or execution tests were used.",
+    "Reviewed role grants and revocations, transfer restrictions, allowances and burns, mint-request signatures and consumption, permit and delegation signatures, forwarding, batching, and rollback protections. No additional independent authorization violation was supported.",
+    "Assessment is limited to the supplied source and does not establish whole-system security."
+  ]
+}

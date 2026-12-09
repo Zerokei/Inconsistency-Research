@@ -1,0 +1,262 @@
+{
+  "job": "formal-c4-backd",
+  "cases": [
+    "test_cases/backd-h1"
+  ],
+  "alerts": [
+    {
+      "id": "2c43a163b7f0311a0e10ca403b718e7befcd4c373f4ccfd408fd63a872fc6b95",
+      "detector": "B1",
+      "contract": "StakerVault",
+      "entry": "initialize",
+      "line": 71,
+      "path": "protocol/contracts/StakerVault.sol",
+      "source_sha256": "bb265ca4a2cc4d3eb29adedd88b979fd4ec2c84fc2fb8027e79657afb5aa364a",
+      "task_id": "14c859ba532f4fad0c64371e18d9ae23e12c47a8ba1209eb70deb8d2eebfe719",
+      "answer": {
+        "opportunity_id": "f18b9eac5de1906d2a3e761c88d7d0f3f5b4bca43275b9af7c29ede6354b9d70",
+        "decisions": [
+          {
+            "entry_id": "25a7a13efbc7904647dd6eb41a04062af85761c495b90c5b21dedab6903812f1",
+            "source": "established",
+            "preconditions": "在该 storage instance 的 initializer 状态允许调用时，任何主体均可直接调用 external initialize(address)。modifier initializer 要求 _initializing ? _isConstructor() : !_initialized；顶层调用在函数体执行前将 _initializing 与 _initialized 置为 true，成功后将 _initializing 置回 false。已初始化实例上的后续顶层调用会失败；构造期间的 _initializing && _isConstructor() 分支按该 modifier 条件处理。若调用回滚，状态写入及机会消耗一并回滚。",
+            "authorization": "initialize 的声明没有身份、角色或授权修饰器；initializer 只限制调用时机和次数，不限定谁能首次调用。所示构造函数设置 controller、inflationManager 与 addressProvider，但没有证据表明它为 initialize 的调用者授权或预先绑定 token。未提供可证明调用者已获授权的创建路径。",
+            "effect": "调用者提供的 _token 被直接写入 token，没有展示的地址校验或其他绑定条件。该调用同时决定 StakerVault 的 token 初始选择并将该 storage instance 的顶层初始化机会标记为已用；token 后续用于 getToken、decimals 与 stakeFor 等路径。故在未初始化状态下，缺乏相应授权的调用者可以选择 token 并消耗同一机会。",
+            "evidence_ids": [
+              "25a7a13efbc7904647dd6eb41a04062af85761c495b90c5b21dedab6903812f1"
+            ],
+            "creation_window": "unknown",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/backd-h1": {
+          "basis": "StakerVault.initialize 设置质押代币地址并消耗初始化机会。冻结 H-01 涉及 Minter 发行时间戳 lastEvent 的写入和治理启动。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          5
+        ]
+      ]
+    },
+    {
+      "id": "7ae378eebbf750255f46a6ee4ca2bf4b8b441c437048253da7bcd59043435d79",
+      "detector": "B1",
+      "contract": "Minter",
+      "entry": "startInflation",
+      "line": 104,
+      "path": "protocol/contracts/tokenomics/Minter.sol",
+      "source_sha256": "074441aaa4c1a221900bf5836d848df4204ea390ccad4e5c09836faf497bd2c4",
+      "task_id": "65b9397f9e8236781f7f332d390f8a70a45121f76097346ebfb0e4aeca0a318f",
+      "answer": {
+        "opportunity_id": "5535586e82983c8f798e340ebbbecd496dd83b4f8f6ccafc165cfc1c353a10b6",
+        "decisions": [
+          {
+            "entry_id": "43a951458a56acf287cd094f",
+            "source": "refuted",
+            "preconditions": "同一 Minter 实例的 lastEvent 必须为 0；否则 require 失败。按所示直接构造路径，构造函数没有写入 lastEvent，故源码初始条件下该门仍开放。startInflation 成功后将 lastEvent 与 lastInflationDecay 都设为 block.timestamp。",
+            "authorization": "入口带 onlyGovernance；相应授权条件是调用者具有 Roles.GOVERNANCE。该入口因此不能证明缺乏相应授权的主体可决定首次启动。",
+            "effect": "治理调用者决定何时启动通胀，并消耗 lastEvent == 0 的启动机会；这是有授权的配置，不构成所审命题中的无授权缺口。",
+            "evidence_ids": [
+              "43a951458a56acf287cd094f",
+              "00459d1007fce3e35c311e73",
+              "ba671c0d40621f8b2db32346",
+              "870f5cf635188b82d31b7885"
+            ],
+            "creation_window": "open_under_source_conditions",
+            "historical": "unknown"
+          },
+          {
+            "entry_id": "638f03fcf604ac56bc42e06b",
+            "source": "established",
+            "preconditions": "入口和内部 _executeInflationRateUpdate 均未显示调用者身份、角色检查或 lastEvent == 0 限制。若同一实例尚处于 lastEvent == 0 且 block.timestamp 非零，调用会先累计 currentTotalInflation * (block.timestamp - lastEvent)，再无条件将 lastEvent 设为 block.timestamp。若 block.timestamp >= lastInflationDecay + 365 days，还会进入衰减分支：缩减 LP；若 initialPeriodEnded 为真则缩减 Keeper 和 AMM，否则将二者分别设为 initialAnnualInflationRateKeeper / 365 days 与 initialAnnualInflationRateAmm / 365 days，并置 initialPeriodEnded 为真；随后重算 currentTotalInflation、调用 checkpointAllGauges 并更新 lastInflationDecay。衰减分支中的外部调用若回滚，整笔调用的状态写入也回滚；未回滚时，lastEvent 写入生效。",
+            "authorization": "executeInflationRateUpdate 是无修饰器的 external 入口，所示内部函数也无授权检查。checkpointAllGauges 是衰减分支中的后续外部调用，不是对入口调用者的授权条件。",
+            "effect": "无相应授权的调用者可在启动门仍开放时选择执行时点并写入 lastEvent；只要该时间戳非零，之后 startInflation 的 lastEvent == 0 检查便失败。该入口还可能在衰减条件满足时改变当前通胀率；这些速率值来自既有初始参数，但无授权调用者可决定何时触发该变化。因此它既能改变首次启动机会的可用性，也能在满足分支条件时改变当前配置。",
+            "evidence_ids": [
+              "638f03fcf604ac56bc42e06b",
+              "a05fd8498a0b7fd43ffb43b7",
+              "00459d1007fce3e35c311e73",
+              "ba671c0d40621f8b2db32346",
+              "a9a9df9059bc11884074250e"
+            ],
+            "creation_window": "open_under_source_conditions",
+            "historical": "unknown"
+          },
+          {
+            "entry_id": "ee51fce182b25c3697200d2c",
+            "source": "out_of_scope",
+            "preconditions": "入口要求 msg.sender == address(controller.inflationManager())，并带 nonReentrant。若 lastEvent == 0，函数直接返回 false，不进入 _mint，也不写入配置。若 lastEvent 非零，则 _mint 先累计可用量并检查 totalMintedToNow + amount <= totalAvailableToNow；通过后依次更新已铸总量、写入 lastEvent、调用 token.mint，再调用 _executeInflationRateUpdate 并发出事件。任何后续步骤回滚都会回滚此前写入；该辅助调用仍受其自身衰减时间条件及外部 checkpointAllGauges 是否回滚的影响。",
+            "authorization": "只有 controller.inflationManager() 地址可通过入口身份检查；不满足该身份检查的调用者会被拒绝。lastEvent 为 0 时，即使入口身份检查通过，也只返回 false。",
+            "effect": "lastEvent 为 0 时没有配置效果；lastEvent 非零时的铸币、记账及可能的衰减更新发生在首次启动机会已被消耗之后，属于启动后的操作，不改变该次首次配置机会。",
+            "evidence_ids": [
+              "ee51fce182b25c3697200d2c",
+              "10aeaeb465b0fea246382b6f",
+              "f4bed65906e91673a53f39ed",
+              "a05fd8498a0b7fd43ffb43b7",
+              "ae72bb35b1a6dd1fb5c4bb5b"
+            ],
+            "creation_window": "open_under_source_conditions",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/backd-h1": {
+          "basis": "该候选按启动机会归组，已确认的实际入口是公开 executeInflationRateUpdate。它走入 _executeInflationRateUpdate 写入 lastEvent，消耗 onlyGovernance 的首次启动条件，匹配 H-01。",
+          "roots": [
+            "2"
+          ]
+        }
+      },
+      "locations": [
+        [
+          1,
+          9
+        ]
+      ]
+    },
+    {
+      "id": "7d33d7dc360cf0a4c8593fb285e19370a752be160854c2bf0b01509adaf5d81c",
+      "detector": "B3",
+      "contract": "StakerVault",
+      "entry": "initialize",
+      "line": 71,
+      "path": "protocol/contracts/StakerVault.sol",
+      "source_sha256": "bb265ca4a2cc4d3eb29adedd88b979fd4ec2c84fc2fb8027e79657afb5aa364a",
+      "task_id": "7579dfaa54435b8b81f7f962bb8b4decccc8c2189db74c40342a82eff78225c1",
+      "answer": {
+        "address_role": "initialize（71）将调用者提供的 _token 写入 token（72），配置后续外部调用目标。",
+        "effect": "后续 decimals、balanceOf、safeTransferFrom 等调用均以 token 为目标（296、323、337）；质押与代币转移业务受其影响，实际效果取决于目标合约行为。",
+        "authorization": "无角色或治理检查；首个成功调用者自行选择地址。initializer 仅以 _initialized 限制重复初始化（453、457、462），该状态由触发首次调用者的成功路径建立，只约束能否再次调用，不约束调用者身份或参数。",
+        "legal_explanation": "最强合法解释是部署时的一次性初始化；但代码未将实际调用者绑定至部署者或获授权主体。治理限制仅见于另一入口 initializeLpGauge（75-78），不能排除此处未授权首次调用路径。",
+        "missing": "需核实实例是否仍未初始化，以及所设目标的实际行为；若已初始化，此路径不成立。",
+        "verdict": "confirmed",
+        "source_lines": [
+          71,
+          72,
+          75,
+          78,
+          296,
+          323,
+          337,
+          453,
+          457,
+          462
+        ]
+      },
+      "historical_matches": {
+        "test_cases/backd-h1": {
+          "basis": "StakerVault.initialize 设置质押代币地址并消耗初始化机会。冻结 H-01 涉及 Minter 发行时间戳 lastEvent 的写入和治理启动。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "6d1e5f3b92bbaf31e2469aa0979e4d5f7b39fb7970e4f13b3b5edcc3663d239b",
+      "detector": "C2",
+      "contract": "PoolMigrationZap",
+      "entry": "migrate",
+      "line": 52,
+      "path": "protocol/contracts/zaps/PoolMigrationZap.sol",
+      "source_sha256": "e2a4200d017fb868ef5827726d778470faf235fa52d4cd3fa1d902ccd72b8274",
+      "task_id": "143a70f8ee921de62f0ffb2f0edcf6fe49752b26f21c6a1227b6793ccfdb8ab7",
+      "answer": {
+        "decisions": [
+          {
+            "id": "p1",
+            "verdict": "confirmed",
+            "reason": "行58的用途本身只把调用者 msg.sender 自有的 LP 代币转入 zap；行57的费用查询也针对该调用者及其 LP 数量，单独看是对所选旧池自身业务的操作。问题在行63：未经代码中可见的旧池资格核验，调用者选择的 oldPool 可通过 redeem 返回 underlyingAmount_，并提供 getUnderlying()；该返回值被用作向按 underlying_ 配置的 newPool 发出 depositFor(msg.sender, underlyingAmount_) 指令的金额。也就是说，旧池的返回值实际决定了调用者在另一池中被请求记账的额度；相关权益是新池及其既有参与者所涉及的资产/记账边界，额度来源是所选旧池的 redeem 返回值，而非本地对实际收到的底层资产作出的独立核验。下游是否接受或核验该指令未展示，不影响该指令已由 zap 发出的事实。",
+            "source_refs": [
+              {
+                "file": "e2a4200d01",
+                "line": 54
+              },
+              {
+                "file": "e2a4200d01",
+                "line": 57
+              },
+              {
+                "file": "e2a4200d01",
+                "line": 58
+              },
+              {
+                "file": "e2a4200d01",
+                "line": 59
+              },
+              {
+                "file": "e2a4200d01",
+                "line": 60
+              },
+              {
+                "file": "e2a4200d01",
+                "line": 61
+              },
+              {
+                "file": "e2a4200d01",
+                "line": 63
+              }
+            ]
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/backd-h1": {
+          "basis": "migrate 的报警涉及旧池返回额度与新池存款指令的信任边界。冻结 H-01 涉及 Minter 的发行启动。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          9
+        ]
+      ]
+    },
+    {
+      "id": "8e8cc329854dd4c2d38f017544fbdea9873cfde592b75dd815c1773381993245",
+      "detector": "E3",
+      "contract": "FeeBurner",
+      "entry": "burnToTarget(address[],address)",
+      "line": 43,
+      "path": "protocol/contracts/tokenomics/FeeBurner.sol",
+      "source_sha256": "424b0310f5dfad3c93eb738b74736a1da798fbe777671f8d24103dfcce86a369",
+      "task_id": "c37b624a51a9895008faf3d9dd825f7399bd7b492201e147d1c0194d4023fa71",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "编译声明确认入口为 public function。msg.sender 可选 tokens_ 并触发操作；实际 approve 由 FeeBurner 持币调用 IERC20 完成。",
+        "effect": "对非目标底层币，FeeBurner 可向固定路由器授予最大额度；调用者余额非零时进入该路径。",
+        "authorization": "调用者先授权转入其余额，但未见其获准处分 FeeBurner 持有的该币余额。",
+        "legal_explanation": "最强合法解释是路由器由协议配置，最大授权属于预设兑换流程；但本次交换只指定 tokenBalance，授权却为 max，覆盖本合约该币的其他及未来余额，超出本次请求范围。",
+        "missing": "未见按本次交换量限制额度的逻辑；此处无决定性证据缺口。",
+        "source_lines": [
+          44,
+          70,
+          72,
+          118
+        ]
+      },
+      "historical_matches": {
+        "test_cases/backd-h1": {
+          "basis": "burnToTarget 的报警涉及 FeeBurner 对路由器授予代币额度。冻结 H-01 涉及 Minter 的发行启动。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          18
+        ]
+      ]
+    }
+  ]
+}

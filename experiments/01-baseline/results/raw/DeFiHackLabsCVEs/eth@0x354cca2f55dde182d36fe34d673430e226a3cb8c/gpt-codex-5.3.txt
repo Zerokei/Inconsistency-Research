@@ -1,0 +1,52 @@
+I found **critical access-control flaws** in `contracts/XBridge.sol` (same logic also appears in flattened file).
+
+## 1) `listToken` + `withdrawTokens` privilege-hijack/drain
+
+- **Vulnerable functions**
+  - `listToken(...)` — `contracts/XBridge.sol` (around **lines 355–405**)
+  - `withdrawTokens(...)` — `contracts/XBridge.sol` (around **lines 532–560**)
+
+- **Why this is an access-control issue**
+  - `listToken` is permissionless (expected), but it also writes to global auth mapping:
+    - `_tokenOwner[_baseToken] = msg.sender` (or `_tokenOwner[_correspondingToken] = msg.sender`)
+  - There is **no proof that caller actually owns/manages the token project**.
+  - `_tokenOwner` is **global per token address**, not per chain-pair.
+  - Attacker can choose any unused `(baseChain, correspondingChain)` combination and claim ownership for an existing token already held by bridge.
+  - `withdrawTokens` authorizes only by `require(user == _tokenOwner[token])`, and does not require that caller is legitimate original lister for that liquidity context.
+
+### PoC (drain ERC20 liquidity)
+1. Bridge already holds liquidity of token `T` (non-wrapped) for user unlocks.
+2. Attacker calls:
+   - `listToken({token:T, chain:11111}, {token:FakeToken, chain:22222}, false)` with listing fee.
+3. Contract sets `_tokenOwner[T] = attacker`.
+4. Attacker calls:
+   - `withdrawTokens(T, attacker, IERC20(T).balanceOf(address(bridge)) - tokenTax[T])`
+5. Funds are drained.
+
+### PoC (drain native coin liquidity, if `native` is configured)
+1. Attacker calls `listToken` using `native` so `_tokenOwner[native]=attacker`.
+2. Calls `withdrawTokens(native, attacker, address(bridge).balance)`.
+3. Native funds are drained.
+
+---
+
+## 2) `changeTokenLister` does not update effective authorization mapping
+
+- **Vulnerable function**
+  - `changeTokenLister(...)` — `contracts/XBridge.sol` (around **lines 598–613**)
+
+- **Why this is an access-control issue**
+  - Function updates `tokenOwnerWithChainId[...]` but **does not update `_tokenOwner[token]`**.
+  - Actual sensitive functions (`depositTokens`, `withdrawTokens`, `delistTokenByUser`) rely on `_tokenOwner`.
+  - Result: old lister keeps effective control; new lister may not get it.
+
+### PoC
+1. Alice is current `_tokenOwner[T]`.
+2. Alice calls `changeTokenLister(T, Bob, srcId, dstId)`.
+3. `tokenOwnerWithChainId` changes to Bob, but `_tokenOwner[T]` remains Alice.
+4. Bob cannot `withdrawTokens(T,...)`; Alice still can.  
+   => Privilege transfer is broken (stale privilege retained).
+
+---
+
+If you want, I can also provide concrete remediation patches (minimal diffs) for each issue.

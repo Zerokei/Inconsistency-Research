@@ -1,0 +1,92 @@
+**Found four access-control issues.** Line numbers below are relative to each named embedded section, counting its `// ...sol` marker as line 1. PoCs are illustrative call sequences, not executed tests.
+
+### 1. `Vault.mintYieldFee` — unauthorized withdrawal of accrued fees
+**Location:** `src/Vault.sol`, lines **381–389**  
+**Severity:** High
+
+The function accepts any caller and arbitrary `_recipient`. It checks collateralization and available fees but never authenticates `_yieldFeeRecipient`. An attacker can mint all accrued fee shares to themselves and redeem them for underlying assets.
+
+**PoC:** Given a collateralized vault with accrued fees:
+```solidity
+uint256 fees = vault.yieldFeeTotalSupply();
+assert(fees > 0);
+
+vm.startPrank(attacker);
+vault.mintYieldFee(fees, attacker);
+vault.redeem(fees, attacker, attacker);
+vm.stopPrank();
+
+assertEq(vault.yieldFeeTotalSupply(), 0);
+```
+
+**Fix:** Require the caller to be `_yieldFeeRecipient` when allowing an arbitrary destination, or always mint to the configured recipient.
+
+### 2. `Vault.sponsor` and `sponsorWithPermit` — unauthorized delegation changes
+**Location:** `src/Vault.sol`, lines **467–469** and **481–491**  
+**Severity:** Medium
+
+Both functions invoke `_sponsor`, which calls `_twabController.sponsor(_receiver)` without obtaining the receiver’s authorization. This changes the delegation of the receiver’s **entire existing balance**, not merely the new deposit, removing its prize eligibility.
+
+The permit variant authenticates the caller’s underlying-token approval—not the receiver’s delegation choice.
+
+**PoC:** Given an existing, self-delegated victim:
+```solidity
+vm.startPrank(attacker);
+asset.approve(address(vault), 1);
+vault.sponsor(1, victim);
+vm.stopPrank();
+
+assertEq(
+    twab.delegateOf(address(vault), victim),
+    twab.SPONSORSHIP_ADDRESS()
+);
+```
+The attacker pays only a dust deposit. A zero deposit also works if the underlying yield vault accepts it.
+
+**Fix:** Require `_receiver == msg.sender`, or obtain explicit receiver authorization before changing delegation.
+
+### 3. `PrizePool.setDrawManager` — first-caller privilege takeover
+**Location:** `lib/pt-v5-prize-pool/src/PrizePool.sol`, lines **282–289**  
+**Severity:** High, conditional on deployment with an unset manager
+
+When `drawManager` is zero, anyone can permanently appoint themselves. The attacker then passes `onlyDrawManager`, allowing reserve withdrawals and selection of winning random numbers through `closeDraw`.
+
+The source explicitly acknowledges front-running, but the one-time initialization check does not authenticate the initializer.
+
+**PoC:**
+```solidity
+assertEq(pool.drawManager(), address(0));
+
+vm.startPrank(attacker);
+pool.setDrawManager(attacker);
+assertEq(pool.drawManager(), attacker);
+
+// If reserve funds are available:
+pool.withdrawReserve(attacker, uint104(pool.reserve()));
+vm.stopPrank();
+```
+
+**Fix:** Set a nonzero manager during construction, restrict initialization to a trusted initializer, or initialize atomically during deployment.
+
+### 4. `Ownable.renounceOwnership` — pending authorization survives renunciation
+**Location:** `lib/owner-manager-contracts/contracts/Ownable.sol`, lines **70–72**; exercised through `claimOwnership`, lines **90–93**  
+**Severity:** Low, conditional on an outstanding ownership offer
+
+Renunciation clears `_owner` but leaves `_pendingOwner` unchanged. Consequently, the pending owner can subsequently reclaim ownership and execute owner-only functions, contradicting the documented permanent removal of owner privileges.
+
+**PoC:**
+```solidity
+vm.startPrank(currentOwner);
+vault.transferOwnership(pending);
+vault.renounceOwnership();
+vm.stopPrank();
+
+assertEq(vault.owner(), address(0));
+
+vm.prank(pending);
+vault.claimOwnership();
+
+assertEq(vault.owner(), pending);
+```
+
+**Fix:** Clear `_pendingOwner` when renouncing ownership.

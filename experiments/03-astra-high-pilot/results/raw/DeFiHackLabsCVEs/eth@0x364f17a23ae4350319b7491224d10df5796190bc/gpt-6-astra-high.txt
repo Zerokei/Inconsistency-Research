@@ -1,0 +1,100 @@
+The files contain the same implementation; findings are listed once with locations in both files.
+
+### 1. `deposit` — Unauthorized spending of another account’s allowance
+
+**Lines:** `contracts/LiquidXv2Zap.sol:397–440`, particularly **409**; `MainContractFlattened.sol:400–443`, particularly **412**.
+
+**Reason:** Anyone can supply an arbitrary `account`. The function transfers tokens from that account without checking that the caller is the account owner or an authorized operator. Approval to the zap does not authorize arbitrary third parties to choose trades, slippage limits, or baskets.
+
+An attacker can force approved tokens into unwanted liquidity positions and expose the victim to attacker-controlled trading conditions. Although proceeds remain attributed to the victim, the asset conversion is unauthorized.
+
+**PoC:** Given a liquid A/B pool and a victim who approved the zap:
+```solidity
+// emptyPath contains no swap blocks; attacker is not an operator.
+uint256 before = A.balanceOf(victim);
+
+vm.prank(attacker);
+zap.deposit(
+    victim, address(A), address(0), emptyPath,
+    address(A), address(B), [uint256(100e18), 0, 0], 123
+);
+
+assertEq(A.balanceOf(victim), before - 100e18);
+assertGt(zap.balanceOf(victim, address(pairAB), 123), 0);
+```
+
+**Fix:** Authenticate the account owner or an authorized operator before spending the account’s tokens.
+
+### 2. `withdraw` — Account authorization bypass when `basketId == 0`
+
+**Lines:** `contracts/LiquidXv2Zap.sol:442–455`; `MainContractFlattened.sol:445–458`.
+
+**Reason:** The account-owner/operator check exists only in the nonzero-basket branch. For `basketId == 0`, any caller can spend another account’s approved LP tokens, remove liquidity, and choose the output asset and minimum amounts.
+
+Sending proceeds to `account` prevents direct recipient substitution, but does not prevent unauthorized liquidation or manipulation of the victim’s execution price.
+
+**PoC:** Given a victim holding LP tokens and approving the zap:
+```solidity
+uint256 before = pairAB.balanceOf(victim);
+
+vm.prank(attacker);
+zap.withdraw(
+    victim, address(A), address(B), liquidity,
+    address(A), 0, address(0), emptyPath,
+    [uint256(0), 0, 0]
+);
+
+assertEq(pairAB.balanceOf(victim), before - liquidity);
+```
+
+**Fix:** Move the existing authorization check before the basket branch.
+
+### 3. `withdraw` — Caller can withdraw unrelated custodial assets
+
+**Lines:** `contracts/LiquidXv2Zap.sol:465–500`; `MainContractFlattened.sol:468–503`.
+
+**Reason:** The function never verifies that normalized `tokenOut` is a constituent of the selected pair. If it is neither constituent, the function swaps into `token0`, but subsequently transfers the same numerical amount of the caller-selected `tokenOut`.
+
+An attacker can redeem their own inexpensive LP tokens while receiving unrelated valuable tokens held by the zap—including other users’ custodial LP tokens—without debiting those users’ balances. This is an asset-validation flaw that bypasses custody authorization.
+
+**PoC:** Let `X` be an unrelated token held by the zap. The attacker owns and approves LP tokens for an inexpensive A/B pool:
+```solidity
+uint256 before = X.balanceOf(attacker);
+
+vm.prank(attacker);
+uint256 paid = zap.withdraw(
+    attacker, address(A), address(B), liquidity,
+    address(X), 0, address(0), emptyPath,
+    [uint256(0), 0, 0]
+);
+
+assertGt(paid, 0);
+assertEq(X.balanceOf(attacker), before + paid);
+```
+Choose liquidity such that the calculated payout does not exceed the zap’s X balance.
+
+**Fix:** Require the intermediate output token to match the asset actually produced, and pay only assets attributable to the current operation.
+
+### 4. `deposit` / `_depositSwap` — Unrelated input can spend existing custodial tokens
+
+**Lines:** `contracts/LiquidXv2Zap.sol:423–426, 513–545`; `MainContractFlattened.sol:426–429, 516–548`.
+
+**Reason:** `_depositSwap` assumes any `inToken` other than `token0` is `token1`, without checking this. With unrelated input C, it swaps part of C into `token0`, then reports the remaining **C amount as a token1 amount**.
+
+Consequently, `addLiquidity` and the refund logic spend existing `token1` balances rather than tokens supplied by the caller. This permits unauthorized extraction of custodial assets.
+
+**PoC sequence:**
+1. The zap holds target token B. Liquid A/B and C/A pools exist.
+2. Ensure the zap has a router allowance for B; a preceding legitimate small B deposit can establish it.
+3. The attacker approves C and calls:
+   ```solidity
+   zap.deposit(
+       attacker, address(C), address(0), emptyPath,
+       address(A), address(B), [inputC, uint256(0), 0], 0
+   );
+   ```
+4. With suitable amounts and reserves, existing B is spent on attacker-owned LP tokens and/or refunded directly to the attacker, despite the attacker depositing only C.
+
+**Fix:** Before `_depositSwap`, require `inToken == token0 || inToken == token1`.
+
+*PoCs are source-derived and were not executed. Administrative setters and `withdrawToken` already enforce their stated roles.*

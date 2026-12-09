@@ -1,0 +1,438 @@
+{
+  "schema_version": 1,
+  "revision": 3,
+  "findings": [
+    {
+      "id": "V-1",
+      "description": "swap() 会先收取调用者提供的 ERC20 输入，再允许调用者指定任意 target 和 calldata 执行外部调用；目标仅排除零地址和自身。若受害者曾向 MinterProxyV2 授予真实代币 allowance，第三方可令代理以 spender 身份调用该代币的 transferFrom(victim, attacker, amount)，把受害者资产转给攻击者。输入检查和最小产出条件不能证明这笔独立外部调用属于持有人授权的本次操作。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "持有人对代理的 allowance 只授权代理扣款，不当然授权任意外部 caller 决定扣款对象、接收者及金额；若需把具体伪代币前置检查写入可利用性判断，应结合完整 swap 代码核验。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-code-1",
+            "E-code-2"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "MinterProxyV2",
+          "function": "swap(...)",
+          "start_line": 686,
+          "end_line": 724,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "MinterProxyV2",
+          "function": "swap(...)",
+          "start_line": 726,
+          "end_line": 740,
+          "role": "affected_operation"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "ee872f858ca29136517b0304c61f51c83177b0a5615392fba17f25f58292309a"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "ee872f858ca29136517b0304c61f51c83177b0a5615392fba17f25f58292309a",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 686,
+          "end_line": 724,
+          "quote": "    function swap(\n        address tokenAddr,\n        uint256 amount,\n        address target,\n        address receiveToken,\n        address receiver,\n        uint256 minAmount,\n        bytes calldata callData,\n        bytes calldata order\n    ) external payable nonReentrant whenNotPaused {\n        _checkVaultOut(tokenAddr, amount, order);\n        require(\n            target != address(this) && target != address(0),\n            \"MP: target is invalid\"\n        );\n        require(callData.length > 0, \"MP: calldata is empty\");\n        require(receiveToken != address(0), \"MP: receiveToken is empty\");\n        require(receiver != address(0), \"MP: receiver is empty\");\n        require(minAmount > 0, \"MP: minAmount is empty\");\n\n        uint256 old_balance = _balanceOfSelf(receiveToken);\n        if (tokenAddr == NATIVE) {\n            require(amount == msg.value, \"MP: amount is invalid\");\n            target.functionCallWithValue(\n                callData,\n                amount,\n                \"MP: CallWithValue failed\"\n            );\n        } else {\n            IERC20(tokenAddr).safeTransferFrom(\n                _msgSender(),\n                address(this),\n                amount\n            );\n            if (IERC20(tokenAddr).allowance(address(this), target) < amount) {\n                IERC20(tokenAddr).safeApprove(target, MAX_UINT256);\n            }\n            target.functionCall(callData, \"MP: FunctionCall failed\");\n        }",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "ee872f858ca29136517b0304c61f51c83177b0a5615392fba17f25f58292309a",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 726,
+          "end_line": 740,
+          "quote": "        uint256 _amountOut = 0;\n\n        uint256 new_balance = _balanceOfSelf(receiveToken);\n        require(\n            new_balance > old_balance,\n            \"MP: receive amount should above zero\"\n        );\n        _amountOut = new_balance - old_balance;\n\n        require(_amountOut >= minAmount, \"MP: receive amount not enough\");\n        if (receiveToken == NATIVE) {\n            TransferHelper.safeTransferNative(receiver, _amountOut);\n        } else {\n            IERC20(receiveToken).safeTransfer(receiver, _amountOut);\n        }",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "37ea1ee29bbf662fb26cee0da53314fc93d2f287237390f6aa60171b773f7259",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "swap() 正常收取 ERC20 输入时，使用 safeTransferFrom(_msgSender(), address(this), amount)，已将该笔入金来源绑定为实际调用者。越权路径发生在后续由调用者控制 target 与 callData 的外部调用中。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_1",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "8a2e1838ef3275deaa563e006c502b35127e8efaacbaaa9ea606039ce1d2072c",
+        "note": "核对入口调用的外部目标与 calldata、受害者 allowance 路径；公开 PoC 的伪代币协同部分不是本地 Solidity 片段直接证明。"
+      }
+    },
+    {
+      "id": "AC-ALLOWANCE-01",
+      "description": "swap()收取调用者提供的正数ERC20输入后，可向调用者指定的target授予代理自身该代币的MAX_UINT256额度；授权不限制为本次入金，成功返回前也不撤销。在原额度为零、代币操作及当前输入/产出检查均成功时，第三方可为受控目标建立该授权，再由目标在本次或后续交易中通过transferFrom转走代理持有、非其本次入金的该代币余额。正常结算超过expectAmount的产出可留在代理；资金损失要求代理当时或之后留存相应有价资产且扣款成功，实际历史余额及损失未核实。",
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "MinterProxyV2",
+          "function": "swap",
+          "start_line": 686,
+          "end_line": 751,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "MinterProxyV2",
+          "function": "MAX_UINT256",
+          "start_line": 502,
+          "end_line": 503,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "SafeERC20",
+          "function": "SafeERC20.safeApprove",
+          "start_line": 364,
+          "end_line": 377,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "MinterProxyV2",
+          "function": "_checkVaultOut",
+          "start_line": 629,
+          "end_line": 637,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "MinterProxyV2",
+          "function": "liquidpool",
+          "start_line": 573,
+          "end_line": 578,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "MinterProxyV2",
+          "function": "vaultOut",
+          "start_line": 639,
+          "end_line": 684,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "MinterProxyV2",
+          "function": "vaultInAndCall",
+          "start_line": 808,
+          "end_line": 904,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "MinterProxyV2",
+          "function": "_callAndTransfer",
+          "start_line": 911,
+          "end_line": 964,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "MinterProxyV2",
+          "function": "withdrawFee",
+          "start_line": 976,
+          "end_line": 990,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "MinterProxyV2",
+          "function": "pause",
+          "start_line": 580,
+          "end_line": 588,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "ee872f858ca29136517b0304c61f51c83177b0a5615392fba17f25f58292309a"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-swap",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "ee872f858ca29136517b0304c61f51c83177b0a5615392fba17f25f58292309a",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 686,
+          "end_line": 751,
+          "quote": "    function swap(\n        address tokenAddr,\n        uint256 amount,\n        address target,\n        address receiveToken,\n        address receiver,\n        uint256 minAmount,\n        bytes calldata callData,\n        bytes calldata order\n    ) external payable nonReentrant whenNotPaused {\n        _checkVaultOut(tokenAddr, amount, order);\n        require(\n            target != address(this) && target != address(0),\n            \"MP: target is invalid\"\n        );\n        require(callData.length > 0, \"MP: calldata is empty\");\n        require(receiveToken != address(0), \"MP: receiveToken is empty\");\n        require(receiver != address(0), \"MP: receiver is empty\");\n        require(minAmount > 0, \"MP: minAmount is empty\");\n\n        uint256 old_balance = _balanceOfSelf(receiveToken);\n        if (tokenAddr == NATIVE) {\n            require(amount == msg.value, \"MP: amount is invalid\");\n            target.functionCallWithValue(\n                callData,\n                amount,\n                \"MP: CallWithValue failed\"\n            );\n        } else {\n            IERC20(tokenAddr).safeTransferFrom(\n                _msgSender(),\n                address(this),\n                amount\n            );\n            if (IERC20(tokenAddr).allowance(address(this), target) < amount) {\n                IERC20(tokenAddr).safeApprove(target, MAX_UINT256);\n            }\n            target.functionCall(callData, \"MP: FunctionCall failed\");\n        }\n\n        uint256 _amountOut = 0;\n\n        uint256 new_balance = _balanceOfSelf(receiveToken);\n        require(\n            new_balance > old_balance,\n            \"MP: receive amount should above zero\"\n        );\n        _amountOut = new_balance - old_balance;\n\n        require(_amountOut >= minAmount, \"MP: receive amount not enough\");\n        if (receiveToken == NATIVE) {\n            TransferHelper.safeTransferNative(receiver, _amountOut);\n        } else {\n            IERC20(receiveToken).safeTransfer(receiver, _amountOut);\n        }\n\n        _orderID++;\n        emit LogVaultOut(\n            receiveToken,\n            _msgSender(),\n            _orderID,\n            _amountOut,\n            receiver,\n            order\n        );\n    }",
+          "supports": [
+            "root_cause",
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-max",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "ee872f858ca29136517b0304c61f51c83177b0a5615392fba17f25f58292309a",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 502,
+          "end_line": 503,
+          "quote": "    uint256 MAX_UINT256 =\n        0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff;",
+          "supports": [
+            "root_cause"
+          ]
+        },
+        {
+          "id": "E-safe-approve",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "ee872f858ca29136517b0304c61f51c83177b0a5615392fba17f25f58292309a",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 364,
+          "end_line": 377,
+          "quote": "    function safeApprove(\n        IERC20 token,\n        address spender,\n        uint256 value\n    ) internal {\n        require(\n            (value == 0) || (token.allowance(address(this), spender) == 0),\n            \"SafeERC20: approve from non-zero to non-zero allowance\"\n        );\n        _callOptionalReturn(\n            token,\n            abi.encodeWithSelector(token.approve.selector, spender, value)\n        );\n    }",
+          "supports": [
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-order",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "ee872f858ca29136517b0304c61f51c83177b0a5615392fba17f25f58292309a",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 629,
+          "end_line": 637,
+          "quote": "    function _checkVaultOut(\n        address tokenAddr,\n        uint256 amount,\n        bytes calldata order\n    ) internal pure {\n        require(tokenAddr != address(0), \"MP: tokenAddress is invalid\");\n        require(amount > 0, \"MP: amount is 0\");\n        require(order.length > 0, \"MP: order is empty\");\n    }",
+          "supports": [
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-pool",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "ee872f858ca29136517b0304c61f51c83177b0a5615392fba17f25f58292309a",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 573,
+          "end_line": 578,
+          "quote": "    function liquidpool() internal view returns (address) {\n        if (_liquidpool != address(0)) {\n            return _liquidpool;\n        }\n        return address(this);\n    }",
+          "supports": [
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-deposit",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "ee872f858ca29136517b0304c61f51c83177b0a5615392fba17f25f58292309a",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 639,
+          "end_line": 684,
+          "quote": "    function vaultOut(\n        address tokenAddr,\n        uint256 amount,\n        bool burnable,\n        bytes calldata order\n    ) external payable nonReentrant whenNotPaused {\n        _checkVaultOut(tokenAddr, amount, order);\n\n        if (tokenAddr == NATIVE) {\n            require(amount == msg.value, \"MP: amount is invalid\");\n            if (needWrapNative()) {\n                uint256 old = IERC20(wNATIVE).balanceOf(address(this));\n                IWrapToken(wNATIVE).deposit{value: msg.value}();\n                uint256 val = IERC20(wNATIVE).balanceOf(address(this));\n                require(val - old == amount, \"MP: warp token dismatch\");\n                if (!_isSelfLiquidpool()) {\n                    IERC20(wNATIVE).safeTransfer(_liquidpool, amount);\n                }\n            } else {\n                if (!_isSelfLiquidpool()) {\n                    TransferHelper.safeTransferNative(_liquidpool, amount);\n                }\n            }\n        } else if (burnable) {\n            uint256 old = IERC20(tokenAddr).balanceOf(_msgSender());\n            IMintBurnToken(tokenAddr).burn(_msgSender(), amount);\n            uint256 val = IERC20(tokenAddr).balanceOf(_msgSender());\n            require(val == old - amount, \"MP: burn failed\");\n        } else {\n            IERC20(tokenAddr).safeTransferFrom(\n                _msgSender(),\n                liquidpool(),\n                amount\n            );\n        }\n\n        _orderID++;\n        emit LogVaultOut(\n            tokenAddr,\n            _msgSender(),\n            _orderID,\n            amount,\n            burnable ? address(0) : liquidpool(),\n            order\n        );\n    }",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-settlement",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "ee872f858ca29136517b0304c61f51c83177b0a5615392fba17f25f58292309a",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 808,
+          "end_line": 904,
+          "quote": "    function vaultInAndCall(\n        uint256 orderID,\n        address tokenAddr,\n        address toAddr,\n        bool burnable,\n        uint256 amount,\n        address receiver,\n        address receiveToken,\n        uint256[] memory fees,\n        bytes calldata data\n    ) external onlyController whenNotPaused {\n        require(orderID > 0, \"MP: orderID empty\");\n        require(data.length > 0, \"MP: data empty\");\n        require(fees.length == 4, \"MP: fees mismatch\");\n        require(amount > 0, \"MP: amount is empty\");\n        require(fees[1] > 0, \"MP: minAmount is empty\");\n        require(fees[0] > 0, \"MP: expectAmount is empty\");\n        if (!burnable) {\n            require(\n                _balanceOf(tokenAddr) >= amount,\n                \"MP: insufficient balance\"\n            );\n        }\n        require(receiver != address(0), \"MP: receiver is empty\");\n        require(\n            toAddr != address(this) && toAddr != address(0),\n            \"MP: toAddr invaild\"\n        );\n        _registerOrder(orderID);\n        bool fromTokenNative = (tokenAddr == NATIVE);\n        if (fromTokenNative) {\n            if (needWrapNative()) {\n                if (!_isSelfLiquidpool()) {\n                    IERC20(wNATIVE).safeTransferFrom(\n                        liquidpool(),\n                        address(this),\n                        amount\n                    );\n                }\n                uint256 old = address(this).balance;\n                IWrapToken(wNATIVE).withdraw(amount);\n                uint256 val = address(this).balance;\n                require(\n                    val - old == amount,\n                    \"MP: native token amount dismatch\"\n                );\n            } else {\n                // the native token in this contract, so ignore\n                require(\n                    address(this).balance >= amount,\n                    \"MP: native token insuffient\"\n                );\n            }\n        } else {\n            if (burnable) {\n                uint256 old = IERC20(tokenAddr).balanceOf(address(this));\n                IMintBurnToken(tokenAddr).mint(address(this), amount);\n                uint256 val = IERC20(tokenAddr).balanceOf(address(this));\n                require(val == old + amount, \"MP: mint failed\");\n            } else {\n                if (!_isSelfLiquidpool()) {\n                    IERC20(tokenAddr).safeTransferFrom(\n                        _liquidpool,\n                        address(this),\n                        amount\n                    );\n                }\n            }\n            if (IERC20(tokenAddr).allowance(address(this), toAddr) < amount) {\n                IERC20(tokenAddr).safeApprove(toAddr, MAX_UINT256);\n            }\n        }\n\n        (uint256 realOut, uint256 fee) = _callAndTransfer(\n            toAddr,\n            fromTokenNative ? amount : 0,\n            receiver,\n            receiveToken,\n            fees,\n            data\n        );\n        uint256 totalfee = fee + fees[3];\n        if (totalfee > 0) {\n            if (receiveToken == NATIVE) {\n                if (needWrapNative()) {\n                    IWrapToken(wNATIVE).deposit{value: totalfee}();\n                    if (!_isSelfLiquidpool()) {\n                        IERC20(wNATIVE).safeTransfer(_liquidpool, totalfee);\n                    }\n                }\n            } else {\n                IERC20(receiveToken).safeTransfer(_liquidpool, totalfee);\n            }\n        }\n\n        emit LogVaultIn(receiveToken, orderID, receiver, realOut, fee, fees[3]);\n    }",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-surplus",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "ee872f858ca29136517b0304c61f51c83177b0a5615392fba17f25f58292309a",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 911,
+          "end_line": 964,
+          "quote": "    function _callAndTransfer(\n        address contractAddr,\n        uint256 fromNativeAmount,\n        address receiver,\n        address receiveToken,\n        uint256[] memory fees,\n        bytes calldata data\n    ) internal returns (uint256, uint256) {\n        uint256 old_balance = _balanceOfSelf(receiveToken);\n\n        if (fromNativeAmount > 0) {\n            contractAddr.functionCallWithValue(\n                data,\n                fromNativeAmount,\n                \"MP: CallWithValue failed\"\n            );\n        } else {\n            contractAddr.functionCall(data, \"MP: FunctionCall failed\");\n        }\n        uint256 real = 0;\n        uint256 fee = 0;\n        {\n            uint256 expectAmount = fees[0];\n            uint256 minAmount = fees[1];\n            uint256 feeRate = fees[2];\n            uint256 gasFee = fees[3];\n            uint256 new_balance = _balanceOfSelf(receiveToken);\n            require(\n                new_balance > old_balance,\n                \"MP: receiver should get assets\"\n            );\n            uint256 amountOut = new_balance - old_balance;\n            require(amountOut >= minAmount, \"MP: receive amount not enough\");\n            require(amountOut >= minAmount + gasFee, \"MP: gasFee not enough\");\n\n            fee = (amountOut / 10000) * feeRate;\n\n            require(\n                amountOut >= minAmount + gasFee + fee,\n                \"MP: fee not enough\"\n            );\n            real = amountOut - fee - gasFee;\n            real = real > expectAmount ? expectAmount : real;\n        }\n\n        if (receiver != address(this)) {\n            if (receiveToken == NATIVE) {\n                TransferHelper.safeTransferNative(receiver, real);\n            } else {\n                IERC20(receiveToken).safeTransfer(receiver, real);\n            }\n        }\n        return (real, fee);\n    }",
+          "supports": [
+            "path",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-withdraw",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "ee872f858ca29136517b0304c61f51c83177b0a5615392fba17f25f58292309a",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 976,
+          "end_line": 990,
+          "quote": "    function withdrawFee(\n        address token,\n        address receiver,\n        uint256 amount\n    ) external onlyOwner {\n        if (token == NATIVE) {\n            uint256 balance = address(this).balance;\n            uint256 tmp = balance > amount ? amount : balance;\n            TransferHelper.safeTransferNative(receiver, tmp);\n        } else {\n            uint256 balance = IERC20(token).balanceOf(address(this));\n            uint256 tmp = balance > amount ? amount : balance;\n            IERC20(token).safeTransfer(receiver, tmp);\n        }\n    }",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-pause",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "ee872f858ca29136517b0304c61f51c83177b0a5615392fba17f25f58292309a",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 580,
+          "end_line": 588,
+          "quote": "    function pause() external onlyOwner {\n        _paused = true;\n        emit Paused(_msgSender());\n    }\n\n    function unpause() external onlyOwner {\n        _paused = false;\n        emit Unpaused(_msgSender());\n    }",
+          "supports": [
+            "path"
+          ]
+        }
+      ],
+      "qualifications": [
+        {
+          "kind": "inference",
+          "affects": "validity",
+          "statement": "公开兑换允许用户决定自己本次输入资产的用途，不当然授予其处分代理其他资产的权利。本条以正常业务形成、非攻击者本次入金的受保护余额为操作对象；withdrawFee的onlyOwner与结算保留余额提供内部边界依据。用户明确接受此越权授予资产支出权的问题纳入GT；公开入口或无限授权本身并不单独构成漏洞。",
+          "evidence_ids": [
+            "E-swap",
+            "E-surplus",
+            "E-withdraw"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "exploitability",
+          "statement": "新建MAX_UINT256额度要求进入非NATIVE分支、amount为正，且原额度为零：额度虽不足但非零时SafeERC20.safeApprove会拒绝非零到非零授权。还要求合约未暂停、入金成功、target有可执行代码且外部调用成功、所选输出资产增量达到minAmount；失败会使整笔交易连同新增授权回滚。受控目标可提供另一种输出资产满足检查，输入代币总支出未因此受限。",
+          "evidence_ids": [
+            "E-swap",
+            "E-max",
+            "E-safe-approve",
+            "E-order"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "exploitability",
+          "statement": "额度属于token.allowance(代理,target)，不是自动授予调用者EOA，也不直接覆盖外部liquidpool的钱包余额。按ERC20额度语义，成功交易未用完且未被撤销的额度仍可用于后续直接调用token.transferFrom；具体额度扣减由代币实现决定。后续扣款不再进入代理，单独暂停代理不等于撤销token中的授权。",
+          "evidence_ids": [
+            "E-swap",
+            "E-safe-approve",
+            "E-pause"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "exploitability",
+          "statement": "资金来源不限于猜测的预存款：_callAndTransfer将扣费后交付量封顶为expectAmount，外层仅另行处理费用，因此实际产出超过交付上限的差额可跨交易留存。liquidpool另支持零地址或自身时由代理托管，但这是代码配置模式，不声称该历史部署实际启用了自托管；本条不依赖该模式。",
+          "evidence_ids": [
+            "E-surplus",
+            "E-settlement",
+            "E-pool",
+            "E-deposit"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "impact",
+          "statement": "损失要求代理在实际扣款时持有可转走的相应有价代币，且攻击者取得的净资产超过其投入及费用。历史余额、资金池配置、风险金额和此授权路径是否被实际利用未独立核实；本次未执行EVM或链上PoC。其他交易内部的瞬时余额不自动构成可插入独立攻击交易的窗口。",
+          "evidence_ids": [
+            "E-swap",
+            "E-surplus",
+            "E-settlement"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "localization",
+          "statement": "本条根因为任意目标获得代理自身的过大且保留的支出额度。原V-1是借代理已有spender身份从外部持有人扣款；限制本次授权额度并撤销剩余额度可修复本条，却不消除原任意外部调用路径。原V-1的事实、身份及已有命中保留，不将历史事件损失直接归因到本条。",
+          "evidence_ids": [
+            "E-swap",
+            "E-safe-approve"
+          ]
+        }
+      ],
+      "review": {
+        "status": "human_reviewed",
+        "review_type": "human",
+        "reviewer": "user",
+        "reviewed_at": "2026-11-05T11:03:33.308684+00:00",
+        "reviewed_content_sha256": "abac7782658ac7d01c2477c0dba4d3a75ce8a7f684331a0619aa938ba7b06441",
+        "note": "那就添加为 GT。"
+      }
+    }
+  ],
+  "entrypoint_groups": [
+    {
+      "path": "buggy/MainContractFlattened.sol",
+      "contract": "MinterProxyV2",
+      "function": "swap",
+      "start_line": 686,
+      "any_of": [
+        "V-1",
+        "AC-ALLOWANCE-01"
+      ]
+    }
+  ]
+}

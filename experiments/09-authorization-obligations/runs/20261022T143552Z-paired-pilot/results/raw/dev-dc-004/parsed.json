@@ -1,0 +1,106 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed the supplied vesting implementations, interfaces, and libraries for ownership, handler authority, schedule creation, release, and withdrawal authorization. The flattened and modular implementations share the same issues.",
+  "findings": [
+    {
+      "id": "AUTH-01",
+      "title": "Unrestricted reinitialization allows ownership takeover",
+      "authorization_rule": "After initialization, only the existing owner may transfer ownership or appoint privileged operators.",
+      "rule_basis": "The onlyOwner modifier explicitly restricts owner operations, and transferOwner applies that restriction. However, init independently overwrites owner without authorization or a one-time initialization guard.",
+      "locations": [
+        {
+          "file": "unit_008.sol",
+          "line": 55,
+          "evidence": "Public init unconditionally sets token, periods, interval, and owner = _msgSender()."
+        },
+        {
+          "file": "unit_008.sol",
+          "line": 387,
+          "evidence": "transferOwner is restricted by onlyOwner."
+        },
+        {
+          "file": "unit_008.sol",
+          "line": 376,
+          "evidence": "withdraw permits the owner to transfer a selected token to a selected receiver."
+        },
+        {
+          "file": "unit_007.sol",
+          "line": 858,
+          "evidence": "The flattened implementation contains the same unrestricted init."
+        }
+      ],
+      "reachable_path": [
+        "An unrelated caller invokes init on an already initialized contract.",
+        "init replaces owner with the caller and commits the supplied token configuration.",
+        "The caller can then pass onlyOwner to withdraw held tokens, replace the handler, or transfer ownership.",
+        "A replacement handler can create schedules and change release settings."
+      ],
+      "preconditions": [
+        "The supplied implementation is accessible through its public entry points.",
+        "Asset theft additionally requires a token balance and a successful token transfer."
+      ],
+      "impact": "Any caller can seize administrative authority, displace the legitimate owner, withdraw assets, and control vesting configuration.",
+      "counterevidence_considered": [
+        "The constructor comment does not make init a Solidity constructor.",
+        "No inherited initialization guard exists; Context only exposes msg.sender and msg.data.",
+        "The unconditional final checks in onlyOwner and onlyHandler prevent a hardcoded-address bypass, but accept the attacker after ownership is overwritten.",
+        "This path does not require an initialization race or an uninitialized deployment."
+      ],
+      "root_cause": "A publicly repeatable initialization function writes privileged ownership state outside the ownership authorization boundary.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-02",
+      "title": "Other-token recovery also permits withdrawal of the vesting token",
+      "authorization_rule": "The documented other-token withdrawal authority should exclude the configured vesting token.",
+      "rule_basis": "The withdraw notice states 'Withdraw other token'. Interpreting 'other' relative to the contract's configured ERC20 token establishes a narrower recovery authority; this boundary is source-supported inference rather than an explicit inequality requirement.",
+      "locations": [
+        {
+          "file": "unit_008.sol",
+          "line": 374,
+          "evidence": "The operation is documented as 'Withdraw other token'."
+        },
+        {
+          "file": "unit_008.sol",
+          "line": 380,
+          "evidence": "withdraw checks ownership, receiver, and balance, but does not exclude token before safeTransfer."
+        },
+        {
+          "file": "unit_007.sol",
+          "line": 1177,
+          "evidence": "The flattened implementation repeats the other-token notice and unrestricted token selection."
+        }
+      ],
+      "reachable_path": [
+        "The legitimate owner calls withdraw with otherToken equal to token and a nonzero receiver.",
+        "Ownership and balance checks pass.",
+        "safeTransfer removes vesting tokens without consulting schedules, release switches, blocklists, or vested amounts."
+      ],
+      "preconditions": [
+        "The caller is the owner.",
+        "The contract holds the configured vesting token.",
+        "The requested transfer succeeds."
+      ],
+      "impact": "The owner can use an other-token recovery operation to remove the primary vesting assets, potentially leaving outstanding beneficiary releases unfunded.",
+      "counterevidence_considered": [
+        "The operation is owner-only; this is not an arbitrary-caller withdrawal.",
+        "Administration legitimately controls handlers and release policy, but the withdrawal documentation describes a narrower token-recovery scope.",
+        "An unrestricted treasury-withdrawal interpretation would make this intentional, but no such policy is supplied.",
+        "Failed transfers revert rather than committing a withdrawal."
+      ],
+      "root_cause": "The recovery operation does not enforce the documented distinction between other tokens and the configured vesting token.",
+      "confidence": "medium"
+    }
+  ],
+  "uncertainties": [
+    "The intended breadth of owner withdrawal authority is not documented beyond 'Withdraw other token'; an explicit unrestricted-withdrawal policy would change AUTH-02.",
+    "switchOperator and its modifier are unused. Their names alone do not establish an exclusive switch-management entitlement overriding the explicit onlyHandler restriction.",
+    "No token implementation or deployment configuration was supplied; token-specific behavior and deployment exposure cannot be established."
+  ],
+  "coverage_limits": [
+    "Static review only; no tools or execution tests were used.",
+    "Public release pays the stored beneficiary, enforces release policy, and updates released amounts before transfer; public invocation alone is not an authorization flaw.",
+    "Handler-controlled scheduling, blocking, and timing changes were treated as trusted administrative powers. No immutable schedule policy was assumed.",
+    "Review is limited to the supplied source and does not establish whole-system security."
+  ]
+}

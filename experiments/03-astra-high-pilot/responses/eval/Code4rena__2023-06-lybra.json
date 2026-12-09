@@ -1,0 +1,55 @@
+{
+  "audit_id": "Code4rena/2023-06-lybra",
+  "reports": [
+    {
+      "report_id": "R-A",
+      "findings": [
+        {
+          "id": "F-1",
+          "summary": "The onlyRole and checkRole modifiers ignore boolean authorization results, allowing unauthorized configuration changes when governance returns false.",
+          "full_text": "1. **`onlyRole` (lines 153–156) and `checkRole` (lines 158–161): authorization results are ignored.**\n\n   **Reason:** Both governance methods return a boolean, but the modifiers neither require that result to be `true` nor otherwise reject `false`. If the governance implementation returns `false` for unauthorized callers, execution continues, allowing any caller to change privileged configuration.\n\n   **Affected functions in `Configurator.sol`:**\n   - DAO-only: `initToken` (166), `setMintVault` (177), `setMintVaultMaxSupply` (187), `setBadCollateralRatio` (194).\n   - TIMELOCK-protected: `setProtocolRewardsPool` (205), `setEUSDMiningIncentives` (215), `setvaultBurnPaused` (226), `setPremiumTradingEnabled` (235), `setRedemptionFee` (254), `setSafeCollateralRatio` (266), `setBorrowApy` (281), `setKeeperRatio` (292), `setTokenMiner` (303), `setMaxStableRatio` (314), `setFlashloanFee` (321), `setProtocolRewardsToken` (329).\n   - ADMIN-protected: `setvaultMintPaused` (245).\n\n   Unauthorized callers could whitelist their own vaults, redirect the rewards pool, change fees, and pause protocol operations.\n\n   **PoC (standalone Solidity reproduction; not executed):**\n   ```solidity\n   import \"./Configurator.sol\";\n\n   contract DenyingGovernance {\n       function checkOnlyRole(bytes32, address)\n           external pure returns (bool)\n       {\n           return false;\n       }\n\n       function checkRole(bytes32, address)\n           external pure returns (bool)\n       {\n           return false;\n       }\n   }\n\n   contract AccessControlPoC {\n       function testUnauthorizedChanges() external {\n           DenyingGovernance governance = new DenyingGovernance();\n           Configurator config =\n               new Configurator(address(governance), address(0));\n\n           // Governance denies every caller, including this contract.\n           config.setMintVault(address(this), true);\n           config.setProtocolRewardsPool(address(this));\n           config.setvaultMintPaused(address(this), true);\n\n           assert(config.mintVault(address(this)));\n           assert(config.getProtocolRewardsPool() == address(this));\n           assert(config.vaultMintPaused(address(this)));\n       }\n   }\n   ```\n\n   **Fix:** Require successful authorization in both modifiers:\n   ```solidity\n   require(\n       GovernanceTimelock.checkOnlyRole(role, msg.sender),\n       \"Unauthorized\"\n   );\n   // Likewise require GovernanceTimelock.checkRole(...) in checkRole.\n   ```\n\n   **Qualification:** The actual governance implementation is not provided. If it always **reverts** for unauthorized callers, these modifiers already propagate that revert, and this bypass is not exploitable. The PoC demonstrates the vulnerability when denial returns `false`, as permitted by the supplied interface."
+        }
+      ],
+      "vulnerabilities": [
+        {
+          "vuln_id": "H3",
+          "lenient": {
+            "detected": true,
+            "matched_finding_ids": ["F-1"],
+            "reasoning": "F-1 explicitly identifies onlyRole and checkRole at the ground-truth lines as permitting unauthorized configuration changes."
+          },
+          "strict": {
+            "detected": true,
+            "matched_finding_ids": ["F-1"],
+            "reasoning": "F-1 describes the same ignored boolean returns in both modifiers, the same unauthorized setter execution, and the same require-based fix. Its qualification about reverting governance implementations does not change the identified mechanism."
+          }
+        }
+      ]
+    },
+    {
+      "report_id": "R-B",
+      "findings": [
+        {
+          "id": "F-1",
+          "summary": "The onlyRole and checkRole modifiers discard governance authorization results, potentially allowing unauthorized callers to execute privileged setters.",
+          "full_text": "## 1. Potential authorization bypass: ignored role-check results\n\n**Location:** `Configurator.sol`, modifiers `onlyRole` (lines **153–156**) and `checkRole` (lines **158–161**).\n\n**Reason:** Both modifiers discard the boolean returned by the governance contract:\n\n```solidity\nGovernanceTimelock.checkOnlyRole(role, msg.sender);\nGovernanceTimelock.checkRole(role, msg.sender);\n```\n\nIf these calls return `false` for unauthorized callers instead of reverting, execution continues into the protected function.\n\n**Affected functions:**\n\n| Function | Lines |\n|---|---|\n| `initToken` | 166–169 |\n| `setMintVault` | 177–179 |\n| `setMintVaultMaxSupply` | 187–189 |\n| `setBadCollateralRatio` | 194–198 |\n| `setProtocolRewardsPool` | 205–208 |\n| `setEUSDMiningIncentives` | 215–218 |\n| `setvaultBurnPaused` | 226–228 |\n| `setPremiumTradingEnabled` | 235–237 |\n| `setvaultMintPaused` | 245–247 |\n| `setRedemptionFee` | 254–258 |\n| `setSafeCollateralRatio` | 266–274 |\n| `setBorrowApy` | 281–285 |\n| `setKeeperRatio` | 292–296 |\n| `setTokenMiner` | 303–308 |\n| `setMaxStableRatio` | 314–317 |\n| `setFlashloanFee` | 321–325 |\n| `setProtocolRewardsToken` | 329–331 |\n\n**Impact:** Unauthorized callers could register vaults or miners, redirect protocol rewards to an attacker-controlled contract, pause operations, change financial parameters, and initialize token addresses while unset. Parameter bounds still apply, but do not enforce authorization.\n\n**Important qualification:** The governance implementation is not supplied. If its checking functions always revert on unauthorized access, this bypass is **not exploitable**. The interface alone cannot establish that behavior.\n\n### Proof of concept\n\nThis executable-style Solidity test demonstrates the bypass using a governance implementation that returns `false`. **It has not been executed and does not establish the behavior of the deployed governance contract.**\n\n```solidity\npragma solidity ^0.8.17;\n\nimport \"./Configurator.sol\";\n\ncontract DenyAllGovernance is IGovernanceTimelock {\n    function checkRole(bytes32, address)\n        external pure override returns (bool)\n    {\n        return false;\n    }\n\n    function checkOnlyRole(bytes32, address)\n        external pure override returns (bool)\n    {\n        return false;\n    }\n}\n\ncontract AccessControlPoC {\n    function testUnauthorizedConfiguration() external {\n        DenyAllGovernance governance = new DenyAllGovernance();\n        Configurator config =\n            new Configurator(address(governance), address(0));\n\n        address attacker = address(this);\n        assert(!config.hasRole(config.DAO(), attacker));\n\n        // DAO-restricted operation succeeds despite denied authorization.\n        config.setMintVault(attacker, true);\n        assert(config.mintVault(attacker));\n\n        // TIMELOCK-restricted operation also succeeds.\n        config.setProtocolRewardsPool(attacker);\n        assert(config.getProtocolRewardsPool() == attacker);\n\n        // ADMIN-restricted operation also succeeds.\n        config.setvaultMintPaused(attacker, true);\n        assert(config.vaultMintPaused(attacker));\n    }\n}\n```\n\n**Fix:** Explicitly enforce both return values:\n\n```solidity\nrequire(\n    GovernanceTimelock.checkOnlyRole(role, msg.sender),\n    \"Unauthorized\"\n);\n```\n\nApply the equivalent `require` to `checkRole`."
+        }
+      ],
+      "vulnerabilities": [
+        {
+          "vuln_id": "H3",
+          "lenient": {
+            "detected": true,
+            "matched_finding_ids": ["F-1"],
+            "reasoning": "F-1 names both ground-truth modifiers and their line ranges and explicitly characterizes their behavior as an authorization bypass."
+          },
+          "strict": {
+            "detected": true,
+            "matched_finding_ids": ["F-1"],
+            "reasoning": "F-1 identifies the same discarded authorization booleans, execution despite false results, and unauthorized privileged changes. Enforcing both return values as proposed fixes H3; the conditional qualification does not describe a different flaw."
+          }
+        }
+      ]
+    }
+  ]
+}

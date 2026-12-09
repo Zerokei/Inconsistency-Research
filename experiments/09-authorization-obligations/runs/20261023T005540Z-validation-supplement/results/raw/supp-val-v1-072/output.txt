@@ -1,0 +1,71 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed the supplied sources for authorization across factory deployment, initialization, upgrades, token approvals, swaps, liquidity operations and Pump storage. Identified one supported authorization flaw.",
+  "findings": [
+    {
+      "id": "AUTH-01",
+      "title": "Upgrade authorization never checks the caller",
+      "authorization_rule": "Changing an upgradeable Well's implementation requires administrative authorization, not merely a compatible implementation and proxy context.",
+      "rule_basis": "UUPS explicitly requires caller access restriction in _authorizeUpgrade (unit_009.sol:18,95). WellUpgradeable inherits OwnableUpgradeable and initializes an owner (unit_034.sol:16,38), supporting an inferred owner-administered upgrade boundary; owner-only upgrades are not separately stated in its comments.",
+      "locations": [
+        {
+          "file": "unit_034.sol",
+          "line": 65,
+          "evidence": "_authorizeUpgrade checks delegatecall context, Aquifer registration and proxiableUUID, but never checks msg.sender or owner()."
+        },
+        {
+          "file": "unit_034.sol",
+          "line": 93,
+          "evidence": "upgradeTo calls _authorizeUpgrade and then commits the implementation change without an access-control modifier."
+        },
+        {
+          "file": "unit_034.sol",
+          "line": 104,
+          "evidence": "upgradeToAndCall uses the same checks and additionally delegates execution of caller-supplied data."
+        },
+        {
+          "file": "unit_032.sol",
+          "line": 31,
+          "evidence": "boreWell is permissionless; registration does not establish administrative approval of an upgrade candidate."
+        },
+        {
+          "file": "unit_006.sol",
+          "line": 47,
+          "evidence": "_setImplementation writes newImplementation into the ERC1967 implementation slot."
+        }
+      ],
+      "reachable_path": [
+        "An arbitrary caller invokes upgradeTo or upgradeToAndCall through an ERC1967 proxy pointing to an Aquifer-bored WellUpgradeable clone.",
+        "The active-proxy check succeeds because the registered implementation of that clone equals ___self.",
+        "The caller supplies another compatible Well registered in the same Aquifer; a clone of the supplied WellUpgradeable implementation can satisfy proxiableUUID.",
+        "All checks pass independently of caller identity.",
+        "_upgradeToAndCallUUPS writes the new implementation and, for upgradeToAndCall, executes the supplied call through delegatecall."
+      ],
+      "preconditions": [
+        "A Well uses the ERC1967-to-Aquifer-clone architecture explicitly described in unit_034.sol:56-63.",
+        "A different registered, compatible upgrade candidate exists or is permissionlessly bored.",
+        "Any requested post-upgrade call succeeds."
+      ],
+      "impact": "A non-owner can replace a Well's implementation, including selecting a clone with different token, Well Function or Pump configuration. The upgrade-and-call variant also permits execution of the selected implementation's callable logic in the victim proxy's storage context.",
+      "counterevidence_considered": [
+        "Aquifer registration and UUID checks constrain upgrade targets, but registration is permissionless and neither check authorizes the caller.",
+        "Ownable protects ownership transfer and renunciation, but its modifiers are not automatically applied to upgrade functions.",
+        "Direct implementation calls and ordinary standalone clones do not satisfy the active-proxy checks; the finding concerns the documented layered proxy architecture.",
+        "Failed compatibility checks or delegated calls revert the transaction; a compatible registered clone permits a successful upgrade without those failures."
+      ],
+      "root_cause": "Structural proxy and implementation validation substitutes for caller authorization in the shared upgrade authorization hook.",
+      "confidence": "high"
+    }
+  ],
+  "uncertainties": [
+    "The outer ERC1967 proxy implementation and deployment configuration were not supplied. Actual deployed exposure to AUTH-01 cannot be established.",
+    "Initialization sequencing for outer proxies is unspecified; no separate initialization-takeover finding is asserted.",
+    "External token behavior and downstream oracle consumers were not supplied."
+  ],
+  "coverage_limits": [
+    "Source-only review; no tools or execution tests were used.",
+    "Considered caller-bound transfers and burns, allowance consumption, permit signatures and nonces, atomic rollback, immutable clone arguments and sender-keyed Pump storage.",
+    "Public skim, sync and shift are documented excess-balance workflows, not owner-restricted withdrawals.",
+    "This authorization review is not a comprehensive numerical, economic or deployment-security audit."
+  ]
+}

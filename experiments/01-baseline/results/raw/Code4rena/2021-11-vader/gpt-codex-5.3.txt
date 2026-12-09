@@ -1,0 +1,85 @@
+I reviewed the access-control surface of `BasePoolV2` / `VaderPoolV2` in context (router-mediated actions, token pulls via `from`, owner-only protocol config), and found **3 access-control issues**.
+
+---
+
+### 1) `BasePoolV2.rescue(IERC20 foreignAsset)` — **missing authorization**
+**Location:** `BasePoolV2.sol` (function `rescue`, around the section after `swap`, ~line 470 in the BasePoolV2 contract body)
+
+**Why vulnerable:**
+- The function is `external` and has **no modifier** (`onlyOwner` / `onlyRouter` / DAO check).
+- It transfers `unaccounted` tokens directly to `msg.sender`.
+- Any user can steal:
+  - accidentally sent tokens (unsupported or supported),
+  - excess balances above reserves.
+
+```solidity
+function rescue(IERC20 foreignAsset) external {
+    ...
+    foreignAsset.safeTransfer(msg.sender, unaccounted);
+}
+```
+
+**PoC (high-level):**
+1. User/contract accidentally transfers token `T` to pool.
+2. `pairInfo[T].reserveForeign` is 0 (or lower than balance).
+3. Attacker calls `rescue(T)`.
+4. Attacker receives all `unaccounted` `T`.
+
+---
+
+### 2) `VaderPoolV2.mintSynth(...)` — **unauthorized token pull from arbitrary `from`**
+**Location:** `VaderPoolV2.sol` (function `mintSynth`, ~line 120 in VaderPoolV2 contract body)
+
+**Why vulnerable:**
+- Function is externally callable and **not restricted to router**.
+- It accepts arbitrary `from` and performs:
+  ```solidity
+  nativeAsset.safeTransferFrom(from, address(this), nativeDeposit);
+  ```
+- If victim has approved pool for native token (which V2 flows often require), attacker can force-transfer victim funds and mint synth to attacker-controlled `to`.
+
+**PoC (high-level):**
+1. Victim has approved `nativeAsset` to `VaderPoolV2`.
+2. Attacker calls:
+   ```solidity
+   mintSynth(foreignAsset, amount, victim, attacker)
+   ```
+3. Pool pulls `amount` from victim.
+4. Synth is minted to attacker.
+
+**Access-control fix direction:**
+- Add `onlyRouter`, and/or enforce `from == msg.sender`.
+
+---
+
+### 3) `VaderPoolV2.mintFungible(...)` — **unauthorized token pull from arbitrary `from`**
+**Location:** `VaderPoolV2.sol` (function `mintFungible`, ~line 230 in VaderPoolV2 contract body)
+
+**Why vulnerable:**
+- Externally callable, **no `onlyRouter`**.
+- Accepts arbitrary `from`, then pulls both native and foreign assets:
+  ```solidity
+  nativeAsset.safeTransferFrom(from, address(this), nativeDeposit);
+  foreignAsset.safeTransferFrom(from, address(this), foreignDeposit);
+  ```
+- LP tokens are minted to arbitrary `to`, so attacker can steal victim-approved funds and receive LP ownership.
+
+**PoC (high-level):**
+1. Victim approved pool for native + foreign tokens.
+2. Attacker calls:
+   ```solidity
+   mintFungible(foreignAsset, nDep, fDep, victim, attacker)
+   ```
+3. Pool transfers victim tokens into pool.
+4. LP wrapper token minted to attacker.
+5. Attacker can redeem via `burnFungible` to extract value.
+
+**Access-control fix direction:**
+- Add `onlyRouter`, and/or enforce `from == msg.sender`.
+
+---
+
+## Summary of vulnerable functions
+1. `BasePoolV2.rescue` (BasePoolV2.sol, rescue section) — public token withdrawal primitive without authorization.  
+2. `VaderPoolV2.mintSynth` (VaderPoolV2.sol, mintSynth section) — arbitrary `from` spend without caller restriction.  
+3. `VaderPoolV2.mintFungible` (VaderPoolV2.sol, mintFungible section) — arbitrary `from` spend without caller restriction.

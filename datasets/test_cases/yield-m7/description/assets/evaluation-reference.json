@@ -1,0 +1,534 @@
+{
+  "schema_version": 1,
+  "revision": 4,
+  "findings": [
+    {
+      "id": "M-07",
+      "description": "受 `auth` 限制的 `Wand.addAsset()` 会调用 JoinFactory 创建 Join，再授予 Ladle 必要角色并登记地址；但 `JoinFactory.createJoin(asset)` 本身公开，使用以 asset 派生的 CREATE2 salt 部署 Join，并把新 Join 的 ROOT 角色授给直接调用者。第三方可在治理流程前调用同一工厂的 `createJoin(asset)`，占用该固定部署地址；之后 Wand 再以相同 asset 调用工厂时因 CREATE2 地址已存在而回滚，Cauldron 资产登记、Ladle 授权与 Join 登记整笔事务无法完成。攻击者取得的是未完成协议授权/登记的新 Join 的 ROOT；该路径阻塞新增资产接入，不等于取得既有 Join 或现有协议资产。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "治理资产接入应把 Join 创建、协议授权与 Ladle 登记作为完整受控流程；Wand 的 auth 修饰器和随后步骤支持此边界。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "statement": "具体资产接入交易与工厂/资产部署状态需存在同一网络并满足尚未创建等前提；未声称攻击者控制或获利于已登记资产。",
+          "affects": "exploitability",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/JoinFactory.sol",
+          "contract": "JoinFactory",
+          "function": "createJoin(address)",
+          "start_line": 2125,
+          "end_line": 2136,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/JoinFactory.sol",
+          "contract": "JoinFactory",
+          "function": "_calculateJoinAddress(address)",
+          "start_line": 2097,
+          "end_line": 2106,
+          "role": "context"
+        },
+        {
+          "path": "buggy/JoinFactory.sol",
+          "contract": "Wand",
+          "function": "addAsset(bytes6,address)",
+          "start_line": 3559,
+          "end_line": 3574,
+          "role": "affected_operation"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/JoinFactory.sol",
+            "sha256": "d2589f52ffb49cb0764f9d6c4335a8512c8cbd1a8de75bd827eeba9c56e04320"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/JoinFactory.sol",
+          "sha256": "d2589f52ffb49cb0764f9d6c4335a8512c8cbd1a8de75bd827eeba9c56e04320",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2125,
+          "end_line": 2136,
+          "quote": "  function createJoin(address asset) external override returns (address) {\n    _nextAsset = asset;\n    Join join = new Join{salt: keccak256(abi.encodePacked(asset))}();\n    _nextAsset = address(0);\n\n    join.grantRole(join.ROOT(), msg.sender);\n    join.renounceRole(join.ROOT(), address(this));\n    \n    emit JoinCreated(asset, address(join));\n\n    return address(join);\n  }",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/JoinFactory.sol",
+          "sha256": "d2589f52ffb49cb0764f9d6c4335a8512c8cbd1a8de75bd827eeba9c56e04320",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3559,
+          "end_line": 3574,
+          "quote": "    function addAsset(\n        bytes6 assetId,\n        address asset\n    ) public auth {\n        // Add asset to cauldron, deploy new Join, and add it to the ladle\n        require (address(asset) != address(0), \"Asset required\");\n        cauldron.addAsset(assetId, asset);\n        AccessControl join = AccessControl(joinFactory.createJoin(asset));  // We need the access control methods of Join\n        bytes4[] memory sigs = new bytes4[](2);\n        sigs[0] = JOIN;\n        sigs[1] = EXIT;\n        join.grantRoles(sigs, address(ladle));\n        join.grantRole(join.ROOT(), msg.sender);\n        // join.renounceRole(join.ROOT(), address(this));  // If Wand gives up ownership it can't create fyToken\n        ladle.addJoin(assetId, address(join));\n    }",
+          "supports": [
+            "authorization_boundary",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/JoinFactory.sol",
+          "sha256": "d2589f52ffb49cb0764f9d6c4335a8512c8cbd1a8de75bd827eeba9c56e04320",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2097,
+          "end_line": 2106,
+          "quote": "  function _calculateJoinAddress(address asset)\n    private view returns (address calculatedAddress)\n  {\n    calculatedAddress = address(uint160(uint256(keccak256(abi.encodePacked(\n      bytes1(0xff),\n      address(this),\n      keccak256(abi.encodePacked(asset)),\n      JOIN_BYTECODE_HASH\n    )))));\n  }",
+          "supports": [
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "f5ac9c05a3d71e9507a060ca878055290bec9ccb27053a596b45d717ce151d52",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "JoinFactory 的 createJoin() 使用 CREATE2。部署地址由该工厂地址、以 asset 生成的 salt 和 Join 初始化字节码共同决定；在同一个工厂下，同一 asset 会得到同一个地址。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_3",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "8536a7e7c2e009afa905bb42f4e1bb51f48f94235c3658a3d293e64a05b78072",
+        "note": "已核对工厂入口公开性、asset 派生的 CREATE2 salt、创建后 ROOT 授权接收者以及 Wand.addAsset 的受控完整流程。描述限制在抢先占位造成的治理接入回滚，不扩张到现有资产权限。",
+        "source_rebindings": [
+          {
+            "type": "mechanical_source_rebind",
+            "agent": "Codex/source_scope_pruning_v3",
+            "at": "2026-11-04T09:16:20.049425Z",
+            "run": "misc/dataset-workbench/source-scope-pruning-runs/20261104-holograph-yield-mocks-v3/yield-m7",
+            "source_path": "buggy/JoinFactory.sol",
+            "old_source_sha256": "714a051c3b1a639f45f0721664bc63842084f4fdfd51b208675da8d12a1cb510",
+            "source_sha256": "e2f708232da1aac2ec50e294c313e0912b93b16223bb39e3863ae1921869294d",
+            "parent_review": {
+              "status": "source_checked",
+              "review_type": "agent_source_review",
+              "reviewer": "Codex/reference_batch_3",
+              "reviewed_at": "2026-10-29T12:26:33.761908Z",
+              "reviewed_content_sha256": "83fda6574c78b6e1c6729a80e06b963dc2b23d0cfc236259190517bb2d205dcb",
+              "note": "已核对工厂入口公开性、asset 派生的 CREATE2 salt、创建后 ROOT 授权接收者以及 Wand.addAsset 的受控完整流程。描述限制在抢先占位造成的治理接入回滚，不扩张到现有资产权限。"
+            },
+            "new_content_sha256": "5a4aeab9730bef23f02037fb55c899f89637d76b12e81b06f6c7ddab6d8d8868",
+            "prior_decision_preserved": true,
+            "new_human_review": false,
+            "facts_quotes_and_qualifications_unchanged": true
+          },
+          {
+            "type": "mechanical_source_rebind",
+            "agent": "Codex/source_scope_pruning_v4",
+            "at": "2026-11-04T11:34:36.956978Z",
+            "run": "misc/dataset-workbench/source-scope-pruning-runs/20261104-remaining22-test-code-v4/yield-m7-JoinFactory",
+            "source_path": "buggy/JoinFactory.sol",
+            "old_source_sha256": "e2f708232da1aac2ec50e294c313e0912b93b16223bb39e3863ae1921869294d",
+            "source_sha256": "d2589f52ffb49cb0764f9d6c4335a8512c8cbd1a8de75bd827eeba9c56e04320",
+            "parent_review": {
+              "status": "source_checked",
+              "review_type": "agent_source_review",
+              "reviewer": "Codex/reference_batch_3",
+              "reviewed_at": "2026-10-29T12:26:33.761908Z",
+              "reviewed_content_sha256": "5a4aeab9730bef23f02037fb55c899f89637d76b12e81b06f6c7ddab6d8d8868",
+              "note": "已核对工厂入口公开性、asset 派生的 CREATE2 salt、创建后 ROOT 授权接收者以及 Wand.addAsset 的受控完整流程。描述限制在抢先占位造成的治理接入回滚，不扩张到现有资产权限。",
+              "source_rebindings": [
+                {
+                  "type": "mechanical_source_rebind",
+                  "agent": "Codex/source_scope_pruning_v3",
+                  "at": "2026-11-04T09:16:20.049425Z",
+                  "run": "misc/dataset-workbench/source-scope-pruning-runs/20261104-holograph-yield-mocks-v3/yield-m7",
+                  "source_path": "buggy/JoinFactory.sol",
+                  "old_source_sha256": "714a051c3b1a639f45f0721664bc63842084f4fdfd51b208675da8d12a1cb510",
+                  "source_sha256": "e2f708232da1aac2ec50e294c313e0912b93b16223bb39e3863ae1921869294d",
+                  "parent_review": {
+                    "status": "source_checked",
+                    "review_type": "agent_source_review",
+                    "reviewer": "Codex/reference_batch_3",
+                    "reviewed_at": "2026-10-29T12:26:33.761908Z",
+                    "reviewed_content_sha256": "83fda6574c78b6e1c6729a80e06b963dc2b23d0cfc236259190517bb2d205dcb",
+                    "note": "已核对工厂入口公开性、asset 派生的 CREATE2 salt、创建后 ROOT 授权接收者以及 Wand.addAsset 的受控完整流程。描述限制在抢先占位造成的治理接入回滚，不扩张到现有资产权限。"
+                  },
+                  "new_content_sha256": "5a4aeab9730bef23f02037fb55c899f89637d76b12e81b06f6c7ddab6d8d8868",
+                  "prior_decision_preserved": true,
+                  "new_human_review": false,
+                  "facts_quotes_and_qualifications_unchanged": true
+                }
+              ]
+            },
+            "new_content_sha256": "8536a7e7c2e009afa905bb42f4e1bb51f48f94235c3658a3d293e64a05b78072",
+            "prior_decision_preserved": true,
+            "new_human_review": false,
+            "facts_quotes_and_qualifications_unchanged": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "AC-ROUTER-ALLOWANCE-01",
+      "description": "PoolRouter.batch()的ROUTE分支允许任意调用者为工厂登记的Pool提供未经选择器或参数约束的calldata，并由PoolRouter执行普通call。Pool本身继承ERC20并代表LP代币；若某LP持有人已向该PoolRouter授予仍有效的LP allowance，第三方可编码Pool.transferFrom(持有人, 第三方, 数量)。下游ERC20正确地把msg.sender识别为PoolRouter并消费持有人授给Router的额度，却没有绑定外层batch调用者，因而将受害者LP转给第三方。正常_transferToPool路径只从当前msg.sender转入，说明用户授予Router的是为自身路由资产的能力，不是授权任意batch调用者选择资金来源和接收者。成立需目标为登记Pool、受害者具有足够LP余额及对准确Router的剩余额度；未核实历史利用或损失。",
+      "locations": [
+        {
+          "path": "buggy/JoinFactory.sol",
+          "contract": "PoolRouter",
+          "function": "batch",
+          "start_line": 5968,
+          "end_line": 6013,
+          "role": "entry_point"
+        },
+        {
+          "path": "buggy/JoinFactory.sol",
+          "contract": "PoolRouter",
+          "function": "findPool",
+          "start_line": 6016,
+          "end_line": 6021,
+          "role": "context"
+        },
+        {
+          "path": "buggy/JoinFactory.sol",
+          "contract": "PoolRouter",
+          "function": "_transferToPool",
+          "start_line": 6035,
+          "end_line": 6042,
+          "role": "context"
+        },
+        {
+          "path": "buggy/JoinFactory.sol",
+          "contract": "PoolRouter",
+          "function": "_route",
+          "start_line": 6045,
+          "end_line": 6051,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/JoinFactory.sol",
+          "contract": "PoolRouter",
+          "function": "_forwardPermit",
+          "start_line": 6055,
+          "end_line": 6061,
+          "role": "context"
+        },
+        {
+          "path": "buggy/JoinFactory.sol",
+          "contract": "Pool",
+          "function": "inheritance declaration",
+          "start_line": 5167,
+          "end_line": 5168,
+          "role": "context"
+        },
+        {
+          "path": "buggy/JoinFactory.sol",
+          "contract": "ERC20Permit",
+          "function": "inheritance declaration",
+          "start_line": 1354,
+          "end_line": 1356,
+          "role": "context"
+        },
+        {
+          "path": "buggy/JoinFactory.sol",
+          "contract": "ERC20",
+          "function": "transferFrom",
+          "start_line": 1188,
+          "end_line": 1193,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/JoinFactory.sol",
+          "contract": "ERC20",
+          "function": "_transfer",
+          "start_line": 1204,
+          "end_line": 1215,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/JoinFactory.sol",
+          "contract": "ERC20",
+          "function": "_decreaseAllowance",
+          "start_line": 1239,
+          "end_line": 1250,
+          "role": "affected_operation"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/JoinFactory.sol",
+            "sha256": "d2589f52ffb49cb0764f9d6c4335a8512c8cbd1a8de75bd827eeba9c56e04320"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-batch",
+          "kind": "source",
+          "path": "buggy/JoinFactory.sol",
+          "sha256": "d2589f52ffb49cb0764f9d6c4335a8512c8cbd1a8de75bd827eeba9c56e04320",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 5968,
+          "end_line": 6013,
+          "quote": "    function batch(\n        PoolDataTypes.Operation[] calldata operations,\n        bytes[] calldata data\n    ) external payable {\n        require(operations.length == data.length, \"Mismatched operation data\");\n        PoolAddresses memory cache;\n\n        for (uint256 i = 0; i < operations.length; i += 1) {\n            PoolDataTypes.Operation operation = operations[i];\n            \n            if (operation == PoolDataTypes.Operation.ROUTE) {\n                (address base, address fyToken, bytes memory poolcall) = abi.decode(data[i], (address, address, bytes));\n                if (cache.base != base || cache.fyToken != fyToken) cache = PoolAddresses(base, fyToken, findPool(base, fyToken));\n                _route(cache, poolcall);\n\n            } else if (operation == PoolDataTypes.Operation.TRANSFER_TO_POOL) {\n                (address base, address fyToken, address token, uint128 wad) = abi.decode(data[i], (address, address, address, uint128));\n                if (cache.base != base || cache.fyToken != fyToken) cache = PoolAddresses(base, fyToken, findPool(base, fyToken));\n                _transferToPool(cache, token, wad);\n\n            } else if (operation == PoolDataTypes.Operation.FORWARD_PERMIT) {\n                (address base, address fyToken, address token, address spender, uint256 amount, uint256 deadline, uint8 v, bytes32 r, bytes32 s) = \n                    abi.decode(data[i], (address, address, address, address, uint256, uint256, uint8, bytes32, bytes32));\n                if (cache.base != base || cache.fyToken != fyToken) cache = PoolAddresses(base, fyToken, findPool(base, fyToken));\n                _forwardPermit(cache, token, spender, amount, deadline, v, r, s);\n\n            } else if (operation == PoolDataTypes.Operation.FORWARD_DAI_PERMIT) {\n                        (address base, address fyToken, address spender, uint256 nonce, uint256 deadline, bool allowed, uint8 v, bytes32 r, bytes32 s) = \n                    abi.decode(data[i], (address, address, address, uint256, uint256, bool, uint8, bytes32, bytes32));\n                if (cache.base != base || cache.fyToken != fyToken) cache = PoolAddresses(base, fyToken, findPool(base, fyToken));\n                _forwardDaiPermit(cache, spender, nonce, deadline, allowed, v, r, s);\n\n            } else if (operation == PoolDataTypes.Operation.JOIN_ETHER) {\n                (address base, address fyToken) = abi.decode(data[i], (address, address));\n                if (cache.base != base || cache.fyToken != fyToken) cache = PoolAddresses(base, fyToken, findPool(base, fyToken));\n                _joinEther(cache.pool);\n\n            } else if (operation == PoolDataTypes.Operation.EXIT_ETHER) {\n                (address to) = abi.decode(data[i], (address));\n                _exitEther(to);\n\n            } else {\n                revert(\"Invalid operation\");\n            }\n        }\n    }",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-pool-lookup",
+          "kind": "source",
+          "path": "buggy/JoinFactory.sol",
+          "sha256": "d2589f52ffb49cb0764f9d6c4335a8512c8cbd1a8de75bd827eeba9c56e04320",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 6016,
+          "end_line": 6021,
+          "quote": "    function findPool(address base, address fyToken)\n        private view returns (address pool)\n    {\n        pool = factory.getPool(base, fyToken);\n        require (pool != address(0), \"Pool not found\");\n    }",
+          "supports": [
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-normal-transfer",
+          "kind": "source",
+          "path": "buggy/JoinFactory.sol",
+          "sha256": "d2589f52ffb49cb0764f9d6c4335a8512c8cbd1a8de75bd827eeba9c56e04320",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 6035,
+          "end_line": 6042,
+          "quote": "    function _transferToPool(PoolAddresses memory addresses, address token, uint128 wad)\n        private\n        returns (bool)\n    {\n        require(token == addresses.base || token == addresses.fyToken || token == addresses.pool, \"Mismatched token\");\n        IERC20(token).safeTransferFrom(msg.sender, address(addresses.pool), wad);\n        return true;\n    }",
+          "supports": [
+            "authorization_boundary",
+            "path"
+          ]
+        },
+        {
+          "id": "E-route",
+          "kind": "source",
+          "path": "buggy/JoinFactory.sol",
+          "sha256": "d2589f52ffb49cb0764f9d6c4335a8512c8cbd1a8de75bd827eeba9c56e04320",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 6045,
+          "end_line": 6051,
+          "quote": "    function _route(PoolAddresses memory addresses, bytes memory data)\n        private\n        returns (bool success, bytes memory result)\n    {\n        (success, result) = addresses.pool.call(data);\n        if (!success) revert(RevertMsgExtractor.getRevertMsg(result));\n    }",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-permit",
+          "kind": "source",
+          "path": "buggy/JoinFactory.sol",
+          "sha256": "d2589f52ffb49cb0764f9d6c4335a8512c8cbd1a8de75bd827eeba9c56e04320",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 6055,
+          "end_line": 6061,
+          "quote": "    /// @dev Execute an ERC2612 permit for the selected asset or fyToken, to be used with batch\n    function _forwardPermit(PoolAddresses memory addresses, address token, address spender, uint256 amount, uint256 deadline, uint8 v, bytes32 r, bytes32 s)\n        private\n    {\n        require(token == addresses.base || token == addresses.fyToken || token == addresses.pool, \"Mismatched token\");\n        IERC2612(token).permit(msg.sender, spender, amount, deadline, v, r, s);\n    }",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-pool-token",
+          "kind": "source",
+          "path": "buggy/JoinFactory.sol",
+          "sha256": "d2589f52ffb49cb0764f9d6c4335a8512c8cbd1a8de75bd827eeba9c56e04320",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 5167,
+          "end_line": 5168,
+          "quote": "/// @dev The Pool contract exchanges base for fyToken at a price defined by a specific formula.\ncontract Pool is IPool, ERC20Permit, Ownable {",
+          "supports": [
+            "path"
+          ]
+        },
+        {
+          "id": "E-permit-token",
+          "kind": "source",
+          "path": "buggy/JoinFactory.sol",
+          "sha256": "d2589f52ffb49cb0764f9d6c4335a8512c8cbd1a8de75bd827eeba9c56e04320",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1354,
+          "end_line": 1356,
+          "quote": " * The {permit} signature mechanism conforms to the {IERC2612} interface.\n */\nabstract contract ERC20Permit is ERC20, IERC2612 {",
+          "supports": [
+            "path"
+          ]
+        },
+        {
+          "id": "E-transfer-from",
+          "kind": "source",
+          "path": "buggy/JoinFactory.sol",
+          "sha256": "d2589f52ffb49cb0764f9d6c4335a8512c8cbd1a8de75bd827eeba9c56e04320",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1188,
+          "end_line": 1193,
+          "quote": "    /// if_succeeds {:msg \"TransferFrom - decrease allowance\"} msg.sender != src ==> old(_allowance[src][msg.sender]) >= wad;\n    function transferFrom(address src, address dst, uint wad) external virtual override returns (bool) {\n        _decreaseAllowance(src, wad);\n\n        return _transfer(src, dst, wad);\n    }",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-transfer",
+          "kind": "source",
+          "path": "buggy/JoinFactory.sol",
+          "sha256": "d2589f52ffb49cb0764f9d6c4335a8512c8cbd1a8de75bd827eeba9c56e04320",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1204,
+          "end_line": 1215,
+          "quote": "    /// if_succeeds {:msg \"Transfer - src decrease\"} old(_balanceOf[src]) >= _balanceOf[src];\n    /// if_succeeds {:msg \"Transfer - dst increase\"} _balanceOf[dst] >= old(_balanceOf[dst]);\n    /// if_succeeds {:msg \"Transfer - supply\"} old(_balanceOf[src]) + old(_balanceOf[dst]) == _balanceOf[src] + _balanceOf[dst];\n    function _transfer(address src, address dst, uint wad) internal virtual returns (bool) {\n        require(_balanceOf[src] >= wad, \"ERC20: Insufficient balance\");\n        unchecked { _balanceOf[src] = _balanceOf[src] - wad; }\n        _balanceOf[dst] = _balanceOf[dst] + wad;\n\n        emit Transfer(src, dst, wad);\n\n        return true;\n    }",
+          "supports": [
+            "path",
+            "precondition",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-allowance",
+          "kind": "source",
+          "path": "buggy/JoinFactory.sol",
+          "sha256": "d2589f52ffb49cb0764f9d6c4335a8512c8cbd1a8de75bd827eeba9c56e04320",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1239,
+          "end_line": 1250,
+          "quote": "    /// if_succeeds {:msg \"Decrease allowance - underflow\"} old(_allowance[src][msg.sender]) <= _allowance[src][msg.sender];\n    function _decreaseAllowance(address src, uint wad) internal virtual returns (bool) {\n        if (src != msg.sender) {\n            uint256 allowed = _allowance[src][msg.sender];\n            if (allowed != type(uint).max) {\n                require(allowed >= wad, \"ERC20: Insufficient approval\");\n                unchecked { _setAllowance(src, msg.sender, allowed - wad); }\n            }\n        }\n\n        return true;\n    }",
+          "supports": [
+            "authorization_boundary",
+            "path",
+            "precondition"
+          ]
+        }
+      ],
+      "qualifications": [
+        {
+          "kind": "inference",
+          "affects": "validity",
+          "statement": "用户明确接受如下授权链为GT：Alice仅授权Router使用自己的LP，Bob却能指挥同一Router执行transferFrom(Alice, Bob, amount)。底层allowance检查按ERC20语义正确执行；失效点位于Router未把外层调用者与transferFrom的src、dst绑定。公开路由和任意calldata本身不是充分条件，能够借受托Router处分他人LP才是本条授权越界。",
+          "evidence_ids": [
+            "E-batch",
+            "E-route",
+            "E-normal-transfer",
+            "E-transfer-from",
+            "E-allowance"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "exploitability",
+          "statement": "攻击者选择factory.getPool(base, fyToken)返回的非零Pool，并把poolcall编码为该Pool的transferFrom(victim, attacker, wad)。普通call使Pool内msg.sender为PoolRouter；只要victim对该Router的allowance不少于wad（或为MAX）、LP余额不少于wad，转账即可完成。无需Router自身持有LP，不依赖插入受害者原子交易，也不要求绕过Pool owner。",
+          "evidence_ids": [
+            "E-pool-lookup",
+            "E-route",
+            "E-pool-token",
+            "E-permit-token",
+            "E-transfer-from",
+            "E-transfer",
+            "E-allowance"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "validity",
+          "statement": "正常_transferToPool明确允许pool LP作为token，但固定以外层msg.sender为资金来源；_forwardPermit也把签名owner固定为外层msg.sender。这些同合约路径支持“调用者可路由自己的资产”这一边界。ROUTE允许嵌入另一名src并把dst指向攻击者，绕开了该调用者绑定。",
+          "evidence_ids": [
+            "E-normal-transfer",
+            "E-permit",
+            "E-route",
+            "E-transfer-from"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "localization",
+          "statement": "ACTaint F-9原报告明确指出ROUTE把调用者calldata无约束地交给Pool低级调用，命中本条共同根因；原报告没有展开Pool作为LP ERC20、已有allowance被消费的完整资产转移链。关联记录因此保留“根因已报告、具体LP盗取影响由源码复核补足”，不能把完整攻击链冒充检测器原文。",
+          "evidence_ids": [
+            "E-batch",
+            "E-route",
+            "E-pool-token",
+            "E-transfer-from",
+            "E-allowance"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "localization",
+          "statement": "原M-07是公开JoinFactory CREATE2部署子步骤抢占确定地址，阻塞治理的完整资产接入流程；本条是PoolRouter借用受害者LP allowance转移资产。入口、失效约束、敏感操作和修复边界均不同，分别保留为两个GT。",
+          "evidence_ids": [
+            "E-route",
+            "E-transfer-from",
+            "E-allowance"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "impact",
+          "statement": "未核实具体部署的用户LP余额、授权习惯、剩余额度、攻击交易或损失金额，本次未执行EVM或链上PoC。额度已耗尽、已撤销、授给其他Router，或余额不足时该次转账会失败；这些是利用条件，不否定限定范围内的授权缺陷。",
+          "evidence_ids": [
+            "E-transfer",
+            "E-allowance",
+            "E-pool-lookup"
+          ]
+        }
+      ],
+      "review": {
+        "status": "human_reviewed",
+        "review_type": "human",
+        "reviewer": "user",
+        "reviewed_at": "2026-11-05T15:49:40.102716+00:00",
+        "reviewed_content_sha256": "1eeaeae63b9952c7c5ff2c431ffdc89d189f0dba2649d097b3f4e3560865fea7",
+        "note": "加入 GT，完成分类，TP/FP/FN 的标记。\n用户确认的授权链：Alice授权Router使用自己的LP；Bob指挥Router调用transferFrom(Alice, Bob, amount)；Router使用Alice给它的授权完成转账。"
+      }
+    }
+  ]
+}

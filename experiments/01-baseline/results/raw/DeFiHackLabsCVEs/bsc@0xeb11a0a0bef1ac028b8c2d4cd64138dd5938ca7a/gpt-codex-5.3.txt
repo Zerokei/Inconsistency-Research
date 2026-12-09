@@ -1,0 +1,65 @@
+I reviewed the `Safemoon` contract logic (same code appears in both `MainContractFlattened.sol` and `Safemoon.sol`) with focus on **who is allowed to call state-changing functions** and whether role assignment is protected.
+
+## Findings (Access Control)
+
+### 1) **`burn(address from, uint256 amount)` is completely unrestricted**
+- **Function:** `burn`
+- **Location:** `Safemoon.sol` (last function, near end of file) / same in `MainContractFlattened.sol`
+- **Issue:** No `onlyOwner`, no whitelist, no `msg.sender == from`, no allowance check.
+- **Why this is an access-control bug:**  
+  Any external caller can force-transfer tokens from an arbitrary `from` address into `bridgeBurnAddress` via internal `_tokenTransfer(...)`, bypassing ERC20 allowance model.
+
+#### PoC
+1. Victim `V` holds tokens.
+2. Attacker `A` calls:
+   ```solidity
+   burn(V, amount);
+   ```
+3. Contract executes `_tokenTransfer(V, bridgeBurnAddress, amount, 0, false)` directly.
+4. Victim balance is reduced without approving attacker.
+
+---
+
+### 2) **Unauthorized fee-tier assignment via `isRouter` modifier (auto-whitelisting)**
+- **Function/logic:** `isRouter(address _sender)` modifier (invoked by `_transfer`)
+- **Location:** middle of contract, modifier section / same in both files
+- **Issue:** Any contract caller with a callable `factory()` function can be auto-assigned:
+  ```solidity
+  _accountsTier[_sender] = 1;
+  ```
+  with no owner approval.
+- **Why this is an access-control bug:**  
+  `_accountsTier` is effectively a privileged fee role (whitelist tier). Role assignment should be owner-controlled (`whitelistAddress`), but this path allows self-escalation.
+
+#### PoC
+1. Attacker deploys contract:
+   ```solidity
+   contract FakeRouter { function factory() external pure returns(address){ return address(1); } }
+   ```
+2. FakeRouter calls token transfer paths where `msg.sender` is FakeRouter.
+3. `isRouter` executes, detects contract, `factory()` succeeds, sets `_accountsTier[FakeRouter] = 1`.
+4. FakeRouter now gets tier-1 fee treatment without owner whitelisting.
+
+---
+
+### 3) **`initialize()` is public and grants ownership to first caller (deployment-time takeover risk)**
+- **Function:** `initialize()`
+- **Location:** initialization section near top / same in both files
+- **Issue:** Uses `initializer` but no deployer restriction; first caller becomes owner through `__Ownable_init_unchained()`.
+- **Why this is an access-control risk:**  
+  If proxy deployment is not atomically initialized, any attacker can call `initialize()` first and seize ownership/admin powers.
+
+#### PoC (realistic deployment race)
+1. Proxy is deployed but not initialized in same tx.
+2. Attacker front-runs and calls `initialize()`.
+3. Attacker becomes `owner`.
+4. Attacker can call owner-only functions (`setWhitelistMint`, `setMigrationAddress`, `withdrawBnb`, etc.).
+
+---
+
+## Summary of vulnerable functions/areas
+1. **`burn`** (end of contract) — missing authorization entirely.  
+2. **`isRouter` modifier logic** (used by `_transfer`) — unauthorized tier/role assignment.  
+3. **`initialize`** (public initializer) — first-caller ownership takeover if uninitialized at deployment.
+
+If you want, I can also provide patched versions for these three issues.

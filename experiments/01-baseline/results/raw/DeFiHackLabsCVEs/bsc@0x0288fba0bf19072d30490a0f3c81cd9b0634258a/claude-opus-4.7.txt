@@ -1,0 +1,67 @@
+Analyzing the GymSinglePool contract for access control issues:
+
+## Key Findings
+
+### 1. `depositFromOtherContract` - Critical Access Control Issue
+
+```solidity
+function depositFromOtherContract(
+    uint256 _depositAmount,
+    uint8 _periodId,
+    bool isUnlocked,
+    address _from
+) external  {
+    require(isPoolActive,'Contract is not running yet');
+    _autoDeposit(_depositAmount,_periodId,isUnlocked,_from);
+}
+```
+
+This function takes an arbitrary `_from` address and calls `_autoDeposit`, which:
+- Modifies `userInfo[_from]` (totalDepositTokens, totalDepositDollarValue)
+- Pushes a deposit record into `user_deposits[_from]`
+- Calls `token.approve(address(this), _depositAmount)` — note this approves the contract on its own behalf, NOT pulling tokens from `_from`
+- Crucially, **no tokens are transferred from `_from`** (no `safeTransferFrom`)
+
+Anyone can call this function with any address `_from` and any `_depositAmount`, creating fake deposit records granting that user pool levels, MLM benefits, dollar value totals, and more importantly — they will become entitled to claim/withdraw rewards & deposits that were never actually funded. This breaks accounting and allows arbitrary inflation of `totalGymnetLocked` and user balances.
+
+It should be restricted (e.g. `onlyBank` or restricted to `vaultContractAddress` / `farmingContractAddress`), since the name implies it should only be callable from another trusted contract.
+
+### 2. `transferPoolRewards` - Weak But Acceptable
+Has `onlyRunnerScript` modifier — fine.
+
+### 3. `switchToUnlocked` - Logic/Access Issue
+
+```solidity
+function switchToUnlocked(uint256 _depositId) public {
+    ...
+    require(depositDetails.depositTimestamp <= unlockedTimestampQualification,...);
+    _claim(_depositId,1);
+    ...
+    depositDetails.stakePeriod = 0;
+    depositDetails.withdrawalTimestamp = lockTimesamp; // ~1 sec from now
+    totalGymnetUnlocked += depositDetails.depositTokens;
+}
+```
+
+Caller can convert their own locked deposit into an unlocked one with a 1-second unlock window, bypassing the original lock period (e.g. 30 months). While this only affects msg.sender's own deposits (so it's not classic unauthorized access), it allows users to bypass the lock-period restriction the contract enforces in `_withdraw`. Whether this is intended depends on `unlockedTimestampQualification`, but it's an implicit access/permissioning concern.
+
+### 4. `setTreasuryAddress` uses `nonReentrant` modifier unnecessarily
+Not a vulnerability.
+
+---
+
+## Output
+
+1. **Function `depositFromOtherContract` (in contracts/GymSinglePool.sol)** has a critical access control issue.  
+   **Reason:** The function is `external` with no caller restriction. It accepts an arbitrary `_from` address and a `_depositAmount`, and forwards them to the private `_autoDeposit`. `_autoDeposit` does **not** pull tokens from `_from` (there is no `safeTransferFrom(_from, address(this), amount)`), yet it still:
+   - Increases `userInfo[_from].totalDepositTokens` and `totalDepositDollarValue`
+   - Increases `totalGymnetLocked` (and `totalGymnetUnlocked` if `isUnlocked`)
+   - Pushes a `UserDeposits` record into `user_deposits[_from]` with `depositTokens = _depositAmount`
+   
+   Any external account can therefore mint arbitrary fake stake positions for any address. This breaks pool share accounting, inflates rewards distribution, and ultimately allows the attacker (by calling with `_from = attacker`) to drain real GYMNET via `withdraw(...)` (which calls `safeTransferFrom(address(this), msg.sender, depositTokens)`) and `claim(...)`. It should be restricted to trusted callers (e.g. `require(msg.sender == vaultContractAddress || msg.sender == farmingContractAddress)` or use the existing `onlyBank` modifier), matching the implied "from other contract" intent in its name.
+
+2. **Function `_autoDeposit` (in contracts/GymSinglePool.sol)** has a related issue.  
+   **Reason:** Besides being reachable through the unrestricted `depositFromOtherContract`, it executes `token.approve(address(this), _depositAmount)` — calling `approve` on the token contract itself with `address(this)` as the spender, which is meaningless (the contract approving itself). It also never performs a `safeTransferFrom(_from, address(this), amount)` to actually receive the staked tokens, so all subsequent state increases happen against zero real deposits. This must be paired with proper access control and an actual token pull from the caller.
+
+3. **Function `switchToUnlocked` (in contracts/GymSinglePool.sol)** has an authorization-bypass issue.  
+   **Reason:** Public function lets `msg.sender` rewrite his own `depositDetails.stakePeriod = 0` and `withdrawalTimestamp = block.timestamp + 1`, bypassing the original lock period enforced in `_withdraw`. Although it only affects the caller's own deposits, it effectively defeats the lock-period access control of `withdraw`. This should at minimum verify intent or be gated by an admin role / one-time migration window guarded by the owner, not freely callable.

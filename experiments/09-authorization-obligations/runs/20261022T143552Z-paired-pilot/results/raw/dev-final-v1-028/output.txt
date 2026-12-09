@@ -1,0 +1,105 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed the supplied Solidity for authorization boundaries across ownership, TWAB delegation, prize claims, RNG auctions, relaying, and remote execution. Identified two supported authorization-state defects.",
+  "findings": [
+    {
+      "id": "AUTH-01",
+      "title": "Pending owner can restore ownership after renunciation",
+      "authorization_rule": "Renouncing ownership must leave owner-only functions unavailable.",
+      "rule_basis": "Explicit requirement: unit_006.sol lines 65–70 state that renunciation leaves the contract without an owner and makes owner-only functions unavailable.",
+      "locations": [
+        {
+          "file": "unit_006.sol",
+          "line": 72,
+          "evidence": "renounceOwnership calls _setOwner(address(0)) without clearing _pendingOwner."
+        },
+        {
+          "file": "unit_006.sol",
+          "line": 92,
+          "evidence": "claimOwnership allows the pending owner to set itself as owner."
+        },
+        {
+          "file": "unit_052.sol",
+          "line": 347,
+          "evidence": "setNextRngService is an inherited owner-only administrative operation."
+        }
+      ],
+      "reachable_path": [
+        "The current owner calls transferOwnership(P).",
+        "The current owner calls renounceOwnership().",
+        "P calls claimOwnership(), passing onlyPendingOwner.",
+        "P becomes owner and can change the RNG service."
+      ],
+      "preconditions": [
+        "A nonzero pending owner exists when ownership is renounced."
+      ],
+      "impact": "A previously nominated account can reactivate administrative authority despite the documented effect of renunciation.",
+      "counterevidence_considered": [
+        "P was legitimately nominated before renunciation; this is not arbitrary public takeover.",
+        "Nevertheless, retaining that nomination contradicts the explicit promise that owner-only functionality becomes unavailable.",
+        "No check in claimOwnership requires a current nonzero owner."
+      ],
+      "root_cause": "B1: renunciation clears the active owner but preserves a capability that can recreate ownership.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-02",
+      "title": "Zero-address delegation makes delegation state inconsistent",
+      "authorization_rule": "Delegation must move a user's winning balance consistently with the delegate subsequently resolved for that user, without consuming another user's delegated entitlement.",
+      "rule_basis": "Source-supported rule: delegate forwards the balance tied to the caller to its delegate (unit_034.sol lines 485–492); _delegateOf explicitly treats a stored zero address as self-delegation.",
+      "locations": [
+        {
+          "file": "unit_034.sol",
+          "line": 597,
+          "evidence": "A zero stored delegate resolves to the user itself."
+        },
+        {
+          "file": "unit_034.sol",
+          "line": 654,
+          "evidence": "_delegate stores _to and transfers delegate balance to that raw address without normalizing zero."
+        },
+        {
+          "file": "unit_034.sol",
+          "line": 624,
+          "evidence": "Transferring delegation to zero decreases total delegated supply and credits no delegate."
+        },
+        {
+          "file": "unit_037.sol",
+          "line": 160,
+          "evidence": "Subsequent decreases revert when the resolved delegate has insufficient delegateBalance."
+        }
+      ],
+      "reachable_path": [
+        "A user with positive self-delegated vault balance calls delegate(vault, address(0)).",
+        "The call removes the user's delegate balance and decreases total delegated supply, but stores zero.",
+        "Later operations resolve that same zero as self-delegation.",
+        "A vault transfer or burn attempts to subtract missing delegate balance and reverts; changing delegates also attempts that subtraction.",
+        "If other users have delegated balance to this user, those operations can instead consume that other delegated balance."
+      ],
+      "preconditions": [
+        "The user has a positive vault balance.",
+        "The user calls the exposed delegation operation with zero; no input check rejects it.",
+        "Consumption of another user's entitlement additionally requires incoming delegation to the affected user."
+      ],
+      "impact": "Delegation can commit inconsistent winning entitlements, block otherwise valid balance operations, or subtract winning balance belonging to other delegators.",
+      "counterevidence_considered": [
+        "Delegation is correctly bound to msg.sender and vault balance writes are correctly namespaced by the calling vault.",
+        "Zero could plausibly mean reset or removal, but neither interpretation makes the raw-zero update consistent with subsequent self resolution.",
+        "The initial zero-delegation call succeeds; later rollback does not repair its committed state.",
+        "Delegating back to self is rejected as SameDelegateAlreadySet."
+      ],
+      "root_cause": "B1: delegation updates and delegate resolution assign incompatible meanings to zero, propagating into incorrect entitlement consumption and operation failures.",
+      "confidence": "high"
+    }
+  ],
+  "uncertainties": [
+    "Bridge executor, dispatcher, RNG service, token, and vault implementations are not supplied; their authentication and callback behavior cannot be established.",
+    "Prize eligibility uses contributions through lastClosedDrawId + 1. The supplied comments do not clearly establish whether including open-draw contributions violates the intended eligibility policy.",
+    "TWAB observation safety and narrowing conversions depend on compatible balance and timing boundaries; no deployment configuration was supplied."
+  ],
+  "coverage_limits": [
+    "Source-only review; no tools or execution tests were used.",
+    "Documented public workflows, caller-scoped vault authority, and privileged administrative powers were not treated as vulnerabilities merely because they permit sensitive effects.",
+    "This authorization review is not a comprehensive arithmetic, economic, or deployment-security audit."
+  ]
+}

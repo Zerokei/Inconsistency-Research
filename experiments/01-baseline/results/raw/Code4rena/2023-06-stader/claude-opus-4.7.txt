@@ -1,0 +1,43 @@
+Analyzing the contracts for access control issues:
+
+## 1. `VaultProxy.initialise()` - Missing Access Control
+
+**File:** VaultProxy.sol  
+**Function:** `initialise()` (lines ~17-32 in VaultProxy.sol)
+
+The function only checks `if (isInitialized)` to prevent re-initialization, but anyone can be the first to call it. While this is typically called by VaultFactory at deployment time (front-running risk on the same transaction is unlikely if deployed via CREATE2), the function lacks any access control such as `onlyStaderContract` or `onlyVaultFactory`. If a `VaultProxy` is ever deployed without an immediate atomic call to `initialise`, an attacker can front-run and:
+- Set arbitrary `_poolId`, `_id`, `_staderConfig`
+- Become the `owner` (since `owner = staderConfig.getAdmin()` from attacker-supplied staderConfig)
+- Subsequently call `updateOwner` / `updateStaderConfig` to fully control the proxy and route delegatecalls to attacker-controlled implementations.
+
+**Reason:** Public initializer with no caller restriction. Should restrict to VaultFactory contract (e.g., via `UtilLib.onlyStaderContract(msg.sender, staderConfig, staderConfig.VAULT_FACTORY())`).
+
+## 2. `ValidatorWithdrawalVault.distributeRewards()` - Weak Access Control
+
+**File:** ValidatorWithdrawalVault.sol  
+**Function:** `distributeRewards()`
+
+```solidity
+if (!staderConfig.onlyOperatorRole(msg.sender) && totalRewards > staderConfig.getRewardsThreshold()) {
+    emit DistributeRewardFailed(totalRewards, staderConfig.getRewardsThreshold());
+    revert InvalidRewardAmount();
+}
+```
+
+The intent is: only operator role can distribute when amount exceeds threshold; non-operators may distribute small (reward-sized) amounts. However, the function takes the entire `address(this).balance` and distributes a portion to the operator via `IOperatorRewardsCollector.depositFor`. 
+
+The check uses the *current* `address(this).balance`. An attacker observing >32 ETH withdrawal funds in the vault could just wait until the withdrawn principal arrives — but more critically, since anyone (non-operator) can call `distributeRewards()` as long as `totalRewards <= rewardsThreshold`, and rewards are split using `calculateRewardShare` (the EL-rewards split, not validator-withdrawal split), a malicious actor can repeatedly call to distribute funds at the wrong time, mis-attributing principal to the rewards split if balance is below threshold. The proper settlement path is `settleFunds()` (restricted to nodeRegistry), but `distributeRewards` does not check whether the validator has been withdrawn / settled, allowing principal-sized funds (if still under threshold) to be split as rewards.
+
+**Reason:** `distributeRewards` lacks a guard that the validator is still active (not withdrawn) and lacks robust caller restriction. A non-operator can trigger reward distribution any time balance is below `rewardsThreshold`, even after partial principal arrival, mis-classifying funds.
+
+## 3. `ValidatorWithdrawalVault.receive()` / proxy fallback — note (not directly an access issue)
+
+The `receive()` simply emits, no issue.
+
+---
+
+### Summary of Vulnerable Functions
+
+1. **`VaultProxy.initialise` (VaultProxy.sol)** — No access control on initializer. Any account can call before the legitimate VaultFactory call. Fix: restrict to `VAULT_FACTORY` stader contract via `UtilLib.onlyStaderContract`.
+
+2. **`ValidatorWithdrawalVault.distributeRewards` (ValidatorWithdrawalVault.sol)** — Access control logic only restricts based on amount versus a threshold, not on validator state. Non-operator callers can distribute funds inappropriately whenever balance is under threshold, including after partial principal arrival. Should additionally require that the validator is not in a withdrawn/settle-pending state, or restrict to operator/automation only.

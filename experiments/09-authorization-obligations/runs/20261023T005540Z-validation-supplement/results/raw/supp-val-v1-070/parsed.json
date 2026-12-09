@@ -1,0 +1,79 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed the supplied Solidity scope for authorization boundaries across ownership, NFTs, deposits, funding, fractional shares, rewards, vesting, factories, money-market adapters and zap workflows. Identified one supported root cause.",
+  "findings": [
+    {
+      "id": "AUTH-001",
+      "title": "Repeatable NFT initialization allows anyone to seize ownership and replace deposit or funding certificates",
+      "authorization_rule": "After NFT ownership is established, only the current contract owner may transfer administrative ownership or mint and burn certificates. Deposit and funding claims must remain controlled by their legitimate certificate holders.",
+      "rule_basis": "Explicit onlyOwner restrictions protect ownership transfer, minting and burning. DInterest constructor comments identify these NFTs as ownership certificates and require their administrative owner to be the pool. Withdrawal and funding-interest payments rely on certificate ownership.",
+      "locations": [
+        {
+          "file": "unit_025.sol",
+          "line": 39,
+          "evidence": "External init has neither caller authorization nor an initialization guard and calls _transferOwnership(newOwner)."
+        },
+        {
+          "file": "unit_022.sol",
+          "line": 1041,
+          "evidence": "The flattened NFT contains the same unrestricted, repeatable init implementation."
+        },
+        {
+          "file": "unit_025.sol",
+          "line": 79,
+          "evidence": "mint and burn are onlyOwner operations; a caller who captures ownership can burn an existing ID and mint it to themselves."
+        },
+        {
+          "file": "unit_009.sol",
+          "line": 65,
+          "evidence": "Normal transferOwnership requires onlyOwner, whereas internal _transferOwnership only checks that newOwner is nonzero."
+        },
+        {
+          "file": "unit_023.sol",
+          "line": 770,
+          "evidence": "Deposit withdrawal authorizes msg.sender using depositNFT.ownerOf(depositID)."
+        },
+        {
+          "file": "unit_023.sol",
+          "line": 378,
+          "evidence": "payInterestToFunder authorizes and pays the current fundingNFT owner."
+        },
+        {
+          "file": "unit_024.sol",
+          "line": 801,
+          "evidence": "The deposit-fee variant also authorizes withdrawal using the replaceable deposit certificate."
+        }
+      ],
+      "reachable_path": [
+        "An unrelated caller invokes init on an already initialized NFT, choosing themselves as newOwner.",
+        "The ownership change commits without permission from the existing owner.",
+        "The caller invokes burn on a victim's deposit or funding ID, then mint with that same ID and their own recipient address.",
+        "For an active deposit, the caller invokes withdraw or earlyWithdraw while satisfying the applicable timing, reward-repayment and funding-ID conditions.",
+        "Alternatively, the caller claims accrued funding interest using the replacement funding certificate."
+      ],
+      "preconditions": [
+        "The target uses the supplied NFT implementation directly or through a clone.",
+        "Financial extraction additionally requires a live corresponding claim and satisfaction of the pool's ordinary withdrawal or payout conditions."
+      ],
+      "impact": "Any caller can seize NFT administration, replace ownership certificates and redirect eligible principal or interest payouts. They can also burn certificates or remove the pool's minting authority to block legitimate operations.",
+      "counterevidence_considered": [
+        "NFTFactory initializes clones atomically, but this prevents only a first-initialization race; subsequent init calls remain possible.",
+        "Inherited onlyOwner checks protect normal administrative entry points but not init.",
+        "ERC721 prevents minting duplicate IDs, but the captured owner can first burn the existing certificate.",
+        "Pool ownership checks, active flags, maturity checks and MPH repayment requirements remain enforced; replacing the certificate defeats the ownership check without bypassing those other conditions."
+      ],
+      "root_cause": "The externally callable NFT initializer can overwrite established administrative ownership indefinitely.",
+      "confidence": "high"
+    }
+  ],
+  "uncertainties": [
+    "MPHToken has a one-time public initializer; initialization ordering and deployment setup were not supplied, so an exposed initialization window is not established.",
+    "ZapCurve does not forward depositor MPH rewards or explicitly refund excess funding input. Intended ownership and recovery policy for those residual assets is not specified.",
+    "External protocol implementations and deployed configurations were not supplied; their behavior cannot be inferred from interfaces alone."
+  ],
+  "coverage_limits": [
+    "Source-only review; no tools, compilation or execution tests were used.",
+    "Privileged administrators were treated as trusted within their documented powers. Public workflows with fixed beneficiaries, caller-funded inputs or consumable share balances were not classified as unauthorized merely because they are public.",
+    "This authorization review is not a proof of overall system security or accounting correctness."
+  ]
+}

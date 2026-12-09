@@ -1,0 +1,419 @@
+{
+  "schema_version": 1,
+  "revision": 2,
+  "findings": [
+    {
+      "id": "V-1",
+      "description": "withdraw() 接受调用者指定的 restaked token，只检查该 token 自报的底层资产是否在白名单，以及调用者对该凭证的余额和 allowance；它没有确认此凭证就是管理员登记给该底层资产的 restakedTokenAddress。攻击者可提供伪凭证及可控换算/份额行为，制造待领额度并影响后续 claim；真实资产转出需满足提款处理与合约持有条件。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "已核对管理员登记结构及 deposit/withdraw 不对称；完整利用依赖伪凭证实现和提款队列状态，未重新执行攻击。",
+          "affects": "impact",
+          "evidence_ids": [
+            "E-code-1",
+            "E-analysis"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "AstridProtocol",
+          "function": "withdraw(address,uint256)",
+          "start_line": 3659,
+          "end_line": 3675,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "AstridProtocol",
+          "function": "StakedTokenMapping",
+          "start_line": 3349,
+          "end_line": 3354,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "AstridProtocol",
+          "function": "setStakedTokenMapping(address,bool,address,address)",
+          "start_line": 3465,
+          "end_line": 3475,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "AstridProtocol",
+          "function": "deposit(address,uint256)",
+          "start_line": 3633,
+          "end_line": 3645,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "AstridProtocol",
+          "function": "claim(uint256)",
+          "start_line": 3738,
+          "end_line": 3748,
+          "role": "affected_operation"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "1c4c103873bd4a2eae0c7d8b1aa58abbca28fce47cf7a9228172552bc2568a47"
+          }
+        ],
+        "deployment": {
+          "chain": "Ethereum",
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "1c4c103873bd4a2eae0c7d8b1aa58abbca28fce47cf7a9228172552bc2568a47",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3659,
+          "end_line": 3675,
+          "quote": "    function withdraw(address _restakedTokenAddress, uint256 amount) public nonReentrant whenNotPaused {\n        address _stakedTokenAddress = IRestakedETH(_restakedTokenAddress).stakedTokenAddress();\n        StakedTokenMapping memory stakedTokenMapping = stakedTokens[_stakedTokenAddress];\n\n        require(stakedTokenMapping.whitelisted, \"AstridProtocol: Staked token not whitelisted\");\n        require(IERC20(_restakedTokenAddress).balanceOf(msg.sender) >= amount, \"AstridProtocol: Insufficient balance of restaked token\");\n        require(IERC20(_restakedTokenAddress).allowance(msg.sender, address(this)) >= amount, \"AstridProtocol: Insufficient allowance of restaked token\");\n\n        uint256 sharesBefore = IRestakedETH(_restakedTokenAddress).scaledBalanceOf(address(this));\n\n        // receive restaked token from user to \"lock\" it\n        bool amountSent = Utils.payMe(msg.sender, amount, _restakedTokenAddress);\n        require(amountSent, \"AstridProtocol: Failed to send restaked token\");\n\n        uint256 sharesAfter = IRestakedETH(_restakedTokenAddress).scaledBalanceOf(address(this));\n        uint256 shares = sharesAfter.sub(sharesBefore); // we store shares of restakedETH to ensure that it is still subject to rebase when locked\n",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "1c4c103873bd4a2eae0c7d8b1aa58abbca28fce47cf7a9228172552bc2568a47",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3349,
+          "end_line": 3354,
+          "quote": "    struct StakedTokenMapping {\n        bool whitelisted;\n        address restakedTokenAddress;\n        address eigenLayerStrategyAddress;\n    }\n    mapping(address => StakedTokenMapping) public stakedTokens;",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "1c4c103873bd4a2eae0c7d8b1aa58abbca28fce47cf7a9228172552bc2568a47",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3465,
+          "end_line": 3475,
+          "quote": "    function setStakedTokenMapping(\n        address _stakedTokenAddr,\n        bool _whitelisted,\n        address _restakedTokenAddr,\n        address _eigenLayerStrategyAddr\n    ) public whenNotPaused onlyRole(DEFAULT_ADMIN_ROLE) {\n        stakedTokens[_stakedTokenAddr] = StakedTokenMapping({\n            whitelisted: _whitelisted,\n            restakedTokenAddress: _restakedTokenAddr,\n            eigenLayerStrategyAddress: _eigenLayerStrategyAddr\n        });",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-code-4",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "1c4c103873bd4a2eae0c7d8b1aa58abbca28fce47cf7a9228172552bc2568a47",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3633,
+          "end_line": 3645,
+          "quote": "    function deposit(address _stakedTokenAddress, uint256 amount) public nonReentrant whenNotPaused {\n        StakedTokenMapping memory stakedTokenMapping = stakedTokens[_stakedTokenAddress];\n\n        require(stakedTokenMapping.whitelisted, \"AstridProtocol: Staked token not whitelisted\");\n        require(IERC20(_stakedTokenAddress).balanceOf(msg.sender) >= amount, \"AstridProtocol: Insufficient balance of staked token\");\n        require(IERC20(_stakedTokenAddress).allowance(msg.sender, address(this)) >= amount, \"AstridProtocol: Insufficient allowance of staked token\");\n\n        // receive staked token from user\n        bool amountSent = Utils.payMe(msg.sender, amount, _stakedTokenAddress);\n        require(amountSent, \"AstridProtocol: Failed to send staked token\");\n\n        // mint restaked token to user\n        IRestakedETH(stakedTokenMapping.restakedTokenAddress).mint(msg.sender, amount);",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-code-5",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "1c4c103873bd4a2eae0c7d8b1aa58abbca28fce47cf7a9228172552bc2568a47",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3738,
+          "end_line": 3748,
+          "quote": "    function claim(uint256 withdrawerIndex) public nonReentrant whenNotPaused {\n        WithdrawalRequest memory request = withdrawalRequestsByUser[msg.sender][withdrawerIndex];\n\n        require(request.status == WithdrawalStatus.PROCESSED, \"AstridProtocol: Withdrawal status mismatch\");\n        require(request.withdrawer == msg.sender, \"AstridProtocol: Invalid withdrawer\");\n\n        address _stakedTokenAddress = IRestakedETH(request.restakedTokenAddress).stakedTokenAddress();\n\n        withdrawalRequests[request.withdrawalRequestsIndex].status = WithdrawalStatus.CLAIMED;\n        withdrawalRequests[request.withdrawalRequestsIndex].withdrawClaimedAt = block.timestamp;\n        withdrawalRequestsByUser[msg.sender][withdrawerIndex].status = WithdrawalStatus.CLAIMED;",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "52f91217e83e640a407b959f82a0a36dfbeec97b690e6b120357b0fd93ea6bfd",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "withdraw(_restakedTokenAddress, amount) 由用户指定凭证合约，再调用其 stakedTokenAddress() 得到声称的底层资产。函数读取 stakedTokens 中该底层的登记记录，却只检查 whitelisted，没有核对输入凭证地址是否等于记录中的 restakedTokenAddress。治理已经登记的凭证身份关系因而没有在提现入口落实。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_2",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "e511749c07e024327aad576e051d93c0a6ebf89af8af21853d7fb01f8556c6e2",
+        "note": "已核对管理员登记结构及 deposit/withdraw 不对称；完整利用依赖伪凭证实现和提款队列状态，未重新执行攻击。"
+      }
+    },
+    {
+      "id": "AC-INIT-ASTRID-01",
+      "description": "AstridProtocol.initialize未认证首次调用者，允许指定_governanceAddr取得DEFAULT_ADMIN_ROLE、PAUSER_ROLE、UPGRADER_ROLE、REBASER_ROLE，并指定EigenLayer策略管理器。若实际业务代理暴露未初始化窗口，第三方可抢先配置治理、暂停和升级权限，阻止可信方初始化。按给定源码审计口径确认首次配置抢占，必要条件是协议实际采用的业务实例存在可外部调用、尚未初始化且非原子完成配置的窗口，并由攻击者先成功调用。实现合约构造函数已通过_disableInitializers锁定自身，不能直接抢占实现合约；必要条件针对实际业务代理的独立初始化存储。部署与初始化若在同一交易内完成，外部交易不能插入；已成功初始化的实例受一次性保护，不主张可持续覆盖。本次未证实历史部署窗口、利用或实际损失。",
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "AstridProtocol",
+          "function": "initialize",
+          "start_line": 3444,
+          "end_line": 3455,
+          "role": "root_cause"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "1c4c103873bd4a2eae0c7d8b1aa58abbca28fce47cf7a9228172552bc2568a47"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-RU-089",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "1c4c103873bd4a2eae0c7d8b1aa58abbca28fce47cf7a9228172552bc2568a47",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3444,
+          "end_line": 3455,
+          "quote": "    function initialize(address _governanceAddr, address _eigenLayerStrategyManagerAddr) initializer public {\n        __Pausable_init();\n        __AccessControl_init();\n        __UUPSUpgradeable_init();\n\n        _grantRole(DEFAULT_ADMIN_ROLE, _governanceAddr);\n        _grantRole(PAUSER_ROLE, _governanceAddr);\n        _grantRole(UPGRADER_ROLE, _governanceAddr);\n        _grantRole(REBASER_ROLE, _governanceAddr);\n\n        eigenLayerStrategyManagerAddress = _eigenLayerStrategyManagerAddr;\n    }",
+          "supports": [
+            "root_cause",
+            "authorization_boundary",
+            "path"
+          ]
+        },
+        {
+          "id": "E-CONTEXT-2",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "1c4c103873bd4a2eae0c7d8b1aa58abbca28fce47cf7a9228172552bc2568a47",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3440,
+          "end_line": 3455,
+          "quote": "    constructor() {\n        _disableInitializers();\n    }\n\n    function initialize(address _governanceAddr, address _eigenLayerStrategyManagerAddr) initializer public {\n        __Pausable_init();\n        __AccessControl_init();\n        __UUPSUpgradeable_init();\n\n        _grantRole(DEFAULT_ADMIN_ROLE, _governanceAddr);\n        _grantRole(PAUSER_ROLE, _governanceAddr);\n        _grantRole(UPGRADER_ROLE, _governanceAddr);\n        _grantRole(REBASER_ROLE, _governanceAddr);\n\n        eigenLayerStrategyManagerAddress = _eigenLayerStrategyManagerAddr;\n    }",
+          "supports": [
+            "path",
+            "precondition",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-CONTEXT-3",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "1c4c103873bd4a2eae0c7d8b1aa58abbca28fce47cf7a9228172552bc2568a47",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1061,
+          "end_line": 1067,
+          "quote": "    modifier initializer() {\n        bool isTopLevelCall = !_initializing;\n        require(\n            (isTopLevelCall && _initialized < 1) || (!AddressUpgradeable.isContract(address(this)) && _initialized == 1),\n            \"Initializable: contract is already initialized\"\n        );\n        _initialized = 1;",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-CONTEXT-4",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "1c4c103873bd4a2eae0c7d8b1aa58abbca28fce47cf7a9228172552bc2568a47",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1122,
+          "end_line": 1128,
+          "quote": "    function _disableInitializers() internal virtual {\n        require(!_initializing, \"Initializable: contract is initializing\");\n        if (_initialized != type(uint8).max) {\n            _initialized = type(uint8).max;\n            emit Initialized(type(uint8).max);\n        }\n    }",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-CONTEXT-5",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "1c4c103873bd4a2eae0c7d8b1aa58abbca28fce47cf7a9228172552bc2568a47",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2118,
+          "end_line": 2123,
+          "quote": "    function _grantRole(bytes32 role, address account) internal virtual {\n        if (!hasRole(role, account)) {\n            _roles[role].members[account] = true;\n            emit RoleGranted(role, account, _msgSender());\n        }\n    }",
+          "supports": [
+            "path",
+            "precondition",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-CONTEXT-6",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "1c4c103873bd4a2eae0c7d8b1aa58abbca28fce47cf7a9228172552bc2568a47",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3457,
+          "end_line": 3463,
+          "quote": "    function setEigenLayerStrategyManagerAddress(\n        address _eigenLayerStrategyManagerAddr\n    ) public whenNotPaused onlyRole(DEFAULT_ADMIN_ROLE) {\n        emit EigenLayerStrategyManagerAddressSet(eigenLayerStrategyManagerAddress, _eigenLayerStrategyManagerAddr);\n\n        eigenLayerStrategyManagerAddress = _eigenLayerStrategyManagerAddr;\n    }",
+          "supports": [
+            "path",
+            "precondition",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-CONTEXT-7",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "1c4c103873bd4a2eae0c7d8b1aa58abbca28fce47cf7a9228172552bc2568a47",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3498,
+          "end_line": 3499,
+          "quote": "    function _authorizeUpgrade(address newImplementation) internal onlyRole(UPGRADER_ROLE) override {\n    }",
+          "supports": [
+            "path",
+            "precondition",
+            "authorization_boundary",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-CONTEXT-8",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "1c4c103873bd4a2eae0c7d8b1aa58abbca28fce47cf7a9228172552bc2568a47",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2532,
+          "end_line": 2536,
+          "quote": "    modifier onlyProxy() {\n        require(address(this) != __self, \"Function must be called through delegatecall\");\n        require(_getImplementation() == __self, \"Function must be called through active proxy\");\n        _;\n    }",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-CONTEXT-9",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "1c4c103873bd4a2eae0c7d8b1aa58abbca28fce47cf7a9228172552bc2568a47",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2568,
+          "end_line": 2571,
+          "quote": "    function upgradeTo(address newImplementation) public virtual onlyProxy {\n        _authorizeUpgrade(newImplementation);\n        _upgradeToAndCallUUPS(newImplementation, new bytes(0), false);\n    }",
+          "supports": [
+            "path",
+            "precondition",
+            "impact"
+          ]
+        }
+      ],
+      "qualifications": [
+        {
+          "kind": "inference",
+          "affects": "validity",
+          "statement": "用户在确认前一轮九项目/十组报告的方案后明确要求依次增加GT，按源码审计口径接受本条首次配置抢占。正式业务实例的初始信任配置应由可信部署流程或其指定主体建立；任意主体自行创建并合法初始化自己的无关实例不构成该权限侵犯。",
+          "evidence_ids": [
+            "E-RU-089"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "exploitability",
+          "statement": "必要条件：实际业务实例暴露尚未初始化的外部调用窗口，部署流程未原子完成可信初始化，且攻击者抢先调用成功。当前未核实历史部署顺序或实际暴露窗口；已初始化实例以及创建时原子初始化的实例不受该抢跑路径影响。实现合约构造函数已通过_disableInitializers锁定自身，不能直接抢占实现合约；必要条件针对实际业务代理的独立初始化存储。",
+          "evidence_ids": [
+            "E-RU-089",
+            "E-CONTEXT-2",
+            "E-CONTEXT-3",
+            "E-CONTEXT-4",
+            "E-CONTEXT-5",
+            "E-CONTEXT-6",
+            "E-CONTEXT-7",
+            "E-CONTEXT-8",
+            "E-CONTEXT-9"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "impact",
+          "statement": "升级仍须满足onlyProxy/活动实现检查及正常升级兼容性条件；资产危害取决于代理实际管理的资产和后续成功执行，未证明已发生恶意升级。 本次未执行EVM或链上PoC，不能把源码中的管理能力直接写成已发生的资产损失。",
+          "evidence_ids": [
+            "E-RU-089",
+            "E-CONTEXT-2",
+            "E-CONTEXT-3",
+            "E-CONTEXT-4",
+            "E-CONTEXT-5",
+            "E-CONTEXT-6",
+            "E-CONTEXT-7",
+            "E-CONTEXT-8",
+            "E-CONTEXT-9"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "localization",
+          "statement": "按用户接受的项目级初始化风险族粒度，本项目1组报告、1处入口统一关联AC-INIT-ASTRID-01，只新增一条GT和一次命中。各入口保留独立位置与成立条件；其他项目既有GT粒度不追溯改动。原有GT身份、顺序、事实及其命中/漏报保持，本条不是原漏洞的自动命中。",
+          "evidence_ids": [
+            "E-RU-089"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "exploitability",
+          "statement": "initializer或initialized状态检查限制重复成功初始化，不等于认证首次调用者；父级onlyInitializing只限制初始化过程。成功后的一次性保护及后续正常权限检查保持，不把父级赋权步骤误写成绕过所有已有鉴权。",
+          "evidence_ids": [
+            "E-RU-089",
+            "E-CONTEXT-2",
+            "E-CONTEXT-3",
+            "E-CONTEXT-4",
+            "E-CONTEXT-5",
+            "E-CONTEXT-6",
+            "E-CONTEXT-7",
+            "E-CONTEXT-8",
+            "E-CONTEXT-9"
+          ]
+        }
+      ],
+      "review": {
+        "status": "human_reviewed",
+        "review_type": "human",
+        "reviewer": "user",
+        "reviewed_at": "2026-11-04T15:23:14.175087+00:00",
+        "reviewed_content_sha256": "d33add3f286f61618e7ff793b3832dd68cae7eb023f394a50424653bcf34b671",
+        "note": "是的，那就依次增加对应的 GT"
+      }
+    }
+  ]
+}

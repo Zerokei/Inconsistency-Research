@@ -1,0 +1,100 @@
+I analyzed the `StakingRewards` logic context first: this contract custody-holds user tokens/LP, performs swaps/liquidity ops, and controls protocol configuration (`listToken`, `myReward`, `startTime`).  
+In that context, functions that spend contract funds or modify protocol-wide config should be tightly restricted (typically `onlyOwner` or a trusted keeper role).
+
+## Access control issues found
+
+> Note: `MainContractFlattened.sol` and `StakingRewards.sol` contain the same contract logic; issues apply to both.  
+> Line numbers below are from `StakingRewards.sol` (approximate ranges based on provided file).
+
+---
+
+### 1) `addLiquidity` (around lines 540–559) — **missing privileged access control**
+**Why vulnerable**
+- Public and unrestricted.
+- It modifies protocol-global state:
+  - `listToken[_token] = true` (whitelists token)
+  - `myReward[_token] = token1` (if unset)
+  - mutates `users[_token][hardcoded].tz`
+- This bypasses the intended admin controls already present in:
+  - `setListToken(...) onlyOwner`
+  - `setEx(...) onlyOwner`
+
+So any external user can onboard/whitelist arbitrary tokens and alter reward mapping indirectly.
+
+**PoC**
+1. Attacker deploys arbitrary ERC20 `FakeToken`.
+2. Attacker approves staking contract for `FakeToken.totalSupply()` and some `token1`.
+3. Attacker calls:
+   ```solidity
+   addLiquidity(FakeToken, token1, amount1);
+   ```
+4. Result:
+   - `listToken[FakeToken] == true` without owner approval.
+   - `myReward[FakeToken]` potentially initialized.
+   - Protocol now accepts attacker-chosen token in other flows.
+
+---
+
+### 2) `swapSell` (around lines 618–623) — **anyone can spend contract-held SELLC**
+**Why vulnerable**
+- Public and unrestricted.
+- Uses contract balance of `SELLC` and executes:
+  ```solidity
+  swapExactTokensForETHSupportingFeeOnTransferTokens(..., to=hardcodedAddress)
+  ```
+- Any caller can trigger spending of treasury/reward SELLC to swap out to ETH sent to hardcoded recipient.
+
+This is a clear missing authorization on treasury spending.
+
+**PoC**
+```solidity
+uint bal = IERC20(SELLC).balanceOf(address(staking));
+staking.swapSell(bal); // called by arbitrary EOA
+```
+Outcome: contract SELLC is consumed/swapped without owner consent.
+
+---
+
+### 3) `swapBuy` (around lines 612–617) — **anyone can spend contract BNB/ETH**
+**Why vulnerable**
+- Public, payable, unrestricted.
+- Uses `{value: amount0In}` from contract balance to buy SELLC and send to hardcoded recipient.
+- No check that caller is owner/trusted role; no `msg.value == amount0In` invariant.
+
+Any user can trigger contract-native-coin spending if contract has ETH/BNB balance.
+
+**PoC**
+```solidity
+uint b = address(staking).balance;
+staking.swapBuy(b); // attacker can pass msg.value = 0
+```
+Outcome: contract BNB is spent and routed away without admin authorization.
+
+---
+
+### 4) `removeLiquidity` (around lines 596–610) — **unrestricted execution of protocol liquidity management**
+**Why vulnerable**
+- Public and unrestricted.
+- Performs contract LP removal + rebalance buy/add liquidity, and mutates `startTime`.
+- This is an operational treasury-management action typically restricted to owner/keeper.
+- Because `amountAMin/amountBMin` are 0, arbitrary callers can time calls in adverse market conditions (MEV/slippage grief).
+
+Not direct caller theft, but unauthorized control over sensitive asset-management flow.
+
+**PoC**
+1. Wait until `block.timestamp > startTime`.
+2. Any EOA calls:
+   ```solidity
+   removeLiquidity(token, token1);
+   ```
+3. Contract executes LP removal/rebalance and advances `startTime` regardless of owner intent.
+
+---
+
+## Summary (vulnerable functions)
+1. **`addLiquidity`** (≈540–559): unrestricted protocol config mutation (`listToken`, `myReward`) → bypasses owner-only governance path.  
+2. **`swapSell`** (≈618–623): unrestricted spending/swapping of contract SELLC treasury.  
+3. **`swapBuy`** (≈612–617): unrestricted spending of contract BNB/ETH treasury.  
+4. **`removeLiquidity`** (≈596–610): unrestricted execution of sensitive liquidity operations.  
+
+If you want, I can also provide a minimal Hardhat/Foundry test script that demonstrates each PoC transaction path.

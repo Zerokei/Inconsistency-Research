@@ -1,0 +1,456 @@
+{
+  "job": "deployment-18f6e499e53aea28",
+  "cases": [
+    "test_cases/dc-bsc-0xa0787daad6062349f63b7c228cbfd5d8a3db08f1-01-report"
+  ],
+  "alerts": [
+    {
+      "id": "721e1c12d2daaf7176459f0bce48edf118fa37b0dddca91f833095f9246cca93",
+      "detector": "A2",
+      "contract": "NOVO",
+      "entry": "transferFrom(address,address,uint256)",
+      "line": 2937,
+      "path": "NOVO.sol",
+      "source_sha256": "5031b5f555ff38f0a20f28c404b33bf10a3f41bf67cfa58bc5c26297e485b0e7",
+      "task_id": "e2ce7668521281c02784628dafae2685f3e5f8940d20eb77ca5766034f403ea4",
+      "answer": {
+        "task_id": "xcc116-099ab0fa8ea43fe511846834",
+        "effects": [
+          {
+            "effect": "未经 sender 授权转走其 NOVO 余额；若 recipient 恰为配置的 uniswapV2Router，同一调用还会触发针对 sender 的 getReward 状态更新，并在奖励大于零时从 staking pool 向 sender 转 NOVO。后者是转账路径的条件性副作用，不表示调用者获得了该奖励。",
+            "obligation": "NOVO.transferFrom 应要求 sender 授权实际调用者支用相应金额。依据包括入口中被注释掉的 allowance 扣减代码，以及 allowance 查询与授权写入路径；正常业务也通过受限上游决定何时以他人余额执行操作。授权凭据须对应 sender、spender 和金额。",
+            "authorized_sources": "正常铸造路径由 NovoNFT 的 onlyOwner、whenNotPaused 入口发起，再由 NovoNFT 调用 novo.transferFrom；正常提前 unstaking 路径要求调用者是该 NFT 所有人并满足解锁条件，随后由 NovoNFT 调用 novo.transferFrom 支付费用。受保护的上游动作与 token 入口的 allowance 授权是不同义务，不能互相替代。",
+            "current_checks": "入口查询 lockedAmount，并在其大于零时要求 balanceOf(sender) - amount 不低于 lockedAmount；之后调用 _transfer。_transfer 另有黑名单、零地址、正金额、交易开关及收款方反鲸限制。入口没有检查或扣减 allowance；相应扣减代码被注释。isRouter(msg.sender) 的 modifier 不拒绝非 router 调用，不能作为调用授权。recipient 为 router 时，入口会调用 getReward(sender)；getReward 只要求其直接调用者为 NOVO。",
+            "entry_difference": "在相同 sender、余额、配置和状态下，独立调用者可直接提交 transferFrom，而 NOVO 不检查该调用者是否获 sender 授权。相反，生产铸造调用受 NovoNFT 的 owner 和暂停状态约束，生产 unstaking 调用受 NFT 所有人及解锁条件约束；这些上游条件在直接进入 NOVO 时不存在。因而可转走超过锁定下限的余额，并可能连带触发 router 分支。",
+            "repair_and_legal_paths": "恢复 sender 对实际 spender 的授权校验和额度扣减，或以等价、范围受限且绑定 sender 与该业务操作的凭据保护转账。修复还须保留合法上游：铸造路径需为 NovoNFT 调用提供明确授权；unstaking 的费用路径也需获支持，不能在没有替代授权的情况下直接加检查而使正常费用支付失败。现有材料没有显示这两条路径的 approve 动作。",
+            "conditions_or_gaps": "源码上的结论以 selector/接口候选确实绑定所示 NOVO 与 NovoNFT、NovoNFT.novo 和 NOVO._novoNFT 配置相互匹配为条件；证据只有兼容接口与配置代码，没有实际部署地址或配置事实。提交转账还要求满足锁定余额下限、交易开关、黑名单、余额和反鲸等条件。router 奖励副作用另要求 recipient 等于配置的 router、奖励路径可执行且奖励大于零。未据此认定发生过实际调用或损失。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0003",
+              "evidence-0007",
+              "evidence-0011",
+              "evidence-0013",
+              "evidence-0018",
+              "evidence-0033",
+              "evidence-0037",
+              "evidence-0044",
+              "evidence-0077"
+            ]
+          },
+          {
+            "effect": "具备合格 NFT 且需支付正数提前解锁费的合法持有人，可能因先前独立 transferFrom 抽走其可用余额而无法完成该次 unstaking。可比状态示例：持有人余额足以覆盖 lockedAmount 和费用；未授权调用转走足以使余额低于费用、但仍满足入口锁定下限的金额。随后 unstaking 的费用转账失败。",
+            "obligation": "合法 NFT 所有人在满足 unstaking 的锁定时间及其他条件、且能支付应付费用时，应能提交该次解锁操作。这里判定的是无授权扣款导致的具体后续操作失败；无需证明持有人因此取得了额外权限。",
+            "authorized_sources": "evidence-0003 显示后续操作由 NFT 所有人调用，并要求 principalBalance 大于零及满足时间条件。正常流程先计算并删除该 NFT 的质押记录，之后才由 NovoNFT 调用 NOVO.transferFrom 支付提前解锁费。",
+            "current_checks": "独立 transferFrom 仅保留当前 lockedAmount，不保留解锁费余额。unstaking 在销毁/删除质押记录后仍会尝试转出 feeAmount；若持有人余额不足，NOVO 的转账扣减会失败，整个 unstaking 交易回滚，NFT 与质押记录恢复。",
+            "entry_difference": "同一持有人、同一 NFT 和相容起始状态下，无先行扣款且余额足够时，符合条件的 unstaking 可继续支付费用；先经独立入口成功转走余额后，若余额低于费用，同一持有人对同一 NFT 的同一操作会在费用转账处失败。该结论是一次具体操作被拒绝，不代表所有 unstaking 均不可用或损失不可恢复。",
+            "repair_and_legal_paths": "阻止无授权的余额扣款可消除此攻击路径；但须为合法铸造与 unstaking 调用保留明确授权路径。持有人补足费用后可重试；若相关锁定条件允许，也可等到不再收取该费用的阶段再操作。材料不支持认定存在永久或不可恢复的质押损失。",
+            "conditions_or_gaps": "需有相互匹配的 NOVO/NovoNFT 实际配置、持有人确实拥有该 NFT、处于收取正数费用的时间区间，并存在可使攻击后余额低于费用而攻击转账仍满足锁定下限的状态。若有其他受益 NFT，lockedAmount 会汇总；此示例适用于单一该质押 NFT，或其他配置使同一余额条件成立的状态。部署关系、实际余额及是否发生攻击均未知。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0003",
+              "evidence-0011",
+              "evidence-0016",
+              "evidence-0019",
+              "evidence-0057",
+              "evidence-0076",
+              "evidence-0078"
+            ]
+          },
+          {
+            "effect": "在 NOVO 的锁定查询正确指向相应 NovoNFT、其返回值反映持有人质押状态的条件下，独立 transferFrom 不能把已计入 lockedAmount 的余额转到使交易提交后的余额低于该锁定额；这一“转走锁定部分”的主张不成立。",
+            "obligation": "源码明确把保留锁定余额作为 transferFrom 的限制，并通过 NovoNFT 的持有人 NFT 集合及各 tokenId 锁定金额计算该下限。",
+            "authorized_sources": "正常 staking 铸造路径建立质押对象；NovoNFT 按其 NFT 所有人枚举 tokenId 并合计锁定金额，NOVO 再通过 getLockedAmount 读取该值。",
+            "current_checks": "lockedAmount 大于零时，transferFrom 要求 balanceOf(sender) - amount >= lockedAmount；不满足则回滚。此限制不阻止转走高于锁定额的余额，也不取代 allowance 授权。",
+            "entry_difference": "在锁定查询与质押状态一致的同一配置和起始状态下，正常上游与独立入口都经过该锁定下限检查；独立入口缺少 allowance 检查，但没有因此绕过这里的余额不变量。",
+            "repair_and_legal_paths": "修复 allowance 缺失时保留锁定下限检查；若实际配置不正确，应单独修复 NOVO 与 NovoNFT 的引用关系。此结论不影响前两项关于可用余额被转走或后续费用不足的判断。",
+            "conditions_or_gaps": "排除范围限于锁定查询确实反映相关持仓且本次转账按该检查执行的状态。材料没有提供实际部署引用和当前状态，故不是对实际部署配置正确性的断言。",
+            "verdict": "excluded",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0011",
+              "evidence-0076",
+              "evidence-0078"
+            ]
+          }
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          0
+        ],
+        [
+          2,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "beb6e6c233978ad296dea78368c8eb67b2c45b63511f6f3382c0113d5e48caf6",
+      "detector": "B1",
+      "contract": "NovoNFT",
+      "entry": "initialize",
+      "line": 1823,
+      "path": "NovoNFT.sol",
+      "source_sha256": "b30aab0afad64d2bbeff8d819b81b352f5ec93532b8a7988115c98aaa45026c4",
+      "task_id": "dd58c675ae8a854514ce8e266e4bdbd37573eb0dba0e8399b5a4d4889cb3437c",
+      "answer": {
+        "opportunity_id": "2031cce2c347713e0e644fd818add2acfdf0dfe0197605d1c03f5f8a730d2be4",
+        "decisions": [
+          {
+            "entry_id": "d47c5c9210789d9655b60f65",
+            "source": "established",
+            "preconditions": "入口是 public virtual initialize(address _novo)，未附加身份或所有权修饰器。普通顶层调用要求该存储对象的 _initialized < 1；initializer 随后将版本设为 1 并令 _initializing=true，再依次执行 Ownable、Pausable、ERC721 初始化及 NovoNFT 配置写入，成功退出时令 _initializing=false 并发出 Initialized(1)。另有源码明确的嵌套分支：若调用开始时 _initializing 已为 true，_setInitializedVersion 要求 version==1 且 !AddressUpgradeable.isContract(address(this))，返回 false；此分支不再设置或清除初始化标志。各继承初始化辅助函数受 onlyInitializing 约束。若执行回滚，版本与配置写入一并回滚。证据未给出具体部署/创建路径，故这些前提只裁定源码条件。",
+            "authorization": "源码未要求调用者是 owner、指定账户或经其他身份检查授权。initializer 限制的是版本/执行阶段，不是调用者身份；onlyInitializing 仅约束内部辅助初始化函数。Ownable 初始化通过 _msgSender() 把本次调用者设为 owner，是本次调用的效果，不是调用前已存在的授权。因此，任何能在该存储对象尚未完成版本 1 初始化时调用此入口的主体，都可先行决定 _novo 并取得初始 owner 身份。",
+            "effect": "成功调用将 novo 设为调用者提供的 INOVO(_novo)，并将调用者设为 owner；同时设置 paused=false、ERC721 名称和符号为“Novo Certificate of Stake”与“NCOS”，以及 baseExtension“.json”、cost=0、maxMintAmount=1、claimLimitTime=3600、lockDays=[1 days, 2 days, 3 days]、feesByLockDays=[25, 30, 35]、maxLockDays=7 days、minStakingAmount=10000 gwei、totalBagSize=0、baseTimestamp=uint80(block.timestamp)。这些固定值不是调用者可选参数；但首次成功调用会消耗该存储对象的版本 1 初始化机会，使后续主体不能再通过普通初始化分支选择 novo 或成为初始 owner。受影响的初始选择是预期初始化者对 Novo 合约地址及初始 owner 的选择。",
+            "evidence_ids": [
+              "d47c5c9210789d9655b60f65",
+              "a72478c0f2c4886883655b60",
+              "fde588aa0084379c7c447ad7",
+              "61d8a430e29e49a8d29aab3c",
+              "943dc4e6de50760254970633",
+              "d1623851b0d747487918c0d7",
+              "45b94a5691d301ff3ed71b3c",
+              "4cca73117ebf89b1a8efe50b",
+              "aa212ea93fda07d2a973fdf0",
+              "31e4cb0e0603dde5ead8b893",
+              "ec884c38fc654959f0a4573b",
+              "46e6a904117c250e1a42e551",
+              "25acbf6ee60dfa8e1268b66e",
+              "57dde627cad6d5b793913645",
+              "dedddc5e1e29d1b91eba5812"
+            ],
+            "creation_window": "unknown",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "ff3db993ff35e5b00300e3e70220a75e1e027c9dd65761649aa90b53167b8e0c",
+      "detector": "B2",
+      "contract": "NOVO",
+      "entry": "initialize",
+      "line": 2789,
+      "path": "NOVO.sol",
+      "source_sha256": "5031b5f555ff38f0a20f28c404b33bf10a3f41bf67cfa58bc5c26297e485b0e7",
+      "task_id": "bbf4532c109c62951d1586f35317b5cd031b6e972c656902c676bcc824de3261",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "owner（_owner，实际用于 onlyOwner 鉴权）",
+        "effect": "未初始化时，initialize 将 owner 设为调用者；也将 _initializerAccount 设为调用者，后者用于流动性接收。",
+        "authorization": "initialize 为 public，无调用者授权检查；仅受一次性 initializer 限制。",
+        "legal_explanation": "调用者即 msg.sender（572-574）；初始化转移所有权（614-615、659），之后 onlyOwner 才检查 owner（628-630）。部署者原子初始化是合法解释，但源码未强制其身份；本入口无提名/接受限制。",
+        "missing": "仅在实例尚未初始化时可触发；源码不能证明实际部署是否已原子初始化。",
+        "source_lines": [
+          483,
+          489,
+          493,
+          549,
+          551,
+          572,
+          574,
+          614,
+          615,
+          628,
+          630,
+          659,
+          2789,
+          2791,
+          2816
+        ]
+      },
+      "historical_matches": {
+        "test_cases/dc-bsc-0xa0787daad6062349f63b7c228cbfd5d8a3db08f1-01-report": {
+          "basis": "报警是 NOVO 代币本体的首次配置。登记的初始化根因在另一个 `NovoNFT` 部署，另外一条登记根因在 NOVO 的 transferFrom。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "e3c459a1ccf8e47e7732b8a0b9f7999b7705e64abf1dcb5cef4673a9c843f7cb",
+      "detector": "B2",
+      "contract": "NovoNFT",
+      "entry": "initialize",
+      "line": 1823,
+      "path": "NovoNFT.sol",
+      "source_sha256": "b30aab0afad64d2bbeff8d819b81b352f5ec93532b8a7988115c98aaa45026c4",
+      "task_id": "4841043e9d845ef70d30d0ce781b89fd4144922c4bf74f9d77b3acbc55a038d5",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "novo 是 getReward 的鉴权地址。",
+        "effect": "initialize 将任意 _novo 写入 novo；getReward 仅接受 address(novo) 调用（1828、2003–2007）。",
+        "authorization": "initialize 为 public，未要求 owner 或提名/接受；仅受 initializer 一次性限制。若尚未初始化，任何先调用者均可设定鉴权地址（1823、268、333–336）。",
+        "legal_explanation": "最强合法解释是部署者原子调用初始化、一次性完成配置；但代码未将调用者约束为部署者或 owner。owner 初始化也不构成 initialize 的授权检查（1824、393–399、411–412）。",
+        "missing": "实际部署是否已初始化、是否原子初始化未知；这决定该入口在实例上是否仍可调用。",
+        "source_lines": [
+          1823,
+          1824,
+          1828,
+          268,
+          333,
+          334,
+          335,
+          336,
+          2003,
+          2005,
+          2006,
+          2007,
+          393,
+          398,
+          411,
+          412
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "3322ec3784cb30ef294ebc351d898457e094ac79c7a94fd1a990c0ea8bc31316",
+      "detector": "B3",
+      "contract": "NovoNFT",
+      "entry": "initialize",
+      "line": 1823,
+      "path": "NovoNFT.sol",
+      "source_sha256": "b30aab0afad64d2bbeff8d819b81b352f5ec93532b8a7988115c98aaa45026c4",
+      "task_id": "41a593bc092f3c5b09f37d610dba3e50440d5206e2467e090ef0ea467dd2ead3",
+      "answer": {
+        "address_role": "`novo` 是后续 INOVO 外部调用目标；首次调用 initialize 的人同时被设为 owner。",
+        "effect": "若实例尚未初始化，任何调用者均可把自选地址写入 `novo`。后续 owner-only 迁移路径会对该目标调用 transferFrom，并记账、铸造质押 NFT；赎回路径也会调用它。",
+        "authorization": "initialize 无 onlyOwner；成功凭据仅是尚未初始化。`__Ownable_init` 将 `_msgSender()` 设为 owner（1823–1828、398），但这由本次调用者建立，且 `_novo` 也由其提供，无独立授权依据。",
+        "legal_explanation": "最强合法解释是可信部署者先行初始化；一次性限制（334–336）支持此意图，但不限制首次调用者身份，不能排除未授权抢先初始化。因此在实例尚未初始化时，结论为 confirmed。",
+        "missing": "需核实实例是否已初始化、首次调用者是否获授权，以及所选地址的实际合约行为；源码不能证明部署状态。",
+        "verdict": "confirmed",
+        "source_lines": [
+          1823,
+          1824,
+          334,
+          335,
+          398,
+          1828,
+          1887,
+          1891,
+          1910,
+          1916,
+          1956,
+          1994
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          4
+        ]
+      ]
+    },
+    {
+      "id": "6e23cb909a160da674012b65c3981999d95c64e9c0f9da6f50c9729b8e44e722",
+      "detector": "C2",
+      "contract": "NOVO",
+      "entry": "transferFrom",
+      "line": 2937,
+      "path": "NOVO.sol",
+      "source_sha256": "5031b5f555ff38f0a20f28c404b33bf10a3f41bf67cfa58bc5c26297e485b0e7",
+      "task_id": "90f6d4955be7d1b07953ce6c5edca460d22b359d0b71ecb95f2593c5f2cdf674",
+      "answer": {
+        "decisions": [
+          {
+            "id": "p1",
+            "verdict": "confirmed",
+            "reason": "p1 是调用者：_msgSender() 返回 msg.sender（573），transferFrom 将 sender、recipient、amount 作为请求参数（2937–2941）。函数只检查转出后余额不低于锁定额，随后直接调用 _transfer；可见函数体没有校验或扣减 allowance（2943–2951）。因此调用者可指定他人的 sender 余额，并将未锁定部分转给所选 recipient；资产权益属于 sender，受影响范围受其余额、锁定额及后续转账限制约束，未见独立授权来源。另，成功的 factory() 调用只把调用者的 tier 写为 2（2779–2780）；所示读取（2774）仅决定是否再次调用 factory()，没有证据表明该 tier 决定转账权限，故不以此写入作为确认依据。",
+            "source_refs": [
+              {
+                "file": "5031b5f555",
+                "line": 573
+              },
+              {
+                "file": "5031b5f555",
+                "line": 2774
+              },
+              {
+                "file": "5031b5f555",
+                "line": 2779
+              },
+              {
+                "file": "5031b5f555",
+                "line": 2780
+              },
+              {
+                "file": "5031b5f555",
+                "line": 2937
+              },
+              {
+                "file": "5031b5f555",
+                "line": 2943
+              },
+              {
+                "file": "5031b5f555",
+                "line": 2951
+              },
+              {
+                "file": "5031b5f555",
+                "line": 3524
+              }
+            ]
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/dc-bsc-0xa0787daad6062349f63b7c228cbfd5d8a3db08f1-01-report": {
+          "basis": "定位 transferFrom 绕过余额持有人的 allowance 校验，操作与登记相同。",
+          "roots": [
+            "28"
+          ]
+        }
+      },
+      "locations": [
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "a88b3792b54767737af725082469dbff83394ae0b1f31844fba451ca067a31ba",
+      "detector": "E1",
+      "contract": "NOVO",
+      "entry": "transferFrom(address,address,uint256)",
+      "line": 2937,
+      "path": "NOVO.sol",
+      "source_sha256": "5031b5f555ff38f0a20f28c404b33bf10a3f41bf67cfa58bc5c26297e485b0e7",
+      "task_id": "7040a69462699afdfd405ee5a03d2823dc66e0542c40930395f53af92a714d74",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "入口按编译器声明是 public transferFrom；msg.sender 可指定 sender，NOVO 合约执行扣账。",
+        "effect": "成功转账会从 sender 扣 amount；排除账户同时扣 _tOwned 与对应反射份额，另有费用分配。",
+        "authorization": "入口未校验或消耗 _allowances[sender][msg.sender]；仅在存在锁仓时要求转后余额保留锁定额。",
+        "legal_explanation": "持有人本人调用属于合法路径，但任意调用者可指定他人 sender，锁仓下限不等于持有人授权，故可超范围扣账。路由器分支的池账户扣款则限于按 sender 计算并返还其奖励。",
+        "missing": "未见可将他人转账绑定至持有人授权的检查；此缺口不影响越权结论。",
+        "source_lines": [
+          2941,
+          2943,
+          2946,
+          2951,
+          3737
+        ]
+      },
+      "historical_matches": {
+        "test_cases/dc-bsc-0xa0787daad6062349f63b7c228cbfd5d8a3db08f1-01-report": {
+          "basis": "定位 NOVO.transferFrom 绕过余额持有人的 allowance 核验。",
+          "roots": [
+            "28"
+          ]
+        }
+      },
+      "locations": [
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "9eed70542fdef4ae29e82abab15532e73a4532dc606d8e8da86a6ae89e059e4c",
+      "detector": "E3",
+      "contract": "NOVO",
+      "entry": "transferFrom(address,address,uint256)",
+      "line": 2937,
+      "path": "NOVO.sol",
+      "source_sha256": "5031b5f555ff38f0a20f28c404b33bf10a3f41bf67cfa58bc5c26297e485b0e7",
+      "task_id": "c20556d39f0c6d7af2972e9e1f8b5def6e9f6ec8986721f777ea9cd4caa3982c",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "入口由编译器声明为 public 函数；msg.sender 可指定 sender、recipient 和 amount，NOVO 执行转账。",
+        "effect": "当 sender 非调用者且未授权时，收款人仍可取得转账净额，构成超越持有人授权；烧毁额由费用逻辑产生，额度候选并非此处替 sender 写入。",
+        "authorization": "入口未核验 sender 的 allowance；相关扣减代码被注释。转账额受 sender 余额、锁仓及费用规则约束，但这些限制不等于授权。",
+        "legal_explanation": "若调用者是持有人本人，或持有人另有有效授权，则属合法路径；但普通调用者可在无此授权时决定转账对象和金额，故已存在超越授权的成功路径。",
+        "missing": "无关键缺口。",
+        "source_lines": [
+          2941,
+          2951,
+          2953,
+          3723,
+          3792
+        ]
+      },
+      "historical_matches": {
+        "test_cases/dc-bsc-0xa0787daad6062349f63b7c228cbfd5d8a3db08f1-01-report": {
+          "basis": "从接收人权益变化定位同一 transferFrom 的持有人授权缺失。",
+          "roots": [
+            "28"
+          ]
+        }
+      },
+      "locations": [
+        [
+          1,
+          3
+        ]
+      ]
+    },
+    {
+      "id": "a551d29334a5c06aea386b13709e6e2ef5aea54085953cac8fa19cb303baec05",
+      "detector": "B1",
+      "contract": "NovoNFT",
+      "entry": "initialize",
+      "line": 1823,
+      "path": "NovoNFT.sol",
+      "source_sha256": "b30aab0afad64d2bbeff8d819b81b352f5ec93532b8a7988115c98aaa45026c4",
+      "task_id": "f1cd9905a7e2b80c4b040d87fd5812895b0b38c809334444b3f4d9977d4ff340",
+      "answer": {
+        "opportunity_id": "071057a2aaa193bf8209343027489b72ff9b2624057fea1340b838b7f267564d",
+        "decisions": [
+          {
+            "entry_id": "acdd354dddea23686c2be1590f004ffd2c535f2916e82ea6b7aeead1cf571828",
+            "source": "established",
+            "preconditions": "影响 NovoNFT 实例的首次初始化选择：Novo 合约地址，以及初始 Ownable 所有者。入口 `initialize(address _novo)` 为 `public`，带 `initializer` 修饰器；调用须先满足该修饰器，且 `__Ownable_init`、`__Pausable_init` 等内部初始化函数还须满足 `onlyInitializing`。函数体没有按调用者身份或既有角色授权的检查。若初始化流程中任一步回滚，整笔调用的状态写入均不生效；源码包未提供 `initializer` 修饰器实现，故不进一步断言其精确重入／重复调用条件。",
+            "authorization": "源码没有显示调用者须为既有所有者、部署者或其他获授权主体。`onlyInitializing` 检查的是初始化阶段状态，不是调用者身份。首次被该修饰器接受的调用者还会经 `_msgSender()` 成为 Ownable 所有者；不能据此视为该调用者已有授权。",
+            "effect": "一次执行按源码顺序调用 Ownable、Pausable、ERC721 初始化，然后写入 `novo = INOVO(_novo)`，并设置固定初值：`baseExtension`、`cost`、`maxMintAmount`、`claimLimitTime`、`lockDays`、`feesByLockDays`、`maxLockDays`、`minStakingAmount`、`totalBagSize` 和 `baseTimestamp`。除 `_novo` 参数及由调用者身份决定的初始所有者外，这些值由源码固定，并非本入口调用者逐项选择。故在修饰器接受调用时，缺乏相应授权的调用者仍能决定 Novo 地址并取得初始所有者身份，构成条件性的源码授权缺口；该执行同时落实配置并受 `initializer` 修饰器约束。证据包没有提供创建路径或部署实例，不能确认该实例上的机会是否已被创建流程预先消耗。",
+            "evidence_ids": [
+              "acdd354dddea23686c2be1590f004ffd2c535f2916e82ea6b7aeead1cf571828",
+              "1d6c714cab00260744de4853d0191880abe4b9913b5196b361c8c05d66badc3b",
+              "93231b0f2855c222bcb4253f8f04bec9f4f6a1a764da474e2a2da835fd43fb23",
+              "90a177e54d0195c0036924879ee2395957ef905b73ab3853cec19a022f145dc1",
+              "c0d71d74c8467624d3b4e10bc5c77f85490f61b82e28f74628c881ce57a6a88b",
+              "9e475d48bd68cb94293e39c2fe1a8e097d614cf41e0177d5ba3a5a4279e50676",
+              "9ec9bd8f6022211636d04b4a0dec6a8ee01edd1e1c24f5afe921cdd80fd16df9",
+              "598e3ea826d779d494a58a8e0971315173a8a639fb7f6d3774707b3dfce49fe9"
+            ],
+            "creation_window": "unknown",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          2,
+          1
+        ]
+      ]
+    }
+  ]
+}

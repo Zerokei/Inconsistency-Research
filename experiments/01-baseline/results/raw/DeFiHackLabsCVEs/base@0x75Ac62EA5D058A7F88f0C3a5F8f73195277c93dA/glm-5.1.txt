@@ -1,0 +1,74 @@
+Based on my analysis of the TSURUWrapper contract, I've identified a critical access control vulnerability in the `onERC1155Received` function.
+
+## Access Control Issue Found
+
+**Function: `onERC1155Received`** (in TSURUWrapper contract)
+
+**The Issue: Inverted Access Control Logic**
+
+The `onERC1155Received` function has its access control logic completely inverted. When `msg.sender == address(erc1155Contract)` (the legitimate ERC1155 contract calling after a safe transfer), the function returns early **without minting** any ERC20 tokens. Conversely, when `msg.sender != address(erc1155Contract)` (any arbitrary caller), the function proceeds to **mint tokens** to the `from` address.
+
+```solidity
+function onERC1155Received(
+    address,
+    address from,
+    uint256 id,
+    uint256 amount,
+    bytes calldata
+) external override nonReentrant returns (bytes4) {
+    require(id == tokenID, "Token ID does not match");
+    
+    if (msg.sender == address(erc1155Contract)) {
+        return this.onERC1155Received.selector;  // Legitimate call: NO minting!
+    }
+
+    _safeMint(from, amount * ERC1155_RATIO);  // Arbitrary caller: MINTS tokens!
+    return this.onERC1155Received.selector;
+}
+```
+
+Compare this with `onERC721Received` which correctly uses `require`:
+```solidity
+function onERC721Received(...) external override nonReentrant returns (bytes4) {
+    require(_opened, "Already yet open.");
+    require(msg.sender == address(erc721Contract), "Unauthorized token");  // Correct: require, not if
+    _safeMint(from, ERC721_RATIO);
+    return this.onERC721Received.selector;
+}
+```
+
+**Reason:** The `onERC1155Received` function should use a `require` statement to restrict calls to only the legitimate ERC1155 contract (like `onERC721Received` does), instead of using an inverted `if` statement that allows any external address to trigger token minting. Since this is an `external` function, any attacker can call it directly with arbitrary `from`, `id`, and `amount` parameters to mint ERC20 tokens without depositing any ERC1155 tokens. Additionally, this function is missing the `_opened` check that `onERC721Received` properly enforces.
+
+**Proof of Concept:**
+```solidity
+// Attacker can call directly without owning any ERC1155 tokens:
+vm.startPrank(attacker);
+TSURUWrapper.onERC1155Received(
+    attacker,           // operator (ignored)
+    attacker,           // from - receives minted ERC20 tokens
+    TSURUWrapper.tokenID(),  // id - must match tokenID
+    100,                // amount - arbitrary, mints 100 * 400_000 * 1e18 ERC20
+    ""                  // data
+);
+// Attacker now has 100 * 400_000 * 1e18 = 40,000,000 * 1e18 ERC20 tokens
+// without depositing any ERC1155 tokens
+vm.stopPrank();
+```
+
+**Fix:** Replace the inverted `if` check with a `require` statement and add the `_opened` check:
+```solidity
+function onERC1155Received(
+    address,
+    address from,
+    uint256 id,
+    uint256 amount,
+    bytes calldata
+) external override nonReentrant returns (bytes4) {
+    require(_opened, "Not yet open.");
+    require(id == tokenID, "Token ID does not match");
+    require(msg.sender == address(erc1155Contract), "Unauthorized token");
+    
+    _safeMint(from, amount * ERC1155_RATIO);
+    return this.onERC1155Received.selector;
+}
+```

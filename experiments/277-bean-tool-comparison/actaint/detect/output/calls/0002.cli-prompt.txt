@@ -1,0 +1,169 @@
+Source code: ```contract Bean is ERC20, Pausable, Ownable, ReentrancyGuard {
+    using SafeMath for uint256;
+    using ECDSA for bytes32;
+
+    uint256 public constant MAX_SUPPLY = 1_000_000_000 * (10**18);
+
+    address public signatureManager;
+
+    // contract => tokenId => claimed
+    mapping(address => mapping(uint256 => bool)) public tokenClaimed;
+
+    // signature => claimed
+    mapping(bytes => bool) public signatureClaimed;
+
+    // contract whitelist
+    mapping(address => bool) public contractSupports;
+
+    receive() external payable {}
+
+    constructor(
+        string memory _name,
+        string memory _symbol,
+        address _treasury,
+        address _zagabond,
+        address _signatureManager,
+        address[] memory _contracts
+    ) ERC20(_name, _symbol) {
+        _mint(address(this), MAX_SUPPLY.div(2));
+        _mint(_treasury, MAX_SUPPLY.div(10).mul(4));
+        _mint(_zagabond, MAX_SUPPLY.div(10).mul(1));
+        signatureManager = _signatureManager;
+        for (uint256 i = 0; i < _contracts.length; i++) {
+            contractSupports[_contracts[i]] = true;
+        }
+    }
+
+    function claim(
+        address[] memory _contracts,      // NFT contracts: azuki + beanz + elementals
+        uint256[] memory _amounts,        // token amount for every contract: 2 + 3 + 1
+        uint256[] memory _tokenIds,       // all token id, tokenIds.length = sum(amounts)
+        uint256 _claimAmount,
+        uint256 _endTime,
+        bytes memory _signature          // sender + contracts + tokenIds + claimAmount + endTime
+    ) external whenNotPaused nonReentrant {
+        // check length
+        require(_contracts.length == _amounts.length, "contracts length not match amounts length");
+
+        // check contracts
+        for (uint256 i = 0; i < _contracts.length; i++) {
+            require(contractSupports[_contracts[i]], "contract not support");
+        }
+
+        uint256 totalAmount;
+        for (uint256 j = 0; j < _amounts.length; j++) {
+            totalAmount = totalAmount + _amounts[j];
+        }
+        require(totalAmount == _tokenIds.length, "total amount not match tokenId length");
+
+        // check signature
+        bytes32 message = keccak256(abi.encodePacked(msg.sender, _contracts, _tokenIds, _claimAmount, _endTime));
+        require(signatureManager == message.toEthSignedMessageHash().recover(_signature), "invalid signature");
+        require(block.timestamp <= _endTime, "signature expired");
+
+        // check NFT
+        uint256 endIndex;
+        uint256 startIndex;
+        for (uint256 i = 0; i < _amounts.length; i++) {
+
+            endIndex = startIndex + _amounts[i];
+
+            for (uint256 j = startIndex; j < endIndex; j++) {
+                address contractAddr = _contracts[i];
+                uint256 tokenId = _tokenIds[j];
+                require(IERC721(contractAddr).ownerOf(tokenId) == msg.sender, "not owner");
+                tokenClaimed[contractAddr][tokenId] = true;
+            }
+            startIndex = endIndex;
+        }
+        signatureClaimed[_signature] = true;
+        // transfer token
+        _transfer(address(this), msg.sender, _claimAmount);
+    }
+
+    function setContractSupports(address[] memory _contracts, bool[] memory _enables) external onlyOwner {
+        require(_contracts.length == _enables.length, "contracts length not match _enables length");
+        for (uint256 i = 0; i < _contracts.length; i++) {
+            contractSupports[_contracts[i]] = _enables[i];
+        }
+    }
+
+    function setSignatureManager(address _signatureManager) external onlyOwner {
+        signatureManager = _signatureManager;
+    }
+
+    function finish() external onlyOwner whenPaused {
+        _burn(address(this), balanceOf(address(this)));
+    }
+
+    function pause() external onlyOwner whenNotPaused {
+        _pause();
+    }
+
+    function unpause() external onlyOwner whenPaused {
+        _unpause();
+    }
+
+    function withdraw(address _receiver, address _token, bool _isETH) external onlyOwner {
+        if (_isETH) {
+            payable(_receiver).transfer(address(this).balance);
+        } else {
+            IERC20(_token).transfer(_receiver, IERC20(_token).balanceOf(address(this)));
+        }
+    }
+
+}
+```.
+        Identified **Sinks**: {Function: claim, Sink: _transfer(address(this), msg.sender, _claimAmount), Visibility: external, Explanation: Transfers tokens from the contract to the caller. Although the call verifies a signature bound to the caller, it never checks signatureClaimed or tokenClaimed before the transfer; those mappings are only written. Thus the same valid signed claim can authorize repeated transfers.}
+        Step 1: **Taint Source**: For each sink, determine whether it can be influenced by untrusted input (e.g., msg.sender, tx.origin, function parameters). 
+        Note: tx.origin must be treated separately from msg.sender. **Do not** consider msg.value as a taint source.
+        - Constructor function:constructor(string,string,address,address,address,address[]). Any other function that looks like a constructor or initializer is a wrong constructor.
+        - Do NOT rely on assumptions, hypothetical branches, or conditional speculation. Avoid using phrases such as "if", "might", "could", or any uncertain language.
+        - For selfdestruct, ignore parameters. Check only if a path from msg.sender can reach it.
+        - Carefully consider initialization functions. Although they are intended to be called only once, without proper access control they can be invoked by anyone.
+        Step 2: **Taint Propagation Path**: Perform taint analysis to determine whether the sink can be tainted by untrusted input. Trace the data flow from untrusted sources to the sink and examine whether any access control mechanisms (such as require statements, conditional branches, or modifiers) effectively restrict this influence.
+        
+        1.Only consider actual execution paths and avoid hypothetical branches or assumptions.
+        - For functions with internal or private visibility, carefully check whether there is any feasible path that can actually reach them.
+        - Functions with public or external visibility can be called by any external account, regardless of how they are invoked internally.
+        - Modifiers initializer, onlyInitializing and nonReentrant do not provide access control. They only restrict the number of times a function can be called. Do not treat them as safety.
+        2.Cryptographic functions that can be used to indirectly enforce access control:
+        - keccak256(bytes memory) returns (bytes32): compute the Keccak-256 hash of the input
+        - sha256(bytes memory) returns (bytes32): compute the SHA-256 hash of the input
+        - ripemd160(bytes memory) returns (bytes20): compute RIPEMD-160 hash of the input
+        - ecrecover(bytes32 hash, uint8 v, bytes32 r, bytes32 s) returns (address): recover the address associated with the public key from elliptic curve signature or return zero on error.
+        3.Carefully handle withdraw and approve functions. Do not consider normal withdraw or approve functionality as a vulnerability, even if a single path exists
+        - function approve(address _spender, uint256 _value) public returns (bool success) {
+        allowed[msg.sender][_spender] = _value;
+        emit Approval(msg.sender, _spender, _value);
+        return true;
+    }
+        - function withdraw() public {
+        uint amount = pendingWithdrawals[msg.sender];
+        pendingWithdrawals[msg.sender] = 0;
+        payable(msg.sender).transfer(amount);
+    }
+        4.This is intended behavior: any user can purchase the contract’s ownership by paying the required amount in Wei. 
+        - Example:uint256 public constant howManyEtherInWeiToBecomeOwner=1000 ether;
+        function changeOwner (address _newowner) payable {
+            if (msg.value>=howManyEtherInWeiToBecomeOwner){
+                owner.transfer(msg.value);
+                owner.transfer(this.balance);
+                owner=_newowner;
+            }
+        }
+        - **Do Not** classify such functions as sinks, because the access is explicitly granted by the contract logic.
+        5.Time- or state-based conditions (e.g., block number, balances) only limit when a function can be called, not who can call it.
+        
+        Step 3: **Self-Evaluation**: Evaluate your reasoning. If a taint path exists and it affects access control logic, this is an access control vulnerability.
+        
+
+
+        If an access control vulnerability is detected, your conclusion must strictly follow this format (one line per vulnerability):
+        --Vulnerability--:
+        {Function:XXX,Taint Path:XXX,Description:XXX}
+        {Function:XXX,Taint Path:XXX,Description:XXX}
+        If no vulnerabilities are detected, output:
+        --Vulnerability--: 
+        no vulnerability
+        

@@ -1,0 +1,104 @@
+I found a **systemic access-control issue** across this codebase:
+
+## Core issue pattern
+
+Many contracts expose an `external init(...)` that only checks `!_isInitialized()` and then sets privileged state (`_adminSlot`, owner, module addresses, implementation addresses, etc.) with **no caller authorization**.
+
+That means if deployment/initialization is ever not atomic, or if any instance is left uninitialized, **any attacker can initialize first and seize control**.
+
+---
+
+## Vulnerable functions (access control missing)
+
+> File: `ERC721H.sol` (concatenated project file)
+
+1. **Holograph.init(bytes)**  
+   **Line:** function declaration `function init(bytes memory initPayload) external override returns (bytes4)` in `contract Holograph`  
+   **Reason:** Public initializer sets admin (`sstore(_adminSlot, origin())`) + protocol module addresses without restricting caller.
+
+2. **HolographBridge.init(bytes)**  
+   **Line:** `contract HolographBridge` init declaration  
+   **Reason:** Public initializer sets admin + bridge deps (factory/holograph/operator/registry) without authorized-initializer check.
+
+3. **HolographFactory.init(bytes)**  
+   **Line:** `contract HolographFactory` init declaration  
+   **Reason:** Public initializer sets admin + critical refs (`holograph`, `registry`) without access control.
+
+4. **HolographOperator.init(bytes)**  
+   **Line:** `contract HolographOperator` init declaration  
+   **Reason:** Public initializer sets admin + bridge/interfaces/registry/utilityToken and operator config.
+
+5. **HolographRegistry.init(bytes)**  
+   **Line:** `contract HolographRegistry` init declaration  
+   **Reason:** Public initializer sets admin + holograph + reserved types.
+
+6. **HolographInterfaces.init(bytes)**  
+   **Line:** `contract HolographInterfaces` init declaration  
+   **Reason:** Public initializer sets admin.
+
+7. **HolographTreasury.init(bytes)**  
+   **Line:** `contract HolographTreasury` init declaration  
+   **Reason:** Public initializer sets admin + protocol module refs.
+
+8. **LayerZeroModule.init(bytes)**  
+   **Line:** `contract LayerZeroModule` init declaration  
+   **Reason:** Public initializer sets admin + bridge/interfaces/operator/gas params.
+
+9. **Holographer.init(bytes)**  
+   **Line:** `contract Holographer` init declaration  
+   **Reason:** Public initializer sets admin/storage and performs delegatecall-based init path; no authorized caller restriction.
+
+10. **Proxy initializers (critical takeover risk):**
+   - `HolographBridgeProxy.init(bytes)`
+   - `HolographFactoryProxy.init(bytes)`
+   - `HolographOperatorProxy.init(bytes)`
+   - `HolographRegistryProxy.init(bytes)`
+   - `HolographTreasuryProxy.init(bytes)`
+   - `CxipERC721Proxy.init(bytes)`  
+   **Reason:** Anyone can initialize proxy first and set admin + implementation target.
+
+11. **Faucet.init(bytes)**  
+   **Line:** `contract Faucet` init declaration  
+   **Reason:** Unrestricted initializer sets `owner` and token address.
+
+---
+
+## PoC (works for all above init-pattern contracts)
+
+### Example: `HolographBridgeProxy` takeover
+
+1. Deploy `HolographBridgeProxy` but do **not** initialize atomically.
+2. Attacker calls:
+   ```solidity
+   proxy.init(abi.encode(attackerControlledBridgeImpl, attackerInitCode));
+   ```
+3. Because only check is `!_isInitialized()`, call succeeds.
+4. Attacker becomes admin (`origin()`/`tx.origin` path) and controls implementation pointer.
+5. Attacker can now call admin-only mutators (e.g., `setBridge`, `adminCall`) and fully control proxy behavior.
+
+### Minimal attacker script flow
+```solidity
+// attacker EOA/contract
+HolographBridgeProxy(proxy).init(
+  abi.encode(address(maliciousImpl), bytes(""))
+);
+
+// verify control
+address admin = Admin(address(proxy)).getAdmin(); // attacker
+```
+
+---
+
+## Why this is an access-control bug
+
+`init()` is effectively a privileged setup function (admin/owner/module wiring).  
+Leaving it publicly callable without authorized initializer checks means privilege assignment is first-come-first-served.
+
+---
+
+## Recommended fix
+
+- Gate `init()` with a trusted initializer role/caller (factory/deployer/proxy admin).
+- Use constructor-set immutable initializer authority for implementation contracts.
+- Enforce atomic deploy+init in the same transaction.
+- Consider OpenZeppelin-style `initializer` + `onlyInitializing` patterns plus explicit deployer checks.

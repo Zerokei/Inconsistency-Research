@@ -1,0 +1,53 @@
+After reviewing the flattened `VotiumStrategyCore.sol` file (which also includes `VotiumStrategy` and `AfEth`), I found **2 access-control issues**.
+
+---
+
+1. **Function `depositRewards(uint256 _amount)` in `VotiumStrategyCore`**  
+   **Line:** declaration line at `function depositRewards(uint256 _amount) public payable` (inside `contract VotiumStrategyCore`)  
+   **Issue:** Missing privileged access control (`onlyOwner`, `onlyRewarder`, or `onlyManager`-style check).  
+   **Why it matters:**  
+   - This function executes strategy-critical actions (buy CVX + lock CVX).  
+   - Any external account can trigger this logic and control execution timing.  
+   - It uses `_amount` (not `msg.value`) as spend amount, so an attacker can force usage of ETH already sitting in the contract balance (if any), even when sending little/no ETH.
+
+   **PoC (conceptual):**
+   1. Ensure strategy contract has ETH balance (e.g., via accidental transfer / forced ETH / prior operations).
+   2. Attacker calls:
+      ```solidity
+      VotiumStrategyCore.depositRewards{value: 0}(existingBalance);
+      ```
+   3. Contract spends its own ETH to swap+lock CVX without authorized caller validation.
+
+---
+
+2. **Function `depositRewards(uint256 _amount)` in `AfEth`**  
+   **Line:** declaration line at `function depositRewards(uint256 _amount) public payable` (inside `contract AfEth`)  
+   **Issue:** Missing caller restriction for a treasury/reward-routing function.  
+   **Why it matters:**  
+   - This function is effectively a privileged reward distribution/rebalancing entrypoint.
+   - Any address can invoke it and trigger:
+     - fee payout to `feeAddress`,
+     - strategy allocation decisions,
+     - external calls into SafEth/Votium strategy.
+   - It also trusts user-supplied `_amount` instead of enforcing `msg.value == _amount`, allowing a caller to force spending of existing contract ETH balance (if present).
+
+   **PoC (conceptual):**
+   1. Contract has ETH balance (from any source).
+   2. Attacker calls:
+      ```solidity
+      AfEth.depositRewards{value: 0}(X);
+      ```
+      where `X <= address(afEth).balance`.
+   3. Function executes fee transfer + deposits using contract-held ETH, even though caller is unauthorized.
+
+---
+
+### Recommended fixes
+- Add explicit authorization:
+  - `VotiumStrategyCore.depositRewards` → restrict to trusted role (`onlyOwner` / `onlyRewarder` / dedicated `onlyManager`).
+  - `AfEth.depositRewards` → restrict to `vEthAddress` (or owner/rewarder role).
+- Enforce accounting integrity in both:
+  ```solidity
+  require(msg.value == _amount, "amount/value mismatch");
+  ```
+- Optional hardening: reject unexpected ETH sources or handle them via owner-controlled sweep logic.

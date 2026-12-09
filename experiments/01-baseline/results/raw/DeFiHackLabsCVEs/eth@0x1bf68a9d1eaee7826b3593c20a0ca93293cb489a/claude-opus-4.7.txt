@@ -1,0 +1,69 @@
+# Access Control Audit Analysis
+
+## Context
+This is a multi-sig wallet-based vault that holds ETH and ERC20 tokens. Privileged actions should be restricted to wallet-controlled (multi-sig approved) transactions via `onlyWallet` modifier, while user-facing functions like `deposit` are intentionally public.
+
+## Vulnerabilities Found
+
+### 1. `addTransaction` (MultiSigWallet.sol, lines ~258-272 / MainContractFlattened.sol)
+
+```solidity
+function addTransaction(address destination, uint value, bytes memory data)
+    public
+    notNull(destination)
+    returns (uint transactionId)
+```
+
+**Issue:** This function is declared `public` instead of `internal`. The original Gnosis MultiSigWallet declares this as `internal`. By being public, anyone (not just an owner) can submit transactions directly to the transaction queue.
+
+**Impact:** Although confirmations are still required via `confirmTransaction` (which has `ownerExists(msg.sender)` modifier), an unauthorized actor can spam-fill `transactions[]`, increment `transactionCount`, and emit misleading `Submission` events. Combined with the lack of `transactionExists` check on `confirmTransaction` interaction, this may pollute storage and mislead off-chain monitoring tools. It also slightly weakens the `submitTransaction` design contract (which is gated only by relying on `confirmTransaction` later).
+
+**PoC:**
+```solidity
+// Any random address can do:
+vault.addTransaction(attackerAddress, 1 ether, "");
+// transactionCount increases, Submission event fires - though execution still requires owner confirmations.
+```
+
+---
+
+### 2. `executeTransaction` (MultiSigWallet.sol)
+
+```solidity
+function executeTransaction(uint transactionId)
+    public
+    notExecuted(transactionId)
+```
+
+**Issue:** Unlike the canonical Gnosis MultiSigWallet, this version of `executeTransaction` does **not** include the `ownerExists(msg.sender)` modifier. The comment even says "Allows anyone to execute a confirmed transaction."
+
+**Impact:** While this requires the transaction to already be confirmed by `required` owners, the missing modifier means non-owners can trigger arbitrary already-confirmed transactions. Generally low risk because confirmation is still required, but it deviates from the standard authorization pattern and can be exploited if an attacker can grief execution timing (e.g., front-running, executing during unfavorable conditions, or causing the `txn.executed = false` rollback path to spam events).
+
+---
+
+### 3. Fallback / Delegatecall Routing in `EthVault` (EthVault.sol)
+
+```solidity
+function () payable external {
+    address impl = implementation;
+    require(impl != address(0));
+    assembly { ... delegatecall(gas, impl, ptr, calldatasize, 0, 0) ... }
+}
+```
+
+**Issue (functional, related to access control on implementation functions):** The `EthVaultImpl` privileged setters (`changeActivate`, `setTetherAddress`, `setValidChain`) use `onlyWallet` (msg.sender == address(this)). When called through the proxy via delegatecall, `msg.sender` is the original external caller — so `onlyWallet` check correctly compares external caller vs `address(this)`. This correctly forces the call to come from a multi-sig executed transaction targeting the vault itself. **This is properly designed.**
+
+However, note that `EthVaultImpl` is constructed standalone using `EthVault(_owner, _owner.length, address(0), address(0))`. If anyone calls the implementation contract directly (not through delegatecall), `address(this)` is the implementation — and an attacker could attempt to trick the implementation contract directly. But because `onlyWallet` requires `msg.sender == address(this)`, direct calls still fail. Acceptable.
+
+---
+
+## Summary of Confirmed Access-Control Issues
+
+| # | Function | Location | Issue |
+|---|----------|----------|-------|
+| 1 | `addTransaction` | MultiSigWallet.sol | Should be `internal`, but is `public`; anyone can inject transactions into the queue and emit `Submission` events. |
+| 2 | `executeTransaction` | MultiSigWallet.sol | Missing `ownerExists(msg.sender)` check; non-owners can trigger execution of confirmed txns (deviation from canonical Gnosis MultiSig). |
+
+### Primary Recommendation
+- Change `addTransaction` visibility from `public` to `internal` (as in the original Gnosis MultiSigWallet).
+- Add `ownerExists(msg.sender)` modifier to `executeTransaction`.

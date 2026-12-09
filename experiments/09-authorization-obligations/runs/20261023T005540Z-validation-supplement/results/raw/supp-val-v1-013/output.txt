@@ -1,0 +1,127 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed both supplied Solidity units, including NOVO transfers, staking certificates, approvals, initialization, migration, administrative controls and inherited ERC721 behavior. Equivalent defects in the two units are merged.",
+  "findings": [
+    {
+      "id": "AUTH-01",
+      "title": "NOVO transferFrom spends other accounts' tokens without allowance",
+      "authorization_rule": "A spender may transfer another account's NOVO only within that account's granted allowance, consuming the amount spent.",
+      "rule_basis": "Explicit interface requirements describe transferFrom as using and deducting the caller's allowance. Approval setters and allowance storage implement that delegation model.",
+      "locations": [
+        {
+          "file": "unit_001.sol",
+          "line": 1754,
+          "evidence": "transferFrom is documented to use the allowance mechanism and deduct the amount from the caller's allowance."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 2955,
+          "evidence": "_transfer(sender, recipient, amount) executes; the allowance subtraction and update at lines 2957–2964 are commented out."
+        },
+        {
+          "file": "unit_002.sol",
+          "line": 2951,
+          "evidence": "The same transfer executes with the allowance enforcement at lines 2953–2960 commented out."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 3712,
+          "evidence": "_transferStandard debits the supplied sender and credits the supplied recipient."
+        }
+      ],
+      "reachable_path": [
+        "An unrelated, nonblacklisted caller invokes NOVO.transferFrom(victim, recipient, amount), including with zero allowance.",
+        "The function checks the victim's staking lock but never checks the caller's spending authority.",
+        "_transfer checks blacklist, address, balance-related and trading conditions, then _tokenTransfer updates balances.",
+        "No subsequent allowance check can revert the unauthorized debit."
+      ],
+      "preconditions": [
+        "NOVO is successfully initialized and configured with a functioning NovoNFT reference.",
+        "The victim has sufficient unlocked tokens and all applicable transfer business conditions pass.",
+        "A concrete path uses the current initial owner as victim: its fee exemption avoids the missing fee-tier index, and sender == owner passes the prelaunch trading gate.",
+        "Automatic swap thresholds are not reached, or the external operations complete."
+      ],
+      "impact": "An unapproved caller can redirect unlocked balances, including the initial owner's balance. Existing allowances are neither enforced nor consumed.",
+      "counterevidence_considered": [
+        "Staking locks restrict the transferable amount, not who may spend it.",
+        "Blacklist and anti-whale checks do not establish consent from the sender.",
+        "The prelaunch gate checks the supplied sender rather than authenticating the caller; it does not protect the owner's balance.",
+        "Fee-bearing transfers can revert because tier 2 is initially absent, but fee-exempt paths remain available.",
+        "The NFT's separate transferFrom implementation correctly checks NFT approvals; it does not protect NOVO.transferFrom."
+      ],
+      "root_cause": "B4: the delegated token-transfer path omits its entire allowance authorization unit. The missing consumption is part of the same removed unit.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-02",
+      "title": "Transferring a staking certificate removes the original holder's NOVO lock",
+      "authorization_rule": "NOVO committed to staking must remain unavailable for spending until the staking release conditions are satisfied.",
+      "rule_basis": "Source-supported inference from the explicit 'locked the NOVO of staking holders' transfer checks, staking's balance validation, and unstaking's minimum-duration requirement and early-release fees.",
+      "locations": [
+        {
+          "file": "unit_001.sol",
+          "line": 2328,
+          "evidence": "unstaking requires the minimum locking duration before removing the stake."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 2492,
+          "evidence": "getLockedAmountByAddress derives locks exclusively from walletOfOwner, i.e. current NFT ownership."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 1269,
+          "evidence": "Inherited NFT transfer changes ownership and enumeration without moving NOVO or retaining the original account's lock."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 2902,
+          "evidence": "NOVO.transfer enforces only the lock currently returned for msg.sender."
+        },
+        {
+          "file": "unit_002.sol",
+          "line": 2488,
+          "evidence": "The duplicate lock lookup likewise uses current NFT ownership; inherited ownership changes occur at lines 1265–1267."
+        },
+        {
+          "file": "unit_002.sol",
+          "line": 2898,
+          "evidence": "The duplicate NOVO.transfer relies on that ownership-derived lock."
+        }
+      ],
+      "reachable_path": [
+        "A funded account mints a staking certificate; its NOVO remains in its own balance.",
+        "Before the minimum unstaking duration, it calls the inherited NFT transferFrom to send the certificate to another address.",
+        "NFT ownership and enumeration change, but no NOVO moves and no staking-duration or release-fee check runs.",
+        "The original account now has no certificate, so getLockedAmountByAddress returns zero.",
+        "The original account spends the previously locked NOVO through its own NOVO.transfer."
+      ],
+      "preconditions": [
+        "The supplied NOVO and NovoNFT implementations are initialized and linked.",
+        "Minting is unpaused and the staker meets the minimum stake and mint-cost conditions.",
+        "The final NOVO transfer meets trading, blacklist and other business conditions; transferring to the fee-exempt owner avoids the initially absent fee tier."
+      ],
+      "impact": "A staker can spend committed NOVO before the minimum locking period and without the release fee. The certificate instead imposes its lock on the recipient's separate NOVO balance.",
+      "counterevidence_considered": [
+        "The NFT transfer is legitimately authorized by its owner; the defect is its effect on the separate NOVO spending restriction.",
+        "Transferable staking certificates could be intentional, but this implementation neither transfers the backing NOVO nor preserves its original lock.",
+        "The stake record remains present, but NOVO no longer consults it for the original holder.",
+        "This path uses the holder's own NOVO.transfer and does not depend on AUTH-01."
+      ],
+      "root_cause": "B1: a valid NFT ownership transfer changes authorization-relevant lock attribution without preserving the restriction on the underlying staked funds.",
+      "confidence": "high"
+    }
+  ],
+  "uncertainties": [
+    "Deployment and proxy initialization are unspecified. Nested initializer modifiers reject NOVO initialization after code exists, while the initializer explicitly permits construction-context nesting; actual deployment success is not established.",
+    "Initialization creates only fee tiers 0 and 1, but fee-bearing transfers select tier 2. Such transfers revert until an owner adds another tier. No deployed tier configuration was supplied.",
+    "claimLimitTime is stored but unused. The source does not sufficiently specify a reward-claim entitlement or cadence to establish an independent authorization violation.",
+    "Router detection accepts any successful factory() response, but the resulting account-tier mapping is not used for transfer fee selection here; no independent protected effect from spoofing that classification was established.",
+    "Migration has an explicit privileged path. Its omission of ordinary transfer restrictions was not treated as a violation without evidence excluding migration exceptions."
+  ],
+  "coverage_limits": [
+    "Static review only; no tools, compilation or execution tests were used.",
+    "External router, factory, migration and proxy implementations were not supplied.",
+    "Findings describe source-supported conditional paths, not verified deployed states."
+  ]
+}

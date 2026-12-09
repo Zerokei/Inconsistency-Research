@@ -1,0 +1,397 @@
+// src-50c2d35c86a1ad2bb6bd:47418:478
+function getUserTokensAndClaimable(address user) public view returns (UserClaimData[] memory) {
+        address[] memory tokens = getUserTokens(user);
+        UserClaimData[] memory result = new UserClaimData[](tokens.length);
+        for (uint256 i = 0; i < tokens.length; i++) {
+            address token = tokens[i];
+            uint256 claimable = getClaimableFees(token, user);
+            result[i] = UserClaimData(claimable, token);
+        }
+        return result;
+    }
+
+// src-50c2d35c86a1ad2bb6bd:57758:298
+function buyCurvesToken(address curvesTokenSubject, uint256 amount) public payable {
+        uint256 startTime = presalesMeta[curvesTokenSubject].startTime;
+        if (startTime != 0 && startTime >= block.timestamp) revert SaleNotOpen();
+
+        _buyCurvesToken(curvesTokenSubject, amount);
+    }
+
+// src-50c2d35c86a1ad2bb6bd:64984:710
+function buyCurvesTokenForPresale(
+        address curvesTokenSubject,
+        uint256 amount,
+        uint256 startTime,
+        bytes32 merkleRoot,
+        uint256 maxBuy
+    ) public payable onlyTokenSubject(curvesTokenSubject) {
+        if (startTime <= block.timestamp) revert InvalidPresaleStartTime();
+        uint256 supply = curvesTokenSupply[curvesTokenSubject];
+        if (supply != 0) revert CurveAlreadyExists();
+        presalesMeta[curvesTokenSubject].startTime = startTime;
+        presalesMeta[curvesTokenSubject].merkleRoot = merkleRoot;
+        presalesMeta[curvesTokenSubject].maxBuy = (maxBuy == 0 ? type(uint256).max : maxBuy);
+
+        _buyCurvesToken(curvesTokenSubject, amount);
+    }
+
+// src-50c2d35c86a1ad2bb6bd:64579:399
+function buyCurvesTokenWithName(
+        address curvesTokenSubject,
+        uint256 amount,
+        string memory name,
+        string memory symbol
+    ) public payable {
+        uint256 supply = curvesTokenSupply[curvesTokenSubject];
+        if (supply != 0) revert CurveAlreadyExists();
+
+        _buyCurvesToken(curvesTokenSubject, amount);
+        _mint(curvesTokenSubject, name, symbol);
+    }
+
+// src-50c2d35c86a1ad2bb6bd:49094:303
+function addFees(address token) public payable onlyManager {
+        uint256 totalSupply_ = totalSupply(token);
+        if (totalSupply_ == 0) revert NoTokenHolders();
+        TokenData storage data = tokensData[token];
+        data.cumulativeFeePerToken += (msg.value * PRECISION) / totalSupply_;
+    }
+
+// src-50c2d35c86a1ad2bb6bd:58062:1836
+function _transferFees(
+        address curvesTokenSubject,
+        bool isBuy,
+        uint256 price,
+        uint256 amount,
+        uint256 supply
+    ) internal {
+        (uint256 protocolFee, uint256 subjectFee, uint256 referralFee, uint256 holderFee, ) = getFees(price);
+        {
+            bool referralDefined = referralFeeDestination[curvesTokenSubject] != address(0);
+            {
+                address firstDestination = isBuy ? feesEconomics.protocolFeeDestination : msg.sender;
+                uint256 buyValue = referralDefined ? protocolFee : protocolFee + referralFee;
+                uint256 sellValue = price - protocolFee - subjectFee - referralFee - holderFee;
+                (bool success1, ) = firstDestination.call{value: isBuy ? buyValue : sellValue}("");
+                if (!success1) revert CannotSendFunds();
+            }
+            {
+                (bool success2, ) = curvesTokenSubject.call{value: subjectFee}("");
+                if (!success2) revert CannotSendFunds();
+            }
+            {
+                (bool success3, ) = referralDefined
+                    ? referralFeeDestination[curvesTokenSubject].call{value: referralFee}("")
+                    : (true, bytes(""));
+                if (!success3) revert CannotSendFunds();
+            }
+
+            if (feesEconomics.holdersFeePercent > 0 && address(feeRedistributor) != address(0)) {
+                feeRedistributor.onBalanceChange(curvesTokenSubject, msg.sender);
+                feeRedistributor.addFees{value: holderFee}(curvesTokenSubject);
+            }
+        }
+        emit Trade(
+            msg.sender,
+            curvesTokenSubject,
+            isBuy,
+            amount,
+            price,
+            protocolFee,
+            subjectFee,
+            isBuy ? supply + amount : supply - amount
+        );
+    }
+
+// src-50c2d35c86a1ad2bb6bd:46977:313
+function totalSupply(address token) public view returns (uint256) {
+        //@dev: this is the amount of tokens that are not locked in the contract. The locked tokens are in the ERC20 contract
+        return (curves.curvesTokenSupply(token) - curves.curvesTokenBalance(token, address(curves))) * PRECISION;
+    }
+
+// src-50c2d35c86a1ad2bb6bd:49809:663
+function batchClaiming(address[] calldata tokenList) external {
+        uint256 totalClaimable = 0;
+        for (uint256 i = 0; i < tokenList.length; i++) {
+            address token = tokenList[i];
+            updateFeeCredit(token, msg.sender);
+            uint256 claimable = getClaimableFees(token, msg.sender);
+            if (claimable > 0) {
+                tokensData[token].unclaimedFees[msg.sender] = 0;
+                totalClaimable += claimable;
+                emit FeesClaimed(token, msg.sender, claimable);
+            }
+        }
+        if (totalClaimable == 0) revert NoFeesToClaim();
+        payable(msg.sender).transfer(totalClaimable);
+    }
+
+// src-50c2d35c86a1ad2bb6bd:46813:158
+function balanceOf(address token, address account) public view returns (uint256) {
+        return curves.curvesTokenBalance(token, account) * PRECISION;
+    }
+
+// src-50c2d35c86a1ad2bb6bd:59904:875
+function _buyCurvesToken(address curvesTokenSubject, uint256 amount) internal {
+        uint256 supply = curvesTokenSupply[curvesTokenSubject];
+        if (!(supply > 0 || curvesTokenSubject == msg.sender)) revert UnauthorizedCurvesTokenSubject();
+
+        uint256 price = getPrice(supply, amount);
+        (, , , , uint256 totalFee) = getFees(price);
+
+        if (msg.value < price + totalFee) revert InsufficientPayment();
+
+        curvesTokenBalance[curvesTokenSubject][msg.sender] += amount;
+        curvesTokenSupply[curvesTokenSubject] = supply + amount;
+        _transferFees(curvesTokenSubject, true, price, amount, supply);
+
+        // If is the first token bought, add to the list of owned tokens
+        if (curvesTokenBalance[curvesTokenSubject][msg.sender] - amount == 0) {
+            _addOwnedCurvesTokenSubject(msg.sender, curvesTokenSubject);
+        }
+    }
+
+// src-50c2d35c86a1ad2bb6bd:48715:373
+function claimFees(address token) external {
+        updateFeeCredit(token, msg.sender);
+        uint256 claimable = getClaimableFees(token, msg.sender);
+        if (claimable == 0) revert NoFeesToClaim();
+        tokensData[token].unclaimedFees[msg.sender] = 0;
+        payable(msg.sender).transfer(claimable);
+        emit FeesClaimed(token, msg.sender, claimable);
+    }
+
+// src-50c2d35c86a1ad2bb6bd:47902:443
+function updateFeeCredit(address token, address account) internal {
+        TokenData storage data = tokensData[token];
+        uint256 balance = balanceOf(token, account);
+        if (balance > 0) {
+            uint256 owed = (data.cumulativeFeePerToken - data.userFeeOffset[account]) * balance;
+            data.unclaimedFees[account] += owed / PRECISION;
+            data.userFeeOffset[account] = data.cumulativeFeePerToken;
+        }
+    }
+
+// src-50c2d35c86a1ad2bb6bd:70633:317
+function sellExternalCurvesToken(address curvesTokenSubject, uint256 amount) public {
+        if (externalCurvesTokens[curvesTokenSubject].token == address(0)) revert TokenAbsentForCurvesTokenSubject();
+
+        deposit(curvesTokenSubject, amount);
+        sellCurvesToken(curvesTokenSubject, amount / 1 ether);
+    }
+
+// src-50c2d35c86a1ad2bb6bd:66070:698
+function buyCurvesTokenWhitelisted(
+        address curvesTokenSubject,
+        uint256 amount,
+        bytes32[] memory proof
+    ) public payable {
+        if (
+            presalesMeta[curvesTokenSubject].startTime == 0 ||
+            presalesMeta[curvesTokenSubject].startTime <= block.timestamp
+        ) revert PresaleUnavailable();
+
+        presalesBuys[curvesTokenSubject][msg.sender] += amount;
+        uint256 tokenBought = presalesBuys[curvesTokenSubject][msg.sender];
+        if (tokenBought > presalesMeta[curvesTokenSubject].maxBuy) revert ExceededMaxBuyAmount();
+
+        verifyMerkle(curvesTokenSubject, msg.sender, proof);
+        _buyCurvesToken(curvesTokenSubject, amount);
+    }
+
+// src-50c2d35c86a1ad2bb6bd:60785:582
+function sellCurvesToken(address curvesTokenSubject, uint256 amount) public {
+        uint256 supply = curvesTokenSupply[curvesTokenSubject];
+        if (supply <= amount) revert LastTokenCannotBeSold();
+        if (curvesTokenBalance[curvesTokenSubject][msg.sender] < amount) revert InsufficientBalance();
+
+        uint256 price = getPrice(supply - amount, amount);
+
+        curvesTokenBalance[curvesTokenSubject][msg.sender] -= amount;
+        curvesTokenSupply[curvesTokenSubject] = supply - amount;
+
+        _transferFees(curvesTokenSubject, false, price, amount, supply);
+    }
+
+// src-50c2d35c86a1ad2bb6bd:49403:277
+function onBalanceChange(address token, address account) public onlyManager {
+        TokenData storage data = tokensData[token];
+        data.userFeeOffset[account] = data.cumulativeFeePerToken;
+        if (balanceOf(token, account) > 0) userTokens[account].push(token);
+    }
+
+// src-50c2d35c86a1ad2bb6bd:48351:358
+function getClaimableFees(address token, address account) public view returns (uint256) {
+        TokenData storage data = tokensData[token];
+        uint256 balance = balanceOf(token, account);
+        uint256 owed = (data.cumulativeFeePerToken - data.userFeeOffset[account]) * balance;
+        return (owed / PRECISION) + data.unclaimedFees[account];
+    }
+
+// src-50c2d35c86a1ad2bb6bd:41095:535
+function _mint(address account, uint256 amount) internal virtual {
+        require(account != address(0), "ERC20: mint to the zero address");
+
+        _beforeTokenTransfer(address(0), account, amount);
+
+        _totalSupply += amount;
+        unchecked {
+            // Overflow not possible: balance + amount is at most totalSupply + amount, which is checked above.
+            _balances[account] += amount;
+        }
+        emit Transfer(address(0), account, amount);
+
+        _afterTokenTransfer(address(0), account, amount);
+    }
+
+// src-50c2d35c86a1ad2bb6bd:45706:97
+function burn(address from, uint256 amount) public onlyOwner {
+        _burn(from, amount);
+    }
+
+// src-50c2d35c86a1ad2bb6bd:41950:659
+function _burn(address account, uint256 amount) internal virtual {
+        require(account != address(0), "ERC20: burn from the zero address");
+
+        _beforeTokenTransfer(account, address(0), amount);
+
+        uint256 accountBalance = _balances[account];
+        require(accountBalance >= amount, "ERC20: burn amount exceeds balance");
+        unchecked {
+            _balances[account] = accountBalance - amount;
+            // Overflow not possible: amount <= accountBalance <= totalSupply.
+            _totalSupply -= amount;
+        }
+
+        emit Transfer(account, address(0), amount);
+
+        _afterTokenTransfer(account, address(0), amount);
+    }
+
+// src-50c2d35c86a1ad2bb6bd:69916:711
+function deposit(address curvesTokenSubject, uint256 amount) public {
+        if (amount % 1 ether != 0) revert NonIntegerDepositAmount();
+
+        address externalToken = externalCurvesTokens[curvesTokenSubject].token;
+        uint256 tokenAmount = amount / 1 ether;
+
+        if (externalToken == address(0)) revert TokenAbsentForCurvesTokenSubject();
+        if (amount > CurvesERC20(externalToken).balanceOf(msg.sender)) revert InsufficientBalance();
+        if (tokenAmount > curvesTokenBalance[curvesTokenSubject][address(this)]) revert InsufficientBalance();
+
+        CurvesERC20(externalToken).burn(msg.sender, amount);
+        _transfer(curvesTokenSubject, address(this), msg.sender, tokenAmount);
+    }
+
+// src-50c2d35c86a1ad2bb6bd:68676:1234
+function withdraw(address curvesTokenSubject, uint256 amount) public {
+        if (amount > curvesTokenBalance[curvesTokenSubject][msg.sender]) revert InsufficientBalance();
+
+        address externalToken = externalCurvesTokens[curvesTokenSubject].token;
+        if (externalToken == address(0)) {
+            if (
+                keccak256(abi.encodePacked(externalCurvesTokens[curvesTokenSubject].name)) ==
+                keccak256(abi.encodePacked("")) ||
+                keccak256(abi.encodePacked(externalCurvesTokens[curvesTokenSubject].symbol)) ==
+                keccak256(abi.encodePacked(""))
+            ) {
+                externalCurvesTokens[curvesTokenSubject].name = DEFAULT_NAME;
+                externalCurvesTokens[curvesTokenSubject].symbol = DEFAULT_SYMBOL;
+            }
+            _deployERC20(
+                curvesTokenSubject,
+                externalCurvesTokens[curvesTokenSubject].name,
+                externalCurvesTokens[curvesTokenSubject].symbol
+            );
+            externalToken = externalCurvesTokens[curvesTokenSubject].token;
+        }
+        _transfer(curvesTokenSubject, msg.sender, address(this), amount);
+        CurvesERC20(externalToken).mint(msg.sender, amount * 1 ether);
+    }
+
+// src-50c2d35c86a1ad2bb6bd:40031:788
+function _transfer(address from, address to, uint256 amount) internal virtual {
+        require(from != address(0), "ERC20: transfer from the zero address");
+        require(to != address(0), "ERC20: transfer to the zero address");
+
+        _beforeTokenTransfer(from, to, amount);
+
+        uint256 fromBalance = _balances[from];
+        require(fromBalance >= amount, "ERC20: transfer amount exceeds balance");
+        unchecked {
+            _balances[from] = fromBalance - amount;
+            // Overflow not possible: the sum of all balances is capped by totalSupply, and the sum is preserved by
+            // decrementing then incrementing.
+            _balances[to] += amount;
+        }
+
+        emit Transfer(from, to, amount);
+
+        _afterTokenTransfer(from, to, amount);
+    }
+
+// src-50c2d35c86a1ad2bb6bd:37778:256
+function transferFrom(address from, address to, uint256 amount) public virtual override returns (bool) {
+        address spender = _msgSender();
+        _spendAllowance(from, spender, amount);
+        _transfer(from, to, amount);
+        return true;
+    }
+
+// src-50c2d35c86a1ad2bb6bd:45607:93
+function mint(address to, uint256 amount) public onlyOwner {
+        _mint(to, amount);
+    }
+
+// src-50c2d35c86a1ad2bb6bd:36315:189
+function transfer(address to, uint256 amount) public virtual override returns (bool) {
+        address owner = _msgSender();
+        _transfer(owner, to, amount);
+        return true;
+    }
+
+// src-50c2d35c86a1ad2bb6bd:62288:648
+function _transfer(address curvesTokenSubject, address from, address to, uint256 amount) internal {
+        if (amount > curvesTokenBalance[curvesTokenSubject][from]) revert InsufficientBalance();
+
+        // If transferring from oneself, skip adding to the list
+        if (from != to) {
+            _addOwnedCurvesTokenSubject(to, curvesTokenSubject);
+        }
+
+        curvesTokenBalance[curvesTokenSubject][from] = curvesTokenBalance[curvesTokenSubject][from] - amount;
+        curvesTokenBalance[curvesTokenSubject][to] = curvesTokenBalance[curvesTokenSubject][to] + amount;
+
+        emit Transfer(curvesTokenSubject, from, to, amount);
+    }
+
+// src-50c2d35c86a1ad2bb6bd:61477:237
+function transferCurvesToken(address curvesTokenSubject, address to, uint256 amount) external {
+        if (to == address(this)) revert ContractCannotReceiveTransfer();
+        _transfer(curvesTokenSubject, msg.sender, to, amount);
+    }
+
+// src-50c2d35c86a1ad2bb6bd:61825:457
+function transferAllCurvesTokens(address to) external {
+        if (to == address(this)) revert ContractCannotReceiveTransfer();
+        address[] storage subjects = ownedCurvesTokenSubjects[msg.sender];
+        for (uint256 i = 0; i < subjects.length; i++) {
+            uint256 amount = curvesTokenBalance[subjects[i]][msg.sender];
+            if (amount > 0) {
+                _transfer(subjects[i], msg.sender, to, amount);
+            }
+        }
+    }
+
+// src-50c2d35c86a1ad2bb6bd:65700:364
+function setWhitelist(bytes32 merkleRoot) external {
+        uint256 supply = curvesTokenSupply[msg.sender];
+        if (supply > 1) revert CurveAlreadyExists();
+
+        if (presalesMeta[msg.sender].merkleRoot != merkleRoot) {
+            presalesMeta[msg.sender].merkleRoot = merkleRoot;
+            emit WhitelistUpdated(msg.sender, merkleRoot);
+        }
+    }
+

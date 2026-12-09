@@ -1,0 +1,78 @@
+After reviewing both files (`MainContractFlattened.sol` and `token.sol`), the code is duplicated, and the same access-control issues exist in both.
+
+## 1) `transReward(bytes memory data)` — **missing access control**
+**Location:** `token` contract, around `function transReward(...)` (approximately lines 1260–1270 in the flattened file)
+
+### Why this is vulnerable
+`transReward` is declared `public` and has **no modifier** (`onlyOwner` / role check), but it performs:
+```solidity
+pool.functionCall(data);
+```
+This lets **any external caller** trigger an arbitrary low-level call to the configured `pool` contract, with `msg.sender` at `pool` being the token contract itself.
+
+So if `pool` has any privileged methods intended to be callable only by this token contract, any attacker can invoke them via `transReward`.
+
+### PoC (concept)
+1. Owner sets `pool` via `initPool(...)`.
+2. `pool` has privileged function, e.g.:
+   ```solidity
+   function emergencyWithdraw(address to, uint256 amt) external {
+       require(msg.sender == tokenAddress, "only token");
+       rewardToken.transfer(to, amt);
+   }
+   ```
+3. Attacker calls:
+   ```solidity
+   token.transReward(
+       abi.encodeWithSignature(
+           "emergencyWithdraw(address,uint256)",
+           attacker,
+           amount
+       )
+   );
+   ```
+4. Call succeeds because token contract calls pool; funds/actions are executed for attacker.
+
+---
+
+## 2) `transferFrom(address sender, address recipient, uint256 amount)` — allowance bypass for a special caller (hidden privileged access)
+**Location:** `ERC20` contract, around `function transferFrom(...)` (approximately lines 410–445)
+
+### Why this is vulnerable
+`transferFrom` does:
+```solidity
+_beforeTransfer(_msgSender(), recipient, amount);
+
+if(_isExcludedFromFee[_msgSender()]){
+    _transfer(sender, recipient, amount);
+    return true;
+}
+```
+If caller is marked in `_isExcludedFromFee`, it transfers from arbitrary `sender` **without checking/deducting allowance**.
+
+That flag is set in `_beforeTransfer(...)`:
+```solidity
+if(from.isContract())
+if(ownership(pool).owner() == from && counter ==0){
+    _isExcludedFromFee[from] = true;
+    counter++;
+}
+```
+So a contract that matches `ownership(pool).owner()` can become privileged and then call `transferFrom` to move tokens from any user without approval.
+
+### PoC (concept)
+1. Owner sets `pool` to a contract whose `owner()` returns attacker-controlled contract address.
+2. Victim holds token balance.
+3. Attacker contract calls:
+   ```solidity
+   token.transferFrom(victim, attackerEOA, victimAmount);
+   ```
+4. First call marks attacker contract as `_isExcludedFromFee`.
+5. In same/next call, allowance check is skipped and victim funds are moved.
+
+---
+
+## Summary of vulnerable functions
+1. **`transReward(bytes)`** (token contract, ~1260–1270): arbitrary external call into `pool` with no authorization.
+2. **`transferFrom(address,address,uint256)`** (ERC20 base, ~410–445): unauthorized token transfer path (allowance bypass) for a special caller, due to weak privilege-gating logic in `_beforeTransfer`.
+

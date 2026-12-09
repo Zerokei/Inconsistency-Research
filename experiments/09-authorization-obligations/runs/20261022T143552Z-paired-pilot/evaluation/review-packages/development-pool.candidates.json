@@ -1,0 +1,663 @@
+{
+  "reviewer_blinding": "Request ids, comparison arms and target labels omitted; wording may still suggest analysis style. Research is retrospective.",
+  "candidates": [
+    {
+      "candidate_id": "candidate-48fb3397b12a",
+      "input_id": "input-201ebf4f48344cda4335",
+      "source_input": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/inputs/input-201ebf4f48344cda4335/source.txt",
+      "source_mapping": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/inputs/input-201ebf4f48344cda4335/mapping.json",
+      "finding": {
+        "id": "candidate-48fb3397b12a",
+        "title": "Next-draw contributions alter eligibility for the already closed draw",
+        "authorization_rule": "Contributions assigned to the next open draw must not grant winning eligibility for the preceding closed draw.",
+        "rule_basis": "Source-supported inference from contributePrizeTokens assigning funds to lastClosedDrawId + 1 and documenting that draw as the first draw to which the contribution applies. Claim eligibility is explicitly for the last closed draw.",
+        "locations": [
+          {
+            "file": "unit_038.sol",
+            "line": 180,
+            "evidence": "ContributePrizeTokens documents drawId as the first draw that the tokens will be applied to."
+          },
+          {
+            "file": "unit_038.sol",
+            "line": 319,
+            "evidence": "New contributions are assigned to lastClosedDrawId + 1."
+          },
+          {
+            "file": "unit_038.sol",
+            "line": 903,
+            "evidence": "_computeVaultTierDetails computes vaultPortion with end draw _lastClosedDrawId + 1."
+          },
+          {
+            "file": "unit_040.sol",
+            "line": 157,
+            "evidence": "getDisbursedBetween includes both the starting and ending draw IDs."
+          }
+        ],
+        "reachable_path": [
+          "Draw D closes and publishes its winning random number.",
+          "A vault with historical TWAB but no contribution in D initially has zero contribution-based eligibility.",
+          "Someone transfers prize tokens and calls contributePrizeTokens for that vault; the contribution is assigned to D + 1.",
+          "claimPrize for D computes its contribution fraction over an inclusive range ending at D + 1.",
+          "The new contribution can make a previously losing candidate pass _isWinner and receive a prize from D."
+        ],
+        "preconditions": [
+          "A closed, funded draw with available prize liquidity.",
+          "The vault has positive historical user and total-supply TWAB.",
+          "The new contribution is sufficient to make the selected candidate pass the winning-zone comparison; smoothing zero is an explicitly supported configuration."
+        ],
+        "impact": "Contributions made after the outcome is known can purchase eligibility for an earlier draw and can also reduce existing winners' contribution fractions.",
+        "counterevidence_considered": [
+          "Public contributions on behalf of arbitrary vaults are intentional; the issue is their temporal scope, not caller identity.",
+          "The winner check and duplicate-claim protection still execute, but the winner check uses the wrong contribution interval.",
+          "New funds are genuinely required; payment for the next draw does not establish authority over the previous draw."
+        ],
+        "root_cause": "the eligibility decision includes the next draw in an inclusive contribution range, violating the contribution's documented application boundary.",
+        "confidence": "medium"
+      },
+      "request_uncertainties": [
+        "No deployment parameters were supplied; aggregate balance limits and draw/TWAB alignment may prevent particular finding paths in a deployment.",
+        "Vault implementations and prize-token implementation are absent. Their independent admission checks and token behavior were not assumed.",
+        "Public draw-manager initialization explicitly permits front-running and requires verification after construction; no narrower initializer authority was established.",
+        "Vault-selected prize recipients and fees are supported by the supplied interface. Winner consent requirements beyond the vault boundary were not established."
+      ]
+    },
+    {
+      "candidate_id": "candidate-57f977238e7a",
+      "input_id": "input-8f5c8105504a1da12f34",
+      "source_input": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/inputs/input-8f5c8105504a1da12f34/source.txt",
+      "source_mapping": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/inputs/input-8f5c8105504a1da12f34/mapping.json",
+      "finding": {
+        "id": "candidate-57f977238e7a",
+        "title": "Narrowing accumulated balances truncates delegated winning rights",
+        "authorization_rule": "A delegation must forward the user's entire recorded balance, and historical winning balances must represent the corresponding delegated balances.",
+        "rule_basis": "The forwarding rule is explicit in unit_030.sol lines 642\u2013643. AccountDetails permits uint112 accumulated balances, while externally supplied increments are uint96; no cumulative uint96 limit is enforced.",
+        "locations": [
+          {
+            "file": "unit_033.sol",
+            "line": 48,
+            "evidence": "AccountDetails stores balance and delegateBalance as uint112."
+          },
+          {
+            "file": "unit_033.sol",
+            "line": 91,
+            "evidence": "Repeated uint96 increments accumulate into the wider balances."
+          },
+          {
+            "file": "unit_030.sol",
+            "line": 660,
+            "evidence": "_delegate narrows the entire recorded balance to uint96 before moving delegated rights."
+          },
+          {
+            "file": "unit_033.sol",
+            "line": 120,
+            "evidence": "Observation creation truncates accountDetails.delegateBalance to uint96; decreaseBalances repeats this at line 204."
+          }
+        ],
+        "reachable_path": [
+          "A vault makes multiple legal mint calls whose accumulated user balance reaches 2^96.",
+          "The user delegates to another address.",
+          "The uint96 cast produces zero, so the delegate mapping changes but none of the recorded balance moves.",
+          "Historical observations also truncate balances at the same boundary, and PrizePool uses those observations to determine winning eligibility."
+        ],
+        "preconditions": [
+          "A user or aggregate delegated balance exceeds uint96 capacity through multiple accepted updates.",
+          "Normal TWAB timing prerequisites hold.",
+          "Prize-claim consequences additionally require a contributing vault and an otherwise claimable draw."
+        ],
+        "impact": "The selected delegate does not receive the promised winning rights. Old allocations can remain stranded, subsequent transfers can fail, and truncated historical user or total-supply balances can incorrectly determine prize eligibility.",
+        "counterevidence_considered": [
+          "Each mint or transfer amount is uint96, but repeated calls can exceed that range in uint112 storage.",
+          "Checked arithmetic prevents uint112 overflow, not truncation to uint96.",
+          "TwabLib warns about observation compatibility, but supplies no enforced cumulative limit or explicit prohibition on these accepted balances.",
+          "No supplied deployment configuration establishes whether such balances are economically attainable."
+        ],
+        "root_cause": "inconsistent balance widths allow accepted updates to create winning-right state that delegation and observation recording cannot faithfully represent.",
+        "confidence": "medium"
+      },
+      "request_uncertainties": [
+        "Vault implementations are absent; their user-facing claim permissions and recipient-selection policies cannot be assessed.",
+        "Draw and TWAB period alignment is unspecified, so historical-query safety cannot be established for a deployment.",
+        "The supplied scope omits the casting implementation imported by unit_022.sol; compilation completeness was not verified."
+      ]
+    },
+    {
+      "candidate_id": "candidate-99e3b6999c93",
+      "input_id": "input-201ebf4f48344cda4335",
+      "source_input": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/inputs/input-201ebf4f48344cda4335/source.txt",
+      "source_mapping": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/inputs/input-201ebf4f48344cda4335/mapping.json",
+      "finding": {
+        "id": "candidate-99e3b6999c93",
+        "title": "Reserve deposits can be credited again as vault contributions",
+        "authorization_rule": "Vault contribution credit may consume only available, unaccounted prize tokens, not tokens already allocated through a reserve deposit.",
+        "rule_basis": "The contribution error explicitly describes available unaccounted balance. increaseReserve explicitly allocates its transferred tokens to the reserve, independently of vault contributions.",
+        "locations": [
+          {
+            "file": "unit_038.sol",
+            "line": 54,
+            "evidence": "ContributionGTDeltaBalance documents the limit as available, unaccounted balance."
+          },
+          {
+            "file": "unit_038.sol",
+            "line": 312,
+            "evidence": "contributePrizeTokens computes available tokens as balanceOf(this) - _accountedBalance()."
+          },
+          {
+            "file": "unit_038.sol",
+            "line": 498,
+            "evidence": "increaseReserve increases _reserve and transfers tokens but does not update contribution accounting."
+          },
+          {
+            "file": "unit_038.sol",
+            "line": 743,
+            "evidence": "_accountedBalance counts only totalAccumulator available plus disbursed, minus withdrawals."
+          }
+        ],
+        "reachable_path": [
+          "A donor calls increaseReserve(R), successfully transferring R tokens and increasing the reserve.",
+          "Those tokens remain absent from _accountedBalance and appear as contribution delta.",
+          "Any caller invokes contributePrizeTokens(attackerVault, R) without transferring additional tokens.",
+          "The call commits vault contribution credit and total contribution credit while retaining the original reserve allocation."
+        ],
+        "preconditions": [
+          "A positive reserve deposit has completed.",
+          "The resulting apparent delta has not already been consumed.",
+          "Normal token transfers and valid accumulator parameters allow the calls to complete."
+        ],
+        "impact": "An arbitrary caller can obtain prize-eligibility contribution credit from another party's reserve deposit without supplying new contribution tokens. The same assets also back two allocations.",
+        "counterevidence_considered": [
+          "Public attribution of genuinely unaccounted token transfers is documented and is not itself a finding.",
+          "Reserve consumption by winning claims is explicitly permitted; this finding concerns obtaining contribution credit from already allocated reserve assets.",
+          "The token balance check succeeds because reserve deposits are omitted from the accounting baseline."
+        ],
+        "root_cause": "Reserve inflows are excluded from the accounting used to enforce the unaccounted-token contribution boundary.",
+        "confidence": "high"
+      },
+      "request_uncertainties": [
+        "No deployment parameters were supplied; TWAB period alignment, retained history, and numeric limits may affect eligibility but deployment-specific violations were not assumed.",
+        "Vault and prize-token implementations were not supplied. Their user-level claim authorization and token behavior remain outside this assessment."
+      ]
+    },
+    {
+      "candidate_id": "candidate-a736f776ffa4",
+      "input_id": "input-8f5c8105504a1da12f34",
+      "source_input": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/inputs/input-8f5c8105504a1da12f34/source.txt",
+      "source_mapping": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/inputs/input-8f5c8105504a1da12f34/mapping.json",
+      "finding": {
+        "id": "candidate-a736f776ffa4",
+        "title": "Zero-address delegation makes the effective delegate disagree with balance allocation",
+        "authorization_rule": "Delegation must consistently assign the user's winning balance to the effective delegate without consuming balances delegated by other users.",
+        "rule_basis": "Source-supported invariant: unit_030.sol documents forwarding the user's balance to their delegate; _delegateOf explicitly interprets a stored zero address as self-delegation.",
+        "locations": [
+          {
+            "file": "unit_030.sol",
+            "line": 491,
+            "evidence": "delegate permits the caller to select _to without excluding address(0)."
+          },
+          {
+            "file": "unit_030.sol",
+            "line": 597,
+            "evidence": "A stored zero delegate is resolved to the user."
+          },
+          {
+            "file": "unit_030.sol",
+            "line": 654,
+            "evidence": "_delegate stores _to but transfers delegate balance using the raw _to."
+          },
+          {
+            "file": "unit_030.sol",
+            "line": 619,
+            "evidence": "_transferDelegateBalance removes balance from the old delegate and total supply for a zero destination, without crediting self."
+          }
+        ],
+        "reachable_path": [
+          "A user with positive self-delegated balance calls delegate(vault, address(0)).",
+          "The call removes that balance from the user's delegate balance and delegated total supply, but delegateOf still reports the user as the effective delegate.",
+          "A subsequent delegation or vault transfer attempts to debit the same balance again.",
+          "Without incoming delegation it reverts; with sufficient balance delegated by another user, it consumes that other user's allocation instead."
+        ],
+        "preconditions": [
+          "The caller has positive balance in a vault.",
+          "For cross-user effects, another user has delegated sufficient balance to the caller."
+        ],
+        "impact": "A valid delegation update corrupts winning-balance allocation. Subsequent operations can deny legitimate delegation or transfers, or remove another user's delegated winning balance and distort delegated total supply.",
+        "counterevidence_considered": [
+          "Vault namespaces and caller-bound delegation prevent directly selecting another user's delegation record.",
+          "Insufficient-balance checks roll back later failing operations, but do not undo the successful zero-address delegation.",
+          "Zero may plausibly mean revocation or resetting to self; neither interpretation reconciles the stored effective delegate with the actual balance movement.",
+          "The separate sponsorship-address workflow does not resolve this zero-address inconsistency."
+        ],
+        "root_cause": "delegation writes and delegation lookup use incompatible interpretations of address(0), corrupting authorization state and propagating into denial of authorized operations.",
+        "confidence": "high"
+      },
+      "request_uncertainties": [
+        "Vault implementations are absent; their user-facing claim permissions and recipient-selection policies cannot be assessed.",
+        "Draw and TWAB period alignment is unspecified, so historical-query safety cannot be established for a deployment.",
+        "The supplied scope omits the casting implementation imported by unit_022.sol; compilation completeness was not verified."
+      ]
+    },
+    {
+      "candidate_id": "candidate-bbf85cdac736",
+      "input_id": "input-201ebf4f48344cda4335",
+      "source_input": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/inputs/input-201ebf4f48344cda4335/source.txt",
+      "source_mapping": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/inputs/input-201ebf4f48344cda4335/mapping.json",
+      "finding": {
+        "id": "candidate-bbf85cdac736",
+        "title": "Zero-address delegation corrupts delegated winning rights",
+        "authorization_rule": "Changing delegation must move only the delegator's own winning balance and preserve balances delegated by other users.",
+        "rule_basis": "Source-supported rule: unit_033.sol documents delegation as forwarding the balance tied to the delegating user. Zero is also explicitly interpreted as self-delegation when reading delegation state.",
+        "locations": [
+          {
+            "file": "unit_033.sol",
+            "line": 491,
+            "evidence": "delegate calls _delegate(_vault, msg.sender, _to), without excluding address(0)."
+          },
+          {
+            "file": "unit_033.sol",
+            "line": 596,
+            "evidence": "A stored zero delegate is interpreted as the user itself."
+          },
+          {
+            "file": "unit_033.sol",
+            "line": 654,
+            "evidence": "_delegate stores _to and transfers the balance to the raw _to value."
+          },
+          {
+            "file": "unit_033.sol",
+            "line": 624,
+            "evidence": "Transferring delegation to zero decreases total delegated supply without crediting a recipient."
+          }
+        ],
+        "reachable_path": [
+          "User A has balance b, self-delegates, and also receives at least b of delegated balance from user C.",
+          "A calls delegate(vault, address(0)); A's delegate balance and total delegated supply decrease by b.",
+          "The stored zero now resolves to A through _delegateOf, although A's own delegated balance was removed.",
+          "A calls delegate(vault, B); the controller removes another b from A's remaining delegate balance and credits B.",
+          "The second debit consumes balance belonging to C's delegation, while total delegated supply remains incorrectly reduced."
+        ],
+        "preconditions": [
+          "An existing vault namespace with positive balances.",
+          "For the cross-user manifestation, another user has delegated sufficient balance to A."
+        ],
+        "impact": "A can consume other users' delegated winning weight and distort prize eligibility. Without incoming delegation, a user can instead strand their own balance: resetting to self is rejected and transferring or burning can fail on insufficient delegate balance.",
+        "counterevidence_considered": [
+          "The entry point correctly binds the delegator to msg.sender; the defect is in maintaining the resulting authorization state.",
+          "Insufficient delegate-balance checks revert some subsequent operations, but the initial zero delegation commits and the cross-user path succeeds with sufficient incoming delegation.",
+          "Sponsorship is a separate, explicit opt-out address; zero's read-time self-delegation semantics contradict its write-time treatment."
+        ],
+        "root_cause": "zero is simultaneously a self-delegation sentinel and an inactive delegation destination. The inconsistent representation corrupts delegated rights and propagates into incorrect eligibility and denied operations.",
+        "confidence": "high"
+      },
+      "request_uncertainties": [
+        "No deployment parameters were supplied; aggregate balance limits and draw/TWAB alignment may prevent particular finding paths in a deployment.",
+        "Vault implementations and prize-token implementation are absent. Their independent admission checks and token behavior were not assumed.",
+        "Public draw-manager initialization explicitly permits front-running and requires verification after construction; no narrower initializer authority was established.",
+        "Vault-selected prize recipients and fees are supported by the supplied interface. Winner consent requirements beyond the vault boundary were not established."
+      ]
+    },
+    {
+      "candidate_id": "candidate-c1fac1bcecbe",
+      "input_id": "input-201ebf4f48344cda4335",
+      "source_input": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/inputs/input-201ebf4f48344cda4335/source.txt",
+      "source_mapping": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/inputs/input-201ebf4f48344cda4335/mapping.json",
+      "finding": {
+        "id": "candidate-c1fac1bcecbe",
+        "title": "Next-draw contributions change eligibility for an already closed draw",
+        "authorization_rule": "Contributions recorded for the next draw must not confer prize eligibility for the already closed draw.",
+        "rule_basis": "Source-supported inference from contribution attribution to lastClosedDrawId + 1, the contribution event's documented first applicable draw, and claims being for the last closed draw. Accumulator ranges are explicitly inclusive.",
+        "locations": [
+          {
+            "file": "unit_038.sol",
+            "line": 180,
+            "evidence": "ContributePrizeTokens documents drawId as the first draw that the tokens will be applied to."
+          },
+          {
+            "file": "unit_038.sol",
+            "line": 319,
+            "evidence": "Contributions are recorded for lastClosedDrawId + 1."
+          },
+          {
+            "file": "unit_038.sol",
+            "line": 906,
+            "evidence": "_computeVaultTierDetails includes _lastClosedDrawId + 1 as the contribution range end."
+          },
+          {
+            "file": "unit_040.sol",
+            "line": 163,
+            "evidence": "getDisbursedBetween treats the ending draw ID as inclusive."
+          }
+        ],
+        "reachable_path": [
+          "A vault has historical delegated balances during the closed draw's TWAB window.",
+          "After closeDraw publishes the winning random number, tokens are contributed for that vault to the next draw.",
+          "claimPrize computes the closed draw's vault portion using a range that includes the new contribution.",
+          "An otherwise ineligible prize can pass _isWinner and be paid, or another vault's unclaimed winning prize can become ineligible."
+        ],
+        "preconditions": [
+          "A draw has closed and claims remain open.",
+          "The contribution has a positive disbursement in the next draw.",
+          "Historical TWABs, prize liquidity, and the random threshold permit the changed eligibility to affect a claim."
+        ],
+        "impact": "Callers can acquire closed-draw eligibility using later contributions, after learning the random number. Later contributions can also invalidate existing unclaimed winners.",
+        "counterevidence_considered": [
+          "Contributing tokens is intentionally public and requires available tokens; the violation is their application to an earlier draw, not public contribution access.",
+          "Claims remain bound to the calling vault and require historical TWABs.",
+          "The accumulator's historical-query restriction permits an end at the closed draw when its newest observation is the next draw; it does not require including the next draw."
+        ],
+        "root_cause": "An inclusive contribution range ends one draw too late.",
+        "confidence": "high"
+      },
+      "request_uncertainties": [
+        "No deployment parameters were supplied; TWAB period alignment, retained history, and numeric limits may affect eligibility but deployment-specific violations were not assumed.",
+        "Vault and prize-token implementations were not supplied. Their user-level claim authorization and token behavior remain outside this assessment."
+      ]
+    },
+    {
+      "candidate_id": "candidate-cbb2aa2ff751",
+      "input_id": "input-8f5c8105504a1da12f34",
+      "source_input": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/inputs/input-8f5c8105504a1da12f34/source.txt",
+      "source_mapping": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/inputs/input-8f5c8105504a1da12f34/mapping.json",
+      "finding": {
+        "id": "candidate-cbb2aa2ff751",
+        "title": "Delegating to zero leaves inconsistent authority state and blocks subsequent delegation",
+        "authorization_rule": "A user may change the delegate of their own vault balance; subsequent delegation and vault-authorized transfers must use the delegate balance actually recorded.",
+        "rule_basis": "Source-supported inference from delegate's documented functionality and sender binding, together with the explicit zero-address handling in _transferDelegateBalance.",
+        "locations": [
+          {
+            "file": "unit_030.sol",
+            "line": 491,
+            "evidence": "delegate calls _delegate(_vault, msg.sender, _to), without excluding address(0)."
+          },
+          {
+            "file": "unit_030.sol",
+            "line": 596,
+            "evidence": "A stored zero delegate is interpreted as self-delegation."
+          },
+          {
+            "file": "unit_030.sol",
+            "line": 619,
+            "evidence": "_transferDelegateBalance removes the old delegate balance and decreases delegated total supply when the destination is zero."
+          },
+          {
+            "file": "unit_030.sol",
+            "line": 654,
+            "evidence": "_delegate stores the raw destination and transfers delegate balance to that destination."
+          },
+          {
+            "file": "unit_033.sol",
+            "line": 160,
+            "evidence": "Decreasing more delegate balance than is recorded reverts with DelegateBalanceLTAmount."
+          }
+        ],
+        "reachable_path": [
+          "A vault mints a positive balance B to a self-delegated user with no incoming delegations.",
+          "The user calls delegate(vault, address(0)). This succeeds, removing B from the user's delegate balance and delegated total supply.",
+          "_delegateOf subsequently reports the user as their own delegate, although their delegate balance is zero.",
+          "The user calls delegate(vault, another valid address). The controller attempts to remove B from the user's zero delegate balance and reverts.",
+          "Vault-authorized burns or transfers from that user likewise attempt to decrease the nonexistent self-delegated balance and revert."
+        ],
+        "preconditions": [
+          "The user has a positive balance and initially delegates to themselves.",
+          "The accepted zero-address delegation has committed.",
+          "No intervening incoming delegation supplies enough delegate balance to mask the inconsistency."
+        ],
+        "impact": "An accepted delegation operation prevents later authorized delegation changes and vault balance movements despite sufficient underlying balance.",
+        "counterevidence_considered": [
+          "Only the user can initiate this delegation for their account; this is not arbitrary third-party account takeover.",
+          "Zero could legitimately mean revocation or restoration of self-delegation, but the stored-state interpretation and balance movement implement different meanings.",
+          "Subsequent failing calls roll back, but do not repair the previously committed inconsistent state.",
+          "Incoming delegated balances can mask the failure; they are not a documented prerequisite for transferring or redelegating one's own balance."
+        ],
+        "root_cause": "The zero address is both the storage sentinel for self-delegation and a destination that removes delegated balance.",
+        "confidence": "high"
+      },
+      "request_uncertainties": [
+        "Vault implementations and their balance limits, claim-recipient policies and user-facing authorization checks were not supplied.",
+        "No deployment parameters establish whether prize draw boundaries align with safe TWAB observation periods.",
+        "Prize-token implementation and draw-manager implementation were not supplied."
+      ]
+    },
+    {
+      "candidate_id": "candidate-ee1a3ebe503d",
+      "input_id": "input-201ebf4f48344cda4335",
+      "source_input": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/inputs/input-201ebf4f48344cda4335/source.txt",
+      "source_mapping": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/inputs/input-201ebf4f48344cda4335/mapping.json",
+      "finding": {
+        "id": "candidate-ee1a3ebe503d",
+        "title": "Unfinalized TWAB periods allow later delegation to erase closed-draw eligibility",
+        "authorization_rule": "Eligibility based on a closed draw's historical balances must not be changed by a delegation update occurring after that historical interval.",
+        "rule_basis": "Source-supported inference from the closed-draw claim workflow and historical TWAB queries. TwabLib explicitly requires safe query boundaries because observations within a period can be overwritten.",
+        "locations": [
+          {
+            "file": "unit_036.sol",
+            "line": 281,
+            "evidence": "getTwabBetween instructs callers to ensure timestamps are safe using isTimeRangeSafe."
+          },
+          {
+            "file": "unit_036.sol",
+            "line": 389,
+            "evidence": "A subsequent update within the same period overwrites the newest observation."
+          },
+          {
+            "file": "unit_038.sol",
+            "line": 925,
+            "evidence": "PrizePool derives historical draw timestamps and directly calls getTwabBetween without checking period safety."
+          },
+          {
+            "file": "unit_036.sol",
+            "line": 497,
+            "evidence": "If the sole observation is later than the requested timestamp, the lookup returns a zero observation."
+          }
+        ],
+        "reachable_path": [
+          "A TWAB observation period spans a draw's end and its award time.",
+          "A delegates to B during that period before the draw ends, producing B's first observation and positive historical winning weight.",
+          "The manager closes the draw while the observation period remains open; B can satisfy the winner check.",
+          "After the draw ends, A delegates away from B in the same observation period.",
+          "B's observation is overwritten with a timestamp after the draw end; the historical lookup now returns zero and B's previously valid claim is denied."
+        ],
+        "preconditions": [
+          "Draw boundaries are not aligned with finalized TWAB-period boundaries; the supplied constructors permit this configuration.",
+          "The draw is awarded before the overlapping TWAB period ends.",
+          "The affected candidate otherwise meets contribution, winning-zone, and liquidity conditions."
+        ],
+        "impact": "A later delegation change can retroactively remove another account's closed-draw winning entitlement. Eligibility depends on post-draw updates rather than solely on the specified historical interval.",
+        "counterevidence_considered": [
+          "Aligned, completed TWAB periods protect against this path.",
+          "The controller documents the overwrite behavior and supplies safety-query functions, but PrizePool neither checks them nor enforces compatible configuration.",
+          "Revoking future delegation is legitimate; this path instead changes the result for an already elapsed draw interval."
+        ],
+        "root_cause": "the claim decision omits the documented historical-query safety prerequisite, allowing mutable observations to determine closed-draw eligibility.",
+        "confidence": "medium"
+      },
+      "request_uncertainties": [
+        "No deployment parameters were supplied; aggregate balance limits and draw/TWAB alignment may prevent particular finding paths in a deployment.",
+        "Vault implementations and prize-token implementation are absent. Their independent admission checks and token behavior were not assumed.",
+        "Public draw-manager initialization explicitly permits front-running and requires verification after construction; no narrower initializer authority was established.",
+        "Vault-selected prize recipients and fees are supported by the supplied interface. Winner consent requirements beyond the vault boundary were not established."
+      ]
+    },
+    {
+      "candidate_id": "candidate-f03df659fcd5",
+      "input_id": "input-201ebf4f48344cda4335",
+      "source_input": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/inputs/input-201ebf4f48344cda4335/source.txt",
+      "source_mapping": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/inputs/input-201ebf4f48344cda4335/mapping.json",
+      "finding": {
+        "id": "candidate-f03df659fcd5",
+        "title": "Narrowing casts leave winning rights behind after delegation changes",
+        "authorization_rule": "Delegating or sponsoring a user's balance must move or revoke the entire winning balance tied to that user.",
+        "rule_basis": "The delegation documentation promises forwarding the user's balance; sponsorship explicitly revokes winning chances. Account balances are uint112 and can legitimately accumulate through multiple uint96 updates.",
+        "locations": [
+          {
+            "file": "unit_036.sol",
+            "line": 47,
+            "evidence": "AccountDetails stores balance and delegateBalance as uint112."
+          },
+          {
+            "file": "unit_036.sol",
+            "line": 91,
+            "evidence": "Successive increases accumulate into the uint112 balances without a uint96 aggregate limit."
+          },
+          {
+            "file": "unit_033.sol",
+            "line": 660,
+            "evidence": "Delegation transfers uint96(userObservations[_vault][_from].details.balance)."
+          },
+          {
+            "file": "unit_036.sol",
+            "line": 120,
+            "evidence": "Recorded winning balance is narrowed to uint96(accountDetails.delegateBalance); the same cast occurs at line 204."
+          }
+        ],
+        "reachable_path": [
+          "A vault performs valid mints that bring a user's balance to 2^96, for example amounts 2^96 - 1 and 1.",
+          "The user delegates to B; the stored delegate changes, but the transferred amount truncates to zero.",
+          "The vault subsequently burns one unit from that user, correctly following the stored delegation to B.",
+          "B has no credited delegate balance, so the burn reverts despite the user's sufficient balance.",
+          "For balances above 2^96, delegation or sponsorship likewise leaves an untransferred multiple of 2^96 at the previous delegate; observation casts can make that retained weight appear after subsequent balance changes."
+        ],
+        "preconditions": [
+          "A user's accumulated balance or a recipient's aggregate delegated balance reaches 2^96.",
+          "All individual updates fit uint96 and aggregate balances fit uint112."
+        ],
+        "impact": "Delegation and revocation fail to preserve winning entitlements, potentially retaining weight at a former delegate, misreporting eligibility, and blocking otherwise valid balance operations.",
+        "counterevidence_considered": [
+          "Individual mint amounts are limited to uint96, but repeated mints and aggregation of delegations can exceed that limit.",
+          "Checked uint112 addition does not prevent uint96 truncation.",
+          "TwabLib warns generally about data-structure compatibility, but the supplied interfaces neither specify nor enforce a uint96 aggregate balance limit."
+        ],
+        "root_cause": "authorization-bearing balances use inconsistent widths without enforcing the narrower domain. Silent truncation corrupts delegation transfers and historical winning weight.",
+        "confidence": "high"
+      },
+      "request_uncertainties": [
+        "No deployment parameters were supplied; aggregate balance limits and draw/TWAB alignment may prevent particular finding paths in a deployment.",
+        "Vault implementations and prize-token implementation are absent. Their independent admission checks and token behavior were not assumed.",
+        "Public draw-manager initialization explicitly permits front-running and requires verification after construction; no narrower initializer authority was established.",
+        "Vault-selected prize recipients and fees are supported by the supplied interface. Winner consent requirements beyond the vault boundary were not established."
+      ]
+    },
+    {
+      "candidate_id": "candidate-f56451d8e96c",
+      "input_id": "input-8f5c8105504a1da12f34",
+      "source_input": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/inputs/input-8f5c8105504a1da12f34/source.txt",
+      "source_mapping": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/inputs/input-8f5c8105504a1da12f34/mapping.json",
+      "finding": {
+        "id": "candidate-f56451d8e96c",
+        "title": "Delegation changes silently truncate the balance being reassigned",
+        "authorization_rule": "Changing a user's delegate must move the delegate balance tied to that user's full vault balance from the old delegate to the new delegate.",
+        "rule_basis": "Explicitly documented by _delegate and delegate; the account representation and repeated mint operations permit balances wider than the amount used during delegation.",
+        "locations": [
+          {
+            "file": "unit_030.sol",
+            "line": 642,
+            "evidence": "_delegate is documented to forward the delegateBalance tied to the user's balance."
+          },
+          {
+            "file": "unit_030.sol",
+            "line": 660,
+            "evidence": "The user's balance is narrowed with uint96(userObservations[_vault][_from].details.balance)."
+          },
+          {
+            "file": "unit_033.sol",
+            "line": 47,
+            "evidence": "AccountDetails stores balance and delegateBalance as uint112."
+          },
+          {
+            "file": "unit_033.sol",
+            "line": 91,
+            "evidence": "Repeated increases accumulate into the uint112 balance and delegateBalance without a uint96 aggregate cap."
+          }
+        ],
+        "reachable_path": [
+          "A user delegates to address D while their balance is zero.",
+          "The vault mints type(uint96).max and then 2 units to the user, producing a balance of 2^96 + 1 delegated to D.",
+          "The user calls delegate(vault, E), with E distinct from D and zero.",
+          "_delegate commits E as the delegate but narrows the balance to 1.",
+          "Only 1 unit moves to E; 2^96 units remain recorded against D.",
+          "A subsequent vault transfer or burn of 2 units from the user attempts to remove 2 units from E and reverts despite the user's sufficient balance."
+        ],
+        "preconditions": [
+          "The vault records a user balance exceeding type(uint96).max through multiple permitted increases.",
+          "The destination delegate has no other delegated balance sufficient to mask the shortfall."
+        ],
+        "impact": "The user's full delegation change is not honored: stale delegate balances remain with the previous delegate, and otherwise authorized balance movements can fail.",
+        "counterevidence_considered": [
+          "Each individual mint is limited to uint96, but the cumulative account balance is not.",
+          "The library warns about compatibility limitations, but the supplied controller does not enforce an aggregate uint96 balance limit.",
+          "Checked uint112 addition does not prevent this narrower conversion from truncating.",
+          "Actual deployment exposure depends on vault balance limits, whose implementation was not supplied."
+        ],
+        "root_cause": "Delegation narrows a supported uint112 account balance to uint96 without checking or moving the full value.",
+        "confidence": "high"
+      },
+      "request_uncertainties": [
+        "Vault implementations and their balance limits, claim-recipient policies and user-facing authorization checks were not supplied.",
+        "No deployment parameters establish whether prize draw boundaries align with safe TWAB observation periods.",
+        "Prize-token implementation and draw-manager implementation were not supplied."
+      ]
+    },
+    {
+      "candidate_id": "candidate-f605a0dce077",
+      "input_id": "input-201ebf4f48344cda4335",
+      "source_input": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/inputs/input-201ebf4f48344cda4335/source.txt",
+      "source_mapping": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/inputs/input-201ebf4f48344cda4335/mapping.json",
+      "finding": {
+        "id": "candidate-f605a0dce077",
+        "title": "Zero-address delegation breaks subsequent authorized balance operations",
+        "authorization_rule": "Delegation must consistently move only the delegator's balance-backed rights and preserve subsequent authorized transfers and delegation changes.",
+        "rule_basis": "The controller documents delegation of the user's own balance and vault-authorized transfers. Its internal transfer logic explicitly handles zero-address delegation, but its delegate resolver interprets zero as self-delegation.",
+        "locations": [
+          {
+            "file": "unit_033.sol",
+            "line": 491,
+            "evidence": "delegate accepts _to without rejecting or normalizing address(0)."
+          },
+          {
+            "file": "unit_033.sol",
+            "line": 597,
+            "evidence": "_delegateOf treats a stored zero delegate as the user themselves."
+          },
+          {
+            "file": "unit_033.sol",
+            "line": 624,
+            "evidence": "Delegating to address(0) removes delegated total supply."
+          },
+          {
+            "file": "unit_033.sol",
+            "line": 654,
+            "evidence": "_delegate stores the raw _to and transfers delegation to that raw destination."
+          },
+          {
+            "file": "unit_033.sol",
+            "line": 526,
+            "evidence": "Transfers from an account resolved as self-delegating decrease both its balance and delegateBalance."
+          }
+        ],
+        "reachable_path": [
+          "A user with positive self-delegated balance and no incoming delegation calls delegate(vault, address(0)).",
+          "The call commits removal of their delegateBalance and delegated total supply while retaining their token balance.",
+          "Later, _delegateOf resolves the stored zero back to that user.",
+          "A vault transfer or burn attempts to subtract nonexistent delegateBalance and reverts; changing to another delegate also attempts that subtraction and reverts.",
+          "Explicitly delegating back to self instead reverts with SameDelegateAlreadySet."
+        ],
+        "preconditions": [
+          "The user has positive balance in the vault.",
+          "The user initially delegates to self and has no additional incoming delegated balance.",
+          "The user submits a zero-address delegation."
+        ],
+        "impact": "An accepted delegation leaves the user's existing balance unable to undergo ordinary authorized transfers, burns, or delegation restoration without additional balance changes.",
+        "counterevidence_considered": [
+          "The user initiates the zero delegation; this is an authorized-operation failure, not an arbitrary caller modifying another user's delegate.",
+          "The sponsorship address is a supported alternative and does not have this zero-sentinel inconsistency.",
+          "Insufficient-delegate-balance checks roll back later operations, but do not undo the earlier successful delegation.",
+          "No supplied entry-point check declares zero delegation invalid."
+        ],
+        "root_cause": "Zero represents self-delegation during lookup but removal of delegation during mutation.",
+        "confidence": "high"
+      },
+      "request_uncertainties": [
+        "No deployment parameters were supplied; TWAB period alignment, retained history, and numeric limits may affect eligibility but deployment-specific violations were not assumed.",
+        "Vault and prize-token implementations were not supplied. Their user-level claim authorization and token behavior remain outside this assessment."
+      ]
+    }
+  ]
+}

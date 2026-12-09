@@ -1,0 +1,52 @@
+After reviewing the router context (DEX-style permissionless swaps + owner-managed config), I found **2 access-control-relevant issues**:
+
+---
+
+### 1) Unrestricted delegatecall entrypoint via `fallback`  
+**Function:** `fallback()` + `babyRouterDelegateCall(bytes)`  
+**Location:** `contracts/router/BabySmartRouter.sol` (around lines **47-62**)  
+
+**Why this is an access control issue:**  
+- Any external caller can hit `fallback()` with arbitrary calldata.
+- The contract then performs `normalRouter.delegatecall(data)` with **no caller restriction** and **no selector allowlist**.
+- This grants every user access to execute any callable logic in `normalRouter` **in BabySmartRouter storage/balance context**.
+- If `normalRouter` exposes any privileged/sensitive method (or later upgraded in deployment architecture outside this code), this becomes a direct privilege boundary bypass.
+
+**PoC (minimal):**
+1. Deploy a `normalRouter` implementation containing:
+   ```solidity
+   function sweep(address token, address to) external {
+       IERC20(token).transfer(to, IERC20(token).balanceOf(address(this)));
+   }
+   ```
+2. Deploy `BabySmartRouter` with this `normalRouter`.
+3. Send ERC20 tokens to `BabySmartRouter`.
+4. Any attacker calls `BabySmartRouter` with calldata for `sweep(token, attacker)`.
+5. Call lands in fallback → delegatecall executes sweep in BabySmartRouter context → tokens drained.
+
+---
+
+### 2) Public function can transfer **all** router-held WETH (not only swap output)  
+**Function:** `swapExactTokensForETHSupportingFeeOnTransferTokens(...)`  
+**Location:** `contracts/router/BabySmartRouter.sol` (around lines **214-236**, especially `amountOut = IERC20(WETH).balanceOf(address(this));`)  
+
+**Why this is an access control issue:**  
+- The function is permissionless (expected), but it computes payout as:
+  ```solidity
+  uint amountOut = IERC20(WETH).balanceOf(address(this));
+  ```
+  i.e., **entire contract WETH balance** after swap.
+- So caller can withdraw not only their swap result, but also any pre-existing WETH held by the router (accidental transfers, stuck funds, leftovers).
+- There is no accounting isolation / access check protecting unrelated WETH held by the contract.
+
+**PoC (realistic):**
+1. Victim accidentally transfers `100 WETH` directly to router.
+2. Attacker performs tiny valid call to `swapExactTokensForETHSupportingFeeOnTransferTokens` with `to=attacker`.
+3. After `_swapSupportingFeeOnTransferTokens`, router executes:
+   `amountOut = IERC20(WETH).balanceOf(address(this));`  
+   which includes victim’s 100 WETH.
+4. Router withdraws and sends full ETH amount to attacker.
+
+---
+
+If you want, I can also provide concrete remediation diffs (selector allowlist for fallback delegatecalls, and balance-delta accounting fix for WETH payout).

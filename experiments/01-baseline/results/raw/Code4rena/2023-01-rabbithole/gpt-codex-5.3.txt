@@ -1,0 +1,82 @@
+I found **critical access-control bypasses** in both contracts.
+
+### Root cause (in both contracts)
+The `onlyMinter` modifier is incorrectly implemented:
+
+```solidity
+modifier onlyMinter() {
+    msg.sender == minterAddress;
+    _;
+}
+```
+
+`msg.sender == minterAddress;` is just a boolean expression and does **not** enforce anything (no `require` / revert).  
+So any external caller passes the modifier.
+
+---
+
+## Findings
+
+1. **RabbitHoleReceipt – `mint(address,string)`**  
+   - **File:** `RabbitHoleReceipt.sol`  
+   - **Line:** in `RabbitHoleReceipt` contract section, function `mint(...)` (the function guarded by broken `onlyMinter`)  
+   - **Reason:** `mint` is intended to be minter-restricted, but `onlyMinter` does not enforce authorization. Any attacker can mint arbitrary receipts to any address.
+
+2. **RabbitHoleTickets – `mint(address,uint256,uint256,bytes)`**  
+   - **File:** `RabbitHoleTickets.sol`  
+   - **Line:** in `RabbitHoleTickets` contract section, function `mint(...)`  
+   - **Reason:** same broken `onlyMinter` modifier; arbitrary users can mint unlimited ERC1155 tickets.
+
+3. **RabbitHoleTickets – `mintBatch(address,uint256[],uint256[],bytes)`**  
+   - **File:** `RabbitHoleTickets.sol`  
+   - **Line:** in `RabbitHoleTickets` contract section, function `mintBatch(...)`  
+   - **Reason:** also guarded only by broken `onlyMinter`; attackers can batch-mint unlimited token IDs/amounts.
+
+4. **Direct source of vulnerability – `onlyMinter` modifier in both contracts**  
+   - **File:** `RabbitHoleReceipt.sol` and `RabbitHoleTickets.sol`  
+   - **Line:** the modifier block containing `msg.sender == minterAddress;`  
+   - **Reason:** missing `require`, so all functions using this modifier are effectively public.
+
+---
+
+## PoC (access-control bypass)
+
+### PoC steps
+Assume `minterAddress` is set to some legitimate minter `M`, attacker is `A != M`.
+
+#### Receipt
+```solidity
+// called by attacker A
+rabbitHoleReceipt.mint(A, "quest-123");
+
+// succeeds unexpectedly
+assert(rabbitHoleReceipt.ownerOf(1) == A);
+```
+
+#### Tickets
+```solidity
+// called by attacker A
+rabbitHoleTickets.mint(A, 7, 1_000_000, "");
+assert(rabbitHoleTickets.balanceOf(A, 7) == 1_000_000);
+
+// or batch mint
+uint256[] memory ids = [uint256(1), uint256(2)];
+uint256[] memory amts = [uint256(500), uint256(900)];
+rabbitHoleTickets.mintBatch(A, ids, amts, "");
+```
+
+All of these should fail for non-minter callers, but they succeed.
+
+---
+
+## Fix
+Replace modifier in both contracts with:
+
+```solidity
+modifier onlyMinter() {
+    require(msg.sender == minterAddress, "Only minter");
+    _;
+}
+```
+
+(Optionally use `_msgSender()` for consistency with OZ upgradeable patterns.)

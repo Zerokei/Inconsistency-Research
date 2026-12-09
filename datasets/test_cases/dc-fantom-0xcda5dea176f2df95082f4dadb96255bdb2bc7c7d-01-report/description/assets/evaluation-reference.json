@@ -1,0 +1,142 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "findings": [
+    {
+      "id": "V-1",
+      "description": "ERC4626 withdraw/redeem 接受独立的 owner 与 receiver 参数，但该实现的赎回路径没有核验 caller 是否为 owner 或得到其份额授权，内部销毁函数只检查 owner 账户余额。调用者因此可指定他人作为份额 owner、自己作为 receiver，赎回金额受该账户份额及金库流动性约束。",
+      "qualifications": [],
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "ReaperVaultV2",
+          "function": "withdraw(uint256,address,address)",
+          "start_line": 2353,
+          "end_line": 2357,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "ReaperVaultV2",
+          "function": "_withdraw(uint256,uint256,address,address)",
+          "start_line": 2361,
+          "end_line": 2411,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "ReaperVaultV2",
+          "function": "redeem(uint256,address,address)",
+          "start_line": 2458,
+          "end_line": 2462,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "ERC20",
+          "function": "transferFrom(address,address,uint256)",
+          "start_line": 1258,
+          "end_line": 1266,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "9b7d87c318afcff983a38fd533bde6bf67830988560d35db900f76bfd838afa8"
+          }
+        ],
+        "deployment": {
+          "chain": "Fantom",
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "9b7d87c318afcff983a38fd533bde6bf67830988560d35db900f76bfd838afa8",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2353,
+          "end_line": 2357,
+          "quote": "    function withdraw(uint256 assets, address receiver, address owner) external nonReentrant returns (uint256 shares) {\n        require(assets != 0, \"please provide amount\");\n        shares = previewWithdraw(assets);\n        _withdraw(assets, shares, receiver, owner);\n        return shares;",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "9b7d87c318afcff983a38fd533bde6bf67830988560d35db900f76bfd838afa8",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2361,
+          "end_line": 2411,
+          "quote": "     * @notice Helper function used by both withdraw and redeem to withdraw assets.\n     * @param assets The amount of assets to withdraw.\n     * @param shares The amount of shares to burn.\n     * @param receiver The receiver of the withdrawn assets.\n     * @param owner The owner of the shares to withdraw.\n     * @return assets - the amount of assets withdrawn.\n     */\n    function _withdraw(uint256 assets, uint256 shares, address receiver, address owner) internal returns (uint256) {\n        _burn(owner, shares);\n\n        if (assets > IERC20Metadata(asset).balanceOf(address(this))) {\n            uint256 totalLoss = 0;\n            uint256 queueLength = withdrawalQueue.length;\n            uint256 vaultBalance = 0;\n            \n            for (uint256 i = 0; i < queueLength; i = _uncheckedInc(i)) {\n                vaultBalance = IERC20Metadata(asset).balanceOf(address(this));\n                if (assets <= vaultBalance) {\n                    break;\n                }\n\n                address stratAddr = withdrawalQueue[i];\n                uint256 strategyBal = strategies[stratAddr].allocated;\n                if (strategyBal == 0) {\n                    continue;\n                }\n\n                uint256 remaining = assets - vaultBalance;\n                uint256 loss = IStrategy(stratAddr).withdraw(Math.min(remaining, strategyBal));\n                uint256 actualWithdrawn = IERC20Metadata(asset).balanceOf(address(this)) - vaultBalance;\n\n                // Withdrawer incurs any losses from withdrawing as reported by strat\n                if (loss != 0) {\n                    assets -= loss;\n                    totalLoss += loss;\n                    _reportLoss(stratAddr, loss);\n                }\n\n                strategies[stratAddr].allocated -= actualWithdrawn;\n                totalAllocated -= actualWithdrawn;\n            }\n\n            vaultBalance = IERC20Metadata(asset).balanceOf(address(this));\n            if (assets > vaultBalance) {\n                assets = vaultBalance;\n            }\n\n            require(totalLoss <= ((assets + totalLoss) * withdrawMaxLoss) / PERCENT_DIVISOR, \"Cannot exceed the maximum allowed withdraw slippage\");\n        }\n\n        IERC20Metadata(asset).safeTransfer(receiver, assets);",
+          "supports": [
+            "authorization_boundary",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "9b7d87c318afcff983a38fd533bde6bf67830988560d35db900f76bfd838afa8",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2458,
+          "end_line": 2462,
+          "quote": "    function redeem(uint256 shares, address receiver, address owner) public nonReentrant returns (uint256 assets) {\n        require(shares != 0, \"please provide amount\");\n        assets = previewRedeem(shares);\n        return _withdraw(assets, shares, receiver, owner);\n    }",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-code-4",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "9b7d87c318afcff983a38fd533bde6bf67830988560d35db900f76bfd838afa8",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1258,
+          "end_line": 1266,
+          "quote": "    function transferFrom(\n        address from,\n        address to,\n        uint256 amount\n    ) public virtual override returns (bool) {\n        address spender = _msgSender();\n        _spendAllowance(from, spender, amount);\n        _transfer(from, to, amount);\n        return true;",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "16a0f87ecb672cdda80189356b0e05f560b4fe0e5b2366d66e45aa073b795716",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "withdraw() 仅检查 assets 非零，调用 previewWithdraw() 计算 shares 后进入 _withdraw()；redeem() 仅检查 shares 非零并计算 assets，也进入同一内部路径。两处都接受调用者指定的 owner 和 receiver，没有核对 caller 是否为 owner，亦未验证 owner 对该 caller 的份额授权。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_2",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "e5e1009a9af476a5803a2a362b02e05e76271d42b302bb279f6e9a16156ce8d4",
+        "note": "已核对赎回入口、内部销毁和同一份额的 allowance 转移对照；未重新验证历史部署的实际资产余额。"
+      }
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+Analyzing the contracts for access control issues:
+
+**Contract context**: This is a delegator (proxy) pattern for a RewardVault. The `admin` should control critical operations like `setImplementation` and `setPendingAdmin`. The `implementation` address controls all delegated logic, so it's the most critical state variable.
+
+**Function analysis**:
+
+1. **`setImplementation`** (RewardVaultDelegator) — properly protected by `onlyAdmin` ✓
+2. **`setPendingAdmin`** — protected by `onlyAdmin` ✓
+3. **`acceptAdmin`** — protected by check on `pendingAdmin` ✓
+4. **`delegateToImplementation(bytes data)`** (DelegatorInterface, line ~46) — **NO access control**
+
+Looking at `delegateToImplementation`:
+```solidity
+function delegateToImplementation(bytes memory data) public returns (bytes memory) {
+    return delegateTo(implementation, data);
+}
+```
+
+This function is `public` and callable by anyone. It calls `delegateTo`, which performs a `delegatecall` to the implementation contract using arbitrary `data` provided by the caller. While this routes through the implementation contract (same as the `fallback`), it doesn't introduce a new vulnerability beyond the fallback — anyone can already call any implementation function via the fallback.
+
+However, the more significant issue exists if implementation functions check `msg.sender == admin` — the caller would need to be admin themselves. So this is functionally equivalent to the fallback path.
+
+5. **Constructor of `RewardVaultDelegator`** — Note the constructor sets `admin = payable(msg.sender)` temporarily, then calls `delegateTo` with `initialize(...)`. Since this is in the constructor, only the deployer can do this, but worth noting: the `delegateTo` initialize call is done while `admin = msg.sender`, meaning the deployer briefly has admin powers. This is constructor-only so not exploitable externally.
+
+**Findings**:
+
+After thorough review, the contracts in this file (`RewardVaultDelegator`, `Adminable`, `DelegatorInterface`) do **not** contain meaningful access control vulnerabilities. All admin-only state-mutating functions (`setImplementation`, `setPendingAdmin`) are properly gated with `onlyAdmin`, and `acceptAdmin` correctly checks `pendingAdmin`.
+
+The proxy/delegator pattern intentionally exposes a fallback that forwards all calls to the implementation; access control for business logic is enforced inside the implementation contract (not provided in these files). Without the implementation source, no access control issue can be confirmed at the delegator layer.
+
+**Conclusion**: No access control vulnerabilities are identified in the provided files. The audit would need the implementation contract source code to fully verify access controls on the delegated business logic (e.g., reward distribution, withdrawal functions).

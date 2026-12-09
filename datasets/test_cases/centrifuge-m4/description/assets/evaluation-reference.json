@@ -1,0 +1,158 @@
+{
+  "schema_version": 1,
+  "revision": 2,
+  "findings": [
+    {
+      "id": "M-04",
+      "description": "LiquidityPool.deposit(assets,receiver) 将领取动作转交 InvestmentManager.processDeposit(receiver,assets)，后者只验证该 receiver 的可领取额度，并以受信任 Pool 身份通过 auth；入口未要求调用者获得 receiver 的领取授权。因而在 receiver 有已结算额度时，第三方可替其领取一部分，份额仍发送给 receiver，但领取额度被消耗，按旧全额额度提交的交易可能回滚。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "用户应能控制其已结算份额的领取时机和额度；此判断来自公开 receiver 参数与按 receiver 订单扣减额度、向 receiver 转账的实现。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-code-1",
+            "E-code-2",
+            "E-code-3",
+            "E-code-4",
+            "E-code-5"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/centrifuge-LiquidityPool.sol",
+          "contract": "LiquidityPool",
+          "function": "deposit(uint256,address)",
+          "start_line": 139,
+          "end_line": 151,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/InvestmentManager.sol",
+          "contract": "InvestmentManager",
+          "function": "processDeposit(address,uint256)",
+          "start_line": 693,
+          "end_line": 707,
+          "role": "affected_operation"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/centrifuge-LiquidityPool.sol",
+            "sha256": "481ed08419d60379c4c8ce17fdf33cc44401388bc02d6b7009decb520444366c"
+          },
+          {
+            "path": "buggy/InvestmentManager.sol",
+            "sha256": "6d64713fecde96a1e139f39f5e30525882cca7a3a744bd4458d1437767eb1fad"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/centrifuge-LiquidityPool.sol",
+          "sha256": "481ed08419d60379c4c8ce17fdf33cc44401388bc02d6b7009decb520444366c",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 139,
+          "end_line": 151,
+          "quote": "    /// @notice Collect shares for deposited assets after Centrifuge epoch execution.\n    ///         maxDeposit is the max amount of shares that can be collected.\n    function deposit(uint256 assets, address receiver) public returns (uint256 shares) {\n        shares = investmentManager.processDeposit(receiver, assets);\n        emit Deposit(address(this), receiver, assets, shares);\n    }\n\n    /// @notice Collect shares for deposited assets after Centrifuge epoch execution.\n    ///         maxMint is the max amount of shares that can be collected.\n    function mint(uint256 shares, address receiver) public returns (uint256 assets) {\n        // require(receiver == msg.sender, \"LiquidityPool/not-authorized-to-mint\");\n        assets = investmentManager.processMint(receiver, shares);\n        emit Deposit(address(this), receiver, assets, shares);",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/InvestmentManager.sol",
+          "sha256": "6d64713fecde96a1e139f39f5e30525882cca7a3a744bd4458d1437767eb1fad",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 693,
+          "end_line": 707,
+          "quote": "    function processDeposit(address user, uint256 currencyAmount) public auth returns (uint256 trancheTokenAmount) {\n        address liquidityPool = msg.sender;\n        uint128 _currencyAmount = _toUint128(currencyAmount);\n        require(\n            (_currencyAmount <= orderbook[user][liquidityPool].maxDeposit && _currencyAmount != 0),\n            \"InvestmentManager/amount-exceeds-deposit-limits\"\n        );\n\n        uint256 depositPrice = calculateDepositPrice(user, liquidityPool);\n        require(depositPrice != 0, \"LiquidityPool/deposit-token-price-0\");\n\n        uint128 _trancheTokenAmount = _calculateTrancheTokenAmount(_currencyAmount, liquidityPool, depositPrice);\n        _deposit(_trancheTokenAmount, _currencyAmount, liquidityPool, user);\n        trancheTokenAmount = uint256(_trancheTokenAmount);\n    }",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/InvestmentManager.sol",
+          "sha256": "6d64713fecde96a1e139f39f5e30525882cca7a3a744bd4458d1437767eb1fad",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 733,
+          "end_line": 746,
+          "quote": "    function _deposit(uint128 trancheTokenAmount, uint128 currencyAmount, address liquidityPool, address user)\n        internal\n    {\n        LiquidityPoolLike lPool = LiquidityPoolLike(liquidityPool);\n\n        _decreaseDepositLimits(user, liquidityPool, currencyAmount, trancheTokenAmount); // decrease the possible deposit limits\n        require(lPool.checkTransferRestriction(msg.sender, user, 0), \"InvestmentManager/trancheTokens-not-a-member\");\n        require(\n            lPool.transferFrom(address(escrow), user, trancheTokenAmount),\n            \"InvestmentManager/trancheTokens-transfer-failed\"\n        );\n\n        emit DepositProcessed(liquidityPool, user, currencyAmount);\n    }",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-code-4",
+          "kind": "source",
+          "path": "buggy/InvestmentManager.sol",
+          "sha256": "6d64713fecde96a1e139f39f5e30525882cca7a3a744bd4458d1437767eb1fad",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 885,
+          "end_line": 899,
+          "quote": "    function _decreaseDepositLimits(address user, address liquidityPool, uint128 _currency, uint128 trancheTokens)\n        internal\n    {\n        LPValues storage lpValues = orderbook[user][liquidityPool];\n        if (lpValues.maxDeposit < _currency) {\n            lpValues.maxDeposit = 0;\n        } else {\n            lpValues.maxDeposit = lpValues.maxDeposit - _currency;\n        }\n        if (lpValues.maxMint < trancheTokens) {\n            lpValues.maxMint = 0;\n        } else {\n            lpValues.maxMint = lpValues.maxMint - trancheTokens;\n        }\n    }",
+          "supports": [
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-5",
+          "kind": "source",
+          "path": "buggy/InvestmentManager.sol",
+          "sha256": "6d64713fecde96a1e139f39f5e30525882cca7a3a744bd4458d1437767eb1fad",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 114,
+          "end_line": 117,
+          "quote": "    modifier auth() {\n        require(wards[msg.sender] == 1, \"Auth/not-authorized\");\n        _;\n    }",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "094f21d0d04638eff95105ef7f82f6cfb9a6437dba8be5e7974c475de348c29a",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "LiquidityPool.deposit/mint 可指定 receiver，却没有 redeem 路径使用的 withApproval 限制。它们转调受 auth 保护的 processDeposit/processMint，下游看到的是受信任 Pool。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_1",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "0227b175af889cdfbb6aa1845b919103921c9daacc446f311c916967678d4a89",
+        "note": "已沿 LiquidityPool.deposit 到 InvestmentManager.processDeposit、auth modifier、_deposit、_decreaseDepositLimits 全路径核验：池入口将 receiver 原样传入，manager 仅以受信 Pool 身份授权；额度按 receiver 的 orderbook 扣减，tranche token 从 escrow 转给 receiver，未校验外部调用者是否获 receiver 授权。因此第三方可消耗 receiver 的可领取额度，但不能把份额领到自己名下。"
+      }
+    }
+  ]
+}

@@ -1,0 +1,58 @@
+Analyzing the contract for access control issues:
+
+## Vulnerability Analysis
+
+### 1. `onERC1155Received` - Critical Access Control Issue
+
+The function `onERC1155Received` is missing the check `require(_opened, ...)` that exists in `onERC721Received`. More importantly, it has a logic flaw that allows arbitrary minting:
+
+```solidity
+function onERC1155Received(
+    address,
+    address from,
+    uint256 id,
+    uint256 amount,
+    bytes calldata
+) external override nonReentrant returns (bytes4) {
+    require(id == tokenID, "Token ID does not match");
+    
+    if (msg.sender == address(erc1155Contract)) {
+        return this.onERC1155Received.selector;
+    }
+
+    _safeMint(from, amount * ERC1155_RATIO); // <-- Anyone can call this!
+    return this.onERC1155Received.selector;
+}
+```
+
+**The issue:** The function only mints ERC20 tokens when `msg.sender != erc1155Contract`. This is backwards! It means **any external account/contract can call `onERC1155Received` directly** with arbitrary `from` and `amount` values, and the contract will mint `amount * ERC1155_RATIO` ERC20 tokens to any address.
+
+### 2. `onERC721Received` - Logic still allows unwrap exploit
+
+While `onERC721Received` does check `msg.sender == address(erc721Contract)`, the issue is that any owner of a single ERC721 token can repeatedly transfer it back and forth using `safeTransferFrom`. After the wrap, they can call `unwrap` to redeem ERC1155 tokens which they never deposited (since the wrapper will hold ERC1155s deposited by other users). However, the most critical issue is #1.
+
+## Proof of Concept for Issue #1
+
+```solidity
+// Attacker calls directly:
+TSURUWrapper(wrapperAddress).onERC1155Received(
+    address(0),         // operator (ignored)
+    attacker,           // from -> receives minted tokens
+    tokenID,            // must match
+    1000,               // arbitrary amount
+    ""
+);
+// Result: attacker receives 1000 * 400_000 * 1e18 ERC20 tokens minted from nothing.
+
+// Then attacker can call unwrap() to drain real ERC1155 tokens deposited by others.
+```
+
+## Output
+
+**1. Function `onERC1155Received` (MainContractFlattened.sol, the function defined around the section `function onERC1155Received(...)` with body `_safeMint(from, amount * ERC1155_RATIO)`) has a critical access control issue.**
+
+**Reason:** The function lacks proper authorization checks. The condition `if (msg.sender == address(erc1155Contract))` is inverted — it returns early when the legitimate ERC1155 contract calls it (meaning legitimate deposits never mint ERC20!), and instead mints `amount * ERC1155_RATIO` ERC20 tokens to an attacker-controlled `from` address whenever any other (untrusted) caller invokes the function. Since the function is `external` with no `msg.sender` whitelist for the minting branch, any EOA or contract can directly call `onERC1155Received(0, attacker, tokenID, hugeAmount, "")` to mint unlimited ERC20 tokens (bounded only by `_maxTotalSupply`). The attacker can then call `unwrap` to drain real ERC1155 NFTs held by the wrapper (deposited by legitimate users via other mechanisms or future deposits). It should mirror `onERC721Received` and require `msg.sender == address(erc1155Contract)` and `_opened == true` before minting.
+
+**2. Function `onERC721Received` — partial issue.** It correctly restricts `msg.sender == address(erc721Contract)`, but still relies on `_opened` flag. No critical access control issue here beyond what is already implemented, though it suffers from the design flaw of allowing the same NFT to be cycled (repeatedly wrapped/unwrapped via ERC1155 redemption) — but that is a logic bug, not a missing access check.
+
+**Primary access-control vulnerability: `onERC1155Received` — anyone can mint arbitrary ERC20 tokens by calling the function directly.**

@@ -1,0 +1,106 @@
+{
+  "caseId": "dc-eth-0xf084d5bc3e35e3d903260267ebd545c49c6013d0-01-report",
+  "status": "excluded",
+  "patternIds": [],
+  "summary": "transferFrom() 的余额与溢出判断写反，结合 uint256 回绕，可使名义接收者余额清零、名义付款者余额增加。核心盗币在修正 allowance 校验并合法自授权后仍成立；同时保留错误授权检查及同地址调用可未经授权改变额度的问题。",
+  "reason": "按用户确认将 DimonCoin（CVE-2018-11411）剔除出访问控制 GroundTruth。完整 transferFrom() 同时要求 fromBalance <= value、allowance <= value 和 !(balances[to] + value > balances[to])；普通从受害者向零余额攻击者转账会被最后一项拒绝。本地旧报告遗漏这一联合条件，原始披露则明确给出反向参数：令 M=2^256，攻击者余额0、受害者余额100，调用 transferFrom(attacker, victim, M-100)，受害者作为接收者加法回绕为0，攻击者作为名义付款者减法下溢为100。只把授权比较修正为 >=，攻击者先通过 approve() 合法给自己授权 M-100 后，同一盗币仍成立且额度正常扣至0，因此本条核心盗币按算术回绕处理。并存的 allowance 校验错误继续保留：原始 <= 可接受不足授权，扣减会回绕；攻击者调用 transferFrom(victim, victim, M-100) 时，顺序加减使受害者余额保持100，却将其对攻击者的 allowance 从0变为100，构成未经授权的额度写入。本次剔除限于当前盗币 finding，不表示整份合约没有权限缺陷，也不将额度写入构造等同于另一条已证实的盗币路径。保留 CVE、原始披露、完整源码与精确模运算依据，未执行 EVM 或确认历史主网盗币交易。",
+  "record": {
+    "project": "DimonCoin",
+    "audit": "DeFiHackLabsCVEs/eth@0xf084d5bc3e35e3d903260267ebd545c49c6013d0",
+    "ref": "V-1",
+    "severity": "—",
+    "dataset": "DeFiHackLabsCVEs",
+    "candidateKeys": ["DeFiHackLabsCVEs/eth@0xf084d5bc3e35e3d903260267ebd545c49c6013d0#entry-01"],
+    "cveId": "CVE-2018-11411",
+    "title": "算术回绕反向转移余额，并存授权额度错误（CVE-2018-11411）",
+    "snippets": [
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "DimonCoin · 完整 transferFrom 条件与状态更新",
+        "start": 85,
+        "end": 105,
+        "notes": [
+          {"from": 89, "to": 90, "contains": "uint256 allowance = allowed[_from][msg.sender];", "title": "授权绑定名义来源与调用者", "text": "反向盗币中 caller 与 _from 都是攻击者；受害者位于 _to。合法自授权即可满足修正后的授权比较。"},
+          {"from": 92, "contains": "bool sufficientFunds = fromBalance <= _value;", "title": "余额比较反向，允许超额名义付款", "text": "余额为0的攻击者可提交 M-100，使后续来源减法下溢；正确充足性比较应为 >=。"},
+          {"from": 93, "contains": "bool sufficientAllowance = allowance <= _value;", "title": "保留并存的授权检查错误", "text": "不足授权也可通过此子条件，但仍需满足完整分支；仅修正为 >=，配合合法自授权不能消除核心算术盗币。"},
+          {"from": 94, "to": 96, "contains": "bool overflowed = balances[_to] + _value > balances[_to];", "title": "正常加法被拒绝，回绕反而放行", "text": "value>0 时，不回绕的接收余额正常增加，使 overflowed=true；!overflowed 要求接收加法回绕，旧报告的普通盗转描述遗漏了这一条件。"},
+          {"from": 97, "to": 98, "contains": "balances[_to] += _value;", "title": "不同地址时，真实价值方向与名义转账相反", "text": "M=2^256，攻击者0、受害者100，from=attacker、to=victim、value=M-100：受害者加至0，攻击者减至100。"},
+          {"from": 97, "to": 100, "contains": "allowed[_from][msg.sender] -= _value;", "title": "同地址调用可只改变授权额度", "text": "caller=attacker、from=to=victim、受害者余额100、原授权0，value=M-100：同一余额先加后减回到100，但 allowance[victim][attacker] 由0回绕为100。此项真实授权状态错误单独保留。"}
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "DimonCoin · 普通 transfer 的正确比较对照",
+        "start": 67,
+        "end": 83,
+        "notes": [
+          {"from": 73, "contains": "bool sufficientFunds = fromBalance >= _value;", "title": "正常付款要求余额足够", "text": "与 transferFrom 中反向的 <= 直接对照。"},
+          {"from": 74, "to": 76, "contains": "bool overflowed = balances[_to] + _value < balances[_to];", "title": "正确识别并拒绝接收加法回绕", "text": "普通 transfer 使用 < 检测回绕，再由 !overflowed 拒绝；transferFrom 却把检测方向写成 >。"}
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "DimonCoin · 合法自授权及额度查询",
+        "start": 107,
+        "end": 119,
+        "notes": [
+          {"from": 109, "contains": "if (_value != 0 && allowed[msg.sender][_spender] != 0) { return false; }", "title": "非零旧额度需先清零", "text": "数值示例初始自授权为0；已有非零额度时可先 approve(self, 0)，再设置足额自授权。"},
+          {"from": 111, "contains": "allowed[msg.sender][_spender] = _value;", "title": "攻击者可为自己的账户合法授权", "text": "spender 可以是自己，额度不受余额限制。因此仅修正 transferFrom 的 allowance 比较，仍无法阻止反向回绕盗币。"},
+          {"from": 117, "to": 119, "contains": "return allowed[_owner][_spender];", "title": "未经授权变化后的额度可直接查询", "text": "同地址构造中受害者余额不变，但 victim→attacker 的额度从0变为100；不把这一状态变化掩盖为纯余额问题。"}
+        ]
+      }
+    ],
+    "evidenceFiles": [
+      {"file": "arithmetic-verification.json", "label": "完整条件、合法自授权及同地址额度变化验算", "detail": "六组精确 uint256 模运算，按源码顺序更新同一余额槽；记录 caller 与授权主体。非 EVM 执行，非历史攻击交易还原。"}
+    ],
+    "detail": {
+      "background": [
+        "DimonCoin（FUD，CVE-2018-11411）采用 Solidity 0.4.16，以 balances 记录余额，以 allowed[owner][spender] 记录代扣额度。该编译器版本的 uint256 加减会按 2^256 回绕，代码没有使用安全算术保护这些写入。",
+        "普通 transfer() 使用正确的余额充足性与接收加法溢出判断；transferFrom() 的余额比较、额度比较及溢出判断却全部反向，必须结合完整分支和更新顺序分析其效果。",
+        "本页保留原 CVE 与披露身份。原始披露提供反向参数的利用代码；本地历史模型报告把它简化为普通无授权盗转，遗漏接收加法必须回绕的条件。本轮修正漏洞机制，不将披露日期当作已确认攻击日期，也不混用其他 DimonCoin 部署的异常余额记录。"
+      ],
+      "roles": [
+        {"actor": "代币持有人 / 授权人", "role": "应通过 approve 决定自己对 spender 的额度；正常代转账应验证授权和余额。"},
+        {"actor": "攻击者 / 名义付款者", "role": "反向盗币中同时为 caller 和 _from，可合法给自己授权，余额因来源减法下溢增加。"},
+        {"actor": "受害者 / 名义接收者", "role": "反向盗币中为 _to，已有余额因加法回绕清零，没有进行任何授权或调用。"},
+        {"actor": "同地址额度构造的调用者", "role": "另以 from=to=victim 发起调用，在余额恢复原值的同时，未经授权改变 victim 对 caller 的 allowance。"}
+      ],
+      "description": [
+        "transferFrom() 同时要求 fromBalance <= value、allowance <= value，以及 !(balances[to] + value > balances[to])。正数加法在不回绕时必定大于原接收余额，因此普通转入空攻击者地址会被最后一个条件拒绝。受害者100、攻击者0时，transferFrom(victim, attacker, 100) 返回 false，不能只看错误的 allowance 子条件便认定调用成功。",
+        "令 M=2^256，攻击者余额0、受害者余额100（均为最小单位）。攻击者改为调用 transferFrom(attacker, victim, M-100)：受害者余额100+(M-100)回绕为0，反向溢出判断放行；攻击者余额0-(M-100)回绕为100。名义上向受害者转账，实际却取走其余额。正常正余额已足以构造，不依赖异常的超供应余额或管理员配合。",
+        "原始披露给出的部分 PoC 正是 transferFrom(attacker, victim, 2^256-victimBalance)，交易发送人也是 attacker，且其参考链接指向当前 f084…13d0 候选。原文文字中的 pow(2,260) 与代码不一致；本页按十六进制 max 的 2^256 和 Solidity uint256 语义计算。",
+        "为区分授权与算术根因，仅将 sufficientAllowance 改为 allowance >= value：零授权的原调用会被拒绝，但攻击者可以先通过 approve(attacker, M-100) 合法授权自己的账户，再执行同一反向参数。受害者仍由100变为0，攻击者仍由0变为100，而授权额度正常扣至0。这表明核心盗币可在授权检查正确、额度合法的情况下成立，修复必须处理余额条件、溢出判断及不安全算术。",
+        "allowance 校验错误仍是并存的真实权限缺陷。原始 <= 会接受不足的额度，扣减也可能回绕。另有可达的未经授权额度写入：caller=attacker、受害者余额100、allowance[victim][attacker]=0，调用 transferFrom(victim, victim, M-100)。因 from 与 to 指向同一余额槽，代码先加至0、再减回100，余额最终不变；授权额度却由0回绕为100。这里必须按顺序执行同一存储槽的更新，不能直接套用不同地址时的余额公式。",
+        "本条已剔除出访问控制 GroundTruth，范围是当前以盗币为核心的 finding，按其必要的算术回绕机制处理。此决定不表示整份合约没有权限问题，继续保留错误授权比较及同地址调用未经授权改变额度的说明；也不把额度写入构造直接声称为另一条已证实的盗币路径。",
+        "已保存六组精确模运算验算，覆盖普通盗转失败、原始反向利用、仅修正授权但无自授权时失败、合法自授权后仍盗币、修正余额算术后拒绝，以及同地址额度变化。本轮未执行 EVM 或还原历史主网盗币交易，未独立完成最新链上 runtime 与冻结源码比对，也未核验项目方最终补丁。"
+      ],
+      "steps": [
+        "以不同的攻击者和受害者地址为例，余额分别为0和100，M=2^256；先验证普通 transferFrom(victim, attacker, 100) 会被反向溢出判断拒绝。",
+        "原始代码下调用 transferFrom(attacker, victim, M-100)，接收加法回绕为0、来源减法下溢为100，完成反向余额转移。",
+        "反事实中仅修正 allowance 比较，由攻击者先合法自授权 M-100，再执行同一调用；余额盗取仍成立，额度正常扣至0。",
+        "独立核验 from=to=victim 的构造：受害者余额保持100，但其对攻击者的额度由0变为100。该项授权状态变化与核心算术盗币分开保留。"
+      ],
+      "operationComparison": {
+        "title": "算术盗币、合法自授权与未授权额度写入的对照",
+        "context": "M=2^256，初始攻击者0、受害者100，单位为最小代币单位。每行独立设置初始状态，调用者均为攻击者；属于源码数值验算，不是主网攻击交易。",
+        "columns": ["情形", "调用与授权", "结果及根因含义", "源码依据"],
+        "rows": [
+          {"values": ["普通直接盗转", "零授权；transferFrom(victim, attacker, 100)", "接收加法正常增大，overflowed=true，调用返回 false"], "evidence": [{"label": "完整分支 L92–96", "snippet": 0, "line": 92}]},
+          {"values": ["原始回绕利用", "零授权；transferFrom(attacker, victim, M-100)", "受害者100→0，攻击者0→100；名义方向与真实变化相反"], "evidence": [{"label": "余额回绕 L97–98", "snippet": 0, "line": 97}]},
+          {"values": ["修正授权并合法自授权", "将比较改为 >=；先 approve(self, M-100)，再执行同一调用", "仍取得受害者余额；授权足额且正常扣至0，核心算术缺陷仍在"], "evidence": [{"label": "授权比较 L93", "snippet": 0, "line": 93}, {"label": "合法自授权 L107–111", "snippet": 2, "line": 107}]},
+          {"values": ["同地址的未授权额度写入", "受害者未授权；transferFrom(victim, victim, M-100)", "同一余额先加后减恢复100，但 victim→attacker allowance 由0变为100"], "evidence": [{"label": "顺序更新 L97–100", "snippet": 0, "line": 97}, {"label": "查询额度 L117–119", "snippet": 2, "line": 117}]},
+          {"values": ["完整修复方向", "正确余额与授权比较、正确溢出判断、安全加减", "拒绝超余额回绕和无授权额度写入，同时恢复正常代转账"], "evidence": [{"label": "正常余额与溢出对照 L73–76", "snippet": 1, "line": 73}]}
+        ]
+      },
+      "fix": [
+        "恢复余额充足性检查 fromBalance >= value，正确识别并拒绝接收余额加法溢出，采用安全算术保护两端余额更新。只修正 allowance 比较仍会留下合法自授权下的反向盗币构造。",
+        "独立将额度检查修正为 allowance >= value，并安全扣减；确保未经持有人授权的调用不能增加或重写其额度。覆盖 from==to 的情况，既验证余额不异常，也验证 allowance 不被不足授权的调用写入。",
+        "优先使用经过审查的标准 ERC-20 实现，验证正常转账、本人及代理操作、余额/额度不足、同地址转账及 uint256 边界。以上为源码推导的修复建议，未标为项目方已核验补丁。"
+      ],
+      "primarySources": [
+        {"label": "CVE-2018-11411 · 原始登记", "url": "https://www.cve.org/CVERecord?id=CVE-2018-11411", "detail": "保留冻结候选的原始 CVE 身份；登记不等同于已核验主网攻击。"},
+        {"label": "Jonghyuk Song · DimonCoin 原始披露与部分 PoC", "url": "https://medium.com/coinmonks/dimoncoin-fud-erc20-token-allows-attackers-to-steal-all-victims-balances-cve-2018-11411-ba9a320604f9", "detail": "2018-05-24 披露；PoC 的 from=attacker、to=victim，利用 2^256-victimBalance 回绕。参考链接[5]对应当前候选；未以其他部署的余额异常代替本候选证据。"}
+      ]
+    }
+  }
+}

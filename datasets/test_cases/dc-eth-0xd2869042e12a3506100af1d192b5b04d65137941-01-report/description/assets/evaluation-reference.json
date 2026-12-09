@@ -1,0 +1,183 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "findings": [
+    {
+      "id": "V-1",
+      "description": "migrateStake() 接受调用者任选的 oldStaking 地址，并直接向其调用 migrateWithdraw(staker, amount)，未验证该地址是可信旧质押合约。恶意合约可空执行迁出回调，使新 staking 按迁移流程为调用者登记仓位而未收到相应 LP；之后若池内已有其他用户资产，登记出的仓位可通过正常提现路径竞争提取。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "已核对迁移入口、旧合约门控和真实入金记账对照；完整资产损失依赖池内余额及伪迁移合约行为。",
+          "affects": "impact",
+          "evidence_ids": [
+            "E-code-1",
+            "E-analysis"
+          ]
+        },
+        {
+          "kind": "inference",
+          "statement": "迁移设计要求旧 staking 合约先将用户 LP 实际转入新合约；该要求由迁移注释、真实 migrateWithdraw 和普通 stakeFor 入金路径共同支持。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-code-1",
+            "E-analysis"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "StaxLPStaking",
+          "function": "migrateStake(address,uint256)",
+          "start_line": 1133,
+          "end_line": 1135,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "StaxLPStaking",
+          "function": "migrateWithdraw(address,uint256)",
+          "start_line": 1147,
+          "end_line": 1154,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "StaxLPStaking",
+          "function": "stakeFor(address,uint256)",
+          "start_line": 1013,
+          "end_line": 1019,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "StaxLPStaking",
+          "function": "_applyStake(address,uint256)",
+          "start_line": 1021,
+          "end_line": 1035,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "StaxLPStaking",
+          "function": "setMigrator(address)",
+          "start_line": 1119,
+          "end_line": 1122,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "308ff3ced441b2c44dd51c25704be246dd2be7bb1c5ee375886e0535d31931c8"
+          }
+        ],
+        "deployment": {
+          "chain": "Ethereum",
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "308ff3ced441b2c44dd51c25704be246dd2be7bb1c5ee375886e0535d31931c8",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1133,
+          "end_line": 1135,
+          "quote": "    function migrateStake(address oldStaking, uint256 amount) external {\n        StaxLPStaking(oldStaking).migrateWithdraw(msg.sender, amount);\n        _applyStake(msg.sender, amount);",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "308ff3ced441b2c44dd51c25704be246dd2be7bb1c5ee375886e0535d31931c8",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1147,
+          "end_line": 1154,
+          "quote": "    function migrateWithdraw(address staker, uint256 amount) external onlyMigrator {\n        _withdrawFor(staker, msg.sender, amount, true, staker);\n    }\n\n    modifier onlyMigrator() {\n        require(msg.sender == migrator, \"not migrator\");\n        _;\n    }",
+          "supports": [
+            "authorization_boundary",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "308ff3ced441b2c44dd51c25704be246dd2be7bb1c5ee375886e0535d31931c8",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1013,
+          "end_line": 1019,
+          "quote": "    function stakeFor(address _for, uint256 _amount) public {\n        require(_amount > 0, \"Cannot stake 0\");\n        \n        // pull tokens and apply stake\n        stakingToken.safeTransferFrom(msg.sender, address(this), _amount);\n        _applyStake(_for, _amount);\n    }",
+          "supports": [
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-code-4",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "308ff3ced441b2c44dd51c25704be246dd2be7bb1c5ee375886e0535d31931c8",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1021,
+          "end_line": 1035,
+          "quote": "    function _applyStake(address _for, uint256 _amount) internal updateReward(_for) {\n        _totalSupply += _amount;\n        _balances[_for] += _amount;\n        emit Staked(_for, _amount);\n    }\n\n    function _withdrawFor(\n        address staker,\n        address toAddress,\n        uint256 amount,\n        bool claimRewards,\n        address rewardsToAddress\n    ) internal updateReward(staker) {\n        require(amount > 0, \"Cannot withdraw 0\");\n        require(_balances[staker] >= amount, \"Not enough staked tokens\");",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "id": "E-code-5",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "308ff3ced441b2c44dd51c25704be246dd2be7bb1c5ee375886e0535d31931c8",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1119,
+          "end_line": 1122,
+          "quote": "    function setMigrator(address _migrator) external onlyOwner {\n        migrator = _migrator;\n        emit MigratorSet(_migrator);\n    }",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "4856991037a7cd27a0c0c188ae4b5eb8aceec002625d668128b93f58149b4fe2",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "正常调用链是U调用N.migrateStake(O, amount)，再由N调用O.migrateWithdraw(U, amount)。在N中msg.sender是U；进入O后msg.sender变成N，而用户身份通过staker参数传递。真实O的onlyMigrator检查N是否为其登记的迁移目的地，随后检查U的旧余额，将LP从O交给N。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_2",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "715414f61947cf58301d2aa34829cb232745236eed4b08b3d8cc8b5c9e1d78b0",
+        "note": "已核对迁移入口、旧合约门控和真实入金记账对照；完整资产损失依赖池内余额及伪迁移合约行为。"
+      }
+    }
+  ]
+}

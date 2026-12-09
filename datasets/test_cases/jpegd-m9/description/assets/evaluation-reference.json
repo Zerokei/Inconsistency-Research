@@ -1,0 +1,142 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "findings": [
+    {
+      "id": "M-09",
+      "description": "YVault.deposit() 以 noContract 限制未白名单合约，但 isContract() 依赖 extcodesize；合约构造期间代码尚未写入，故该检查返回 false，构造函数可绕过白名单并执行受限存款。源码注释明确承认这一情形。影响限于以构造期交互突破其原定准入限制，不能仅凭该检查推导资金必然被盗。",
+      "qualifications": [],
+      "locations": [
+        {
+          "path": "buggy/YVault.sol",
+          "contract": "YVault",
+          "function": "deposit(uint256)",
+          "start_line": 1082,
+          "end_line": 1097,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/YVault.sol",
+          "contract": "Address",
+          "function": "isContract(address)",
+          "start_line": 601,
+          "end_line": 612,
+          "role": "context"
+        },
+        {
+          "path": "buggy/YVault.sol",
+          "contract": "YVault",
+          "function": "noContract(address)",
+          "start_line": 995,
+          "end_line": 1007,
+          "role": "context"
+        },
+        {
+          "path": "buggy/YVault.sol",
+          "contract": "YVault",
+          "function": "withdraw(uint256)",
+          "start_line": 1106,
+          "end_line": 1124,
+          "role": "affected_operation"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/YVault.sol",
+            "sha256": "2b6d969e5e91a97ccf12902cc174200b11f8f0671276da6a780b1fd4c371e965"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/YVault.sol",
+          "sha256": "2b6d969e5e91a97ccf12902cc174200b11f8f0671276da6a780b1fd4c371e965",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1082,
+          "end_line": 1097,
+          "quote": "    function deposit(uint256 _amount) public noContract(msg.sender) {\n        require(_amount > 0, \"INVALID_AMOUNT\");\n        uint256 balanceBefore = balance();\n        token.safeTransferFrom(msg.sender, address(this), _amount);\n        uint256 supply = totalSupply();\n        uint256 shares;\n        if (supply == 0) {\n            shares = _amount;\n        } else {\n            //balanceBefore can't be 0 if totalSupply is > 0\n            shares = (_amount * supply) / balanceBefore;\n        }\n        _mint(msg.sender, shares);\n\n        emit Deposit(msg.sender, _amount);\n    }",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/YVault.sol",
+          "sha256": "2b6d969e5e91a97ccf12902cc174200b11f8f0671276da6a780b1fd4c371e965",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 601,
+          "end_line": 612,
+          "quote": "    function isContract(address account) internal view returns (bool) {\n        // This method relies on extcodesize, which returns 0 for contracts in\n        // construction, since the code is only stored at the end of the\n        // constructor execution.\n\n        uint256 size;\n        assembly {\n            size := extcodesize(account)\n        }\n        return size > 0;\n    }\n",
+          "supports": [
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/YVault.sol",
+          "sha256": "2b6d969e5e91a97ccf12902cc174200b11f8f0671276da6a780b1fd4c371e965",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 995,
+          "end_line": 1007,
+          "quote": "\n    /// @dev Modifier that ensures that non-whitelisted contracts can't interact with the vault.\n    /// Prevents non-whitelisted 3rd party contracts from diluting stakers.\n    /// The {isContract} function returns false when `_account` is a contract executing constructor code.\n    /// This may lead to some contracts being able to bypass this check.\n    /// @param _account Address to check\n    modifier noContract(address _account) {\n        require(\n            !_account.isContract() || whitelistedContracts[_account],\n            \"Contracts not allowed\"\n        );\n        _;\n    }",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-code-4",
+          "kind": "source",
+          "path": "buggy/YVault.sol",
+          "sha256": "2b6d969e5e91a97ccf12902cc174200b11f8f0671276da6a780b1fd4c371e965",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1106,
+          "end_line": 1124,
+          "quote": "    function withdraw(uint256 _shares) public noContract(msg.sender) {\n        require(_shares > 0, \"INVALID_AMOUNT\");\n\n        uint256 supply = totalSupply();\n        require(supply > 0, \"NO_TOKENS_DEPOSITED\");\n\n        uint256 backingTokens = (balance() * _shares) / supply;\n        _burn(msg.sender, _shares);\n\n        // Check balance\n        uint256 vaultBalance = token.balanceOf(address(this));\n        if (vaultBalance < backingTokens) {\n            uint256 toWithdraw = backingTokens - vaultBalance;\n            controller.withdraw(address(token), toWithdraw);\n        }\n\n        token.safeTransfer(msg.sender, backingTokens);\n        emit Withdrawal(msg.sender, backingTokens);\n    }",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "0479ad99f8c92fe04d88cfdaadbe5a792845b604fb7d810a71fe4eb53466db16",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "noContract 的条件是“当前没有代码，或已在白名单中”。EVM 在 constructor 执行结束后才保存运行时代码，所以一个尚在构造的合约执行 isContract() 检测时会返回 false。该合约不需要白名单就能通过守卫。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_2",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "9b5fa5aabdc759d51d3f7eb6a5d078ca204d44a42a91128d7075e13ff665f714",
+        "note": "已核对实现和源码原注释；实际经济后果取决于策略/存款状态，不扩大为未经证实的损失。"
+      }
+    }
+  ]
+}

@@ -1,0 +1,97 @@
+Analyzing the contracts for access control issues:
+
+## Key Access Control Findings
+
+### 1. **Vault.sol - `setController` function**
+
+Looking at `setController`:
+```solidity
+function setController(address _controller) public override onlyOwner {
+    require(_controller != address(0), "ERROR_ZERO_ADDRESS");
+    if (address(controller) != address(0)) {
+        controller.migrate(address(_controller));
+        controller = IController(_controller);
+    } else {
+        controller = IController(_controller);
+    }
+    emit ControllerSet(_controller);
+}
+```
+This is properly protected.
+
+### 2. **Registry.sol - `setExistence` function**
+
+```solidity
+function setExistence(address _template, address _target) external override {
+    require(
+        msg.sender == factory || msg.sender == ownership.owner(),
+        "ERROR: UNAUTHORIZED_CALLER"
+    );
+    existence[_template][_target] = true;
+    emit ExistenceSet(_template, _target);
+}
+```
+This has access control, but the issue here is that **anyone via the Factory can set existence**. The Factory's `createMarket` has `if (templates[address(_template)].isOpen == false)` requiring owner; otherwise, anyone calling `createMarket` triggers `setExistence`. This is design intent, not a bug per se.
+
+### 3. **PoolTemplate.sol - `unlock` function**
+
+The `unlock` function is callable by anyone but only unlocks expired insurances - design intent.
+
+### 4. **IndexTemplate.sol - `lock` function** ⚠️ **VULNERABILITY**
+
+```solidity
+function lock() external override {
+    require(allocPoints[msg.sender] > 0);
+    locked = true;
+    emit Locked();
+}
+```
+
+The `lock()` function is meant to be called by underlying pools (during `applyCover`). The check is `allocPoints[msg.sender] > 0`. However, `allocPoints` is set by the owner via `set()` and represents allocation points for pools. If somehow a non-pool address has an allocation point (or via misconfiguration), it could lock the index. This is weak access control - it should verify `msg.sender` is a registered pool via the registry.
+
+### 5. **IndexTemplate.sol - `resume` function** ⚠️ **VULNERABILITY**
+
+```solidity
+function resume() external override {
+    uint256 _poolLength = poolList.length;
+    for (uint256 i = 0; i < _poolLength; i++) {
+        require(
+            IPoolTemplate(poolList[i]).paused() == false,
+            "ERROR: POOL_IS_PAUSED"
+        );
+    }
+    locked = false;
+    emit Resumed();
+}
+```
+
+Anyone can call `resume()`. While it requires all pools are not paused, the access control check is checking pool's `paused` state, not the `marketStatus`. A pool's `paused` flag (set via `setPaused` by owner) is different from `marketStatus == Payingout`. So an attacker could potentially unlock the index even while pools are still in `Payingout` status, as long as their `paused` boolean is false. This breaks the lock mechanism after `applyCover`.
+
+### 6. **CDSTemplate.sol - `compensate` function** ⚠️ **POTENTIAL ISSUE**
+
+```solidity
+function compensate(uint256 _amount) external override returns (uint256 _compensated) {
+    require(registry.isListed(msg.sender));
+    ...
+}
+```
+Any registered market (including a malicious pool created by owner via factory) can drain the CDS. This relies on registry trust.
+
+### 7. **Vault.sol - `repayDebt` function**
+
+```solidity
+function repayDebt(uint256 _amount, address _target) external override {
+```
+Anyone can repay anyone's debt - this is design intent (helpful function).
+
+## Summary of Vulnerabilities
+
+**1. Function `resume()` in IndexTemplate.sol** has access control issues. Reason: The `resume()` function is external and callable by anyone. It only checks that underlying pools are not in `paused` state (which is an admin pause flag), but does NOT verify that the underlying pool's `marketStatus` is no longer `Payingout`. Since `lock()` is invoked during `applyCover` (when payingout starts), an attacker can call `resume()` immediately after `lock()` to unlock the index even while the incident is still being processed, allowing withdrawals during a period the protocol intended to lock. The function should at minimum check that none of the pools have an active payout pending, or restrict the caller.
+
+**2. Function `lock()` in IndexTemplate.sol** has weak access control. Reason: It checks `allocPoints[msg.sender] > 0`, which is designed to allow underlying pools to lock the index. However, `allocPoints` is keyed by the address that the owner sets via `set()`. There is no verification that `msg.sender` is actually a registered pool (e.g., via `registry.isListed(msg.sender)`). If the owner mis-configures `set()` with a non-pool address (e.g., an EOA) for any allocation, that address can permanently lock the index by calling `lock()` and prevent withdrawals.
+
+**3. Function `setExistence()` in Registry.sol** — while it does check `msg.sender == factory || msg.sender == ownership.owner()`, there's no `onlyOwner` strict restriction; this is intentional but worth noting that the factory propagates this to `createMarket` callers.
+
+**4. Function `compensate()` in CDSTemplate.sol** (line ~`require(registry.isListed(msg.sender))`) does not have a custom revert message, but the actual logic relies on registry — relatively safe but tightly coupled to registry trust.
+
+The most significant access control issue is **`resume()` in IndexTemplate.sol** which can be called by anyone to bypass the lock mechanism intended to halt withdrawals during incident payouts.

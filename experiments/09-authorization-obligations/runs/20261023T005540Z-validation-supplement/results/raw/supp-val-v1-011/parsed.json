@@ -1,0 +1,110 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed the supplied Solidity scope for role, caller, resource, quorum, claim, initialization and delegation authorization boundaries under the supplied pre-EIP-6780 semantics.",
+  "findings": [
+    {
+      "id": "AUTH-001",
+      "title": "Existing pool addresses cannot be updated by an authorized administrator",
+      "authorization_rule": "A DEFAULT_ADMIN_ROLE holder must be able to replace an existing pool's address with a valid pool address matching that pool ID.",
+      "rule_basis": "Explicitly documented by updatePoolAddress in unit_011.sol, lines 49–54, and exposed by IPoolUtils. The implementation requires an existing pool ID but subsequently rejects that same condition.",
+      "locations": [
+        {
+          "file": "unit_011.sol",
+          "line": 55,
+          "evidence": "updatePoolAddress applies onlyExistingPoolId and onlyRole(DEFAULT_ADMIN_ROLE), then calls verifyNewPool."
+        },
+        {
+          "file": "unit_011.sol",
+          "line": 281,
+          "evidence": "verifyNewPool reverts if isExistingPoolId(_poolId), even when the replacement registry reports the correct ID."
+        },
+        {
+          "file": "unit_011.sol",
+          "line": 295,
+          "evidence": "onlyExistingPoolId rejects IDs that are not already registered."
+        }
+      ],
+      "reachable_path": [
+        "An administrator calls updatePoolAddress for an existing pool with a nonzero, matching replacement.",
+        "The role and existing-pool checks pass.",
+        "verifyNewPool observes that the pool ID exists and reverts.",
+        "The replacement assignment cannot execute."
+      ],
+      "preconditions": [
+        "A pool has been registered.",
+        "The caller holds DEFAULT_ADMIN_ROLE.",
+        "The replacement implements the required interfaces and reports the matching pool ID."
+      ],
+      "impact": "The documented administrative pool-replacement operation has no successful path, preventing maintenance through this interface.",
+      "counterevidence_considered": [
+        "Using a new ID fails onlyExistingPoolId.",
+        "addNewPool also rejects existing IDs and cannot replace their addresses.",
+        "Changing staderConfig does not modify the local pool registry.",
+        "No supplied pool-removal operation resolves the contradictory checks."
+      ],
+      "root_cause": "B3: the replacement admission decision incorrectly reuses a creation-only uniqueness predicate. This propagates to B7 unavailability of the documented authorized operation.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-002",
+      "title": "Initial admin is omitted from the designated-admin state",
+      "authorization_rule": "Initialization must consistently establish the designated administrator, and updateAdmin must revoke the designated outgoing administrator when transferring that designation.",
+      "rule_basis": "Source-supported inference from initialize granting the initial admin role, updateAdmin explicitly granting the replacement and revoking accountsMap[ADMIN], and vaults using getAdmin as their owner.",
+      "locations": [
+        {
+          "file": "unit_014.sol",
+          "line": 85,
+          "evidence": "initialize grants DEFAULT_ADMIN_ROLE to _admin at line 102 but never initializes accountsMap[ADMIN]."
+        },
+        {
+          "file": "unit_014.sol",
+          "line": 176,
+          "evidence": "updateAdmin reads oldAdmin from accountsMap[ADMIN], stores the replacement, then revokes oldAdmin."
+        },
+        {
+          "file": "unit_014.sol",
+          "line": 361,
+          "evidence": "getAdmin returns accountsMap[ADMIN], which remains zero immediately after initialization."
+        },
+        {
+          "file": "unit_020.sol",
+          "line": 37,
+          "evidence": "Vault initialization assigns owner = staderConfig.getAdmin() and rejects a zero owner."
+        }
+      ],
+      "reachable_path": [
+        "Initialize StaderConfig with administrator A.",
+        "A receives DEFAULT_ADMIN_ROLE, but getAdmin returns zero.",
+        "A calls updateAdmin(B) as the first designated-admin update.",
+        "B receives the role and designation, while revocation targets address zero rather than A.",
+        "A retains administrative powers after the attempted replacement."
+      ],
+      "preconditions": [
+        "StaderConfig is initialized through the supplied initializer.",
+        "The first updateAdmin names a different administrator.",
+        "No separate revokeRole call removes the initial administrator."
+      ],
+      "impact": "The first designated-admin transfer leaves the outgoing initial administrator privileged. Before any updateAdmin call, vault creation also reverts because the designated owner is zero.",
+      "counterevidence_considered": [
+        "AccessControl intentionally supports multiple administrators; this finding concerns the explicit outgoing-admin revocation in updateAdmin, not independently granted administrators.",
+        "An administrator can separately revoke A, or first call updateAdmin(A) to repair the designation.",
+        "Factory deployment and initialization are atomic, so failed vault initialization rolls back rather than exposing an uninitialized vault.",
+        "No malicious exercise of legitimate administrative powers is needed to produce the inconsistent state."
+      ],
+      "root_cause": "B1: initialization establishes role membership without initializing the corresponding designated-admin record used by ownership and transfer operations.",
+      "confidence": "medium"
+    }
+  ],
+  "uncertainties": [
+    "Deployment configuration, role assignments and bootstrap procedures were not supplied; these determine whether the initial-admin inconsistency was operationally repaired.",
+    "External SD-token, deposit-contract, Rated-oracle and price-feed implementations were not supplied.",
+    "Differing pause coverage and retention of earlier oracle attestations do not alone establish an authorization violation without clearer policy requirements.",
+    "Third-party withdrawal requests explicitly support a separate owner; whether consuming that recipient's request-count capacity requires consent is unspecified."
+  ],
+  "coverage_limits": [
+    "Source-only review; no tools, compilation or execution tests were used.",
+    "Trusted administrative configuration powers and explicitly public, structurally bound workflows were not treated as vulnerabilities.",
+    "No unauthorized SELFDESTRUCT path was established from the supplied code.",
+    "This review does not establish deployment exposure or prove the absence of other vulnerabilities."
+  ]
+}

@@ -1,0 +1,61 @@
+# Access Control Audit Report
+
+## Vulnerability Analysis
+
+After analyzing the `EtherCartel` contract, I've identified the following access control issues:
+
+### 1. Function `DrugDealer()` (line 17-19) — Critical Access Control Issue
+
+```solidity
+function DrugDealer() public{
+    ceoAddress=msg.sender;
+}
+```
+
+**Reason:** This function appears to have been intended as a constructor (the contract is named `EtherCartel` but the function is named `DrugDealer` — likely a leftover from a renamed contract). In Solidity 0.4.18, a constructor must have the same name as the contract. Since `DrugDealer` does not match the contract name `EtherCartel`, it becomes a regular **public function** rather than a constructor.
+
+Consequently:
+- `ceoAddress` is never initialized in the constructor (it remains `0x0`).
+- **Any user can call `DrugDealer()` at any time and set themselves as `ceoAddress`**, effectively becoming the contract owner who collects all `devFee` payments from `sellDrugs()` and `buyDrugs()`.
+
+**Proof of Concept:**
+```solidity
+// Attacker calls:
+EtherCartel(contractAddress).DrugDealer();
+// Now attacker is the ceoAddress and receives all dev fees
+// when other users call sellDrugs() and buyDrugs()
+```
+
+The function should either be renamed to match the contract name (so it becomes a real constructor) or be protected by an `onlyOwner` style check (e.g., `require(ceoAddress == address(0) || msg.sender == ceoAddress)`).
+
+---
+
+### 2. Function `seedMarket(uint256 drugs)` (line 71-75) — Access Control Issue
+
+```solidity
+function seedMarket(uint256 drugs) public payable{
+    require(marketDrugs==0);
+    initialized=true;
+    marketDrugs=drugs;
+}
+```
+
+**Reason:** The `seedMarket` function is intended to be called only once by the contract owner (CEO) to bootstrap the market. However, it has no access control — it can be called by **anyone** as long as `marketDrugs == 0`. 
+
+Combined with vulnerability #1, an attacker can:
+1. Call `DrugDealer()` to become the `ceoAddress`.
+2. Call `seedMarket(arbitraryAmount)` with any chosen value of `drugs` and possibly send ETH to manipulate trading economics (`calculateTrade` depends on `marketDrugs` and `this.balance`).
+3. Call `getFreeKilo()` immediately, then start producing/selling drugs on terms the attacker has set, draining future buyers’ deposits.
+
+This function should be restricted with an `onlyOwner`/CEO modifier (e.g., `require(msg.sender == ceoAddress);`).
+
+---
+
+## Summary
+
+| # | Function | Line | Issue |
+|---|----------|------|-------|
+| 1 | `DrugDealer()` | 17-19 | Misnamed constructor → anyone can claim ownership (`ceoAddress`) |
+| 2 | `seedMarket(uint256)` | 71-75 | No restriction → anyone can initialize the market with arbitrary parameters |
+
+**Combined Impact:** These two issues together allow any user to fully take over the contract's economic configuration before legitimate use, redirecting all developer fees and manipulating drug pricing. This is a critical access control failure.

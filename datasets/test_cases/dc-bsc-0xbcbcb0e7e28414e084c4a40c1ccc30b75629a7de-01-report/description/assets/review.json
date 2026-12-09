@@ -1,0 +1,199 @@
+{
+  "caseId": "dc-bsc-0xbcbcb0e7e28414e084c4a40c1ccc30b75629a7de-01-report",
+  "status": "classified",
+  "patternIds": [
+    "public-substep-workflow-bypass"
+  ],
+  "summary": "Reward.setReward() 未限定主代币调用，攻击者可绕过 _toPawn() 的真实 GFA 扣款、额度扣减和参数计算，直接伪造奖励记录，再生成并领取协议库存。",
+  "reason": "GFA 主代币的 _toPawn()（BEP20Token.sol L972–987）将额度扣减、价格与奖励额度计算、用户余额扣款以及 reward.setReward() 绑定在同一次执行中，说明奖励登记是完整业务流程的末端子步骤。Reward.setReward()（MainContractFlattened.sol L127–141）却公开接受任意受益人和奖励参数，未验证 caller 为主代币，允许绕过这些前置步骤直接写入奖励账本。攻击者再调用 generateReward() 形成 waitRelease，并经主代币领取分支（L865–875）取出 TokenDistributor 库存。缺失的调用者约束使本应依附主代币流程的子步骤可独立完成敏感记账，因此归入 Public Substep Workflow Bypass。",
+  "record": {
+    "project": "GFA / Reward",
+    "title": "直接调用奖励登记子步骤，绕过主代币扣款与业务约束",
+    "snippets": [
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "Reward",
+        "start": 127,
+        "end": 141,
+        "notes": [
+          {
+            "from": 132,
+            "contains": ") public {",
+            "title": "公开子步骤缺少调用者约束",
+            "text": "setReward() 未将调用者限定为 GFA 主代币；外部账户可跳过主代币的 _toPawn() 流程直接登记奖励。"
+          },
+          {
+            "from": 137,
+            "contains": "reward[rewardSender].push(",
+            "title": "任意构造奖励权益",
+            "text": "受益人、金额、剩余额度和登记价格均由 caller 指定，未绑定主代币完成的真实扣款和额度扣减。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "Reward",
+        "start": 151,
+        "end": 183,
+        "notes": [
+          {
+            "from": 151,
+            "contains": "function generateReward(uint256 coinPrice) public {",
+            "title": "价格也由外部传入",
+            "text": "公开生成函数依赖攻击者可控的奖励及价格。"
+          },
+          {
+            "from": 176,
+            "contains": "waitRelease[rewardKeys[i]] += release;",
+            "title": "变成可领取额度",
+            "text": "这些额度随后被主代币发放路径使用。"
+          }
+        ]
+      },
+      {
+        "file": "BEP20Token.sol",
+        "contract": "BEP20Token · GFA 主代币",
+        "origin": "site",
+        "path": "content/supplemental-source/gfa/278ce715/BEP20Token.sol",
+        "provenance": "verified-contract",
+        "start": 972,
+        "end": 987,
+        "notes": [
+          {
+            "from": 974,
+            "contains": "dailyExchangePawnVolume = dailyExchangePawnVolume.sub(amount",
+            "title": "主代币的正常登记路径",
+            "text": "_toPawn() 先扣减每日兑换额度，并通过 _getPrice() 读取价格。"
+          },
+          {
+            "from": 979,
+            "to": 983,
+            "contains": "_basicTransfer(sender, RECOMMEND_ADDRESS, amount - burnCoin);",
+            "title": "先发生真实余额扣减",
+            "text": "主代币先从 sender 余额中划出 amount 对应的 GFA，再登记奖励。"
+          },
+          {
+            "from": 984,
+            "contains": "reward.setReward(sender, amount, mineCoinCnt, price);",
+            "title": "由主代币调用 Reward",
+            "text": "主代币合约在完成上述步骤后，将同一 sender、amount 及计算结果传入 Reward.setReward()。"
+          }
+        ],
+        "sourceUrl": "https://bscscan.com/address/0x278ce7151Bfd1b035e8Bc99e15b4d9773969D4eD#code"
+      },
+      {
+        "file": "BEP20Token.sol",
+        "contract": "BEP20Token · GFA 主代币",
+        "origin": "site",
+        "path": "content/supplemental-source/gfa/278ce715/BEP20Token.sol",
+        "provenance": "verified-contract",
+        "sourceUrl": "https://bscscan.com/address/0x278ce7151Bfd1b035e8Bc99e15b4d9773969D4eD#code",
+        "start": 865,
+        "end": 878,
+        "notes": [
+          {
+            "from": 865,
+            "to": 867,
+            "contains": "uint256 waitRelease = reward.getWaitReleaseCoin(sender);",
+            "title": "特殊转账触发领取",
+            "text": "向主代币自身转入 releaseAmount 时读取 sender 的待领取额度；另一分支才进入 _toPawn()。"
+          },
+          {
+            "from": 868,
+            "to": 874,
+            "contains": "_basicTransfer(address(_tokenDistributor), sender, waitRelease);",
+            "title": "虚假权益兑现为库存代币",
+            "text": "领取额以 TokenDistributor 的已有余额封顶，清除 Reward 待领取记录后，将相应 GFA 从库存划给 sender。"
+          }
+        ]
+      },
+      {
+        "file": "BEP20Token.sol",
+        "contract": "BEP20Token · GFA 主代币",
+        "origin": "site",
+        "path": "content/supplemental-source/gfa/278ce715/BEP20Token.sol",
+        "provenance": "verified-contract",
+        "sourceUrl": "https://bscscan.com/address/0x278ce7151Bfd1b035e8Bc99e15b4d9773969D4eD#code",
+        "start": 584,
+        "end": 604,
+        "notes": [
+          {
+            "from": 590,
+            "contains": "reward.generateReward(_getPrice());",
+            "title": "正常生成由主代币驱动",
+            "text": "正常路径由主代币向 Reward 传入 _getPrice() 的计算结果；攻击者却可直接调用公开的 generateReward(coinPrice)。"
+          },
+          {
+            "from": 593,
+            "to": 602,
+            "contains": "ISwapPair(address(_mainPair)).getReserves();",
+            "title": "正常价格来自交易对储备",
+            "text": "主代币从已登记交易对的储备计算价格，而非让登记奖励的调用者任意填写价格。"
+          }
+        ]
+      }
+    ],
+    "detail": {
+      "background": [
+        "GFA 主代币负责用户代币划转和业务约束，Reward 辅助合约保存奖励记录、计算释放量和待领取额度。主代币构造函数创建 Reward 并初始化，正常登记由主代币调用 Reward.setReward()。",
+        "启动后的奖励登记路径中，用户向主代币自身转入非领取触发数量的 GFA，_transfer() 进入 internal _toPawn(amount)。该函数先扣每日可兑换额度、按 _pawnMineMul 推导剩余奖励额度、从交易对储备计算价格，并实际扣除用户 GFA，最后才登记同一用户和金额对应的奖励。"
+      ],
+      "roles": [
+        {
+          "actor": "正常参与者",
+          "role": "经主代币公开入口履行业务流程，在真实 GFA 扣款后获得对应奖励记录。"
+        },
+        {
+          "actor": "GFA 主代币",
+          "role": "执行额度和余额约束、计算奖励参数，再调用 Reward 登记、生成和消费奖励。"
+        },
+        {
+          "actor": "Reward 辅助合约",
+          "role": "作为流程中的记账与释放子步骤，保存并消费主代币业务对应的奖励权益。"
+        },
+        {
+          "actor": "攻击者",
+          "role": "绕过主代币，直接调用公开 setReward() 和 generateReward()，为自己构造可领取额度。"
+        }
+      ],
+      "description": [
+        "正常路径中，_toPawn() 将每日额度扣减、奖励额度与价格计算、用户真实 GFA 扣款和 reward.setReward(sender, amount, mineCoinCnt, price) 置于同一次执行。奖励登记依赖这些已完成的前置步骤。",
+        "Reward.setReward(rewardSender, amount, remain, price) 为 public，既未验证 msg.sender 是 GFA 主代币，也未将传入记录绑定到主代币的实际扣款。攻击者可跳过整个 _toPawn()，自行指定受益人、巨额本金、剩余额度和登记价格，直接追加 reward 记录并增加 _totalRemainCnt。",
+        "攻击者随后直接调用同样公开的 generateReward(coinPrice)，使用伪造记录和自选计算价格形成 waitRelease。正常生成路径原本由主代币的 _tokenOperation() 按时间条件触发 _mineCoin()，并以 _getPrice() 的结果作为价格输入。",
+        "领取阶段，攻击者向主代币自身转入 releaseAmount 对应的触发数量；主代币读取 waitRelease，以 TokenDistributor 的现有库存封顶，清除待领取记录并把库存 GFA 转给攻击者。由此，未经主代币扣款和业务约束建立的奖励记录变成可兑现权益。"
+      ],
+      "steps": [
+        "直接调用 Reward.setReward()，为攻击者地址填写虚假的 amount、remain 和 price，跳过主代币 _toPawn() 的额度扣减、真实 GFA 扣款及参数推导。",
+        "直接调用 Reward.generateReward(coinPrice)，让伪造记录生成 waitRelease。",
+        "向 GFA 主代币自身转入 releaseAmount 对应的触发数量，进入领取分支；主代币清账并将现有 TokenDistributor 库存转给攻击者，攻击者随后可兑换所得 GFA。"
+      ],
+      "fix": [
+        "将 Reward.setReward() 的调用者限定为绑定的 GFA 主代币，例如使用 onlyMainToken，使用户只能通过主代币执行扣款、额度检查和奖励登记的完整流程。可在 Reward 构造时绑定部署它的主代币地址，并将初始化配置限定为该主代币一次性设置。",
+        "相应限制 generateReward() 和 releaseCoin() 的调用来源，让释放时机、计算价格及账本消费继续由主代币统一驱动。setReward() 仍需供主代币跨合约调用；应保留 external/public 接口并增加来源检查。",
+        "以上为基于源码关系提出的修复建议；本次未取得项目方修复记录，也未重新执行历史攻击测试。"
+      ],
+      "primarySources": [
+        {
+          "label": "DeFiHackLabs · 攻击复现",
+          "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2024-04/GFA_exp.sol",
+          "detail": "原始复现测试中的调用顺序、前置状态与目标地址；本页基于源码阅读，未重新执行该测试。"
+        },
+        {
+          "label": "BscScan · Reward 辅助合约源码",
+          "url": "https://bscscan.com/address/0xbCbCb0e7E28414e084c4a40C1cCC30B75629a7DE#code",
+          "detail": "目标 Reward 地址；setReward()、generateReward() 片段保留冻结源码原始行号。"
+        },
+        {
+          "label": "BscScan · GFA 主代币源码",
+          "url": "https://bscscan.com/address/0x278ce7151Bfd1b035e8Bc99e15b4d9773969D4eD#code",
+          "detail": "主代币的 _toPawn() 扣款和奖励登记路径，以及已有库存发放路径；完整源码已补充保存本地。"
+        },
+        {
+          "label": "Sourcify · GFA 主代币完整验证响应",
+          "url": "https://sourcify.dev/server/v2/contract/56/0x278ce7151Bfd1b035e8Bc99e15b4d9773969D4eD?fields=all",
+          "detail": "提供完整原始源码、编译输入、元数据和部署信息；creation/runtime 均为 match，非 exact_match。未独立重编译或重跑攻击测试。"
+        }
+      ]
+    }
+  }
+}

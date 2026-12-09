@@ -1,0 +1,56 @@
+I found **2 access-control vulnerabilities**.
+
+> Line numbers are approximate based on the provided concatenated source.
+
+---
+
+### 1) `DVM.init(...)` — **missing initialization access control / re-initialization takeover**
+- **Location:** `DVM.sol`, contract `DVM`, function `init(...)` (near end of file; also present in `MainContractFlattened.sol` near end).
+- **Why vulnerable:**
+  - `init` is `external` and has **no** `onlyOwner`, `onlyFactory`, or `notInitialized` guard.
+  - Any address can call it:
+    - before legitimate setup (first-init hijack), or
+    - after legitimate setup (re-init takeover).
+  - Attacker can overwrite critical state:
+    - `_MAINTAINER_` (fee recipient),
+    - `_MT_FEE_RATE_MODEL_`,
+    - `_LP_FEE_RATE_`,
+    - pricing params `_I_`, `_K_`,
+    - token addresses `_BASE_TOKEN_`, `_QUOTE_TOKEN_`,
+    - TWAP flags and metadata.
+  - This enables pool control, fee redirection, price manipulation, and potential reserve drain via manipulated PMM params.
+
+**PoC (high-level):**
+1. Assume pool already has liquidity.
+2. Attacker calls `init(...)` again with:
+   - same base/quote token addresses (so reserves/liquidity stay relevant),
+   - `_MAINTAINER_ = attacker`,
+   - manipulated `_I_`/`_K_` to skew pricing,
+   - attack-controlled fee model.
+3. Attacker trades against pool (`sellBase` / `sellQuote`) at manipulated pricing and/or captures maintainer fees.
+
+---
+
+### 2) `InitializableOwnable.initOwner(address)` — **public owner bootstrap without caller restriction**
+- **Location:** `DVM.sol`, contract `InitializableOwnable`, function `initOwner(...)` (early in file; also in `MainContractFlattened.sol`).
+- **Why vulnerable:**
+  - Function is `public` and only gated by `notInitialized`.
+  - If deployment flow does not atomically initialize ownership, **anyone can become owner first**.
+  - In `FeeRateModel`, that owner can call `setFeeProxy(...)` and control fee logic for all dependent pools.
+
+**PoC (high-level):**
+1. `FeeRateModel` deployed but `initOwner` not yet called by trusted operator.
+2. Attacker front-runs with `initOwner(attacker)`.
+3. Attacker calls `setFeeProxy(maliciousImpl)`.
+4. Pools querying this model now use attacker-controlled fee rates (fee theft / DoS / manipulative fee behavior).
+
+---
+
+## Summary of vulnerable functions
+1. **`DVM.init(...)`** (DVM contract, near file end)  
+   - Missing access control + missing one-time initialization guard.
+
+2. **`InitializableOwnable.initOwner(address)`** (InitializableOwnable contract, early file section)  
+   - Public owner initialization can be seized by arbitrary caller if not initialized immediately.
+
+If you want, I can also provide concrete Hardhat/Foundry test snippets to reproduce both issues.

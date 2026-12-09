@@ -1,0 +1,62 @@
+Analyzing the contracts for access control issues:
+
+## FollowNFT.sol Analysis
+
+### 1. `setRoyalty` function (in ERC2981CollectionRoyalties)
+
+Looking at `ERC2981CollectionRoyalties.setRoyalty`:
+```solidity
+function setRoyalty(uint256 royaltiesInBasisPoints) external {
+    _beforeRoyaltiesSet(royaltiesInBasisPoints);
+    _setRoyalty(royaltiesInBasisPoints);
+}
+```
+
+In `FollowNFT`, `_beforeRoyaltiesSet` is overridden:
+```solidity
+function _beforeRoyaltiesSet(uint256) internal view override {
+    if (IERC721(HUB).ownerOf(_followedProfileId) != msg.sender) {
+        revert Errors.NotProfileOwner();
+    }
+}
+```
+This properly checks the profile owner. ✓ OK
+
+### 2. `initialize` function (line ~1480)
+
+```solidity
+function initialize(uint256 profileId) external override {
+    if (_initialized) {
+        revert Errors.Initialized();
+    }
+    _initialized = true;
+    _followedProfileId = profileId;
+    _setRoyalty(1000);
+}
+```
+
+This is intended to be called only once after deployment. The constructor sets `_initialized = true` for the implementation contract. The clones rely on this being called immediately by LensHub after cloning. **Potential issue**: There's a front-run risk if not called atomically, but the comment says "This is called right after deployment by the LensHub, so we can skip the onlyHub check." This is a known design choice, but the function lacks `onlyHub` access control which could allow anyone to front-run initialization with arbitrary `profileId` if not cloned+initialized in a single transaction.
+
+## LensHandles.sol Analysis
+
+### 3. `migrateHandle` function
+
+```solidity
+function migrateHandle(address to, string calldata localName) external onlyHub returns (uint256) {
+    _validateLocalNameMigration(localName);
+    return _mintHandle(to, localName);
+}
+```
+Has `onlyHub` modifier. ✓ OK
+
+### 4. `mintHandle` - has `onlyOwnerOrWhitelistedProfileCreator`. ✓ OK
+
+### 5. `burn` - checks owner. ✓ OK
+
+## Output
+
+1. **Function `initialize` (FollowNFT.sol, ~line 1480-1487)** has a potential access control issue. Reason: The `initialize` function is `external` and lacks an `onlyHub` modifier. The comment claims "This is called right after deployment by the LensHub, so we can skip the onlyHub check" because `_initialized` is set in the constructor for the implementation contract. However, for cloned instances, if the deployment and initialization aren't performed atomically in a single transaction, a malicious actor could front-run the LensHub's initialize call with an arbitrary `profileId`, hijacking the FollowNFT collection by setting their own profile as the followed profile and earning royalties. Best practice is to add an `onlyHub` modifier (or equivalent) explicitly rather than rely on call atomicity assumptions.
+
+2. **Function `setRoyalty` (ERC2981CollectionRoyalties, inherited by FollowNFT)** — While inherited, in FollowNFT this is properly protected via the overridden `_beforeRoyaltiesSet` which checks `msg.sender == IERC721(HUB).ownerOf(_followedProfileId)`. So this is acceptable in FollowNFT context. ✓ Not an issue.
+
+The main finding is the `initialize` function lacking explicit access control protection, which depends on atomic deployment-and-initialization patterns by the LensHub for safety.

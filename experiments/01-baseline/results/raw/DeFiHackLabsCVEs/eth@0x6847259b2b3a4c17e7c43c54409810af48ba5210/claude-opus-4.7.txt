@@ -1,0 +1,66 @@
+Analyzing the contracts for access control issues, focusing on the deployed `ControllerV4` contract:
+
+## Access Control Issues Found
+
+### 1. `setStrategy` - Missing access control on `withdrawAll` invocation chain (Lines 122-133 of src/ControllerV4.sol)
+
+While `setStrategy` itself has access control (`strategist` or `governance`), the issue is more specific.
+
+### 2. **Critical: `earn` function (Lines 135-146)**
+
+```solidity
+function earn(address _token, uint256 _amount) public {
+    address _strategy = strategies[_token];
+    address _want = IStrategy(_strategy).want();
+    if (_want != _token) {
+        address converter = converters[_token][_want];
+        IERC20(_token).safeTransfer(converter, _amount);
+        _amount = Converter(converter).convert(_strategy);
+        IERC20(_want).safeTransfer(_strategy, _amount);
+    } else {
+        IERC20(_token).safeTransfer(_strategy, _amount);
+    }
+    IStrategy(_strategy).deposit();
+}
+```
+
+**Reason:** The `earn` function has no access control. Any external caller can invoke it with arbitrary `_token` and `_amount`. This allows:
+- Anyone to drain any token from the controller by transferring it to a strategy that doesn't expect it (or to a `converter` address controlled by attacker if `converters[_token][_want]` is set, OR set to address(0) to revert).
+- More critically, since `converters[_token][_want]` defaults to `address(0)` for unset pairs, an attacker could call with crafted parameters to manipulate token flows.
+- Even when `_want == _token`, an attacker can call `earn` to force a transfer of `_amount` of any token currently held by the controller to the strategy address. While the controller is not meant to hold tokens, when funds are transiently present (e.g., during `swapExactJarForJar`), this could be abused.
+
+In the original `yearn` Controller pattern, `earn` is called by the Jar contract (via `IController(controller).earn()` in `pickle-jar.sol`), and the Jar transfers tokens to the controller before invoking `earn`. The lack of caller restriction allows misuse.
+
+### 3. **Critical: `swapExactJarForJar` uses `delegatecall` to user-controlled targets (Lines 215-294 + `_execute` Lines 296-329)**
+
+```solidity
+function _execute(address _target, bytes memory _data) internal returns (bytes memory response) {
+    require(_target != address(0), "!target");
+    assembly {
+        let succeeded := delegatecall(sub(gas(), 5000), _target, ...)
+        ...
+    }
+}
+```
+
+**Reason:** The `_execute` function uses `delegatecall` to a `_target` address. Although `swapExactJarForJar` checks `approvedJarConverters[_targets[i]]`, the targets execute in the Controller's storage context via `delegatecall`. If governance ever approves a jar converter that has a function which can be tricked into modifying the controller's storage slots (e.g., overwriting `governance`, `timelock`, `jars`, `strategies`, `approvedStrategies`, `approvedJarConverters`), the controller can be fully compromised. The `CurveProxyLogic` and `UniswapV2ProxyLogic` contracts perform `safeApprove`/`safeTransfer` and external calls; while they don't directly modify state, any future approved converter with state-modifying logic could overwrite critical storage. This is a dangerous design pattern—delegatecall to anything other than fixed, audited libraries should be avoided.
+
+### 4. `setJar` - One-time-set but no validation (Lines 89-96)
+
+```solidity
+function setJar(address _token, address _jar) public {
+    require(msg.sender == strategist || msg.sender == governance, "!strategist");
+    require(jars[_token] == address(0), "jar");
+    jars[_token] = _jar;
+}
+```
+
+**Reason:** Once `jars[_token]` is set, it cannot be changed (even by governance). Combined with `withdraw` being restricted to `msg.sender == jars[_token]`, if a wrong jar is set, funds can be withdrawn to the wrong contract permanently. This is a design issue rather than a missing-check issue, but it limits remediation.
+
+## Summary of Most Critical Findings
+
+1. **Function `earn` (lines 135-146 in src/ControllerV4.sol)** - **Missing access control**. Any address can call `earn(_token, _amount)`, allowing arbitrary token transfers from the controller to strategies/converters. This should be restricted to `jars[_token]` (similar to `withdraw`) or to `governance/strategist`. The corresponding `pickle-jar.sol` `earn()` function calls this after first transferring the tokens to the controller, but the controller doesn't enforce this calling context.
+
+2. **Function `_execute` / `swapExactJarForJar` (lines 215-329)** - **Dangerous delegatecall pattern**. Even with the `approvedJarConverters` whitelist, using `delegatecall` to external contracts means any approved converter with state-writing semantics (intentional or via bug) can overwrite Controller storage including the `governance`, `timelock`, and approval mappings. This is an access-control hazard because the security boundary depends entirely on every approved converter being free of any state-mutating call paths.
+
+3. **Function `setJar` (lines 89-96)** - The one-time-set restriction means a misconfiguration cannot be corrected by governance, making this an effective access-control gap (no admin override).

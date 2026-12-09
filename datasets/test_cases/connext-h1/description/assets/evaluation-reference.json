@@ -1,0 +1,107 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "findings": [
+    {
+      "id": "H-01",
+      "description": "TransactionManager.addLiquidity() 的 ERC-20 分支以调用者提供的 router 作为 transferFrom 付款人，但没有把 router 与 msg.sender 或其授权绑定。若该 router 持有代币并已给 TransactionManager 足额 allowance，任意第三方可强制将其钱包资产转入流动性池；记账仍归 router，提取权也保留给 router，因此根因是第三方决定其资产入池及承担协议风险，而非直接盗取提取权。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "router 应控制是否及何时投入自身资金，是由付款人参数与外部调用者分离推断；ERC-20 allowance 仅授予合约扣款能力，不代表任意外部调用者获得操作授权。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-code-1"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/TransactionManager.sol",
+          "contract": "TransactionManager",
+          "function": "addLiquidity(uint256,address,address)",
+          "start_line": 1522,
+          "end_line": 1539,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/TransactionManager.sol",
+          "contract": "TransactionManager",
+          "function": "removeLiquidity(...)",
+          "start_line": 1547,
+          "end_line": 1566,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/TransactionManager.sol",
+            "sha256": "cb36c5c2fe1ae7c82dccd1a0c02e495e10f6d8c221e95d46553f895d7dead027"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/TransactionManager.sol",
+          "sha256": "cb36c5c2fe1ae7c82dccd1a0c02e495e10f6d8c221e95d46553f895d7dead027",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1522,
+          "end_line": 1539,
+          "quote": "  function addLiquidity(uint256 amount, address assetId, address router) external payable override nonReentrant {\n    // Sanity check: nonzero amounts\n    require(amount > 0, \"addLiquidity: AMOUNT_IS_ZERO\");\n\n    // Validate correct amounts are transferred\n    if (LibAsset.isEther(assetId)) {\n      require(msg.value == amount, \"addLiquidity: VALUE_MISMATCH\");\n    } else {\n      require(msg.value == 0, \"addLiquidity: ETH_WITH_ERC_TRANSFER\");\n      require(LibERC20.transferFrom(assetId, router, address(this), amount), \"addLiquidity: ERC20_TRANSFER_FAILED\");\n    }\n\n    // Update the router balances\n    routerBalances[router][assetId] += amount;\n\n    // Emit event\n    emit LiquidityAdded(router, assetId, amount, msg.sender);\n  }",
+          "supports": [
+            "root_cause",
+            "precondition",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/TransactionManager.sol",
+          "sha256": "cb36c5c2fe1ae7c82dccd1a0c02e495e10f6d8c221e95d46553f895d7dead027",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1547,
+          "end_line": 1566,
+          "quote": "  function removeLiquidity(\n    uint256 amount,\n    address assetId,\n    address payable recipient\n  ) external override nonReentrant {\n    // Sanity check: nonzero amounts\n    require(amount > 0, \"removeLiquidity: AMOUNT_IS_ZERO\");\n\n    // Sanity check: amount can be deducted for the router\n    require(routerBalances[msg.sender][assetId] >= amount, \"removeLiquidity: INSUFFICIENT_FUNDS\");\n\n    // Update router balances\n    routerBalances[msg.sender][assetId] -= amount;\n\n    // Transfer from contract to specified recipient\n    require(LibAsset.transferAsset(assetId, recipient, amount), \"removeLiquidity: TRANSFER_FAILED\");\n\n    // Emit event\n    emit LiquidityRemoved(msg.sender, assetId, amount, recipient);\n  }",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "e7fdd50622f4642cb261ccbc64c6a6563f853a049a7a0217ec474e393232a6b5",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "addLiquidity(amount, assetId, router) 没有限制调用者身份，在 ERC-20 分支直接执行 LibERC20.transferFrom(assetId, router, address(this), amount)。付款来源由外部传入的 router 决定，而不是 msg.sender；合约也没有验证该 Router 是否授权调用者决定这次存款。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_1",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "b30fa655e49873cd19e2f6b8bdb0c65bfbe87344d53a2395580a085a4504fa99",
+        "note": "核对 ERC20/原生币分支、付款参数及移除流动性的调用者记账；allowance 与余额是成立前提。"
+      }
+    }
+  ]
+}

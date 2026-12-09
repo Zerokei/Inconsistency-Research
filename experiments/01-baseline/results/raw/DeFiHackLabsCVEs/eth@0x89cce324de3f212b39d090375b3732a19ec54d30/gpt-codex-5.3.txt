@@ -1,0 +1,45 @@
+I found **1 access control issue**.
+
+---
+
+1. **Function `breed`** — `MainContractFlattened.sol` (Farm, around **lines 424–442**)  
+   (same duplicated code in `SealVoteToken.sol` under `Farm`)
+
+**Why this is an access control issue:**
+- `breed()` is `external` and has **no role restriction** (`onlyOwner` / keeper / minter check).
+- Inside `breed()`, the contract calls:
+  - `seal.mint(address(cSeal), newSeal);` (twice)
+  - AMM swap + liquidity mint operations.
+- If `Farm` has been granted `Seal` minter rights (which is required for this function to work), then **any arbitrary EOA/contract can trigger protocol minting/inflation and rebalance actions** once per day.
+- This is sensitive monetary/pool state mutation and should not be callable by unrestricted users unless explicitly intended and documented as permissionless.
+
+---
+
+### Proof of Concept (PoC)
+
+**Setup**
+1. Deploy `Seal`.
+2. Deploy `Farm` with that `Seal`.
+3. `Seal` owner grants minter role to farm:
+   ```solidity
+   seal.setMinter(address(farm), true);
+   ```
+4. Wait until `now / 1 days > today` (or advance chain time by 1 day).
+
+**Exploit (unauthorized caller)**
+```solidity
+// attacker EOA, not owner, not privileged
+farm.breed();
+```
+
+**Observed**
+- Call succeeds.
+- `today` increments.
+- `Seal` supply and pair balances are changed through mint/swap/liquidity flow.
+- Therefore, privileged economic action is executable by anyone.
+
+---
+
+### Recommendation
+If permissionless calling is **not** intended, restrict `breed()` with access control (e.g., `onlyOwner` or `onlyKeeper`).  
+If it **is** intended, explicitly document it and consider safeguards against timing abuse (e.g., keeper list, incentive design, TWAP/price-protection checks).

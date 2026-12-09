@@ -1,0 +1,73 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed the supplied sources for registry administration, deployment authority, borrower controls, lender roles, token allowances, withdrawals, and sanctions escrow. Identified one supported authorization root cause affecting both escrow paths.",
+  "findings": [
+    {
+      "id": "AUTH-01",
+      "title": "Reversed escrow arguments redirect sanctioned lenders' assets to the borrower",
+      "authorization_rule": "Sanctions escrow must preserve the affected lender as beneficiary and check that lender's sanctions status under the market borrower's overrides before release.",
+      "rule_basis": "Explicit escrow semantics in unit_020.sol lines 57–69 and withdrawal semantics in unit_037.sol lines 123–130; the concrete escrow stores its beneficiary and releases assets only to that account.",
+      "locations": [
+        {
+          "file": "unit_034.sol",
+          "line": 172,
+          "evidence": "_blockAccount calls createEscrow(accountAddress, borrower, address(this))."
+        },
+        {
+          "file": "unit_037.sol",
+          "line": 166,
+          "evidence": "executeWithdrawal calls createEscrow(accountAddress, borrower, address(asset))."
+        },
+        {
+          "file": "unit_020.sol",
+          "line": 71,
+          "evidence": "The interface labels the first two createEscrow arguments account and borrower."
+        },
+        {
+          "file": "unit_010.sol",
+          "line": 95,
+          "evidence": "The implementation instead interprets the first two arguments as borrower and account, then stores them in tmpEscrowParams at line 108."
+        },
+        {
+          "file": "unit_009.sol",
+          "line": 18,
+          "evidence": "The constructor assigns (borrower, account, asset) from tmpEscrowParams; release checks isSanctioned(borrower, account) at line 26 and transfers to account at line 38."
+        }
+      ],
+      "reachable_path": [
+        "A sanctioned lender holds market tokens or has a funded, expired withdrawal.",
+        "Anyone calls nukeFromOrbit(lender), or executeWithdrawal(lender, expiry); the market verifies the lender's sanctions status.",
+        "The market calls createEscrow with lender first and market borrower second.",
+        "The sentinel creates an escrow whose borrower is the lender and whose beneficiary account is the market borrower.",
+        "The market credits market tokens or transfers withdrawal assets to that escrow.",
+        "If the market borrower is not sanctioned, anyone can call releaseEscrow and transfer the escrowed assets to the borrower."
+      ],
+      "preconditions": [
+        "The market uses the supplied sentinel implementation and remains registered with its arch-controller.",
+        "The lender is sanctioned without an applicable override and has a positive balance or payable withdrawal.",
+        "For immediate release, the market borrower is not sanctioned; market-token release additionally requires the borrower not be locally blocked.",
+        "The relevant token transfer succeeds."
+      ],
+      "impact": "Assets escrowed for a sanctioned lender are assigned and released to the borrower instead. The release gate checks the wrong account and override namespace, bypassing the intended lender-specific release condition.",
+      "counterevidence_considered": [
+        "The registered-market gate succeeds because the legitimate market makes the call.",
+        "Interface and implementation argument types are identical, so differing parameter names do not change ABI encoding or prevent execution.",
+        "Public escrow release is legitimate when its beneficiary is correct; the defect is the reversed identity binding.",
+        "Reentrancy guards do not prevent release in a later transaction.",
+        "The original sanctions check correctly identifies the lender but does not correct the subsequent escrow parameters."
+      ],
+      "root_cause": "The sentinel implementation reverses the borrower/account ordering declared by its interface and used by both market callers.",
+      "confidence": "high"
+    }
+  ],
+  "uncertainties": [
+    "External asset and sanctions-list implementations and deployed configuration were not supplied.",
+    "Configured APR bounds are enforced during deployment but not subsequent updates; whether those bounds are intended as continuing authority limits is not explicit.",
+    "The supplied controller cannot forward closeMarket or setMaxTotalSupply calls, but the sources do not clearly promise borrowers access to those controller-only operations."
+  ],
+  "coverage_limits": [
+    "Static source review only; no tools or execution tests were used.",
+    "No deployment facts, external implementations, or incident knowledge were assumed.",
+    "This authorization-focused review is not a proof of overall system security."
+  ]
+}

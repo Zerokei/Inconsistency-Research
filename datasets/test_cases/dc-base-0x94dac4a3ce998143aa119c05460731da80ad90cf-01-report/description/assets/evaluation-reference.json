@@ -1,0 +1,130 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "findings": [
+    {
+      "id": "V-1",
+      "description": "_transferFeesSupportingTaxTokens(token,amount) 被声明为 public，允许任何调用者独立指定 token 和转出数量，把交易对余额转给费用接收方，而无需发生对应 swap、费用计算、LP 费用记账或外层不变量检查。若该地址持有足额储备，调用者可单独改变池内资产与储备比例；后续 sync/交易的价格影响取决于池状态。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "手续费转账应由完整 swap/费用分账流程决定金额与时机，是由 _update0/_update1 内调用关系及缺失独立约束推断；转储备后的获利是后续价格利用。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-code-1",
+            "E-code-2",
+            "E-code-3"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "LeetSwapV2Pair",
+          "function": "_transferFeesSupportingTaxTokens(address,uint256)",
+          "start_line": 571,
+          "end_line": 584,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "LeetSwapV2Pair",
+          "function": "_update0(uint256)",
+          "start_line": 587,
+          "end_line": 603,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "LeetSwapV2Pair",
+          "function": "sync()",
+          "start_line": 933,
+          "end_line": 940,
+          "role": "affected_operation"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "d22e921271b99966df13be160d2ba5908e8bbabd8ba20626b11bdd8aeac3d523"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "d22e921271b99966df13be160d2ba5908e8bbabd8ba20626b11bdd8aeac3d523",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 571,
+          "end_line": 584,
+          "quote": "    function _transferFeesSupportingTaxTokens(address token, uint256 amount)\n        public\n        returns (uint256)\n    {\n        if (amount == 0) {\n            return 0;\n        }\n\n        uint256 balanceBefore = IERC20(token).balanceOf(fees);\n        _safeTransfer(token, fees, amount);\n        uint256 balanceAfter = IERC20(token).balanceOf(fees);\n\n        return balanceAfter - balanceBefore;\n    }",
+          "supports": [
+            "root_cause",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "d22e921271b99966df13be160d2ba5908e8bbabd8ba20626b11bdd8aeac3d523",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 587,
+          "end_line": 603,
+          "quote": "    function _update0(uint256 amount) internal {\n        uint256 _protocolFeesShare = ILeetSwapV2Factory(factory)\n            .protocolFeesShare();\n        address _protocolFeesRecipient = ILeetSwapV2Factory(factory)\n            .protocolFeesRecipient();\n        uint256 _protocolFeesAmount = (amount * _protocolFeesShare) / 10000;\n        amount = _transferFeesSupportingTaxTokens(\n            token0,\n            amount - _protocolFeesAmount\n        );\n        if (_protocolFeesAmount > 0)\n            _safeTransfer(token0, _protocolFeesRecipient, _protocolFeesAmount);\n        uint256 _ratio = (amount * 1e18) / totalSupply;\n        if (_ratio > 0) {\n            index0 += _ratio;\n        }\n        emit Fees(msg.sender, amount, 0);",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "d22e921271b99966df13be160d2ba5908e8bbabd8ba20626b11bdd8aeac3d523",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 933,
+          "end_line": 940,
+          "quote": "    function sync() external lock {\n        _update(\n            IERC20Metadata(token0).balanceOf(address(this)),\n            IERC20Metadata(token1).balanceOf(address(this)),\n            reserve0,\n            reserve1\n        );\n    }",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "38ebcc9e41a7f265b636cc7d5d6d333ef92e2d2bd197d5b35d74550d53c543aa",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "_transferFeesSupportingTaxTokens(token, amount) 却声明为 public，且没有约束调用者或本次金额的业务来源。普通第三方可独立指定 token、amount，将交易对持有的代币转入 fees，不要求发生对应交易，也不验证转出额属于实际手续费。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_1",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "fb65de7bb290cc258062ab9c388090f11a6a038d286f9f5bc0aed2909aa10d14",
+        "note": "核对 public 子步骤及其正常调用上下文、sync 对余额的后续处理；不把套利路径归为独立根因。"
+      }
+    }
+  ]
+}

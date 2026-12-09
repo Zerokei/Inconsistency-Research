@@ -1,0 +1,55 @@
+I found **one concrete access-control vulnerability**.
+
+---
+
+1. **Function `_transfer` (OwnershipNFTs.sol, around the internal transfer routine right before `transferFrom`/`safeTransferFrom`)**
+
+**Issue:**  
+`_transfer` authorizes using `getApproved[_tokenId]`, but it **does not clear token approval after transfer**.
+
+```solidity
+function _transfer(address _from, address _to, uint256 _tokenId) internal {
+    _requireAuthorised(_from, _tokenId);
+    SEAWATER.transferPositionEEC7A3CD(_tokenId, _from, _to);
+}
+```
+
+There is no `getApproved[_tokenId] = address(0);` after ownership changes.
+
+**Why this is an access-control problem:**  
+A previously approved address keeps permanent transfer rights even after the NFT changes owner.  
+Because `_requireAuthorised` accepts `msg.sender == getApproved[_tokenId]`, stale approval lets old approved operators transfer from the new owner without consent.
+
+---
+
+### Proof of Concept (PoC)
+
+Actors:
+- Alice = initial owner of token `id`
+- Bob = approved address by Alice
+- Carol = new owner after legitimate transfer
+
+Steps:
+1. Alice owns `id`.
+2. Alice calls `approve(Bob, id)`.
+3. Alice transfers NFT to Carol (`transferFrom(Alice, Carol, id)`).
+4. Approval was not cleared.
+5. Bob calls `transferFrom(Carol, Bob, id)`.
+
+Why step 5 succeeds:
+- `_requireAuthorised(Carol, id)` checks:
+  - `msg.sender == getApproved[id]` → true (Bob still approved)
+  - `ownerOf(id) == Carol` → true
+- Transfer executes, stealing NFT from Carol.
+
+---
+
+### Recommendation
+
+In `_transfer`, clear token-level approval on every successful transfer:
+
+```solidity
+getApproved[_tokenId] = address(0);
+```
+
+This should happen before/alongside emitting transfer logic (if added) and before/after AMM ownership move depending on desired revert semantics.

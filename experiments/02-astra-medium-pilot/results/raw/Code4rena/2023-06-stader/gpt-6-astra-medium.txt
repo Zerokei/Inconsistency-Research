@@ -1,0 +1,73 @@
+*Line numbers below are relative to each concrete `contract …` declaration, counted as line 1, excluding flattened dependencies. PoCs are illustrative and were not executed.*
+
+### 1. `StaderConfig.initialize` / `updateAdmin` — incorrect administrator revocation
+**Lines:** `initialize`: 76–94; `updateAdmin`: 167–174.
+
+**Reason:** Initialization grants `_admin` the default administrator role but never sets `accountsMap[ADMIN]`. Consequently, the first `updateAdmin` revokes the role from `address(0)`, rather than the original administrator. The supposedly replaced administrator retains unrestricted configuration and role-management privileges.
+
+This also causes vaults initialized before the first `updateAdmin` to receive `owner = address(0)`, making their owner-only functions inaccessible.
+
+**PoC:**
+```solidity
+// config is an initialized configuration proxy.
+assertTrue(config.hasRole(bytes32(0), oldAdmin));
+assertEq(config.getAdmin(), address(0));
+
+vm.prank(oldAdmin);
+config.updateAdmin(newAdmin);
+
+assertTrue(config.hasRole(bytes32(0), oldAdmin)); // Should be false
+
+vm.prank(oldAdmin);
+config.updateValidatorWithdrawalVaultImplementation(maliciousImplementation);
+// Succeeds despite administrator replacement.
+```
+
+**Fix:** Call `setAccount(ADMIN, _admin)` during initialization, and ensure administrator rotation revokes the intended previous administrator.
+
+### 2. `VaultProxy.initialise` — conditional unauthorized initialization
+**Lines:** 13–29; also duplicated inside `ValidatorWithdrawalVault.sol`.
+
+**Reason:** The function checks only whether initialization already occurred. Any caller reaching an uninitialized proxy can choose its configuration, identity, vault type, and indirectly its owner. An attacker-controlled configuration can select malicious delegatecall code to drain the vault.
+
+**PoC:**
+```solidity
+// evilConfig.getAdmin() returns attacker.
+// Its withdrawal implementation exposes a function that transfers
+// address(this).balance to attacker.
+vm.prank(attacker);
+vault.initialise(true, 1, 1, address(evilConfig));
+
+assertEq(vault.owner(), attacker);
+
+vm.prank(attacker);
+(bool success, ) = address(vault).call(
+    abi.encodeWithSignature("drain()")
+);
+assertTrue(success);
+```
+
+**Qualification:** Exploitation requires an exposed uninitialized instance. Atomic deployment and initialization by the factory prevents this race; the factory implementation was not supplied.
+
+**Fix:** Initialize atomically and, where appropriate, authenticate initialization against a trusted factory—not one derived solely from attacker-supplied configuration.
+
+### 3. `StaderConfig.initialize` — conditional configuration-proxy takeover
+**Lines:** 76–94.
+
+**Reason:** `initializer` prevents repeated initialization but does not authenticate the first caller. If the configuration proxy is deployed without atomic initialization, anyone can initialize it with themselves as administrator.
+
+**PoC:**
+```solidity
+vm.prank(attacker);
+uninitializedConfigProxy.initialize(attacker, depositContract);
+
+assertTrue(
+    uninitializedConfigProxy.hasRole(bytes32(0), attacker)
+);
+```
+
+**Qualification:** This does not affect an already initialized proxy or the implementation, whose constructor disables initializers.
+
+**Fix:** Supply initialization calldata when deploying the configuration proxy.
+
+No additional missing-caller-check issue is established in `ValidatorWithdrawalVault`: `settleFunds` authenticates the node registry, while `distributeRewards` explicitly permits permissionless distribution within the configured threshold.

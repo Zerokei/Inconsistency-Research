@@ -1,0 +1,25 @@
+Based on the analysis of the provided smart contracts, there are several access control issues related to the functions that utilize permit signatures (`anySwapOutUnderlyingWithPermit`, `anySwapOutUnderlyingWithTransferPermit`, and the `ExactTokensForTokens`/`ExactTokensForNative` variants). 
+
+These functions allow an arbitrary caller (`msg.sender`) to specify the `from` address and the destination `to` address for a cross-chain swap, using a permit signature that only authorizes the router to spend the `from` address's tokens. Since the permit signature does not bind the `to` address or `toChainID`, an attacker who obtains a valid permit signature (e.g., by front-running the victim's transaction or acting as a malicious relayer) can call these functions and set `to` to their own address, effectively stealing the victim's funds by routing them to the attacker on the destination chain. The functions lack an access control check to ensure `msg.sender == from` or that the permit signature covers the destination parameters.
+
+Here are the vulnerable functions and their details:
+
+1. **Function `anySwapOutUnderlyingWithPermit` (line 191-207)**
+   - **Reason:** The function uses `IERC20(_underlying).permit(from, address(this), ...)` to approve the transfer of funds from `from`, but then calls `_anySwapOut(from, token, to, ...)` where `to` is controlled by the caller. This allows an attacker to steal funds by specifying their own address as `to`.
+
+2. **Function `anySwapOutUnderlyingWithTransferPermit` (line 209-223)**
+   - **Reason:** Similar to the above, `IERC20(...).transferWithPermit(from, token, ...)` transfers funds from `from` to the token contract, but the subsequent `_anySwapOut(from, token, to, ...)` allows the caller to specify `to` as any address, leading to potential theft of funds.
+
+3. **Function `anySwapOutExactTokensForTokensUnderlyingWithPermit` (line 241-260)**
+   - **Reason:** The function uses `permit` to move funds from `from`, but then burns the tokens from `from` and emits an event logging the swap to `to` (controlled by the caller) on `toChainID`. An attacker can route the bridged funds to themselves.
+
+4. **Function `anySwapOutExactTokensForTokensUnderlyingWithTransferPermit` (line 261-279)**
+   - **Reason:** The function uses `transferWithPermit` to move funds from `from`, but allows the caller to specify the destination `to` and `toChainID`, enabling an attacker to steal the bridged funds.
+
+5. **Function `anySwapOutExactTokensForNativeUnderlyingWithPermit` (line 297-316)**
+   - **Reason:** The function uses `permit` to move funds from `from`, but allows the caller to specify the destination `to` and `toChainID`, enabling an attacker to steal the bridged funds.
+
+6. **Function `anySwapOutExactTokensForNativeUnderlyingWithTransferPermit` (line 317-335)**
+   - **Reason:** The function uses `transferWithPermit` to move funds from `from`, but allows the caller to specify the destination `to` and `toChainID`, enabling an attacker to steal the bridged funds.
+
+*Note: The same vulnerabilities exist in the `MainContractFlattened.sol` file as it contains identical code.*

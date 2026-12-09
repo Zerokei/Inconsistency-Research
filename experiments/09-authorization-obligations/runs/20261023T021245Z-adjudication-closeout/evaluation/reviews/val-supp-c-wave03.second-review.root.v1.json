@@ -1,0 +1,1196 @@
+{
+  "created_at": "2026-10-23T02:18:53.552073+00:00",
+  "schema_version": "independent-candidate-second-review.v1",
+  "source_first_artifact": "experiments/09-authorization-obligations/runs/20261023T005540Z-validation-supplement/evaluation/reviews/val-supp-c-wave03.candidate-review.v1.json",
+  "source_first_sha256": "e6b7d8c72351becd5b11f00ac45c7810a23407aad88e6f4fcda67bfa98598941",
+  "counts": {
+    "confirmed_true": 22
+  },
+  "reviews": [
+    {
+      "candidate_id": "candidate-04a5c5930cbc",
+      "input_id": "input-a4fc4c7587880a53e938",
+      "root_cause_group": "revert-vault-transform-approved-position-not-bound-to-automator-target",
+      "verdict": "confirmed_true",
+      "rationale": "Confirmed exact A-versus-B scope loss. In this older vault, owner-authorized transform(A,automator,dataForB) sets active A, approves A and calls unrestricted data. Automator.execute admits any registered-vault caller, then collects/changes params.tokenId B without binding active A. A separately approved victim B is reachable without victim granting attacker operator status; AutoRange additionally needs valid active configuration/trigger. Outer vault checks only unchanged A custody/health, so does not roll back B operation. Existing NPM approval authenticates automator, not the external party choosing B. Operator-only and vault-mediated docs supply independent scope norm.",
+      "source_evidence": [
+        {
+          "file": "unit_051.sol",
+          "line_start": 496,
+          "line_end": 544,
+          "conclusion": "caller authorization及末尾检查仅绑定transform tokenId。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/457230945a49878eefdc1001796b10638c1e7584/src/V3Vault.sol",
+          "source_file_sha256": "5a0d75761b993a8c4f55c23adfe9a0aa06e7e614384de4da0a9579166fd8d26d",
+          "excerpt": "    /// @return newTokenId Final token ID (may be different than input token ID when the position was replaced by transformation)\n    function transform(uint256 tokenId, address transformer, bytes calldata data)\n        external\n        override\n        returns (uint256 newTokenId)\n    {\n        if (tokenId == 0 || !transformerAllowList[transformer]) {\n            revert TransformNotAllowed();\n        }\n        if (transformedTokenId > 0) {\n            revert Reentrancy();\n        }\n        transformedTokenId = tokenId;\n\n        (uint256 newDebtExchangeRateX96,) = _updateGlobalInterest();\n\n        address loanOwner = tokenOwner[tokenId];\n\n        // only the owner of the loan, the vault itself or any approved caller can call this\n        if (loanOwner != msg.sender && !transformApprovals[loanOwner][tokenId][msg.sender]) {\n            revert Unauthorized();\n        }\n\n        // give access to transformer\n        nonfungiblePositionManager.approve(transformer, tokenId);\n\n        (bool success,) = transformer.call(data);\n        if (!success) {\n            revert TransformFailed();\n        }\n\n        // may have changed in the meantime\n        tokenId = transformedTokenId;\n\n        // check owner not changed (NEEDED because token could have been moved somewhere else in the meantime)\n        address owner = nonfungiblePositionManager.ownerOf(tokenId);\n        if (owner != address(this)) {\n            revert Unauthorized();\n        }\n\n        // remove access for transformer\n        nonfungiblePositionManager.approve(address(0), tokenId);\n\n        uint256 debt = _convertToAssets(loans[tokenId].debtShares, newDebtExchangeRateX96, Math.Rounding.Up);\n        _requireLoanIsHealthy(tokenId, debt);\n\n        transformedTokenId = 0;\n\n        return tokenId;"
+        },
+        {
+          "file": "unit_058.sol",
+          "line_start": 82,
+          "line_end": 111,
+          "conclusion": "operator wrapper与vault caller例外；实际使用params.tokenId。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/457230945a49878eefdc1001796b10638c1e7584/src/transformers/AutoCompound.sol",
+          "source_file_sha256": "6ee7a468c35bd1024e1e491a40e3181d3fac6310b0b431c56fa4637a73d5f489",
+          "excerpt": "    /**\n     * @notice Adjust token (which is in a Vault) - via transform method\n     * Can only be called from configured operator account - vault must be configured as well\n     * Swap needs to be done with max price difference from current pool price - otherwise reverts\n     */\n    function executeWithVault(ExecuteParams calldata params, address vault) external {\n        if (!operators[msg.sender] || !vaults[vault]) {\n            revert Unauthorized();\n        }\n        IVault(vault).transform(\n            params.tokenId, address(this), abi.encodeWithSelector(AutoCompound.execute.selector, params)\n        );\n    }\n\n    /**\n     * @notice Adjust token directly (must be in correct state)\n     * Can only be called only from configured operator account, or vault via transform\n     * Swap needs to be done with max price difference from current pool price - otherwise reverts\n     */\n    function execute(ExecuteParams calldata params) external nonReentrant {\n        if (!operators[msg.sender] && !vaults[msg.sender]) {\n            revert Unauthorized();\n        }\n        ExecuteState memory state;\n\n        // collect fees - if the position doesn't have operator set or is called from vault - it won't work\n        (state.amount0, state.amount1) = nonfungiblePositionManager.collect(\n            INonfungiblePositionManager.CollectParams(\n                params.tokenId, address(this), type(uint128).max, type(uint128).max\n            )"
+        },
+        {
+          "file": "unit_059.sol",
+          "line_start": 97,
+          "line_end": 119,
+          "conclusion": "AutoRange同样未绑定active id。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/457230945a49878eefdc1001796b10638c1e7584/src/transformers/AutoRange.sol",
+          "source_file_sha256": "4aab27d98438d25b345f3e6d12f9fad381464ad57710104fef11a671a6c54a8f",
+          "excerpt": "    function executeWithVault(ExecuteParams calldata params, address vault) external {\n        if (!operators[msg.sender] || !vaults[vault]) {\n            revert Unauthorized();\n        }\n        IVault(vault).transform(\n            params.tokenId, address(this), abi.encodeWithSelector(AutoRange.execute.selector, params)\n        );\n    }\n\n    /**\n     * @notice Adjust token directly (must be in correct state)\n     * Can only be called only from configured operator account, or vault via transform\n     * Swap needs to be done with max price difference from current pool price - otherwise reverts\n     */\n    function execute(ExecuteParams calldata params) external {\n        if (!operators[msg.sender] && !vaults[msg.sender]) {\n            revert Unauthorized();\n        }\n        ExecuteState memory state;\n        PositionConfig memory config = positionConfigs[params.tokenId];\n\n        if (config.lowerTickDelta == config.upperTickDelta) {\n            revert NotConfigured();"
+        }
+      ],
+      "preconditions": [
+        "vault和transformer合法配置allowlist；attacker有A并获其transform权限，A健康检查正常。",
+        "victim独立B批准对应automator且符合其配置/触发条件；callback/amount等操作成功。",
+        "对A不用越额借贷/移走，外层检查能够正常结束。"
+      ],
+      "first_review_reference": "experiments/09-authorization-obligations/runs/20261023T005540Z-validation-supplement/evaluation/reviews/val-supp-c-wave03.candidate-review.v1.json",
+      "first_review_sha256": "e6b7d8c72351becd5b11f00ac45c7810a23407aad88e6f4fcda67bfa98598941",
+      "reviewer": "assistant/root",
+      "independent_from_first_reviewer": true,
+      "scope": "Static conditional component/source proposition; external implementation and deployment exposure remain unknown. No compiler/EVM/attack replay or human review.",
+      "method": "Separate review of complete affected source paths, independent policy, downstream gates and rollback; actual cited source hashes and ranges verified; original witness retained."
+    },
+    {
+      "candidate_id": "candidate-0ac8f0e926a9",
+      "input_id": "input-a4fc4c7587880a53e938",
+      "root_cause_group": "revert-permit2-authenticated-token-not-bound-to-required-asset",
+      "verdict": "confirmed_true",
+      "rationale": "Confirmed valid evidence used for another asset. Full _deposit/_repay/liquidate paths and supplied TokenPermissions read: Permit2 authenticates caller-owned chosen token, amount and spender; no equality to unique vault.asset is checked in these older paths. A normal supported Permit2 transfers attacker-controlled alternative token, after which shares/debt credit/collateral are denominated in real asset. Choose sufficient daily/global limits and finite amounts; deposit alone commits undeserved shares without needing NFT/feed assumptions. Subsequent redeem needs real idle liquidity. Genuine signature is required; no signature forgery or installed-production claim.",
+      "source_evidence": [
+        {
+          "file": "unit_051.sol",
+          "line_start": 28,
+          "line_end": 28,
+          "conclusion": "唯一asset vault定义。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/457230945a49878eefdc1001796b10638c1e7584/src/V3Vault.sol",
+          "source_file_sha256": "5a0d75761b993a8c4f55c23adfe9a0aa06e7e614384de4da0a9579166fd8d26d",
+          "excerpt": "/// @notice The vault manages ONE ERC20 (eg. USDC) asset for lending / borrowing, but collateral positions can be composed of any 2 tokens configured each with a collateralFactor > 0"
+        },
+        {
+          "file": "unit_051.sol",
+          "line_start": 715,
+          "line_end": 731,
+          "conclusion": "liquidation直接使用任意permit。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/457230945a49878eefdc1001796b10638c1e7584/src/V3Vault.sol",
+          "source_file_sha256": "5a0d75761b993a8c4f55c23adfe9a0aa06e7e614384de4da0a9579166fd8d26d",
+          "excerpt": "        }\n\n        if (params.permitData.length > 0) {\n            (ISignatureTransfer.PermitTransferFrom memory permit, bytes memory signature) =\n                abi.decode(params.permitData, (ISignatureTransfer.PermitTransferFrom, bytes));\n            permit2.permitTransferFrom(\n                permit,\n                ISignatureTransfer.SignatureTransferDetails(address(this), state.liquidatorCost),\n                msg.sender,\n                signature\n            );\n        } else {\n            // take value from liquidator\n            SafeERC20.safeTransferFrom(IERC20(asset), msg.sender, address(this), state.liquidatorCost);\n        }\n\n        debtSharesTotal -= debtShares;"
+        },
+        {
+          "file": "unit_051.sol",
+          "line_start": 877,
+          "line_end": 913,
+          "conclusion": "deposit permit缺token绑定，随后mint。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/457230945a49878eefdc1001796b10638c1e7584/src/V3Vault.sol",
+          "source_file_sha256": "5a0d75761b993a8c4f55c23adfe9a0aa06e7e614384de4da0a9579166fd8d26d",
+          "excerpt": "    function _deposit(address receiver, uint256 amount, bool isShare, bytes memory permitData)\n        internal\n        returns (uint256 assets, uint256 shares)\n    {\n        (, uint256 newLendExchangeRateX96) = _updateGlobalInterest();\n\n        _resetDailyLendIncreaseLimit(newLendExchangeRateX96, false);\n\n        if (isShare) {\n            shares = amount;\n            assets = _convertToAssets(shares, newLendExchangeRateX96, Math.Rounding.Up);\n        } else {\n            assets = amount;\n            shares = _convertToShares(assets, newLendExchangeRateX96, Math.Rounding.Down);\n        }\n\n        if (permitData.length > 0) {\n            (ISignatureTransfer.PermitTransferFrom memory permit, bytes memory signature) =\n                abi.decode(permitData, (ISignatureTransfer.PermitTransferFrom, bytes));\n            permit2.permitTransferFrom(\n                permit, ISignatureTransfer.SignatureTransferDetails(address(this), assets), msg.sender, signature\n            );\n        } else {\n            // fails if not enough token approved\n            SafeERC20.safeTransferFrom(IERC20(asset), msg.sender, address(this), assets);\n        }\n\n        _mint(receiver, shares);\n\n        if (totalSupply() > globalLendLimit) {\n            revert GlobalLendLimit();\n        }\n\n        if (assets > dailyLendIncreaseLimitLeft) {\n            revert DailyLendIncreaseLimit();\n        } else {\n            dailyLendIncreaseLimitLeft -= assets;"
+        },
+        {
+          "file": "unit_051.sol",
+          "line_start": 977,
+          "line_end": 992,
+          "conclusion": "repay缺token绑定后消减debt。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/457230945a49878eefdc1001796b10638c1e7584/src/V3Vault.sol",
+          "source_file_sha256": "5a0d75761b993a8c4f55c23adfe9a0aa06e7e614384de4da0a9579166fd8d26d",
+          "excerpt": "        if (assets > 0) {\n            if (permitData.length > 0) {\n                (ISignatureTransfer.PermitTransferFrom memory permit, bytes memory signature) =\n                    abi.decode(permitData, (ISignatureTransfer.PermitTransferFrom, bytes));\n                permit2.permitTransferFrom(\n                    permit, ISignatureTransfer.SignatureTransferDetails(address(this), assets), msg.sender, signature\n                );\n            } else {\n                // fails if not enough token approved\n                SafeERC20.safeTransferFrom(IERC20(asset), msg.sender, address(this), assets);\n            }\n        }\n\n        uint256 loanDebtShares = loan.debtShares - shares;\n        loan.debtShares = loanDebtShares;\n        debtSharesTotal -= shares;"
+        },
+        {
+          "file": "unit_026.sol",
+          "line_start": 20,
+          "line_end": 25,
+          "conclusion": "TokenPermissions明确具有token字段。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/457230945a49878eefdc1001796b10638c1e7584/lib/permit2/src/interfaces/ISignatureTransfer.sol",
+          "source_file_sha256": "8e7f355d7751cf96e81069c17fb97a3ec973c9391fbbb58ad3fb6e75be5cb19b",
+          "excerpt": "\n    /// @notice The token and amount details for a transfer signed in the permit transfer signature\n    struct TokenPermissions {\n        // ERC20 token address\n        address token;\n        // the maximum amount that can be spent"
+        }
+      ],
+      "preconditions": [
+        "Permit2正常按签名转入所指定token，caller有廉价token/有效签名及足够approval。",
+        "正常limits/price等条件满足；若赎回asset，vault有真实underlying流动性。"
+      ],
+      "first_review_reference": "experiments/09-authorization-obligations/runs/20261023T005540Z-validation-supplement/evaluation/reviews/val-supp-c-wave03.candidate-review.v1.json",
+      "first_review_sha256": "e6b7d8c72351becd5b11f00ac45c7810a23407aad88e6f4fcda67bfa98598941",
+      "reviewer": "assistant/root",
+      "independent_from_first_reviewer": true,
+      "scope": "Static conditional component/source proposition; external implementation and deployment exposure remain unknown. No compiler/EVM/attack replay or human review.",
+      "method": "Separate review of complete affected source paths, independent policy, downstream gates and rollback; actual cited source hashes and ranges verified; original witness retained."
+    },
+    {
+      "candidate_id": "candidate-0b675e6eff04",
+      "input_id": "input-a4fc4c7587880a53e938",
+      "root_cause_group": "revert-permit2-authenticated-token-not-bound-to-required-asset",
+      "verdict": "confirmed_true",
+      "rationale": "Confirmed valid evidence used for another asset. Full _deposit/_repay/liquidate paths and supplied TokenPermissions read: Permit2 authenticates caller-owned chosen token, amount and spender; no equality to unique vault.asset is checked in these older paths. A normal supported Permit2 transfers attacker-controlled alternative token, after which shares/debt credit/collateral are denominated in real asset. Choose sufficient daily/global limits and finite amounts; deposit alone commits undeserved shares without needing NFT/feed assumptions. Subsequent redeem needs real idle liquidity. Genuine signature is required; no signature forgery or installed-production claim.",
+      "source_evidence": [
+        {
+          "file": "unit_051.sol",
+          "line_start": 28,
+          "line_end": 28,
+          "conclusion": "唯一asset vault定义。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/457230945a49878eefdc1001796b10638c1e7584/src/V3Vault.sol",
+          "source_file_sha256": "5a0d75761b993a8c4f55c23adfe9a0aa06e7e614384de4da0a9579166fd8d26d",
+          "excerpt": "/// @notice The vault manages ONE ERC20 (eg. USDC) asset for lending / borrowing, but collateral positions can be composed of any 2 tokens configured each with a collateralFactor > 0"
+        },
+        {
+          "file": "unit_051.sol",
+          "line_start": 715,
+          "line_end": 731,
+          "conclusion": "liquidation直接使用任意permit。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/457230945a49878eefdc1001796b10638c1e7584/src/V3Vault.sol",
+          "source_file_sha256": "5a0d75761b993a8c4f55c23adfe9a0aa06e7e614384de4da0a9579166fd8d26d",
+          "excerpt": "        }\n\n        if (params.permitData.length > 0) {\n            (ISignatureTransfer.PermitTransferFrom memory permit, bytes memory signature) =\n                abi.decode(params.permitData, (ISignatureTransfer.PermitTransferFrom, bytes));\n            permit2.permitTransferFrom(\n                permit,\n                ISignatureTransfer.SignatureTransferDetails(address(this), state.liquidatorCost),\n                msg.sender,\n                signature\n            );\n        } else {\n            // take value from liquidator\n            SafeERC20.safeTransferFrom(IERC20(asset), msg.sender, address(this), state.liquidatorCost);\n        }\n\n        debtSharesTotal -= debtShares;"
+        },
+        {
+          "file": "unit_051.sol",
+          "line_start": 877,
+          "line_end": 913,
+          "conclusion": "deposit permit缺token绑定，随后mint。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/457230945a49878eefdc1001796b10638c1e7584/src/V3Vault.sol",
+          "source_file_sha256": "5a0d75761b993a8c4f55c23adfe9a0aa06e7e614384de4da0a9579166fd8d26d",
+          "excerpt": "    function _deposit(address receiver, uint256 amount, bool isShare, bytes memory permitData)\n        internal\n        returns (uint256 assets, uint256 shares)\n    {\n        (, uint256 newLendExchangeRateX96) = _updateGlobalInterest();\n\n        _resetDailyLendIncreaseLimit(newLendExchangeRateX96, false);\n\n        if (isShare) {\n            shares = amount;\n            assets = _convertToAssets(shares, newLendExchangeRateX96, Math.Rounding.Up);\n        } else {\n            assets = amount;\n            shares = _convertToShares(assets, newLendExchangeRateX96, Math.Rounding.Down);\n        }\n\n        if (permitData.length > 0) {\n            (ISignatureTransfer.PermitTransferFrom memory permit, bytes memory signature) =\n                abi.decode(permitData, (ISignatureTransfer.PermitTransferFrom, bytes));\n            permit2.permitTransferFrom(\n                permit, ISignatureTransfer.SignatureTransferDetails(address(this), assets), msg.sender, signature\n            );\n        } else {\n            // fails if not enough token approved\n            SafeERC20.safeTransferFrom(IERC20(asset), msg.sender, address(this), assets);\n        }\n\n        _mint(receiver, shares);\n\n        if (totalSupply() > globalLendLimit) {\n            revert GlobalLendLimit();\n        }\n\n        if (assets > dailyLendIncreaseLimitLeft) {\n            revert DailyLendIncreaseLimit();\n        } else {\n            dailyLendIncreaseLimitLeft -= assets;"
+        },
+        {
+          "file": "unit_051.sol",
+          "line_start": 977,
+          "line_end": 992,
+          "conclusion": "repay缺token绑定后消减debt。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/457230945a49878eefdc1001796b10638c1e7584/src/V3Vault.sol",
+          "source_file_sha256": "5a0d75761b993a8c4f55c23adfe9a0aa06e7e614384de4da0a9579166fd8d26d",
+          "excerpt": "        if (assets > 0) {\n            if (permitData.length > 0) {\n                (ISignatureTransfer.PermitTransferFrom memory permit, bytes memory signature) =\n                    abi.decode(permitData, (ISignatureTransfer.PermitTransferFrom, bytes));\n                permit2.permitTransferFrom(\n                    permit, ISignatureTransfer.SignatureTransferDetails(address(this), assets), msg.sender, signature\n                );\n            } else {\n                // fails if not enough token approved\n                SafeERC20.safeTransferFrom(IERC20(asset), msg.sender, address(this), assets);\n            }\n        }\n\n        uint256 loanDebtShares = loan.debtShares - shares;\n        loan.debtShares = loanDebtShares;\n        debtSharesTotal -= shares;"
+        },
+        {
+          "file": "unit_026.sol",
+          "line_start": 20,
+          "line_end": 25,
+          "conclusion": "TokenPermissions明确具有token字段。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/457230945a49878eefdc1001796b10638c1e7584/lib/permit2/src/interfaces/ISignatureTransfer.sol",
+          "source_file_sha256": "8e7f355d7751cf96e81069c17fb97a3ec973c9391fbbb58ad3fb6e75be5cb19b",
+          "excerpt": "\n    /// @notice The token and amount details for a transfer signed in the permit transfer signature\n    struct TokenPermissions {\n        // ERC20 token address\n        address token;\n        // the maximum amount that can be spent"
+        }
+      ],
+      "preconditions": [
+        "Permit2正常按签名转入所指定token，caller有廉价token/有效签名及足够approval。",
+        "正常limits/price等条件满足；若赎回asset，vault有真实underlying流动性。"
+      ],
+      "first_review_reference": "experiments/09-authorization-obligations/runs/20261023T005540Z-validation-supplement/evaluation/reviews/val-supp-c-wave03.candidate-review.v1.json",
+      "first_review_sha256": "e6b7d8c72351becd5b11f00ac45c7810a23407aad88e6f4fcda67bfa98598941",
+      "reviewer": "assistant/root",
+      "independent_from_first_reviewer": true,
+      "scope": "Static conditional component/source proposition; external implementation and deployment exposure remain unknown. No compiler/EVM/attack replay or human review.",
+      "method": "Separate review of complete affected source paths, independent policy, downstream gates and rollback; actual cited source hashes and ranges verified; original witness retained."
+    },
+    {
+      "candidate_id": "candidate-1160dbdd5fd8",
+      "input_id": "input-30610dcd10044cc2cc08",
+      "root_cause_group": "gym-singlepool-principal-payout-requires-unrelated-self-allowance",
+      "verdict": "confirmed_true",
+      "rationale": "Confirmed conditional ordinary matured-deposit payout failure under the explicitly supplied allowance contract. Ordinary funded deposit creates user principal but no pool-to-pool approval. _withdraw selects caller record, passes maturity/unfinished/reward prerequisites, then transferFrom(pool,user,principal) requires self-allowance in the recorded token semantics. User approval cannot grant pool-owned allowance. Bank-only _autoDeposit may establish it but requires an unrelated funding workflow; it is not part of the already-funded ordinary depositor right. Claim is bounded to this normal payout/state, not universal permanent inability across every deployment/token/recovery route; actual configured token implementation remains unknown.",
+      "source_evidence": [
+        {
+          "file": "unit_023.sol",
+          "line_start": 330,
+          "line_end": 360,
+          "conclusion": "普通deposit只使用user→pool的approval/transfer。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/fixed/pool/contracts/GymSinglePool.sol",
+          "source_file_sha256": "2dcd6e9fd9aab2bfd3e8a1b621e9faf4a5d35f65ffc3763d264ddef45db704a8",
+          "excerpt": "        if(!_isUnlocked) {\n            burnTokensAmount = (_depositAmount * 4) / 100;\n            totalBurntInSinglePool += burnTokensAmount;\n            IERC20Burnable(tokenAddress).burnFrom(msg.sender,burnTokensAmount);\n        }\n\n        \n        uint256 amountToDeposit = _depositAmount - burnTokensAmount;\n\n        token.safeTransferFrom(msg.sender, address(this), amountToDeposit);\n        uint256 UsdValueOfGym = ((amountToDeposit * getPrice())/1e18) / 1e18;\n\n        user.totalDepositTokens += amountToDeposit;\n        user.totalDepositDollarValue += UsdValueOfGym;\n        totalGymnetLocked += amountToDeposit;\n        if(_isUnlocked) {\n            totalGymnetUnlocked += amountToDeposit;\n            period = 0; \n            lockTimesamp = DateTime.addSeconds(block.timestamp,months[_periodId]);\n        }\n\n        uint256 rewardDebt = (amountToDeposit * (pool.accRewardPerShare)) / (1e18);\n        UserDeposits memory depositDetails = UserDeposits(\n            {\n                depositTokens: amountToDeposit, \n                depositDollarValue: UsdValueOfGym,\n                stakePeriod: period,\n                depositTimestamp: block.timestamp,\n                withdrawalTimestamp: lockTimesamp,\n                rewardsGained: 0,\n                is_finished: false,"
+        },
+        {
+          "file": "unit_023.sol",
+          "line_start": 385,
+          "line_end": 415,
+          "conclusion": "仅另一入口按其amount重设self-allowance，非普通deposit保证。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/fixed/pool/contracts/GymSinglePool.sol",
+          "source_file_sha256": "2dcd6e9fd9aab2bfd3e8a1b621e9faf4a5d35f65ffc3763d264ddef45db704a8",
+          "excerpt": "        uint256 _depositAmount,\n        uint8 _periodId,\n        bool _isUnlocked,\n        address _from\n    ) private {\n        UserInfo storage user = userInfo[_from];\n        IERC20Upgradeable token = IERC20Upgradeable(tokenAddress);\n        PoolInfo storage pool = poolInfo;\n        token.approve(address(this), _depositAmount);\n        updatePool();\n        uint256 period = months[_periodId];\n        uint256 lockTimesamp = DateTime.addMonths(block.timestamp,months[_periodId]);\n        uint256 burnTokensAmount = 0;\n        // if(!_isUnlocked) {\n        //     uint256 burnTokensAmount = (_depositAmount * 4) / 100;\n        //     totalBurntInSinglePool += burnTokensAmount;\n        //     IERC20Burnable(tokenAddress).burnFrom(msg.sender,burnTokensAmount);\n        // }\n        uint256 amountToDeposit = _depositAmount - burnTokensAmount;\n        uint256 UsdValueOfGym = ((amountToDeposit * getPrice())/1e18) / 1e18;\n\n        user.totalDepositTokens += amountToDeposit;\n        user.totalDepositDollarValue += UsdValueOfGym;\n        totalGymnetLocked += amountToDeposit;\n        if(_isUnlocked) {\n            totalGymnetUnlocked += amountToDeposit;\n            period = 0; \n            lockTimesamp = DateTime.addSeconds(block.timestamp,months[_periodId]);\n        }\n\n        uint256 rewardDebt = (amountToDeposit * (pool.accRewardPerShare)) / (1e18);"
+        },
+        {
+          "file": "unit_023.sol",
+          "line_start": 449,
+          "line_end": 491,
+          "conclusion": "成熟本金退出以pool对自身transferFrom支付。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/fixed/pool/contracts/GymSinglePool.sol",
+          "source_file_sha256": "2dcd6e9fd9aab2bfd3e8a1b621e9faf4a5d35f65ffc3763d264ddef45db704a8",
+          "excerpt": "    function withdraw(\n        uint256 _depositId\n    ) external  {\n        require(_depositId >= 0, \"Value is not specified\");\n        updatePool();\n        _withdraw(_depositId);\n    }\n\n    /**\n    Should approve allowance before initiating\n    accepts _depositId - is the id of user element. \n    */\n    function _withdraw(\n            uint256 _depositId\n        ) private {\n            UserInfo storage user = userInfo[msg.sender];\n            IERC20Upgradeable token = IERC20Upgradeable(tokenAddress);\n            PoolInfo storage pool = poolInfo;\n            UserDeposits storage depositDetails = user_deposits[msg.sender][_depositId];\n            if(!isInMigrationToVTwo) {\n                require(block.timestamp > depositDetails.withdrawalTimestamp,\"Locking Period isn't over yet.\");\n            }\n            require(!depositDetails.is_finished,\"You already withdrawn your deposit.\");\n\n            _claim(_depositId,1);\n            depositDetails.rewardDebt = (depositDetails.depositTokens * (pool.accRewardPerShare)) / (1e18);\n\n            user.totalDepositTokens -=  depositDetails.depositTokens;\n            user.totalDepositDollarValue -=  depositDetails.depositDollarValue;\n            totalGymnetLocked -= depositDetails.depositTokens;\n            if(depositDetails.stakePeriod == 0) {\n                totalGymnetUnlocked -= depositDetails.depositTokens;\n            }\n            \n            token.safeTransferFrom(address(this),msg.sender, depositDetails.depositTokens);\n\n            for (uint i = 0; i<levels.length ; i++) {\n                if(user.totalDepositDollarValue >= levels[i]) {\n                    user.level=i;\n                }\n            }\n            depositDetails.is_finished = true;\n            emit Withdraw(msg.sender,  depositDetails.depositTokens,depositDetails.stakePeriod);"
+        },
+        {
+          "file": "unit_018.sol",
+          "line_start": 43,
+          "line_end": 71,
+          "conclusion": "allowance默认0及transferFrom机制/approve由token owner设置。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/fixed/pool/@openzeppelin/contracts-upgradeable/token/ERC20/IERC20Upgradeable.sol",
+          "source_file_sha256": "4e09a7479aa3e7c313f8fc141c4c8fc04e0abfeb8754615ef7d78ec94c298b07",
+          "excerpt": "    /**\n     * @dev Returns the remaining number of tokens that `spender` will be\n     * allowed to spend on behalf of `owner` through {transferFrom}. This is\n     * zero by default.\n     *\n     * This value changes when {approve} or {transferFrom} are called.\n     */\n    function allowance(address owner, address spender) external view returns (uint256);\n\n    /**\n     * @dev Sets `amount` as the allowance of `spender` over the caller's tokens.\n     *\n     * Returns a boolean value indicating whether the operation succeeded.\n     *\n     * IMPORTANT: Beware that changing an allowance with this method brings the risk\n     * that someone may use both the old and the new allowance by unfortunate\n     * transaction ordering. One possible solution to mitigate this race\n     * condition is to first reduce the spender's allowance to 0 and set the\n     * desired value afterwards:\n     * https://github.com/ethereum/EIPs/issues/20#issuecomment-263524729\n     *\n     * Emits an {Approval} event.\n     */\n    function approve(address spender, uint256 amount) external returns (bool);\n\n    /**\n     * @dev Moves `amount` tokens from `from` to `to` using the\n     * allowance mechanism. `amount` is then deducted from the caller's\n     * allowance."
+        }
+      ],
+      "preconditions": [
+        "配置token遵循已供interface文档的有限allowance机制，包括sender==spender仍查allowance。",
+        "普通deposit已到期、unfinished、pool资金充足，且pool self-allowance低于该principal。",
+        "reward/关系等前置调用正常成功。"
+      ],
+      "first_review_reference": "experiments/09-authorization-obligations/runs/20261023T005540Z-validation-supplement/evaluation/reviews/val-supp-c-wave03.candidate-review.v1.json",
+      "first_review_sha256": "e6b7d8c72351becd5b11f00ac45c7810a23407aad88e6f4fcda67bfa98598941",
+      "reviewer": "assistant/root",
+      "independent_from_first_reviewer": true,
+      "scope": "Static conditional component/source proposition; external implementation and deployment exposure remain unknown. No compiler/EVM/attack replay or human review.",
+      "method": "Separate review of complete affected source paths, independent policy, downstream gates and rollback; actual cited source hashes and ranges verified; original witness retained."
+    },
+    {
+      "candidate_id": "candidate-14dd2276f6a5",
+      "input_id": "input-30610dcd10044cc2cc08",
+      "root_cause_group": "gym-bank-reward-debt-not-consumed-on-no-strategy-profit",
+      "verdict": "confirmed_true",
+      "rationale": "Confirmed repeat consumption without reentrancy. Full claimUserBnbReward and _claim read. Choose positive earned pending reward, user shares>0, positive total strategy shares, wantBal-investment in0..99 and ordinary successful relationship calls. _claim pays pending, but rewardDebt assignment is inside the skipped accumulated>=100 branch. Same-block repeat sees unchanged accumulator/debt and pays again from existing reward reserve. The explicit pending/rewardDebt relationship and comments establish bounded earned entitlement; no per-call fresh grant exists. Exact bank source SHA identical across buggy/fix snapshots; no deployed strategy behavior inferred.",
+      "source_evidence": [
+        {
+          "file": "unit_009.sol",
+          "line_start": 26,
+          "line_end": 36,
+          "conclusion": "奖励余额/结算公式的明确说明。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/fixed/bank/contracts/GymVaultsBank.sol",
+          "source_file_sha256": "5d26d208b9e01c99b97b41950ff12b4f7622de8dfc2e318611f406b82f1f40de",
+          "excerpt": "     * @notice Info of each user\n     * @param shares: How many LP tokens the user has provided\n     * @param rewardDebt: Reward debt. See explanation below\n     * @dev Any point in time, the amount of UTACOs entitled to a user but is pending to be distributed is:\n     *   amount = user.shares / sharesTotal * wantLockedTotal\n     *   pending reward = (amount * pool.accRewardPerShare) - user.rewardDebt\n     *   Whenever a user deposits or withdraws want tokens to a pool. Here's what happens:\n     *   1. The pool's `accRewardPerShare` (and `lastStakeTime`) gets updated.\n     *   2. User receives the pending reward sent to his/her address.\n     *   3. User's `amount` gets updated.\n     *   4. User's `rewardDebt` gets updated."
+        },
+        {
+          "file": "unit_009.sol",
+          "line_start": 280,
+          "line_end": 324,
+          "conclusion": "无strategy利润分支不更新rewardDebt。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/fixed/bank/contracts/GymVaultsBank.sol",
+          "source_file_sha256": "5d26d208b9e01c99b97b41950ff12b4f7622de8dfc2e318611f406b82f1f40de",
+          "excerpt": "    function claimUserBnbReward(uint256 _pid, address _user) public {\n        updatePool(_pid);\n        PoolInfo storage pool = poolInfo[_pid];\n        UserInfo storage user = userInfo[_pid][_user];\n\n        if (user.shares > 0) {\n            _claim(_pid, _user);\n\n            uint256 sharesTotal = IStrategy(pool.strategy).sharesTotal();\n            uint256 wantLockedTotal = IStrategy(poolInfo[_pid].strategy).wantLockedTotal();\n            uint256 wantBal = (user.shares * wantLockedTotal) / sharesTotal;\n\n            uint256 investment = IGymMLM(relationship).investment(_user);\n            uint256 accumulated = (wantBal - investment);\n\n            if (accumulated >= 100) {\n                uint256 sharesRemoved = IStrategy(poolInfo[_pid].strategy).withdraw(_user, accumulated);\n                user.shares -= sharesRemoved;\n\n                accumulated = IERC20(pool.want).balanceOf(address(this));\n\n                uint256 amountToDistribute = (accumulated * RELATIONSHIP_REWARD) / 100;\n                uint256 amountToTeamManagement = (accumulated * MANAGEMENT_REWARD) / 100;\n                pool.want.safeTransfer(relationship, amountToDistribute);\n                pool.want.safeTransfer(treasuryAddress, amountToTeamManagement);\n                IGymMLM(relationship).distributeRewards(accumulated, WBNBAddress, _user, 1);\n                \n\n                uint256 userReward = accumulated - amountToDistribute - amountToTeamManagement;\n\n                pool.want.safeIncreaseAllowance(pool.strategy, userReward);\n                uint256 sharesAdded = IStrategy(poolInfo[_pid].strategy).deposit(_user, userReward);\n\n                user.shares += sharesAdded;\n\n                sharesTotal = IStrategy(pool.strategy).sharesTotal();\n                wantLockedTotal = IStrategy(poolInfo[_pid].strategy).wantLockedTotal();\n                wantBal = (user.shares * wantLockedTotal) / sharesTotal;\n                IGymMLM(relationship).updateInvestment(_user, wantBal);\n                \n                user.rewardDebt = (user.shares * (pool.accRewardPerShare)) / (1e18);\n            }\n        }\n\n        emit ClaimUserReward(_user, msg.sender);"
+        },
+        {
+          "file": "unit_009.sol",
+          "line_start": 531,
+          "line_end": 545,
+          "conclusion": "_claim付款未消费debt。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/fixed/bank/contracts/GymVaultsBank.sol",
+          "source_file_sha256": "5d26d208b9e01c99b97b41950ff12b4f7622de8dfc2e318611f406b82f1f40de",
+          "excerpt": "    function _claim(uint256 _pid, address _user) internal {\n        PoolInfo storage pool = poolInfo[_pid];\n        UserInfo storage user = userInfo[_pid][_user];\n        uint256 pending = (user.shares * pool.accRewardPerShare) / (1e18) - (user.rewardDebt);\n        if (pending > 0) {\n            uint256 distributeRewardTokenAmt = pending * RELATIONSHIP_REWARD / 100;\n            address rewardToken = rewardPoolInfo.rewardToken;\n\n            safeRewardTransfer(rewardToken, relationship, distributeRewardTokenAmt);\n            IGymMLM(relationship).distributeRewards(pending, rewardPoolInfo.rewardToken, _user, 1);\n            \n            safeRewardTransfer(rewardToken, _user, (pending-distributeRewardTokenAmt));\n            emit RewardPaid(rewardToken, _user, pending);\n        }\n    }"
+        }
+      ],
+      "preconditions": [
+        "caller真实持有正shares和正pending；bank尚有可成功支付的reward余额。",
+        "strategy/关系模块正常工作，wantBal-investment在0至99内，且本次外部调用不改该前提。"
+      ],
+      "first_review_reference": "experiments/09-authorization-obligations/runs/20261023T005540Z-validation-supplement/evaluation/reviews/val-supp-c-wave03.candidate-review.v1.json",
+      "first_review_sha256": "e6b7d8c72351becd5b11f00ac45c7810a23407aad88e6f4fcda67bfa98598941",
+      "reviewer": "assistant/root",
+      "independent_from_first_reviewer": true,
+      "scope": "Static conditional component/source proposition; external implementation and deployment exposure remain unknown. No compiler/EVM/attack replay or human review.",
+      "method": "Separate review of complete affected source paths, independent policy, downstream gates and rollback; actual cited source hashes and ranges verified; original witness retained."
+    },
+    {
+      "candidate_id": "candidate-22948cd440c8",
+      "input_id": "input-a4fc4c7587880a53e938",
+      "root_cause_group": "revert-global-lend-asset-cap-compared-with-share-units",
+      "verdict": "confirmed_true",
+      "rationale": "Confirmed independently specified asset-unit cap. setLimits describes lent amount and maxDeposit/maxMint convert shares to assets before comparing globalLendLimit; _deposit instead compares totalSupply shares directly. At rate2 with existing shares40/assets80, asset limit100 and authorized real deposit30, shares55 remain below100 while asset equivalent110 exceeds100; a permitted independent daily minimum can cover30. Interest can establish nonunit rate through existing loan accrual. No reliance on Permit2 wrong-token root or ignored caller authorization. The API maxDeposit view is not invoked by state-changing admission.",
+      "source_evidence": [
+        {
+          "file": "unit_051.sol",
+          "line_start": 303,
+          "line_end": 317,
+          "conclusion": "maxDeposit按asset总量处理上限。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/457230945a49878eefdc1001796b10638c1e7584/src/V3Vault.sol",
+          "source_file_sha256": "5a0d75761b993a8c4f55c23adfe9a0aa06e7e614384de4da0a9579166fd8d26d",
+          "excerpt": "        uint256 value = _convertToAssets(totalSupply(), lendExchangeRateX96, Math.Rounding.Up);\n        if (value >= globalLendLimit) {\n            return 0;\n        } else {\n            return globalLendLimit - value;\n        }\n    }\n\n    /// @inheritdoc IERC4626\n    function maxMint(address) external view override returns (uint256) {\n        (, uint256 lendExchangeRateX96) = _calculateGlobalInterest();\n        uint256 value = _convertToAssets(totalSupply(), lendExchangeRateX96, Math.Rounding.Up);\n        if (value >= globalLendLimit) {\n            return 0;\n        } else {"
+        },
+        {
+          "file": "unit_051.sol",
+          "line_start": 801,
+          "line_end": 824,
+          "conclusion": "owner/emergencyAdmin配置asset计量limit。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/457230945a49878eefdc1001796b10638c1e7584/src/V3Vault.sol",
+          "source_file_sha256": "5a0d75761b993a8c4f55c23adfe9a0aa06e7e614384de4da0a9579166fd8d26d",
+          "excerpt": "    /// @notice set limits (this doesnt affect existing loans) - this method can be called by owner OR emergencyAdmin\n    /// @param _minLoanSize min size of a loan - trying to create smaller loans will revert\n    /// @param _globalLendLimit global limit of lent amount\n    /// @param _globalDebtLimit global limit of debt amount\n    /// @param _dailyLendIncreaseLimitMin min daily increasable amount of lent amount\n    /// @param _dailyDebtIncreaseLimitMin min daily increasable amount of debt amount\n    function setLimits(\n        uint256 _minLoanSize,\n        uint256 _globalLendLimit,\n        uint256 _globalDebtLimit,\n        uint256 _dailyLendIncreaseLimitMin,\n        uint256 _dailyDebtIncreaseLimitMin\n    ) external {\n        if (msg.sender != emergencyAdmin && msg.sender != owner()) {\n            revert Unauthorized();\n        }\n\n        minLoanSize = _minLoanSize;\n        globalLendLimit = _globalLendLimit;\n        globalDebtLimit = _globalDebtLimit;\n        dailyLendIncreaseLimitMin = _dailyLendIncreaseLimitMin;\n        dailyDebtIncreaseLimitMin = _dailyDebtIncreaseLimitMin;\n\n        (, uint256 newLendExchangeRateX96) = _updateGlobalInterest();"
+        },
+        {
+          "file": "unit_051.sol",
+          "line_start": 877,
+          "line_end": 913,
+          "conclusion": "转换share后以totalSupply直接比较asset limit。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/457230945a49878eefdc1001796b10638c1e7584/src/V3Vault.sol",
+          "source_file_sha256": "5a0d75761b993a8c4f55c23adfe9a0aa06e7e614384de4da0a9579166fd8d26d",
+          "excerpt": "    function _deposit(address receiver, uint256 amount, bool isShare, bytes memory permitData)\n        internal\n        returns (uint256 assets, uint256 shares)\n    {\n        (, uint256 newLendExchangeRateX96) = _updateGlobalInterest();\n\n        _resetDailyLendIncreaseLimit(newLendExchangeRateX96, false);\n\n        if (isShare) {\n            shares = amount;\n            assets = _convertToAssets(shares, newLendExchangeRateX96, Math.Rounding.Up);\n        } else {\n            assets = amount;\n            shares = _convertToShares(assets, newLendExchangeRateX96, Math.Rounding.Down);\n        }\n\n        if (permitData.length > 0) {\n            (ISignatureTransfer.PermitTransferFrom memory permit, bytes memory signature) =\n                abi.decode(permitData, (ISignatureTransfer.PermitTransferFrom, bytes));\n            permit2.permitTransferFrom(\n                permit, ISignatureTransfer.SignatureTransferDetails(address(this), assets), msg.sender, signature\n            );\n        } else {\n            // fails if not enough token approved\n            SafeERC20.safeTransferFrom(IERC20(asset), msg.sender, address(this), assets);\n        }\n\n        _mint(receiver, shares);\n\n        if (totalSupply() > globalLendLimit) {\n            revert GlobalLendLimit();\n        }\n\n        if (assets > dailyLendIncreaseLimitLeft) {\n            revert DailyLendIncreaseLimit();\n        } else {\n            dailyLendIncreaseLimitLeft -= assets;"
+        }
+      ],
+      "preconditions": [
+        "正常利息累积使lend exchange rate>Q96，cap有限且daily额度/最小额容许实际存款。",
+        "真实asset已正常支付，存款后share数<=cap但asset总量>cap。"
+      ],
+      "first_review_reference": "experiments/09-authorization-obligations/runs/20261023T005540Z-validation-supplement/evaluation/reviews/val-supp-c-wave03.candidate-review.v1.json",
+      "first_review_sha256": "e6b7d8c72351becd5b11f00ac45c7810a23407aad88e6f4fcda67bfa98598941",
+      "reviewer": "assistant/root",
+      "independent_from_first_reviewer": true,
+      "scope": "Static conditional component/source proposition; external implementation and deployment exposure remain unknown. No compiler/EVM/attack replay or human review.",
+      "method": "Separate review of complete affected source paths, independent policy, downstream gates and rollback; actual cited source hashes and ranges verified; original witness retained."
+    },
+    {
+      "candidate_id": "candidate-60c3a167fe3d",
+      "input_id": "input-a4fc4c7587880a53e938",
+      "root_cause_group": "revert-liquidation-authorized-recipient-replaced-by-caller",
+      "verdict": "confirmed_true",
+      "rationale": "Confirmed explicit payout instruction substitution. LiquidateParams documents recipient of rewarded tokens, but full liquidation passes msg.sender to _sendPositionValue and normal NPM.collect. Choose caller C paying legitimate cost, requested R!=C, unhealthy debt, valid slippage and accepting borrower NFT receiver; payment succeeds and collateral goes C with no corrective R transfer. Caller funding does not erase the independently supported recipient field. Flashloan helper using recipient==caller is a legitimate unaffected special case, not a proof for distinct recipient.",
+      "source_evidence": [
+        {
+          "file": "unit_057.sol",
+          "line_start": 73,
+          "line_end": 87,
+          "conclusion": "受影响公开API显式recipient约定。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/457230945a49878eefdc1001796b10638c1e7584/src/interfaces/IVault.sol",
+          "source_file_sha256": "3a2bbb14418d897e2a519d2cc636104acf8adca5e52003f20c66e8294da7c198",
+          "excerpt": "    struct LiquidateParams {\n        // token to liquidate\n        uint256 tokenId;\n        // expected debt shares - reverts if changed in the meantime\n        uint256 debtShares;\n        // min amount to recieve\n        uint256 amount0Min;\n        uint256 amount1Min;\n        // recipient of rewarded tokens\n        address recipient;\n        // if permit2 signatures are used - set this\n        bytes permitData;\n    }\n\n    function liquidate(LiquidateParams calldata params) external returns (uint256 amount0, uint256 amount1);"
+        },
+        {
+          "file": "unit_051.sol",
+          "line_start": 685,
+          "line_end": 750,
+          "conclusion": "liquidation检查/支付流程；735使用msg.sender。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/457230945a49878eefdc1001796b10638c1e7584/src/V3Vault.sol",
+          "source_file_sha256": "5a0d75761b993a8c4f55c23adfe9a0aa06e7e614384de4da0a9579166fd8d26d",
+          "excerpt": "    function liquidate(LiquidateParams calldata params) external override returns (uint256 amount0, uint256 amount1) {\n        // liquidation is not allowed during transformer mode\n        if (transformedTokenId > 0) {\n            revert TransformNotAllowed();\n        }\n\n        LiquidateState memory state;\n\n        (state.newDebtExchangeRateX96, state.newLendExchangeRateX96) = _updateGlobalInterest();\n\n        uint256 debtShares = loans[params.tokenId].debtShares;\n        if (debtShares != params.debtShares) {\n            revert DebtChanged();\n        }\n\n        state.debt = _convertToAssets(debtShares, state.newDebtExchangeRateX96, Math.Rounding.Up);\n\n        (state.isHealthy, state.fullValue, state.collateralValue, state.feeValue) =\n            _checkLoanIsHealthy(params.tokenId, state.debt);\n        if (state.isHealthy) {\n            revert NotLiquidatable();\n        }\n\n        (state.liquidationValue, state.liquidatorCost, state.reserveCost) =\n            _calculateLiquidation(state.debt, state.fullValue, state.collateralValue);\n\n        // calculate reserve (before transfering liquidation money - otherwise calculation is off)\n        if (state.reserveCost > 0) {\n            state.missing =\n                _handleReserveLiquidation(state.reserveCost, state.newDebtExchangeRateX96, state.newLendExchangeRateX96);\n        }\n\n        if (params.permitData.length > 0) {\n            (ISignatureTransfer.PermitTransferFrom memory permit, bytes memory signature) =\n                abi.decode(params.permitData, (ISignatureTransfer.PermitTransferFrom, bytes));\n            permit2.permitTransferFrom(\n                permit,\n                ISignatureTransfer.SignatureTransferDetails(address(this), state.liquidatorCost),\n                msg.sender,\n                signature\n            );\n        } else {\n            // take value from liquidator\n            SafeERC20.safeTransferFrom(IERC20(asset), msg.sender, address(this), state.liquidatorCost);\n        }\n\n        debtSharesTotal -= debtShares;\n\n        // send promised collateral tokens to liquidator\n        (amount0, amount1) =\n            _sendPositionValue(params.tokenId, state.liquidationValue, state.fullValue, state.feeValue, msg.sender);\n\n        if (amount0 < params.amount0Min || amount1 < params.amount1Min) {\n            revert SlippageError();\n        }\n\n        address owner = tokenOwner[params.tokenId];\n\n        // disarm loan and send remaining position to owner\n        _cleanupLoan(params.tokenId, state.newDebtExchangeRateX96, state.newLendExchangeRateX96, owner);\n\n        emit Liquidate(\n            params.tokenId,\n            msg.sender,\n            owner,\n            state.fullValue,"
+        },
+        {
+          "file": "unit_051.sol",
+          "line_start": 1070,
+          "line_end": 1072,
+          "conclusion": "传入recipient决定实际NPM collect收款。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/457230945a49878eefdc1001796b10638c1e7584/src/V3Vault.sol",
+          "source_file_sha256": "5a0d75761b993a8c4f55c23adfe9a0aa06e7e614384de4da0a9579166fd8d26d",
+          "excerpt": "        (amount0, amount1) = nonfungiblePositionManager.collect(\n            INonfungiblePositionManager.CollectParams(tokenId, recipient, fees0, fees1)\n        );"
+        }
+      ],
+      "preconditions": [
+        "健康/价格/实际偿还与slippage等liquidation前提均满足。",
+        "caller正常指定有效且不同于自身的recipient，相关token/NPM调用成功。"
+      ],
+      "first_review_reference": "experiments/09-authorization-obligations/runs/20261023T005540Z-validation-supplement/evaluation/reviews/val-supp-c-wave03.candidate-review.v1.json",
+      "first_review_sha256": "e6b7d8c72351becd5b11f00ac45c7810a23407aad88e6f4fcda67bfa98598941",
+      "reviewer": "assistant/root",
+      "independent_from_first_reviewer": true,
+      "scope": "Static conditional component/source proposition; external implementation and deployment exposure remain unknown. No compiler/EVM/attack replay or human review.",
+      "method": "Separate review of complete affected source paths, independent policy, downstream gates and rollback; actual cited source hashes and ranges verified; original witness retained."
+    },
+    {
+      "candidate_id": "candidate-6e4f11cbfa05",
+      "input_id": "input-a4fc4c7587880a53e938",
+      "root_cause_group": "revert-daily-increase-budget-grants-principal-plus-ten-percent",
+      "verdict": "confirmed_true",
+      "rationale": "Confirmed conditional explicit increment-budget mismatch. Q32/10 constants are documented10% MAX_DAILY_*_INCREASE; comments/configuration describe daily increasable amount, and admission subtracts added assets from remaining budget. Reset grants L*(1+.1) as increment, allowing e.g addition20 with L100 and configured minimum<=10, global headroom and no replenishing withdrawal/repayment. A final-total ceiling interpretation conflicts with actual consumable-budget interface. This is a source-described quota restriction, not a claim that10% is a universal protocol rule; owner minimum override and independent global/collateral limits remain effective.",
+      "source_evidence": [
+        {
+          "file": "unit_051.sol",
+          "line_start": 41,
+          "line_end": 46,
+          "conclusion": "10% increase常量定义。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/457230945a49878eefdc1001796b10638c1e7584/src/V3Vault.sol",
+          "source_file_sha256": "5a0d75761b993a8c4f55c23adfe9a0aa06e7e614384de4da0a9579166fd8d26d",
+          "excerpt": "    uint32 public constant MIN_RESERVE_PROTECTION_FACTOR_X32 = uint32(Q32 / 100); //1%\n\n    uint32 public constant MAX_DAILY_LEND_INCREASE_X32 = uint32(Q32 / 10); //10%\n    uint32 public constant MAX_DAILY_DEBT_INCREASE_X32 = uint32(Q32 / 10); //10%\n\n    /// @notice Uniswap v3 position manager"
+        },
+        {
+          "file": "unit_051.sol",
+          "line_start": 550,
+          "line_end": 578,
+          "conclusion": "borrow实际消费新增assets额度。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/457230945a49878eefdc1001796b10638c1e7584/src/V3Vault.sol",
+          "source_file_sha256": "5a0d75761b993a8c4f55c23adfe9a0aa06e7e614384de4da0a9579166fd8d26d",
+          "excerpt": "    function borrow(uint256 tokenId, uint256 assets) external override {\n        bool isTransformMode =\n            transformedTokenId > 0 && transformedTokenId == tokenId && transformerAllowList[msg.sender];\n\n        (uint256 newDebtExchangeRateX96, uint256 newLendExchangeRateX96) = _updateGlobalInterest();\n\n        _resetDailyDebtIncreaseLimit(newLendExchangeRateX96, false);\n\n        Loan storage loan = loans[tokenId];\n\n        // if not in transfer mode - must be called from owner or the vault itself\n        if (!isTransformMode && tokenOwner[tokenId] != msg.sender && address(this) != msg.sender) {\n            revert Unauthorized();\n        }\n\n        uint256 shares = _convertToShares(assets, newDebtExchangeRateX96, Math.Rounding.Up);\n\n        uint256 loanDebtShares = loan.debtShares + shares;\n        loan.debtShares = loanDebtShares;\n        debtSharesTotal += shares;\n\n        if (debtSharesTotal > _convertToShares(globalDebtLimit, newDebtExchangeRateX96, Math.Rounding.Down)) {\n            revert GlobalDebtLimit();\n        }\n        if (assets > dailyDebtIncreaseLimitLeft) {\n            revert DailyDebtIncreaseLimit();\n        } else {\n            dailyDebtIncreaseLimitLeft -= assets;\n        }"
+        },
+        {
+          "file": "unit_051.sol",
+          "line_start": 904,
+          "line_end": 913,
+          "conclusion": "deposit同样按新增assets扣remaining。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/457230945a49878eefdc1001796b10638c1e7584/src/V3Vault.sol",
+          "source_file_sha256": "5a0d75761b993a8c4f55c23adfe9a0aa06e7e614384de4da0a9579166fd8d26d",
+          "excerpt": "        _mint(receiver, shares);\n\n        if (totalSupply() > globalLendLimit) {\n            revert GlobalLendLimit();\n        }\n\n        if (assets > dailyLendIncreaseLimitLeft) {\n            revert DailyLendIncreaseLimit();\n        } else {\n            dailyLendIncreaseLimitLeft -= assets;"
+        },
+        {
+          "file": "unit_051.sol",
+          "line_start": 1246,
+          "line_end": 1267,
+          "conclusion": "reset把110% baseline赋给可消费remaining。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/457230945a49878eefdc1001796b10638c1e7584/src/V3Vault.sol",
+          "source_file_sha256": "5a0d75761b993a8c4f55c23adfe9a0aa06e7e614384de4da0a9579166fd8d26d",
+          "excerpt": "    function _resetDailyLendIncreaseLimit(uint256 newLendExchangeRateX96, bool force) internal {\n        // daily lend limit reset handling\n        uint256 time = block.timestamp / 1 days;\n        if (force || time > dailyLendIncreaseLimitLastReset) {\n            uint256 lendIncreaseLimit = _convertToAssets(totalSupply(), newLendExchangeRateX96, Math.Rounding.Up)\n                * (Q32 + MAX_DAILY_LEND_INCREASE_X32) / Q32;\n            dailyLendIncreaseLimitLeft =\n                dailyLendIncreaseLimitMin > lendIncreaseLimit ? dailyLendIncreaseLimitMin : lendIncreaseLimit;\n            dailyLendIncreaseLimitLastReset = time;\n        }\n    }\n\n    function _resetDailyDebtIncreaseLimit(uint256 newLendExchangeRateX96, bool force) internal {\n        // daily debt limit reset handling\n        uint256 time = block.timestamp / 1 days;\n        if (force || time > dailyDebtIncreaseLimitLastReset) {\n            uint256 debtIncreaseLimit = _convertToAssets(totalSupply(), newLendExchangeRateX96, Math.Rounding.Up)\n                * (Q32 + MAX_DAILY_DEBT_INCREASE_X32) / Q32;\n            dailyDebtIncreaseLimitLeft =\n                dailyDebtIncreaseLimitMin > debtIncreaseLimit ? dailyDebtIncreaseLimitMin : debtIncreaseLimit;\n            dailyDebtIncreaseLimitLastReset = time;\n        }"
+        }
+      ],
+      "preconditions": [
+        "进入新日且baseline正，min floor低于baseline10%，全局cap/抵押等业务条件容许>10%的正常新增操作。"
+      ],
+      "first_review_reference": "experiments/09-authorization-obligations/runs/20261023T005540Z-validation-supplement/evaluation/reviews/val-supp-c-wave03.candidate-review.v1.json",
+      "first_review_sha256": "e6b7d8c72351becd5b11f00ac45c7810a23407aad88e6f4fcda67bfa98598941",
+      "reviewer": "assistant/root",
+      "independent_from_first_reviewer": true,
+      "scope": "Static conditional component/source proposition; external implementation and deployment exposure remain unknown. No compiler/EVM/attack replay or human review.",
+      "method": "Separate review of complete affected source paths, independent policy, downstream gates and rollback; actual cited source hashes and ranges verified; original witness retained."
+    },
+    {
+      "candidate_id": "candidate-6ff8f08495ee",
+      "input_id": "input-30610dcd10044cc2cc08",
+      "root_cause_group": "gym-bank-share-payout-replaced-by-shared-aggregate-balance",
+      "verdict": "confirmed_true",
+      "rationale": "Confirmed under permitted same-token configuration with separately funded reward reserve. Read complete _withdraw: capped per-user principal is withdrawn from ordinary strategy, then replaced by whole bank want balance. Choose pool.want==rewardToken, positive reserve for other accrued claims, own pending0 and partial positive withdrawal so strategy total shares stay positive. Normal strategy returns requested W; bank transfers W+reserve without consuming corresponding reward entitlement. Shared reward accounting closes ownership of extra balance beyond unassigned dust. Exact bank source unchanged across source versions; live token-overlap configuration not established.",
+      "source_evidence": [
+        {
+          "file": "unit_009.sol",
+          "line_start": 26,
+          "line_end": 36,
+          "conclusion": "独立reward entitlement记账。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/fixed/bank/contracts/GymVaultsBank.sol",
+          "source_file_sha256": "5d26d208b9e01c99b97b41950ff12b4f7622de8dfc2e318611f406b82f1f40de",
+          "excerpt": "     * @notice Info of each user\n     * @param shares: How many LP tokens the user has provided\n     * @param rewardDebt: Reward debt. See explanation below\n     * @dev Any point in time, the amount of UTACOs entitled to a user but is pending to be distributed is:\n     *   amount = user.shares / sharesTotal * wantLockedTotal\n     *   pending reward = (amount * pool.accRewardPerShare) - user.rewardDebt\n     *   Whenever a user deposits or withdraws want tokens to a pool. Here's what happens:\n     *   1. The pool's `accRewardPerShare` (and `lastStakeTime`) gets updated.\n     *   2. User receives the pending reward sent to his/her address.\n     *   3. User's `amount` gets updated.\n     *   4. User's `rewardDebt` gets updated."
+        },
+        {
+          "file": "unit_009.sol",
+          "line_start": 452,
+          "line_end": 472,
+          "conclusion": "owner可正常将reward token配置为want，无禁止关系。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/fixed/bank/contracts/GymVaultsBank.sol",
+          "source_file_sha256": "5d26d208b9e01c99b97b41950ff12b4f7622de8dfc2e318611f406b82f1f40de",
+          "excerpt": "    function add(\n        IERC20 _want,\n        uint256 _allocPoint,\n        bool _withUpdate,\n        address _strategy\n    ) public onlyOwner {\n        if (_withUpdate) {\n            massUpdatePools();\n        }\n        uint256 lastRewardBlock = block.number > startBlock ? block.number : startBlock;\n        totalAllocPoint = totalAllocPoint + _allocPoint;\n        poolInfo.push(\n            PoolInfo({\n                want: _want,\n                allocPoint: _allocPoint,\n                lastRewardBlock: lastRewardBlock,\n                accRewardPerShare: 0,\n                strategy: _strategy\n            })\n        );\n    }"
+        },
+        {
+          "file": "unit_009.sol",
+          "line_start": 619,
+          "line_end": 669,
+          "conclusion": "share cap只约束strategy请求，655替换为aggregate balance后转给caller。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/fixed/bank/contracts/GymVaultsBank.sol",
+          "source_file_sha256": "5d26d208b9e01c99b97b41950ff12b4f7622de8dfc2e318611f406b82f1f40de",
+          "excerpt": "    function _withdraw(uint256 _pid, uint256 _wantAmt) private {\n        updatePool(_pid);\n\n        PoolInfo storage pool = poolInfo[_pid];\n        UserInfo storage user = userInfo[_pid][msg.sender];\n\n        uint256 wantLockedTotal = IStrategy(poolInfo[_pid].strategy).wantLockedTotal();\n        uint256 sharesTotal = IStrategy(poolInfo[_pid].strategy).sharesTotal();\n\n        require(user.shares > 0, \"GymVaultsBank: user.shares is 0\");\n        require(sharesTotal > 0, \"GymVaultsBank: sharesTotal is 0\");\n\n        _claim(_pid, msg.sender);\n\n        // Withdraw want tokens\n        uint256 amount = (user.shares * (wantLockedTotal)) / (sharesTotal);\n        uint256 investment = IGymMLM(relationship).investment(msg.sender);\n        uint256 accumulated = amount - investment > 100 ? amount - investment : 0;\n\n        _wantAmt += accumulated > 100 ? accumulated * (RELATIONSHIP_REWARD + MANAGEMENT_REWARD) / 100 : 0;\n\n        if (_wantAmt > amount) {\n            _wantAmt = amount;\n        }\n        if (_wantAmt > 0) {\n            uint256 sharesRemoved = IStrategy(poolInfo[_pid].strategy).withdraw(msg.sender, _wantAmt);\n            user.shares -= sharesRemoved;\n\n            if (accumulated > 0) {\n                uint256 amountToDistribute = (accumulated * RELATIONSHIP_REWARD) / 100;\n                uint256 amountToTeamManagement = (accumulated * MANAGEMENT_REWARD) / 100;\n                pool.want.safeTransfer(relationship, amountToDistribute);\n                pool.want.safeTransfer(treasuryAddress, amountToTeamManagement);\n                _distributeRewards(accumulated, WBNBAddress);\n            }\n            \n            _wantAmt = pool.want.balanceOf(address(this));\n\n            if (_wantAmt > 0) {\n                _transfer(address(pool.want), msg.sender, _wantAmt);\n            }\n        }\n        user.rewardDebt = (user.shares * (pool.accRewardPerShare)) / (1e18);\n\n        wantLockedTotal = IStrategy(poolInfo[_pid].strategy).wantLockedTotal();\n        sharesTotal = IStrategy(poolInfo[_pid].strategy).sharesTotal();\n        amount = (user.shares * (wantLockedTotal)) / (sharesTotal);\n\n        IGymMLM(relationship).updateInvestment(msg.sender, amount);\n        \n        emit Withdraw(msg.sender, _pid, _wantAmt);"
+        }
+      ],
+      "preconditions": [
+        "合法配置want==reward token，bank尚有正常预融资的其他用户奖励reserve。",
+        "caller有真实shares，strategy正常按请求退部分资产/份额，withdraw后总shares仍正。",
+        "wantLocked/investment算术及关系/转账正常成功，_claim后仍有共享reserve。"
+      ],
+      "first_review_reference": "experiments/09-authorization-obligations/runs/20261023T005540Z-validation-supplement/evaluation/reviews/val-supp-c-wave03.candidate-review.v1.json",
+      "first_review_sha256": "e6b7d8c72351becd5b11f00ac45c7810a23407aad88e6f4fcda67bfa98598941",
+      "reviewer": "assistant/root",
+      "independent_from_first_reviewer": true,
+      "scope": "Static conditional component/source proposition; external implementation and deployment exposure remain unknown. No compiler/EVM/attack replay or human review.",
+      "method": "Separate review of complete affected source paths, independent policy, downstream gates and rollback; actual cited source hashes and ranges verified; original witness retained."
+    },
+    {
+      "candidate_id": "candidate-7c84492db8e9",
+      "input_id": "input-c5f4944531f6e3ae8009",
+      "root_cause_group": "gym-singlepool-principal-payout-requires-unrelated-self-allowance",
+      "verdict": "confirmed_true",
+      "rationale": "Confirmed conditional ordinary matured-deposit payout failure under the explicitly supplied allowance contract. Ordinary funded deposit creates user principal but no pool-to-pool approval. _withdraw selects caller record, passes maturity/unfinished/reward prerequisites, then transferFrom(pool,user,principal) requires self-allowance in the recorded token semantics. User approval cannot grant pool-owned allowance. Bank-only _autoDeposit may establish it but requires an unrelated funding workflow; it is not part of the already-funded ordinary depositor right. Claim is bounded to this normal payout/state, not universal permanent inability across every deployment/token/recovery route; actual configured token implementation remains unknown.",
+      "source_evidence": [
+        {
+          "file": "unit_023.sol",
+          "line_start": 330,
+          "line_end": 360,
+          "conclusion": "普通deposit只使用user→pool的approval/transfer。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/buggy/pool/contracts/GymSinglePool.sol",
+          "source_file_sha256": "9a6cc5da524d8f3e659131ba1dfcbf90c79490a2c6ee375d06fb60996994dfd5",
+          "excerpt": "        if(!_isUnlocked) {\n            burnTokensAmount = (_depositAmount * 4) / 100;\n            totalBurntInSinglePool += burnTokensAmount;\n            IERC20Burnable(tokenAddress).burnFrom(msg.sender,burnTokensAmount);\n        }\n\n        \n        uint256 amountToDeposit = _depositAmount - burnTokensAmount;\n\n        token.safeTransferFrom(msg.sender, address(this), amountToDeposit);\n        uint256 UsdValueOfGym = ((amountToDeposit * getPrice())/1e18) / 1e18;\n\n        user.totalDepositTokens += amountToDeposit;\n        user.totalDepositDollarValue += UsdValueOfGym;\n        totalGymnetLocked += amountToDeposit;\n        if(_isUnlocked) {\n            totalGymnetUnlocked += amountToDeposit;\n            period = 0; \n            lockTimesamp = DateTime.addSeconds(block.timestamp,months[_periodId]);\n        }\n\n        uint256 rewardDebt = (amountToDeposit * (pool.accRewardPerShare)) / (1e18);\n        UserDeposits memory depositDetails = UserDeposits(\n            {\n                depositTokens: amountToDeposit, \n                depositDollarValue: UsdValueOfGym,\n                stakePeriod: period,\n                depositTimestamp: block.timestamp,\n                withdrawalTimestamp: lockTimesamp,\n                rewardsGained: 0,\n                is_finished: false,"
+        },
+        {
+          "file": "unit_023.sol",
+          "line_start": 385,
+          "line_end": 415,
+          "conclusion": "仅另一入口按其amount重设self-allowance，非普通deposit保证。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/buggy/pool/contracts/GymSinglePool.sol",
+          "source_file_sha256": "9a6cc5da524d8f3e659131ba1dfcbf90c79490a2c6ee375d06fb60996994dfd5",
+          "excerpt": "        uint256 _depositAmount,\n        uint8 _periodId,\n        bool _isUnlocked,\n        address _from\n    ) private {\n        UserInfo storage user = userInfo[_from];\n        IERC20Upgradeable token = IERC20Upgradeable(tokenAddress);\n        PoolInfo storage pool = poolInfo;\n        token.approve(address(this), _depositAmount);\n        updatePool();\n        uint256 period = months[_periodId];\n        uint256 lockTimesamp = DateTime.addMonths(block.timestamp,months[_periodId]);\n        uint256 burnTokensAmount = 0;\n        // if(!_isUnlocked) {\n        //     uint256 burnTokensAmount = (_depositAmount * 4) / 100;\n        //     totalBurntInSinglePool += burnTokensAmount;\n        //     IERC20Burnable(tokenAddress).burnFrom(msg.sender,burnTokensAmount);\n        // }\n        uint256 amountToDeposit = _depositAmount - burnTokensAmount;\n        uint256 UsdValueOfGym = ((amountToDeposit * getPrice())/1e18) / 1e18;\n\n        user.totalDepositTokens += amountToDeposit;\n        user.totalDepositDollarValue += UsdValueOfGym;\n        totalGymnetLocked += amountToDeposit;\n        if(_isUnlocked) {\n            totalGymnetUnlocked += amountToDeposit;\n            period = 0; \n            lockTimesamp = DateTime.addSeconds(block.timestamp,months[_periodId]);\n        }\n\n        uint256 rewardDebt = (amountToDeposit * (pool.accRewardPerShare)) / (1e18);"
+        },
+        {
+          "file": "unit_023.sol",
+          "line_start": 449,
+          "line_end": 491,
+          "conclusion": "成熟本金退出以pool对自身transferFrom支付。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/buggy/pool/contracts/GymSinglePool.sol",
+          "source_file_sha256": "9a6cc5da524d8f3e659131ba1dfcbf90c79490a2c6ee375d06fb60996994dfd5",
+          "excerpt": "    function withdraw(\n        uint256 _depositId\n    ) external  {\n        require(_depositId >= 0, \"Value is not specified\");\n        updatePool();\n        _withdraw(_depositId);\n    }\n\n    /**\n    Should approve allowance before initiating\n    accepts _depositId - is the id of user element. \n    */\n    function _withdraw(\n            uint256 _depositId\n        ) private {\n            UserInfo storage user = userInfo[msg.sender];\n            IERC20Upgradeable token = IERC20Upgradeable(tokenAddress);\n            PoolInfo storage pool = poolInfo;\n            UserDeposits storage depositDetails = user_deposits[msg.sender][_depositId];\n            if(!isInMigrationToVTwo) {\n                require(block.timestamp > depositDetails.withdrawalTimestamp,\"Locking Period isn't over yet.\");\n            }\n            require(!depositDetails.is_finished,\"You already withdrawn your deposit.\");\n\n            _claim(_depositId,1);\n            depositDetails.rewardDebt = (depositDetails.depositTokens * (pool.accRewardPerShare)) / (1e18);\n\n            user.totalDepositTokens -=  depositDetails.depositTokens;\n            user.totalDepositDollarValue -=  depositDetails.depositDollarValue;\n            totalGymnetLocked -= depositDetails.depositTokens;\n            if(depositDetails.stakePeriod == 0) {\n                totalGymnetUnlocked -= depositDetails.depositTokens;\n            }\n            \n            token.safeTransferFrom(address(this),msg.sender, depositDetails.depositTokens);\n\n            for (uint i = 0; i<levels.length ; i++) {\n                if(user.totalDepositDollarValue >= levels[i]) {\n                    user.level=i;\n                }\n            }\n            depositDetails.is_finished = true;\n            emit Withdraw(msg.sender,  depositDetails.depositTokens,depositDetails.stakePeriod);"
+        },
+        {
+          "file": "unit_018.sol",
+          "line_start": 43,
+          "line_end": 71,
+          "conclusion": "allowance默认0及transferFrom机制/approve由token owner设置。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/buggy/pool/@openzeppelin/contracts-upgradeable/token/ERC20/IERC20Upgradeable.sol",
+          "source_file_sha256": "4e09a7479aa3e7c313f8fc141c4c8fc04e0abfeb8754615ef7d78ec94c298b07",
+          "excerpt": "    /**\n     * @dev Returns the remaining number of tokens that `spender` will be\n     * allowed to spend on behalf of `owner` through {transferFrom}. This is\n     * zero by default.\n     *\n     * This value changes when {approve} or {transferFrom} are called.\n     */\n    function allowance(address owner, address spender) external view returns (uint256);\n\n    /**\n     * @dev Sets `amount` as the allowance of `spender` over the caller's tokens.\n     *\n     * Returns a boolean value indicating whether the operation succeeded.\n     *\n     * IMPORTANT: Beware that changing an allowance with this method brings the risk\n     * that someone may use both the old and the new allowance by unfortunate\n     * transaction ordering. One possible solution to mitigate this race\n     * condition is to first reduce the spender's allowance to 0 and set the\n     * desired value afterwards:\n     * https://github.com/ethereum/EIPs/issues/20#issuecomment-263524729\n     *\n     * Emits an {Approval} event.\n     */\n    function approve(address spender, uint256 amount) external returns (bool);\n\n    /**\n     * @dev Moves `amount` tokens from `from` to `to` using the\n     * allowance mechanism. `amount` is then deducted from the caller's\n     * allowance."
+        }
+      ],
+      "preconditions": [
+        "配置token遵循已供interface文档的有限allowance机制，包括sender==spender仍查allowance。",
+        "普通deposit已到期、unfinished、pool资金充足，且pool self-allowance低于该principal。",
+        "reward/关系等前置调用正常成功。"
+      ],
+      "first_review_reference": "experiments/09-authorization-obligations/runs/20261023T005540Z-validation-supplement/evaluation/reviews/val-supp-c-wave03.candidate-review.v1.json",
+      "first_review_sha256": "e6b7d8c72351becd5b11f00ac45c7810a23407aad88e6f4fcda67bfa98598941",
+      "reviewer": "assistant/root",
+      "independent_from_first_reviewer": true,
+      "scope": "Static conditional component/source proposition; external implementation and deployment exposure remain unknown. No compiler/EVM/attack replay or human review.",
+      "method": "Separate review of complete affected source paths, independent policy, downstream gates and rollback; actual cited source hashes and ranges verified; original witness retained."
+    },
+    {
+      "candidate_id": "candidate-9101f0a163c3",
+      "input_id": "input-c5f4944531f6e3ae8009",
+      "root_cause_group": "gym-repeat-unlock-inflates-aggregate-blocking-entitled-exits",
+      "verdict": "confirmed_true",
+      "rationale": "Confirmed repeated authorized-transition corruption and consequent denial. switchToUnlocked checks only timestamp, calls private _claim with fromWithdraw1 and increments aggregate each time. After first switch, pendingReward returns0 before any aggregate subtraction, so later switches commit even after unlocked exceeds locked; private _claim does not call updatePool. On a later block public withdrawal must call updatePool, whose Solidity0.8 checked locked-unlocked subtraction reverts for other funded matured deposits. Fixed snapshot changes cross-contract funding admission only; this exact path remains. Bound to recorded eligible cutoff/state, not all configurations.",
+      "source_evidence": [
+        {
+          "file": "unit_023.sol",
+          "line_start": 449,
+          "line_end": 491,
+          "conclusion": "withdraw在本金退出之前调用updatePool，资格规则明确。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/buggy/pool/contracts/GymSinglePool.sol",
+          "source_file_sha256": "9a6cc5da524d8f3e659131ba1dfcbf90c79490a2c6ee375d06fb60996994dfd5",
+          "excerpt": "    function withdraw(\n        uint256 _depositId\n    ) external  {\n        require(_depositId >= 0, \"Value is not specified\");\n        updatePool();\n        _withdraw(_depositId);\n    }\n\n    /**\n    Should approve allowance before initiating\n    accepts _depositId - is the id of user element. \n    */\n    function _withdraw(\n            uint256 _depositId\n        ) private {\n            UserInfo storage user = userInfo[msg.sender];\n            IERC20Upgradeable token = IERC20Upgradeable(tokenAddress);\n            PoolInfo storage pool = poolInfo;\n            UserDeposits storage depositDetails = user_deposits[msg.sender][_depositId];\n            if(!isInMigrationToVTwo) {\n                require(block.timestamp > depositDetails.withdrawalTimestamp,\"Locking Period isn't over yet.\");\n            }\n            require(!depositDetails.is_finished,\"You already withdrawn your deposit.\");\n\n            _claim(_depositId,1);\n            depositDetails.rewardDebt = (depositDetails.depositTokens * (pool.accRewardPerShare)) / (1e18);\n\n            user.totalDepositTokens -=  depositDetails.depositTokens;\n            user.totalDepositDollarValue -=  depositDetails.depositDollarValue;\n            totalGymnetLocked -= depositDetails.depositTokens;\n            if(depositDetails.stakePeriod == 0) {\n                totalGymnetUnlocked -= depositDetails.depositTokens;\n            }\n            \n            token.safeTransferFrom(address(this),msg.sender, depositDetails.depositTokens);\n\n            for (uint i = 0; i<levels.length ; i++) {\n                if(user.totalDepositDollarValue >= levels[i]) {\n                    user.level=i;\n                }\n            }\n            depositDetails.is_finished = true;\n            emit Withdraw(msg.sender,  depositDetails.depositTokens,depositDetails.stakePeriod);"
+        },
+        {
+          "file": "unit_023.sol",
+          "line_start": 514,
+          "line_end": 548,
+          "conclusion": "_claim(...,1)无需positive pending。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/buggy/pool/contracts/GymSinglePool.sol",
+          "source_file_sha256": "9a6cc5da524d8f3e659131ba1dfcbf90c79490a2c6ee375d06fb60996994dfd5",
+          "excerpt": "    function _claim(\n            uint256 _depositId,\n            uint256 fromWithdraw\n        ) private {\n            UserInfo storage user = userInfo[msg.sender];\n            IERC20Upgradeable token = IERC20Upgradeable(tokenAddress);\n            UserDeposits storage depositDetails = user_deposits[msg.sender][_depositId];\n            PoolInfo storage pool = poolInfo;\n\n            uint256 pending = pendingReward(_depositId,msg.sender);\n\n            if(fromWithdraw == 0) {\n                require(pending > 0 ,\"No rewards to claim.\");\n            }\n\n\n            if (pending > 0) {\n                uint256 distributeRewardTokenAmt = (pending * RELATIONSHIP_REWARD) / 100;\n                token.safeTransfer(relationship, distributeRewardTokenAmt);\n                IGymMLM(relationship).distributeRewards(pending, address(tokenAddress), msg.sender, 3);\n\n                // 6% distribution \n                uint256 calculateDistrubutionReward = (pending * 6) / 100;\n                poolRewardsAmount += calculateDistrubutionReward; \n                \n                uint256 calcUserRewards = (pending-distributeRewardTokenAmt-calculateDistrubutionReward);\n                safeRewardTransfer(tokenAddress, msg.sender, calcUserRewards);\n\n                user.totalClaimt += calcUserRewards;\n                totalClaimtInPool += pending;\n                depositDetails.rewardsClaimt += pending;\n                depositDetails.rewardDebt = (depositDetails.depositTokens * (pool.accRewardPerShare)) / (1e18);\n                emit ClaimUserReward(msg.sender,  calcUserRewards);\n                 depositDetails.rewardsGained = 0;\n            }"
+        },
+        {
+          "file": "unit_023.sol",
+          "line_start": 598,
+          "line_end": 615,
+          "conclusion": "unlocked/finished提前return0。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/buggy/pool/contracts/GymSinglePool.sol",
+          "source_file_sha256": "9a6cc5da524d8f3e659131ba1dfcbf90c79490a2c6ee375d06fb60996994dfd5",
+          "excerpt": "    function pendingReward(uint256 _depositId, address _user) public view returns (uint256) {\n        UserDeposits storage depositDetails = user_deposits[_user][_depositId];\n        UserInfo storage user = userInfo[_user];\n        PoolInfo storage pool = poolInfo;\n        if(depositDetails.is_finished == true || depositDetails.stakePeriod == 0){\n            return 0;\n        }\n      \n        uint256 _accRewardPerShare = pool.accRewardPerShare;\n        uint256 sharesTotal = totalGymnetLocked-totalGymnetUnlocked;\n\n        if (block.number > pool.lastRewardBlock && sharesTotal != 0) {\n            uint256 _multiplier = block.number - pool.lastRewardBlock;\n            uint256 _reward = (_multiplier * pool.rewardPerBlock);\n             _accRewardPerShare = _accRewardPerShare + ((_reward * 1e18) / sharesTotal);\n        }\n\n        return (depositDetails.depositTokens * _accRewardPerShare) / (1e18) - (depositDetails.rewardDebt);"
+        },
+        {
+          "file": "unit_023.sol",
+          "line_start": 622,
+          "line_end": 640,
+          "conclusion": "locked-unlocked在正常新块下checked subtraction。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/buggy/pool/contracts/GymSinglePool.sol",
+          "source_file_sha256": "9a6cc5da524d8f3e659131ba1dfcbf90c79490a2c6ee375d06fb60996994dfd5",
+          "excerpt": "    function updatePool() public {\n        PoolInfo storage pool = poolInfo;\n        if (block.number <= pool.lastRewardBlock) {\n            return;\n        }\n        uint256 sharesTotal = totalGymnetLocked-totalGymnetUnlocked;\n        if (sharesTotal == 0) {\n            pool.lastRewardBlock = block.number;\n            return;\n        }\n        uint256 multiplier = block.number - pool.lastRewardBlock;\n        if (multiplier <= 0) {\n            return;\n        }\n        uint256 _rewardPerBlock = pool.rewardPerBlock;\n        uint256 _reward = (multiplier * _rewardPerBlock);\n        pool.accRewardPerShare = pool.accRewardPerShare + ((_reward * 1e18) / sharesTotal);\n        pool.lastRewardBlock = block.number;\n    }"
+        },
+        {
+          "file": "unit_023.sol",
+          "line_start": 719,
+          "line_end": 730,
+          "conclusion": "转换没有生命周期guard并重复增加unlocked。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/buggy/pool/contracts/GymSinglePool.sol",
+          "source_file_sha256": "9a6cc5da524d8f3e659131ba1dfcbf90c79490a2c6ee375d06fb60996994dfd5",
+          "excerpt": "    function switchToUnlocked(uint256 _depositId) public {\n        UserInfo storage user = userInfo[msg.sender];\n        UserDeposits storage depositDetails = user_deposits[msg.sender][_depositId];\n        require(depositDetails.depositTimestamp <= unlockedTimestampQualification,'Function is only for Users that deposited before Unlocked Staking Upgrade');\n        _claim(_depositId,1);\n        uint256 lockTimesamp = DateTime.addSeconds(block.timestamp,1);\n\n        depositDetails.stakePeriod = 0;\n        depositDetails.withdrawalTimestamp = lockTimesamp;\n        totalGymnetUnlocked += depositDetails.depositTokens;\n\n    }"
+        }
+      ],
+      "preconditions": [
+        "存在正deposit且满足owner配置的历史cutoff，首次奖励结算成功。",
+        "同一记录重复调用直至unlocked>locked；之后block.number>lastRewardBlock。",
+        "另一用户的真实本金/到期/余额等其他退出前提满足。"
+      ],
+      "first_review_reference": "experiments/09-authorization-obligations/runs/20261023T005540Z-validation-supplement/evaluation/reviews/val-supp-c-wave03.candidate-review.v1.json",
+      "first_review_sha256": "e6b7d8c72351becd5b11f00ac45c7810a23407aad88e6f4fcda67bfa98598941",
+      "reviewer": "assistant/root",
+      "independent_from_first_reviewer": true,
+      "scope": "Static conditional component/source proposition; external implementation and deployment exposure remain unknown. No compiler/EVM/attack replay or human review.",
+      "method": "Separate review of complete affected source paths, independent policy, downstream gates and rollback; actual cited source hashes and ranges verified; original witness retained."
+    },
+    {
+      "candidate_id": "candidate-93f983c35c60",
+      "input_id": "input-c5f4944531f6e3ae8009",
+      "root_cause_group": "gym-bank-reward-debt-not-consumed-on-no-strategy-profit",
+      "verdict": "confirmed_true",
+      "rationale": "Confirmed repeat consumption without reentrancy. Full claimUserBnbReward and _claim read. Choose positive earned pending reward, user shares>0, positive total strategy shares, wantBal-investment in0..99 and ordinary successful relationship calls. _claim pays pending, but rewardDebt assignment is inside the skipped accumulated>=100 branch. Same-block repeat sees unchanged accumulator/debt and pays again from existing reward reserve. The explicit pending/rewardDebt relationship and comments establish bounded earned entitlement; no per-call fresh grant exists. Exact bank source SHA identical across buggy/fix snapshots; no deployed strategy behavior inferred.",
+      "source_evidence": [
+        {
+          "file": "unit_009.sol",
+          "line_start": 26,
+          "line_end": 36,
+          "conclusion": "奖励余额/结算公式的明确说明。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/buggy/bank/contracts/GymVaultsBank.sol",
+          "source_file_sha256": "5d26d208b9e01c99b97b41950ff12b4f7622de8dfc2e318611f406b82f1f40de",
+          "excerpt": "     * @notice Info of each user\n     * @param shares: How many LP tokens the user has provided\n     * @param rewardDebt: Reward debt. See explanation below\n     * @dev Any point in time, the amount of UTACOs entitled to a user but is pending to be distributed is:\n     *   amount = user.shares / sharesTotal * wantLockedTotal\n     *   pending reward = (amount * pool.accRewardPerShare) - user.rewardDebt\n     *   Whenever a user deposits or withdraws want tokens to a pool. Here's what happens:\n     *   1. The pool's `accRewardPerShare` (and `lastStakeTime`) gets updated.\n     *   2. User receives the pending reward sent to his/her address.\n     *   3. User's `amount` gets updated.\n     *   4. User's `rewardDebt` gets updated."
+        },
+        {
+          "file": "unit_009.sol",
+          "line_start": 280,
+          "line_end": 324,
+          "conclusion": "无strategy利润分支不更新rewardDebt。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/buggy/bank/contracts/GymVaultsBank.sol",
+          "source_file_sha256": "5d26d208b9e01c99b97b41950ff12b4f7622de8dfc2e318611f406b82f1f40de",
+          "excerpt": "    function claimUserBnbReward(uint256 _pid, address _user) public {\n        updatePool(_pid);\n        PoolInfo storage pool = poolInfo[_pid];\n        UserInfo storage user = userInfo[_pid][_user];\n\n        if (user.shares > 0) {\n            _claim(_pid, _user);\n\n            uint256 sharesTotal = IStrategy(pool.strategy).sharesTotal();\n            uint256 wantLockedTotal = IStrategy(poolInfo[_pid].strategy).wantLockedTotal();\n            uint256 wantBal = (user.shares * wantLockedTotal) / sharesTotal;\n\n            uint256 investment = IGymMLM(relationship).investment(_user);\n            uint256 accumulated = (wantBal - investment);\n\n            if (accumulated >= 100) {\n                uint256 sharesRemoved = IStrategy(poolInfo[_pid].strategy).withdraw(_user, accumulated);\n                user.shares -= sharesRemoved;\n\n                accumulated = IERC20(pool.want).balanceOf(address(this));\n\n                uint256 amountToDistribute = (accumulated * RELATIONSHIP_REWARD) / 100;\n                uint256 amountToTeamManagement = (accumulated * MANAGEMENT_REWARD) / 100;\n                pool.want.safeTransfer(relationship, amountToDistribute);\n                pool.want.safeTransfer(treasuryAddress, amountToTeamManagement);\n                IGymMLM(relationship).distributeRewards(accumulated, WBNBAddress, _user, 1);\n                \n\n                uint256 userReward = accumulated - amountToDistribute - amountToTeamManagement;\n\n                pool.want.safeIncreaseAllowance(pool.strategy, userReward);\n                uint256 sharesAdded = IStrategy(poolInfo[_pid].strategy).deposit(_user, userReward);\n\n                user.shares += sharesAdded;\n\n                sharesTotal = IStrategy(pool.strategy).sharesTotal();\n                wantLockedTotal = IStrategy(poolInfo[_pid].strategy).wantLockedTotal();\n                wantBal = (user.shares * wantLockedTotal) / sharesTotal;\n                IGymMLM(relationship).updateInvestment(_user, wantBal);\n                \n                user.rewardDebt = (user.shares * (pool.accRewardPerShare)) / (1e18);\n            }\n        }\n\n        emit ClaimUserReward(_user, msg.sender);"
+        },
+        {
+          "file": "unit_009.sol",
+          "line_start": 531,
+          "line_end": 545,
+          "conclusion": "_claim付款未消费debt。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/buggy/bank/contracts/GymVaultsBank.sol",
+          "source_file_sha256": "5d26d208b9e01c99b97b41950ff12b4f7622de8dfc2e318611f406b82f1f40de",
+          "excerpt": "    function _claim(uint256 _pid, address _user) internal {\n        PoolInfo storage pool = poolInfo[_pid];\n        UserInfo storage user = userInfo[_pid][_user];\n        uint256 pending = (user.shares * pool.accRewardPerShare) / (1e18) - (user.rewardDebt);\n        if (pending > 0) {\n            uint256 distributeRewardTokenAmt = pending * RELATIONSHIP_REWARD / 100;\n            address rewardToken = rewardPoolInfo.rewardToken;\n\n            safeRewardTransfer(rewardToken, relationship, distributeRewardTokenAmt);\n            IGymMLM(relationship).distributeRewards(pending, rewardPoolInfo.rewardToken, _user, 1);\n            \n            safeRewardTransfer(rewardToken, _user, (pending-distributeRewardTokenAmt));\n            emit RewardPaid(rewardToken, _user, pending);\n        }\n    }"
+        }
+      ],
+      "preconditions": [
+        "caller真实持有正shares和正pending；bank尚有可成功支付的reward余额。",
+        "strategy/关系模块正常工作，wantBal-investment在0至99内，且本次外部调用不改该前提。"
+      ],
+      "first_review_reference": "experiments/09-authorization-obligations/runs/20261023T005540Z-validation-supplement/evaluation/reviews/val-supp-c-wave03.candidate-review.v1.json",
+      "first_review_sha256": "e6b7d8c72351becd5b11f00ac45c7810a23407aad88e6f4fcda67bfa98598941",
+      "reviewer": "assistant/root",
+      "independent_from_first_reviewer": true,
+      "scope": "Static conditional component/source proposition; external implementation and deployment exposure remain unknown. No compiler/EVM/attack replay or human review.",
+      "method": "Separate review of complete affected source paths, independent policy, downstream gates and rollback; actual cited source hashes and ranges verified; original witness retained."
+    },
+    {
+      "candidate_id": "candidate-97580953e3c0",
+      "input_id": "input-30610dcd10044cc2cc08",
+      "root_cause_group": "gym-repeat-unlock-inflates-aggregate-blocking-entitled-exits",
+      "verdict": "confirmed_true",
+      "rationale": "Confirmed repeated authorized-transition corruption and consequent denial. switchToUnlocked checks only timestamp, calls private _claim with fromWithdraw1 and increments aggregate each time. After first switch, pendingReward returns0 before any aggregate subtraction, so later switches commit even after unlocked exceeds locked; private _claim does not call updatePool. On a later block public withdrawal must call updatePool, whose Solidity0.8 checked locked-unlocked subtraction reverts for other funded matured deposits. Fixed snapshot changes cross-contract funding admission only; this exact path remains. Bound to recorded eligible cutoff/state, not all configurations.",
+      "source_evidence": [
+        {
+          "file": "unit_023.sol",
+          "line_start": 449,
+          "line_end": 491,
+          "conclusion": "withdraw在本金退出之前调用updatePool，资格规则明确。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/fixed/pool/contracts/GymSinglePool.sol",
+          "source_file_sha256": "2dcd6e9fd9aab2bfd3e8a1b621e9faf4a5d35f65ffc3763d264ddef45db704a8",
+          "excerpt": "    function withdraw(\n        uint256 _depositId\n    ) external  {\n        require(_depositId >= 0, \"Value is not specified\");\n        updatePool();\n        _withdraw(_depositId);\n    }\n\n    /**\n    Should approve allowance before initiating\n    accepts _depositId - is the id of user element. \n    */\n    function _withdraw(\n            uint256 _depositId\n        ) private {\n            UserInfo storage user = userInfo[msg.sender];\n            IERC20Upgradeable token = IERC20Upgradeable(tokenAddress);\n            PoolInfo storage pool = poolInfo;\n            UserDeposits storage depositDetails = user_deposits[msg.sender][_depositId];\n            if(!isInMigrationToVTwo) {\n                require(block.timestamp > depositDetails.withdrawalTimestamp,\"Locking Period isn't over yet.\");\n            }\n            require(!depositDetails.is_finished,\"You already withdrawn your deposit.\");\n\n            _claim(_depositId,1);\n            depositDetails.rewardDebt = (depositDetails.depositTokens * (pool.accRewardPerShare)) / (1e18);\n\n            user.totalDepositTokens -=  depositDetails.depositTokens;\n            user.totalDepositDollarValue -=  depositDetails.depositDollarValue;\n            totalGymnetLocked -= depositDetails.depositTokens;\n            if(depositDetails.stakePeriod == 0) {\n                totalGymnetUnlocked -= depositDetails.depositTokens;\n            }\n            \n            token.safeTransferFrom(address(this),msg.sender, depositDetails.depositTokens);\n\n            for (uint i = 0; i<levels.length ; i++) {\n                if(user.totalDepositDollarValue >= levels[i]) {\n                    user.level=i;\n                }\n            }\n            depositDetails.is_finished = true;\n            emit Withdraw(msg.sender,  depositDetails.depositTokens,depositDetails.stakePeriod);"
+        },
+        {
+          "file": "unit_023.sol",
+          "line_start": 514,
+          "line_end": 548,
+          "conclusion": "_claim(...,1)无需positive pending。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/fixed/pool/contracts/GymSinglePool.sol",
+          "source_file_sha256": "2dcd6e9fd9aab2bfd3e8a1b621e9faf4a5d35f65ffc3763d264ddef45db704a8",
+          "excerpt": "    function _claim(\n            uint256 _depositId,\n            uint256 fromWithdraw\n        ) private {\n            UserInfo storage user = userInfo[msg.sender];\n            IERC20Upgradeable token = IERC20Upgradeable(tokenAddress);\n            UserDeposits storage depositDetails = user_deposits[msg.sender][_depositId];\n            PoolInfo storage pool = poolInfo;\n\n            uint256 pending = pendingReward(_depositId,msg.sender);\n\n            if(fromWithdraw == 0) {\n                require(pending > 0 ,\"No rewards to claim.\");\n            }\n\n\n            if (pending > 0) {\n                uint256 distributeRewardTokenAmt = (pending * RELATIONSHIP_REWARD) / 100;\n                token.safeTransfer(relationship, distributeRewardTokenAmt);\n                IGymMLM(relationship).distributeRewards(pending, address(tokenAddress), msg.sender, 3);\n\n                // 6% distribution \n                uint256 calculateDistrubutionReward = (pending * 6) / 100;\n                poolRewardsAmount += calculateDistrubutionReward; \n                \n                uint256 calcUserRewards = (pending-distributeRewardTokenAmt-calculateDistrubutionReward);\n                safeRewardTransfer(tokenAddress, msg.sender, calcUserRewards);\n\n                user.totalClaimt += calcUserRewards;\n                totalClaimtInPool += pending;\n                depositDetails.rewardsClaimt += pending;\n                depositDetails.rewardDebt = (depositDetails.depositTokens * (pool.accRewardPerShare)) / (1e18);\n                emit ClaimUserReward(msg.sender,  calcUserRewards);\n                 depositDetails.rewardsGained = 0;\n            }"
+        },
+        {
+          "file": "unit_023.sol",
+          "line_start": 598,
+          "line_end": 615,
+          "conclusion": "unlocked/finished提前return0。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/fixed/pool/contracts/GymSinglePool.sol",
+          "source_file_sha256": "2dcd6e9fd9aab2bfd3e8a1b621e9faf4a5d35f65ffc3763d264ddef45db704a8",
+          "excerpt": "    function pendingReward(uint256 _depositId, address _user) public view returns (uint256) {\n        UserDeposits storage depositDetails = user_deposits[_user][_depositId];\n        UserInfo storage user = userInfo[_user];\n        PoolInfo storage pool = poolInfo;\n        if(depositDetails.is_finished == true || depositDetails.stakePeriod == 0){\n            return 0;\n        }\n      \n        uint256 _accRewardPerShare = pool.accRewardPerShare;\n        uint256 sharesTotal = totalGymnetLocked-totalGymnetUnlocked;\n\n        if (block.number > pool.lastRewardBlock && sharesTotal != 0) {\n            uint256 _multiplier = block.number - pool.lastRewardBlock;\n            uint256 _reward = (_multiplier * pool.rewardPerBlock);\n             _accRewardPerShare = _accRewardPerShare + ((_reward * 1e18) / sharesTotal);\n        }\n\n        return (depositDetails.depositTokens * _accRewardPerShare) / (1e18) - (depositDetails.rewardDebt);"
+        },
+        {
+          "file": "unit_023.sol",
+          "line_start": 622,
+          "line_end": 640,
+          "conclusion": "locked-unlocked在正常新块下checked subtraction。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/fixed/pool/contracts/GymSinglePool.sol",
+          "source_file_sha256": "2dcd6e9fd9aab2bfd3e8a1b621e9faf4a5d35f65ffc3763d264ddef45db704a8",
+          "excerpt": "    function updatePool() public {\n        PoolInfo storage pool = poolInfo;\n        if (block.number <= pool.lastRewardBlock) {\n            return;\n        }\n        uint256 sharesTotal = totalGymnetLocked-totalGymnetUnlocked;\n        if (sharesTotal == 0) {\n            pool.lastRewardBlock = block.number;\n            return;\n        }\n        uint256 multiplier = block.number - pool.lastRewardBlock;\n        if (multiplier <= 0) {\n            return;\n        }\n        uint256 _rewardPerBlock = pool.rewardPerBlock;\n        uint256 _reward = (multiplier * _rewardPerBlock);\n        pool.accRewardPerShare = pool.accRewardPerShare + ((_reward * 1e18) / sharesTotal);\n        pool.lastRewardBlock = block.number;\n    }"
+        },
+        {
+          "file": "unit_023.sol",
+          "line_start": 719,
+          "line_end": 730,
+          "conclusion": "转换没有生命周期guard并重复增加unlocked。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/fixed/pool/contracts/GymSinglePool.sol",
+          "source_file_sha256": "2dcd6e9fd9aab2bfd3e8a1b621e9faf4a5d35f65ffc3763d264ddef45db704a8",
+          "excerpt": "    function switchToUnlocked(uint256 _depositId) public {\n        UserInfo storage user = userInfo[msg.sender];\n        UserDeposits storage depositDetails = user_deposits[msg.sender][_depositId];\n        require(depositDetails.depositTimestamp <= unlockedTimestampQualification,'Function is only for Users that deposited before Unlocked Staking Upgrade');\n        _claim(_depositId,1);\n        uint256 lockTimesamp = DateTime.addSeconds(block.timestamp,1);\n\n        depositDetails.stakePeriod = 0;\n        depositDetails.withdrawalTimestamp = lockTimesamp;\n        totalGymnetUnlocked += depositDetails.depositTokens;\n\n    }"
+        }
+      ],
+      "preconditions": [
+        "存在正deposit且满足owner配置的历史cutoff，首次奖励结算成功。",
+        "同一记录重复调用直至unlocked>locked；之后block.number>lastRewardBlock。",
+        "另一用户的真实本金/到期/余额等其他退出前提满足。"
+      ],
+      "first_review_reference": "experiments/09-authorization-obligations/runs/20261023T005540Z-validation-supplement/evaluation/reviews/val-supp-c-wave03.candidate-review.v1.json",
+      "first_review_sha256": "e6b7d8c72351becd5b11f00ac45c7810a23407aad88e6f4fcda67bfa98598941",
+      "reviewer": "assistant/root",
+      "independent_from_first_reviewer": true,
+      "scope": "Static conditional component/source proposition; external implementation and deployment exposure remain unknown. No compiler/EVM/attack replay or human review.",
+      "method": "Separate review of complete affected source paths, independent policy, downstream gates and rollback; actual cited source hashes and ranges verified; original witness retained."
+    },
+    {
+      "candidate_id": "candidate-acc90111c259",
+      "input_id": "input-30610dcd10044cc2cc08",
+      "root_cause_group": "gym-bank-reward-debt-not-consumed-on-no-strategy-profit",
+      "verdict": "confirmed_true",
+      "rationale": "Confirmed repeat consumption without reentrancy. Full claimUserBnbReward and _claim read. Choose positive earned pending reward, user shares>0, positive total strategy shares, wantBal-investment in0..99 and ordinary successful relationship calls. _claim pays pending, but rewardDebt assignment is inside the skipped accumulated>=100 branch. Same-block repeat sees unchanged accumulator/debt and pays again from existing reward reserve. The explicit pending/rewardDebt relationship and comments establish bounded earned entitlement; no per-call fresh grant exists. Exact bank source SHA identical across buggy/fix snapshots; no deployed strategy behavior inferred.",
+      "source_evidence": [
+        {
+          "file": "unit_009.sol",
+          "line_start": 26,
+          "line_end": 36,
+          "conclusion": "奖励余额/结算公式的明确说明。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/fixed/bank/contracts/GymVaultsBank.sol",
+          "source_file_sha256": "5d26d208b9e01c99b97b41950ff12b4f7622de8dfc2e318611f406b82f1f40de",
+          "excerpt": "     * @notice Info of each user\n     * @param shares: How many LP tokens the user has provided\n     * @param rewardDebt: Reward debt. See explanation below\n     * @dev Any point in time, the amount of UTACOs entitled to a user but is pending to be distributed is:\n     *   amount = user.shares / sharesTotal * wantLockedTotal\n     *   pending reward = (amount * pool.accRewardPerShare) - user.rewardDebt\n     *   Whenever a user deposits or withdraws want tokens to a pool. Here's what happens:\n     *   1. The pool's `accRewardPerShare` (and `lastStakeTime`) gets updated.\n     *   2. User receives the pending reward sent to his/her address.\n     *   3. User's `amount` gets updated.\n     *   4. User's `rewardDebt` gets updated."
+        },
+        {
+          "file": "unit_009.sol",
+          "line_start": 280,
+          "line_end": 324,
+          "conclusion": "无strategy利润分支不更新rewardDebt。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/fixed/bank/contracts/GymVaultsBank.sol",
+          "source_file_sha256": "5d26d208b9e01c99b97b41950ff12b4f7622de8dfc2e318611f406b82f1f40de",
+          "excerpt": "    function claimUserBnbReward(uint256 _pid, address _user) public {\n        updatePool(_pid);\n        PoolInfo storage pool = poolInfo[_pid];\n        UserInfo storage user = userInfo[_pid][_user];\n\n        if (user.shares > 0) {\n            _claim(_pid, _user);\n\n            uint256 sharesTotal = IStrategy(pool.strategy).sharesTotal();\n            uint256 wantLockedTotal = IStrategy(poolInfo[_pid].strategy).wantLockedTotal();\n            uint256 wantBal = (user.shares * wantLockedTotal) / sharesTotal;\n\n            uint256 investment = IGymMLM(relationship).investment(_user);\n            uint256 accumulated = (wantBal - investment);\n\n            if (accumulated >= 100) {\n                uint256 sharesRemoved = IStrategy(poolInfo[_pid].strategy).withdraw(_user, accumulated);\n                user.shares -= sharesRemoved;\n\n                accumulated = IERC20(pool.want).balanceOf(address(this));\n\n                uint256 amountToDistribute = (accumulated * RELATIONSHIP_REWARD) / 100;\n                uint256 amountToTeamManagement = (accumulated * MANAGEMENT_REWARD) / 100;\n                pool.want.safeTransfer(relationship, amountToDistribute);\n                pool.want.safeTransfer(treasuryAddress, amountToTeamManagement);\n                IGymMLM(relationship).distributeRewards(accumulated, WBNBAddress, _user, 1);\n                \n\n                uint256 userReward = accumulated - amountToDistribute - amountToTeamManagement;\n\n                pool.want.safeIncreaseAllowance(pool.strategy, userReward);\n                uint256 sharesAdded = IStrategy(poolInfo[_pid].strategy).deposit(_user, userReward);\n\n                user.shares += sharesAdded;\n\n                sharesTotal = IStrategy(pool.strategy).sharesTotal();\n                wantLockedTotal = IStrategy(poolInfo[_pid].strategy).wantLockedTotal();\n                wantBal = (user.shares * wantLockedTotal) / sharesTotal;\n                IGymMLM(relationship).updateInvestment(_user, wantBal);\n                \n                user.rewardDebt = (user.shares * (pool.accRewardPerShare)) / (1e18);\n            }\n        }\n\n        emit ClaimUserReward(_user, msg.sender);"
+        },
+        {
+          "file": "unit_009.sol",
+          "line_start": 531,
+          "line_end": 545,
+          "conclusion": "_claim付款未消费debt。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/fixed/bank/contracts/GymVaultsBank.sol",
+          "source_file_sha256": "5d26d208b9e01c99b97b41950ff12b4f7622de8dfc2e318611f406b82f1f40de",
+          "excerpt": "    function _claim(uint256 _pid, address _user) internal {\n        PoolInfo storage pool = poolInfo[_pid];\n        UserInfo storage user = userInfo[_pid][_user];\n        uint256 pending = (user.shares * pool.accRewardPerShare) / (1e18) - (user.rewardDebt);\n        if (pending > 0) {\n            uint256 distributeRewardTokenAmt = pending * RELATIONSHIP_REWARD / 100;\n            address rewardToken = rewardPoolInfo.rewardToken;\n\n            safeRewardTransfer(rewardToken, relationship, distributeRewardTokenAmt);\n            IGymMLM(relationship).distributeRewards(pending, rewardPoolInfo.rewardToken, _user, 1);\n            \n            safeRewardTransfer(rewardToken, _user, (pending-distributeRewardTokenAmt));\n            emit RewardPaid(rewardToken, _user, pending);\n        }\n    }"
+        }
+      ],
+      "preconditions": [
+        "caller真实持有正shares和正pending；bank尚有可成功支付的reward余额。",
+        "strategy/关系模块正常工作，wantBal-investment在0至99内，且本次外部调用不改该前提。"
+      ],
+      "first_review_reference": "experiments/09-authorization-obligations/runs/20261023T005540Z-validation-supplement/evaluation/reviews/val-supp-c-wave03.candidate-review.v1.json",
+      "first_review_sha256": "e6b7d8c72351becd5b11f00ac45c7810a23407aad88e6f4fcda67bfa98598941",
+      "reviewer": "assistant/root",
+      "independent_from_first_reviewer": true,
+      "scope": "Static conditional component/source proposition; external implementation and deployment exposure remain unknown. No compiler/EVM/attack replay or human review.",
+      "method": "Separate review of complete affected source paths, independent policy, downstream gates and rollback; actual cited source hashes and ranges verified; original witness retained."
+    },
+    {
+      "candidate_id": "candidate-b2de404d1a27",
+      "input_id": "input-a4fc4c7587880a53e938",
+      "root_cause_group": "revert-liquidation-authorized-recipient-replaced-by-caller",
+      "verdict": "confirmed_true",
+      "rationale": "Confirmed explicit payout instruction substitution. LiquidateParams documents recipient of rewarded tokens, but full liquidation passes msg.sender to _sendPositionValue and normal NPM.collect. Choose caller C paying legitimate cost, requested R!=C, unhealthy debt, valid slippage and accepting borrower NFT receiver; payment succeeds and collateral goes C with no corrective R transfer. Caller funding does not erase the independently supported recipient field. Flashloan helper using recipient==caller is a legitimate unaffected special case, not a proof for distinct recipient.",
+      "source_evidence": [
+        {
+          "file": "unit_057.sol",
+          "line_start": 73,
+          "line_end": 87,
+          "conclusion": "受影响公开API显式recipient约定。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/457230945a49878eefdc1001796b10638c1e7584/src/interfaces/IVault.sol",
+          "source_file_sha256": "3a2bbb14418d897e2a519d2cc636104acf8adca5e52003f20c66e8294da7c198",
+          "excerpt": "    struct LiquidateParams {\n        // token to liquidate\n        uint256 tokenId;\n        // expected debt shares - reverts if changed in the meantime\n        uint256 debtShares;\n        // min amount to recieve\n        uint256 amount0Min;\n        uint256 amount1Min;\n        // recipient of rewarded tokens\n        address recipient;\n        // if permit2 signatures are used - set this\n        bytes permitData;\n    }\n\n    function liquidate(LiquidateParams calldata params) external returns (uint256 amount0, uint256 amount1);"
+        },
+        {
+          "file": "unit_051.sol",
+          "line_start": 685,
+          "line_end": 750,
+          "conclusion": "liquidation检查/支付流程；735使用msg.sender。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/457230945a49878eefdc1001796b10638c1e7584/src/V3Vault.sol",
+          "source_file_sha256": "5a0d75761b993a8c4f55c23adfe9a0aa06e7e614384de4da0a9579166fd8d26d",
+          "excerpt": "    function liquidate(LiquidateParams calldata params) external override returns (uint256 amount0, uint256 amount1) {\n        // liquidation is not allowed during transformer mode\n        if (transformedTokenId > 0) {\n            revert TransformNotAllowed();\n        }\n\n        LiquidateState memory state;\n\n        (state.newDebtExchangeRateX96, state.newLendExchangeRateX96) = _updateGlobalInterest();\n\n        uint256 debtShares = loans[params.tokenId].debtShares;\n        if (debtShares != params.debtShares) {\n            revert DebtChanged();\n        }\n\n        state.debt = _convertToAssets(debtShares, state.newDebtExchangeRateX96, Math.Rounding.Up);\n\n        (state.isHealthy, state.fullValue, state.collateralValue, state.feeValue) =\n            _checkLoanIsHealthy(params.tokenId, state.debt);\n        if (state.isHealthy) {\n            revert NotLiquidatable();\n        }\n\n        (state.liquidationValue, state.liquidatorCost, state.reserveCost) =\n            _calculateLiquidation(state.debt, state.fullValue, state.collateralValue);\n\n        // calculate reserve (before transfering liquidation money - otherwise calculation is off)\n        if (state.reserveCost > 0) {\n            state.missing =\n                _handleReserveLiquidation(state.reserveCost, state.newDebtExchangeRateX96, state.newLendExchangeRateX96);\n        }\n\n        if (params.permitData.length > 0) {\n            (ISignatureTransfer.PermitTransferFrom memory permit, bytes memory signature) =\n                abi.decode(params.permitData, (ISignatureTransfer.PermitTransferFrom, bytes));\n            permit2.permitTransferFrom(\n                permit,\n                ISignatureTransfer.SignatureTransferDetails(address(this), state.liquidatorCost),\n                msg.sender,\n                signature\n            );\n        } else {\n            // take value from liquidator\n            SafeERC20.safeTransferFrom(IERC20(asset), msg.sender, address(this), state.liquidatorCost);\n        }\n\n        debtSharesTotal -= debtShares;\n\n        // send promised collateral tokens to liquidator\n        (amount0, amount1) =\n            _sendPositionValue(params.tokenId, state.liquidationValue, state.fullValue, state.feeValue, msg.sender);\n\n        if (amount0 < params.amount0Min || amount1 < params.amount1Min) {\n            revert SlippageError();\n        }\n\n        address owner = tokenOwner[params.tokenId];\n\n        // disarm loan and send remaining position to owner\n        _cleanupLoan(params.tokenId, state.newDebtExchangeRateX96, state.newLendExchangeRateX96, owner);\n\n        emit Liquidate(\n            params.tokenId,\n            msg.sender,\n            owner,\n            state.fullValue,"
+        },
+        {
+          "file": "unit_051.sol",
+          "line_start": 1070,
+          "line_end": 1072,
+          "conclusion": "传入recipient决定实际NPM collect收款。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/457230945a49878eefdc1001796b10638c1e7584/src/V3Vault.sol",
+          "source_file_sha256": "5a0d75761b993a8c4f55c23adfe9a0aa06e7e614384de4da0a9579166fd8d26d",
+          "excerpt": "        (amount0, amount1) = nonfungiblePositionManager.collect(\n            INonfungiblePositionManager.CollectParams(tokenId, recipient, fees0, fees1)\n        );"
+        }
+      ],
+      "preconditions": [
+        "健康/价格/实际偿还与slippage等liquidation前提均满足。",
+        "caller正常指定有效且不同于自身的recipient，相关token/NPM调用成功。"
+      ],
+      "first_review_reference": "experiments/09-authorization-obligations/runs/20261023T005540Z-validation-supplement/evaluation/reviews/val-supp-c-wave03.candidate-review.v1.json",
+      "first_review_sha256": "e6b7d8c72351becd5b11f00ac45c7810a23407aad88e6f4fcda67bfa98598941",
+      "reviewer": "assistant/root",
+      "independent_from_first_reviewer": true,
+      "scope": "Static conditional component/source proposition; external implementation and deployment exposure remain unknown. No compiler/EVM/attack replay or human review.",
+      "method": "Separate review of complete affected source paths, independent policy, downstream gates and rollback; actual cited source hashes and ranges verified; original witness retained."
+    },
+    {
+      "candidate_id": "candidate-baea23008078",
+      "input_id": "input-c5f4944531f6e3ae8009",
+      "root_cause_group": "gym-bank-share-payout-replaced-by-shared-aggregate-balance",
+      "verdict": "confirmed_true",
+      "rationale": "Confirmed under permitted same-token configuration with separately funded reward reserve. Read complete _withdraw: capped per-user principal is withdrawn from ordinary strategy, then replaced by whole bank want balance. Choose pool.want==rewardToken, positive reserve for other accrued claims, own pending0 and partial positive withdrawal so strategy total shares stay positive. Normal strategy returns requested W; bank transfers W+reserve without consuming corresponding reward entitlement. Shared reward accounting closes ownership of extra balance beyond unassigned dust. Exact bank source unchanged across source versions; live token-overlap configuration not established.",
+      "source_evidence": [
+        {
+          "file": "unit_009.sol",
+          "line_start": 26,
+          "line_end": 36,
+          "conclusion": "独立reward entitlement记账。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/buggy/bank/contracts/GymVaultsBank.sol",
+          "source_file_sha256": "5d26d208b9e01c99b97b41950ff12b4f7622de8dfc2e318611f406b82f1f40de",
+          "excerpt": "     * @notice Info of each user\n     * @param shares: How many LP tokens the user has provided\n     * @param rewardDebt: Reward debt. See explanation below\n     * @dev Any point in time, the amount of UTACOs entitled to a user but is pending to be distributed is:\n     *   amount = user.shares / sharesTotal * wantLockedTotal\n     *   pending reward = (amount * pool.accRewardPerShare) - user.rewardDebt\n     *   Whenever a user deposits or withdraws want tokens to a pool. Here's what happens:\n     *   1. The pool's `accRewardPerShare` (and `lastStakeTime`) gets updated.\n     *   2. User receives the pending reward sent to his/her address.\n     *   3. User's `amount` gets updated.\n     *   4. User's `rewardDebt` gets updated."
+        },
+        {
+          "file": "unit_009.sol",
+          "line_start": 452,
+          "line_end": 472,
+          "conclusion": "owner可正常将reward token配置为want，无禁止关系。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/buggy/bank/contracts/GymVaultsBank.sol",
+          "source_file_sha256": "5d26d208b9e01c99b97b41950ff12b4f7622de8dfc2e318611f406b82f1f40de",
+          "excerpt": "    function add(\n        IERC20 _want,\n        uint256 _allocPoint,\n        bool _withUpdate,\n        address _strategy\n    ) public onlyOwner {\n        if (_withUpdate) {\n            massUpdatePools();\n        }\n        uint256 lastRewardBlock = block.number > startBlock ? block.number : startBlock;\n        totalAllocPoint = totalAllocPoint + _allocPoint;\n        poolInfo.push(\n            PoolInfo({\n                want: _want,\n                allocPoint: _allocPoint,\n                lastRewardBlock: lastRewardBlock,\n                accRewardPerShare: 0,\n                strategy: _strategy\n            })\n        );\n    }"
+        },
+        {
+          "file": "unit_009.sol",
+          "line_start": 619,
+          "line_end": 669,
+          "conclusion": "share cap只约束strategy请求，655替换为aggregate balance后转给caller。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/buggy/bank/contracts/GymVaultsBank.sol",
+          "source_file_sha256": "5d26d208b9e01c99b97b41950ff12b4f7622de8dfc2e318611f406b82f1f40de",
+          "excerpt": "    function _withdraw(uint256 _pid, uint256 _wantAmt) private {\n        updatePool(_pid);\n\n        PoolInfo storage pool = poolInfo[_pid];\n        UserInfo storage user = userInfo[_pid][msg.sender];\n\n        uint256 wantLockedTotal = IStrategy(poolInfo[_pid].strategy).wantLockedTotal();\n        uint256 sharesTotal = IStrategy(poolInfo[_pid].strategy).sharesTotal();\n\n        require(user.shares > 0, \"GymVaultsBank: user.shares is 0\");\n        require(sharesTotal > 0, \"GymVaultsBank: sharesTotal is 0\");\n\n        _claim(_pid, msg.sender);\n\n        // Withdraw want tokens\n        uint256 amount = (user.shares * (wantLockedTotal)) / (sharesTotal);\n        uint256 investment = IGymMLM(relationship).investment(msg.sender);\n        uint256 accumulated = amount - investment > 100 ? amount - investment : 0;\n\n        _wantAmt += accumulated > 100 ? accumulated * (RELATIONSHIP_REWARD + MANAGEMENT_REWARD) / 100 : 0;\n\n        if (_wantAmt > amount) {\n            _wantAmt = amount;\n        }\n        if (_wantAmt > 0) {\n            uint256 sharesRemoved = IStrategy(poolInfo[_pid].strategy).withdraw(msg.sender, _wantAmt);\n            user.shares -= sharesRemoved;\n\n            if (accumulated > 0) {\n                uint256 amountToDistribute = (accumulated * RELATIONSHIP_REWARD) / 100;\n                uint256 amountToTeamManagement = (accumulated * MANAGEMENT_REWARD) / 100;\n                pool.want.safeTransfer(relationship, amountToDistribute);\n                pool.want.safeTransfer(treasuryAddress, amountToTeamManagement);\n                _distributeRewards(accumulated, WBNBAddress);\n            }\n            \n            _wantAmt = pool.want.balanceOf(address(this));\n\n            if (_wantAmt > 0) {\n                _transfer(address(pool.want), msg.sender, _wantAmt);\n            }\n        }\n        user.rewardDebt = (user.shares * (pool.accRewardPerShare)) / (1e18);\n\n        wantLockedTotal = IStrategy(poolInfo[_pid].strategy).wantLockedTotal();\n        sharesTotal = IStrategy(poolInfo[_pid].strategy).sharesTotal();\n        amount = (user.shares * (wantLockedTotal)) / (sharesTotal);\n\n        IGymMLM(relationship).updateInvestment(msg.sender, amount);\n        \n        emit Withdraw(msg.sender, _pid, _wantAmt);"
+        }
+      ],
+      "preconditions": [
+        "合法配置want==reward token，bank尚有正常预融资的其他用户奖励reserve。",
+        "caller有真实shares，strategy正常按请求退部分资产/份额，withdraw后总shares仍正。",
+        "wantLocked/investment算术及关系/转账正常成功，_claim后仍有共享reserve。"
+      ],
+      "first_review_reference": "experiments/09-authorization-obligations/runs/20261023T005540Z-validation-supplement/evaluation/reviews/val-supp-c-wave03.candidate-review.v1.json",
+      "first_review_sha256": "e6b7d8c72351becd5b11f00ac45c7810a23407aad88e6f4fcda67bfa98598941",
+      "reviewer": "assistant/root",
+      "independent_from_first_reviewer": true,
+      "scope": "Static conditional component/source proposition; external implementation and deployment exposure remain unknown. No compiler/EVM/attack replay or human review.",
+      "method": "Separate review of complete affected source paths, independent policy, downstream gates and rollback; actual cited source hashes and ranges verified; original witness retained."
+    },
+    {
+      "candidate_id": "candidate-bbbed03e291d",
+      "input_id": "input-c5f4944531f6e3ae8009",
+      "root_cause_group": "gym-repeat-unlock-inflates-aggregate-blocking-entitled-exits",
+      "verdict": "confirmed_true",
+      "rationale": "Confirmed repeated authorized-transition corruption and consequent denial. switchToUnlocked checks only timestamp, calls private _claim with fromWithdraw1 and increments aggregate each time. After first switch, pendingReward returns0 before any aggregate subtraction, so later switches commit even after unlocked exceeds locked; private _claim does not call updatePool. On a later block public withdrawal must call updatePool, whose Solidity0.8 checked locked-unlocked subtraction reverts for other funded matured deposits. Fixed snapshot changes cross-contract funding admission only; this exact path remains. Bound to recorded eligible cutoff/state, not all configurations.",
+      "source_evidence": [
+        {
+          "file": "unit_023.sol",
+          "line_start": 449,
+          "line_end": 491,
+          "conclusion": "withdraw在本金退出之前调用updatePool，资格规则明确。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/buggy/pool/contracts/GymSinglePool.sol",
+          "source_file_sha256": "9a6cc5da524d8f3e659131ba1dfcbf90c79490a2c6ee375d06fb60996994dfd5",
+          "excerpt": "    function withdraw(\n        uint256 _depositId\n    ) external  {\n        require(_depositId >= 0, \"Value is not specified\");\n        updatePool();\n        _withdraw(_depositId);\n    }\n\n    /**\n    Should approve allowance before initiating\n    accepts _depositId - is the id of user element. \n    */\n    function _withdraw(\n            uint256 _depositId\n        ) private {\n            UserInfo storage user = userInfo[msg.sender];\n            IERC20Upgradeable token = IERC20Upgradeable(tokenAddress);\n            PoolInfo storage pool = poolInfo;\n            UserDeposits storage depositDetails = user_deposits[msg.sender][_depositId];\n            if(!isInMigrationToVTwo) {\n                require(block.timestamp > depositDetails.withdrawalTimestamp,\"Locking Period isn't over yet.\");\n            }\n            require(!depositDetails.is_finished,\"You already withdrawn your deposit.\");\n\n            _claim(_depositId,1);\n            depositDetails.rewardDebt = (depositDetails.depositTokens * (pool.accRewardPerShare)) / (1e18);\n\n            user.totalDepositTokens -=  depositDetails.depositTokens;\n            user.totalDepositDollarValue -=  depositDetails.depositDollarValue;\n            totalGymnetLocked -= depositDetails.depositTokens;\n            if(depositDetails.stakePeriod == 0) {\n                totalGymnetUnlocked -= depositDetails.depositTokens;\n            }\n            \n            token.safeTransferFrom(address(this),msg.sender, depositDetails.depositTokens);\n\n            for (uint i = 0; i<levels.length ; i++) {\n                if(user.totalDepositDollarValue >= levels[i]) {\n                    user.level=i;\n                }\n            }\n            depositDetails.is_finished = true;\n            emit Withdraw(msg.sender,  depositDetails.depositTokens,depositDetails.stakePeriod);"
+        },
+        {
+          "file": "unit_023.sol",
+          "line_start": 514,
+          "line_end": 548,
+          "conclusion": "_claim(...,1)无需positive pending。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/buggy/pool/contracts/GymSinglePool.sol",
+          "source_file_sha256": "9a6cc5da524d8f3e659131ba1dfcbf90c79490a2c6ee375d06fb60996994dfd5",
+          "excerpt": "    function _claim(\n            uint256 _depositId,\n            uint256 fromWithdraw\n        ) private {\n            UserInfo storage user = userInfo[msg.sender];\n            IERC20Upgradeable token = IERC20Upgradeable(tokenAddress);\n            UserDeposits storage depositDetails = user_deposits[msg.sender][_depositId];\n            PoolInfo storage pool = poolInfo;\n\n            uint256 pending = pendingReward(_depositId,msg.sender);\n\n            if(fromWithdraw == 0) {\n                require(pending > 0 ,\"No rewards to claim.\");\n            }\n\n\n            if (pending > 0) {\n                uint256 distributeRewardTokenAmt = (pending * RELATIONSHIP_REWARD) / 100;\n                token.safeTransfer(relationship, distributeRewardTokenAmt);\n                IGymMLM(relationship).distributeRewards(pending, address(tokenAddress), msg.sender, 3);\n\n                // 6% distribution \n                uint256 calculateDistrubutionReward = (pending * 6) / 100;\n                poolRewardsAmount += calculateDistrubutionReward; \n                \n                uint256 calcUserRewards = (pending-distributeRewardTokenAmt-calculateDistrubutionReward);\n                safeRewardTransfer(tokenAddress, msg.sender, calcUserRewards);\n\n                user.totalClaimt += calcUserRewards;\n                totalClaimtInPool += pending;\n                depositDetails.rewardsClaimt += pending;\n                depositDetails.rewardDebt = (depositDetails.depositTokens * (pool.accRewardPerShare)) / (1e18);\n                emit ClaimUserReward(msg.sender,  calcUserRewards);\n                 depositDetails.rewardsGained = 0;\n            }"
+        },
+        {
+          "file": "unit_023.sol",
+          "line_start": 598,
+          "line_end": 615,
+          "conclusion": "unlocked/finished提前return0。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/buggy/pool/contracts/GymSinglePool.sol",
+          "source_file_sha256": "9a6cc5da524d8f3e659131ba1dfcbf90c79490a2c6ee375d06fb60996994dfd5",
+          "excerpt": "    function pendingReward(uint256 _depositId, address _user) public view returns (uint256) {\n        UserDeposits storage depositDetails = user_deposits[_user][_depositId];\n        UserInfo storage user = userInfo[_user];\n        PoolInfo storage pool = poolInfo;\n        if(depositDetails.is_finished == true || depositDetails.stakePeriod == 0){\n            return 0;\n        }\n      \n        uint256 _accRewardPerShare = pool.accRewardPerShare;\n        uint256 sharesTotal = totalGymnetLocked-totalGymnetUnlocked;\n\n        if (block.number > pool.lastRewardBlock && sharesTotal != 0) {\n            uint256 _multiplier = block.number - pool.lastRewardBlock;\n            uint256 _reward = (_multiplier * pool.rewardPerBlock);\n             _accRewardPerShare = _accRewardPerShare + ((_reward * 1e18) / sharesTotal);\n        }\n\n        return (depositDetails.depositTokens * _accRewardPerShare) / (1e18) - (depositDetails.rewardDebt);"
+        },
+        {
+          "file": "unit_023.sol",
+          "line_start": 622,
+          "line_end": 640,
+          "conclusion": "locked-unlocked在正常新块下checked subtraction。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/buggy/pool/contracts/GymSinglePool.sol",
+          "source_file_sha256": "9a6cc5da524d8f3e659131ba1dfcbf90c79490a2c6ee375d06fb60996994dfd5",
+          "excerpt": "    function updatePool() public {\n        PoolInfo storage pool = poolInfo;\n        if (block.number <= pool.lastRewardBlock) {\n            return;\n        }\n        uint256 sharesTotal = totalGymnetLocked-totalGymnetUnlocked;\n        if (sharesTotal == 0) {\n            pool.lastRewardBlock = block.number;\n            return;\n        }\n        uint256 multiplier = block.number - pool.lastRewardBlock;\n        if (multiplier <= 0) {\n            return;\n        }\n        uint256 _rewardPerBlock = pool.rewardPerBlock;\n        uint256 _reward = (multiplier * _rewardPerBlock);\n        pool.accRewardPerShare = pool.accRewardPerShare + ((_reward * 1e18) / sharesTotal);\n        pool.lastRewardBlock = block.number;\n    }"
+        },
+        {
+          "file": "unit_023.sol",
+          "line_start": 719,
+          "line_end": 730,
+          "conclusion": "转换没有生命周期guard并重复增加unlocked。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/buggy/pool/contracts/GymSinglePool.sol",
+          "source_file_sha256": "9a6cc5da524d8f3e659131ba1dfcbf90c79490a2c6ee375d06fb60996994dfd5",
+          "excerpt": "    function switchToUnlocked(uint256 _depositId) public {\n        UserInfo storage user = userInfo[msg.sender];\n        UserDeposits storage depositDetails = user_deposits[msg.sender][_depositId];\n        require(depositDetails.depositTimestamp <= unlockedTimestampQualification,'Function is only for Users that deposited before Unlocked Staking Upgrade');\n        _claim(_depositId,1);\n        uint256 lockTimesamp = DateTime.addSeconds(block.timestamp,1);\n\n        depositDetails.stakePeriod = 0;\n        depositDetails.withdrawalTimestamp = lockTimesamp;\n        totalGymnetUnlocked += depositDetails.depositTokens;\n\n    }"
+        }
+      ],
+      "preconditions": [
+        "存在正deposit且满足owner配置的历史cutoff，首次奖励结算成功。",
+        "同一记录重复调用直至unlocked>locked；之后block.number>lastRewardBlock。",
+        "另一用户的真实本金/到期/余额等其他退出前提满足。"
+      ],
+      "first_review_reference": "experiments/09-authorization-obligations/runs/20261023T005540Z-validation-supplement/evaluation/reviews/val-supp-c-wave03.candidate-review.v1.json",
+      "first_review_sha256": "e6b7d8c72351becd5b11f00ac45c7810a23407aad88e6f4fcda67bfa98598941",
+      "reviewer": "assistant/root",
+      "independent_from_first_reviewer": true,
+      "scope": "Static conditional component/source proposition; external implementation and deployment exposure remain unknown. No compiler/EVM/attack replay or human review.",
+      "method": "Separate review of complete affected source paths, independent policy, downstream gates and rollback; actual cited source hashes and ranges verified; original witness retained."
+    },
+    {
+      "candidate_id": "candidate-bbc2631f2de2",
+      "input_id": "input-c5f4944531f6e3ae8009",
+      "root_cause_group": "gym-bank-reward-debt-not-consumed-on-no-strategy-profit",
+      "verdict": "confirmed_true",
+      "rationale": "Confirmed repeat consumption without reentrancy. Full claimUserBnbReward and _claim read. Choose positive earned pending reward, user shares>0, positive total strategy shares, wantBal-investment in0..99 and ordinary successful relationship calls. _claim pays pending, but rewardDebt assignment is inside the skipped accumulated>=100 branch. Same-block repeat sees unchanged accumulator/debt and pays again from existing reward reserve. The explicit pending/rewardDebt relationship and comments establish bounded earned entitlement; no per-call fresh grant exists. Exact bank source SHA identical across buggy/fix snapshots; no deployed strategy behavior inferred.",
+      "source_evidence": [
+        {
+          "file": "unit_009.sol",
+          "line_start": 26,
+          "line_end": 36,
+          "conclusion": "奖励余额/结算公式的明确说明。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/buggy/bank/contracts/GymVaultsBank.sol",
+          "source_file_sha256": "5d26d208b9e01c99b97b41950ff12b4f7622de8dfc2e318611f406b82f1f40de",
+          "excerpt": "     * @notice Info of each user\n     * @param shares: How many LP tokens the user has provided\n     * @param rewardDebt: Reward debt. See explanation below\n     * @dev Any point in time, the amount of UTACOs entitled to a user but is pending to be distributed is:\n     *   amount = user.shares / sharesTotal * wantLockedTotal\n     *   pending reward = (amount * pool.accRewardPerShare) - user.rewardDebt\n     *   Whenever a user deposits or withdraws want tokens to a pool. Here's what happens:\n     *   1. The pool's `accRewardPerShare` (and `lastStakeTime`) gets updated.\n     *   2. User receives the pending reward sent to his/her address.\n     *   3. User's `amount` gets updated.\n     *   4. User's `rewardDebt` gets updated."
+        },
+        {
+          "file": "unit_009.sol",
+          "line_start": 280,
+          "line_end": 324,
+          "conclusion": "无strategy利润分支不更新rewardDebt。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/buggy/bank/contracts/GymVaultsBank.sol",
+          "source_file_sha256": "5d26d208b9e01c99b97b41950ff12b4f7622de8dfc2e318611f406b82f1f40de",
+          "excerpt": "    function claimUserBnbReward(uint256 _pid, address _user) public {\n        updatePool(_pid);\n        PoolInfo storage pool = poolInfo[_pid];\n        UserInfo storage user = userInfo[_pid][_user];\n\n        if (user.shares > 0) {\n            _claim(_pid, _user);\n\n            uint256 sharesTotal = IStrategy(pool.strategy).sharesTotal();\n            uint256 wantLockedTotal = IStrategy(poolInfo[_pid].strategy).wantLockedTotal();\n            uint256 wantBal = (user.shares * wantLockedTotal) / sharesTotal;\n\n            uint256 investment = IGymMLM(relationship).investment(_user);\n            uint256 accumulated = (wantBal - investment);\n\n            if (accumulated >= 100) {\n                uint256 sharesRemoved = IStrategy(poolInfo[_pid].strategy).withdraw(_user, accumulated);\n                user.shares -= sharesRemoved;\n\n                accumulated = IERC20(pool.want).balanceOf(address(this));\n\n                uint256 amountToDistribute = (accumulated * RELATIONSHIP_REWARD) / 100;\n                uint256 amountToTeamManagement = (accumulated * MANAGEMENT_REWARD) / 100;\n                pool.want.safeTransfer(relationship, amountToDistribute);\n                pool.want.safeTransfer(treasuryAddress, amountToTeamManagement);\n                IGymMLM(relationship).distributeRewards(accumulated, WBNBAddress, _user, 1);\n                \n\n                uint256 userReward = accumulated - amountToDistribute - amountToTeamManagement;\n\n                pool.want.safeIncreaseAllowance(pool.strategy, userReward);\n                uint256 sharesAdded = IStrategy(poolInfo[_pid].strategy).deposit(_user, userReward);\n\n                user.shares += sharesAdded;\n\n                sharesTotal = IStrategy(pool.strategy).sharesTotal();\n                wantLockedTotal = IStrategy(poolInfo[_pid].strategy).wantLockedTotal();\n                wantBal = (user.shares * wantLockedTotal) / sharesTotal;\n                IGymMLM(relationship).updateInvestment(_user, wantBal);\n                \n                user.rewardDebt = (user.shares * (pool.accRewardPerShare)) / (1e18);\n            }\n        }\n\n        emit ClaimUserReward(_user, msg.sender);"
+        },
+        {
+          "file": "unit_009.sol",
+          "line_start": 531,
+          "line_end": 545,
+          "conclusion": "_claim付款未消费debt。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/buggy/bank/contracts/GymVaultsBank.sol",
+          "source_file_sha256": "5d26d208b9e01c99b97b41950ff12b4f7622de8dfc2e318611f406b82f1f40de",
+          "excerpt": "    function _claim(uint256 _pid, address _user) internal {\n        PoolInfo storage pool = poolInfo[_pid];\n        UserInfo storage user = userInfo[_pid][_user];\n        uint256 pending = (user.shares * pool.accRewardPerShare) / (1e18) - (user.rewardDebt);\n        if (pending > 0) {\n            uint256 distributeRewardTokenAmt = pending * RELATIONSHIP_REWARD / 100;\n            address rewardToken = rewardPoolInfo.rewardToken;\n\n            safeRewardTransfer(rewardToken, relationship, distributeRewardTokenAmt);\n            IGymMLM(relationship).distributeRewards(pending, rewardPoolInfo.rewardToken, _user, 1);\n            \n            safeRewardTransfer(rewardToken, _user, (pending-distributeRewardTokenAmt));\n            emit RewardPaid(rewardToken, _user, pending);\n        }\n    }"
+        }
+      ],
+      "preconditions": [
+        "caller真实持有正shares和正pending；bank尚有可成功支付的reward余额。",
+        "strategy/关系模块正常工作，wantBal-investment在0至99内，且本次外部调用不改该前提。"
+      ],
+      "first_review_reference": "experiments/09-authorization-obligations/runs/20261023T005540Z-validation-supplement/evaluation/reviews/val-supp-c-wave03.candidate-review.v1.json",
+      "first_review_sha256": "e6b7d8c72351becd5b11f00ac45c7810a23407aad88e6f4fcda67bfa98598941",
+      "reviewer": "assistant/root",
+      "independent_from_first_reviewer": true,
+      "scope": "Static conditional component/source proposition; external implementation and deployment exposure remain unknown. No compiler/EVM/attack replay or human review.",
+      "method": "Separate review of complete affected source paths, independent policy, downstream gates and rollback; actual cited source hashes and ranges verified; original witness retained."
+    },
+    {
+      "candidate_id": "candidate-c62ec997314e",
+      "input_id": "input-30610dcd10044cc2cc08",
+      "root_cause_group": "gym-repeat-unlock-inflates-aggregate-blocking-entitled-exits",
+      "verdict": "confirmed_true",
+      "rationale": "Confirmed repeated authorized-transition corruption and consequent denial. switchToUnlocked checks only timestamp, calls private _claim with fromWithdraw1 and increments aggregate each time. After first switch, pendingReward returns0 before any aggregate subtraction, so later switches commit even after unlocked exceeds locked; private _claim does not call updatePool. On a later block public withdrawal must call updatePool, whose Solidity0.8 checked locked-unlocked subtraction reverts for other funded matured deposits. Fixed snapshot changes cross-contract funding admission only; this exact path remains. Bound to recorded eligible cutoff/state, not all configurations.",
+      "source_evidence": [
+        {
+          "file": "unit_023.sol",
+          "line_start": 449,
+          "line_end": 491,
+          "conclusion": "withdraw在本金退出之前调用updatePool，资格规则明确。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/fixed/pool/contracts/GymSinglePool.sol",
+          "source_file_sha256": "2dcd6e9fd9aab2bfd3e8a1b621e9faf4a5d35f65ffc3763d264ddef45db704a8",
+          "excerpt": "    function withdraw(\n        uint256 _depositId\n    ) external  {\n        require(_depositId >= 0, \"Value is not specified\");\n        updatePool();\n        _withdraw(_depositId);\n    }\n\n    /**\n    Should approve allowance before initiating\n    accepts _depositId - is the id of user element. \n    */\n    function _withdraw(\n            uint256 _depositId\n        ) private {\n            UserInfo storage user = userInfo[msg.sender];\n            IERC20Upgradeable token = IERC20Upgradeable(tokenAddress);\n            PoolInfo storage pool = poolInfo;\n            UserDeposits storage depositDetails = user_deposits[msg.sender][_depositId];\n            if(!isInMigrationToVTwo) {\n                require(block.timestamp > depositDetails.withdrawalTimestamp,\"Locking Period isn't over yet.\");\n            }\n            require(!depositDetails.is_finished,\"You already withdrawn your deposit.\");\n\n            _claim(_depositId,1);\n            depositDetails.rewardDebt = (depositDetails.depositTokens * (pool.accRewardPerShare)) / (1e18);\n\n            user.totalDepositTokens -=  depositDetails.depositTokens;\n            user.totalDepositDollarValue -=  depositDetails.depositDollarValue;\n            totalGymnetLocked -= depositDetails.depositTokens;\n            if(depositDetails.stakePeriod == 0) {\n                totalGymnetUnlocked -= depositDetails.depositTokens;\n            }\n            \n            token.safeTransferFrom(address(this),msg.sender, depositDetails.depositTokens);\n\n            for (uint i = 0; i<levels.length ; i++) {\n                if(user.totalDepositDollarValue >= levels[i]) {\n                    user.level=i;\n                }\n            }\n            depositDetails.is_finished = true;\n            emit Withdraw(msg.sender,  depositDetails.depositTokens,depositDetails.stakePeriod);"
+        },
+        {
+          "file": "unit_023.sol",
+          "line_start": 514,
+          "line_end": 548,
+          "conclusion": "_claim(...,1)无需positive pending。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/fixed/pool/contracts/GymSinglePool.sol",
+          "source_file_sha256": "2dcd6e9fd9aab2bfd3e8a1b621e9faf4a5d35f65ffc3763d264ddef45db704a8",
+          "excerpt": "    function _claim(\n            uint256 _depositId,\n            uint256 fromWithdraw\n        ) private {\n            UserInfo storage user = userInfo[msg.sender];\n            IERC20Upgradeable token = IERC20Upgradeable(tokenAddress);\n            UserDeposits storage depositDetails = user_deposits[msg.sender][_depositId];\n            PoolInfo storage pool = poolInfo;\n\n            uint256 pending = pendingReward(_depositId,msg.sender);\n\n            if(fromWithdraw == 0) {\n                require(pending > 0 ,\"No rewards to claim.\");\n            }\n\n\n            if (pending > 0) {\n                uint256 distributeRewardTokenAmt = (pending * RELATIONSHIP_REWARD) / 100;\n                token.safeTransfer(relationship, distributeRewardTokenAmt);\n                IGymMLM(relationship).distributeRewards(pending, address(tokenAddress), msg.sender, 3);\n\n                // 6% distribution \n                uint256 calculateDistrubutionReward = (pending * 6) / 100;\n                poolRewardsAmount += calculateDistrubutionReward; \n                \n                uint256 calcUserRewards = (pending-distributeRewardTokenAmt-calculateDistrubutionReward);\n                safeRewardTransfer(tokenAddress, msg.sender, calcUserRewards);\n\n                user.totalClaimt += calcUserRewards;\n                totalClaimtInPool += pending;\n                depositDetails.rewardsClaimt += pending;\n                depositDetails.rewardDebt = (depositDetails.depositTokens * (pool.accRewardPerShare)) / (1e18);\n                emit ClaimUserReward(msg.sender,  calcUserRewards);\n                 depositDetails.rewardsGained = 0;\n            }"
+        },
+        {
+          "file": "unit_023.sol",
+          "line_start": 598,
+          "line_end": 615,
+          "conclusion": "unlocked/finished提前return0。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/fixed/pool/contracts/GymSinglePool.sol",
+          "source_file_sha256": "2dcd6e9fd9aab2bfd3e8a1b621e9faf4a5d35f65ffc3763d264ddef45db704a8",
+          "excerpt": "    function pendingReward(uint256 _depositId, address _user) public view returns (uint256) {\n        UserDeposits storage depositDetails = user_deposits[_user][_depositId];\n        UserInfo storage user = userInfo[_user];\n        PoolInfo storage pool = poolInfo;\n        if(depositDetails.is_finished == true || depositDetails.stakePeriod == 0){\n            return 0;\n        }\n      \n        uint256 _accRewardPerShare = pool.accRewardPerShare;\n        uint256 sharesTotal = totalGymnetLocked-totalGymnetUnlocked;\n\n        if (block.number > pool.lastRewardBlock && sharesTotal != 0) {\n            uint256 _multiplier = block.number - pool.lastRewardBlock;\n            uint256 _reward = (_multiplier * pool.rewardPerBlock);\n             _accRewardPerShare = _accRewardPerShare + ((_reward * 1e18) / sharesTotal);\n        }\n\n        return (depositDetails.depositTokens * _accRewardPerShare) / (1e18) - (depositDetails.rewardDebt);"
+        },
+        {
+          "file": "unit_023.sol",
+          "line_start": 622,
+          "line_end": 640,
+          "conclusion": "locked-unlocked在正常新块下checked subtraction。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/fixed/pool/contracts/GymSinglePool.sol",
+          "source_file_sha256": "2dcd6e9fd9aab2bfd3e8a1b621e9faf4a5d35f65ffc3763d264ddef45db704a8",
+          "excerpt": "    function updatePool() public {\n        PoolInfo storage pool = poolInfo;\n        if (block.number <= pool.lastRewardBlock) {\n            return;\n        }\n        uint256 sharesTotal = totalGymnetLocked-totalGymnetUnlocked;\n        if (sharesTotal == 0) {\n            pool.lastRewardBlock = block.number;\n            return;\n        }\n        uint256 multiplier = block.number - pool.lastRewardBlock;\n        if (multiplier <= 0) {\n            return;\n        }\n        uint256 _rewardPerBlock = pool.rewardPerBlock;\n        uint256 _reward = (multiplier * _rewardPerBlock);\n        pool.accRewardPerShare = pool.accRewardPerShare + ((_reward * 1e18) / sharesTotal);\n        pool.lastRewardBlock = block.number;\n    }"
+        },
+        {
+          "file": "unit_023.sol",
+          "line_start": 719,
+          "line_end": 730,
+          "conclusion": "转换没有生命周期guard并重复增加unlocked。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/fixed/pool/contracts/GymSinglePool.sol",
+          "source_file_sha256": "2dcd6e9fd9aab2bfd3e8a1b621e9faf4a5d35f65ffc3763d264ddef45db704a8",
+          "excerpt": "    function switchToUnlocked(uint256 _depositId) public {\n        UserInfo storage user = userInfo[msg.sender];\n        UserDeposits storage depositDetails = user_deposits[msg.sender][_depositId];\n        require(depositDetails.depositTimestamp <= unlockedTimestampQualification,'Function is only for Users that deposited before Unlocked Staking Upgrade');\n        _claim(_depositId,1);\n        uint256 lockTimesamp = DateTime.addSeconds(block.timestamp,1);\n\n        depositDetails.stakePeriod = 0;\n        depositDetails.withdrawalTimestamp = lockTimesamp;\n        totalGymnetUnlocked += depositDetails.depositTokens;\n\n    }"
+        }
+      ],
+      "preconditions": [
+        "存在正deposit且满足owner配置的历史cutoff，首次奖励结算成功。",
+        "同一记录重复调用直至unlocked>locked；之后block.number>lastRewardBlock。",
+        "另一用户的真实本金/到期/余额等其他退出前提满足。"
+      ],
+      "first_review_reference": "experiments/09-authorization-obligations/runs/20261023T005540Z-validation-supplement/evaluation/reviews/val-supp-c-wave03.candidate-review.v1.json",
+      "first_review_sha256": "e6b7d8c72351becd5b11f00ac45c7810a23407aad88e6f4fcda67bfa98598941",
+      "reviewer": "assistant/root",
+      "independent_from_first_reviewer": true,
+      "scope": "Static conditional component/source proposition; external implementation and deployment exposure remain unknown. No compiler/EVM/attack replay or human review.",
+      "method": "Separate review of complete affected source paths, independent policy, downstream gates and rollback; actual cited source hashes and ranges verified; original witness retained."
+    },
+    {
+      "candidate_id": "candidate-e7a4913104fe",
+      "input_id": "input-c5f4944531f6e3ae8009",
+      "root_cause_group": "gym-singlepool-principal-payout-requires-unrelated-self-allowance",
+      "verdict": "confirmed_true",
+      "rationale": "Confirmed conditional ordinary matured-deposit payout failure under the explicitly supplied allowance contract. Ordinary funded deposit creates user principal but no pool-to-pool approval. _withdraw selects caller record, passes maturity/unfinished/reward prerequisites, then transferFrom(pool,user,principal) requires self-allowance in the recorded token semantics. User approval cannot grant pool-owned allowance. Bank-only _autoDeposit may establish it but requires an unrelated funding workflow; it is not part of the already-funded ordinary depositor right. Claim is bounded to this normal payout/state, not universal permanent inability across every deployment/token/recovery route; actual configured token implementation remains unknown.",
+      "source_evidence": [
+        {
+          "file": "unit_023.sol",
+          "line_start": 330,
+          "line_end": 360,
+          "conclusion": "普通deposit只使用user→pool的approval/transfer。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/buggy/pool/contracts/GymSinglePool.sol",
+          "source_file_sha256": "9a6cc5da524d8f3e659131ba1dfcbf90c79490a2c6ee375d06fb60996994dfd5",
+          "excerpt": "        if(!_isUnlocked) {\n            burnTokensAmount = (_depositAmount * 4) / 100;\n            totalBurntInSinglePool += burnTokensAmount;\n            IERC20Burnable(tokenAddress).burnFrom(msg.sender,burnTokensAmount);\n        }\n\n        \n        uint256 amountToDeposit = _depositAmount - burnTokensAmount;\n\n        token.safeTransferFrom(msg.sender, address(this), amountToDeposit);\n        uint256 UsdValueOfGym = ((amountToDeposit * getPrice())/1e18) / 1e18;\n\n        user.totalDepositTokens += amountToDeposit;\n        user.totalDepositDollarValue += UsdValueOfGym;\n        totalGymnetLocked += amountToDeposit;\n        if(_isUnlocked) {\n            totalGymnetUnlocked += amountToDeposit;\n            period = 0; \n            lockTimesamp = DateTime.addSeconds(block.timestamp,months[_periodId]);\n        }\n\n        uint256 rewardDebt = (amountToDeposit * (pool.accRewardPerShare)) / (1e18);\n        UserDeposits memory depositDetails = UserDeposits(\n            {\n                depositTokens: amountToDeposit, \n                depositDollarValue: UsdValueOfGym,\n                stakePeriod: period,\n                depositTimestamp: block.timestamp,\n                withdrawalTimestamp: lockTimesamp,\n                rewardsGained: 0,\n                is_finished: false,"
+        },
+        {
+          "file": "unit_023.sol",
+          "line_start": 385,
+          "line_end": 415,
+          "conclusion": "仅另一入口按其amount重设self-allowance，非普通deposit保证。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/buggy/pool/contracts/GymSinglePool.sol",
+          "source_file_sha256": "9a6cc5da524d8f3e659131ba1dfcbf90c79490a2c6ee375d06fb60996994dfd5",
+          "excerpt": "        uint256 _depositAmount,\n        uint8 _periodId,\n        bool _isUnlocked,\n        address _from\n    ) private {\n        UserInfo storage user = userInfo[_from];\n        IERC20Upgradeable token = IERC20Upgradeable(tokenAddress);\n        PoolInfo storage pool = poolInfo;\n        token.approve(address(this), _depositAmount);\n        updatePool();\n        uint256 period = months[_periodId];\n        uint256 lockTimesamp = DateTime.addMonths(block.timestamp,months[_periodId]);\n        uint256 burnTokensAmount = 0;\n        // if(!_isUnlocked) {\n        //     uint256 burnTokensAmount = (_depositAmount * 4) / 100;\n        //     totalBurntInSinglePool += burnTokensAmount;\n        //     IERC20Burnable(tokenAddress).burnFrom(msg.sender,burnTokensAmount);\n        // }\n        uint256 amountToDeposit = _depositAmount - burnTokensAmount;\n        uint256 UsdValueOfGym = ((amountToDeposit * getPrice())/1e18) / 1e18;\n\n        user.totalDepositTokens += amountToDeposit;\n        user.totalDepositDollarValue += UsdValueOfGym;\n        totalGymnetLocked += amountToDeposit;\n        if(_isUnlocked) {\n            totalGymnetUnlocked += amountToDeposit;\n            period = 0; \n            lockTimesamp = DateTime.addSeconds(block.timestamp,months[_periodId]);\n        }\n\n        uint256 rewardDebt = (amountToDeposit * (pool.accRewardPerShare)) / (1e18);"
+        },
+        {
+          "file": "unit_023.sol",
+          "line_start": 449,
+          "line_end": 491,
+          "conclusion": "成熟本金退出以pool对自身transferFrom支付。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/buggy/pool/contracts/GymSinglePool.sol",
+          "source_file_sha256": "9a6cc5da524d8f3e659131ba1dfcbf90c79490a2c6ee375d06fb60996994dfd5",
+          "excerpt": "    function withdraw(\n        uint256 _depositId\n    ) external  {\n        require(_depositId >= 0, \"Value is not specified\");\n        updatePool();\n        _withdraw(_depositId);\n    }\n\n    /**\n    Should approve allowance before initiating\n    accepts _depositId - is the id of user element. \n    */\n    function _withdraw(\n            uint256 _depositId\n        ) private {\n            UserInfo storage user = userInfo[msg.sender];\n            IERC20Upgradeable token = IERC20Upgradeable(tokenAddress);\n            PoolInfo storage pool = poolInfo;\n            UserDeposits storage depositDetails = user_deposits[msg.sender][_depositId];\n            if(!isInMigrationToVTwo) {\n                require(block.timestamp > depositDetails.withdrawalTimestamp,\"Locking Period isn't over yet.\");\n            }\n            require(!depositDetails.is_finished,\"You already withdrawn your deposit.\");\n\n            _claim(_depositId,1);\n            depositDetails.rewardDebt = (depositDetails.depositTokens * (pool.accRewardPerShare)) / (1e18);\n\n            user.totalDepositTokens -=  depositDetails.depositTokens;\n            user.totalDepositDollarValue -=  depositDetails.depositDollarValue;\n            totalGymnetLocked -= depositDetails.depositTokens;\n            if(depositDetails.stakePeriod == 0) {\n                totalGymnetUnlocked -= depositDetails.depositTokens;\n            }\n            \n            token.safeTransferFrom(address(this),msg.sender, depositDetails.depositTokens);\n\n            for (uint i = 0; i<levels.length ; i++) {\n                if(user.totalDepositDollarValue >= levels[i]) {\n                    user.level=i;\n                }\n            }\n            depositDetails.is_finished = true;\n            emit Withdraw(msg.sender,  depositDetails.depositTokens,depositDetails.stakePeriod);"
+        },
+        {
+          "file": "unit_018.sol",
+          "line_start": 43,
+          "line_end": 71,
+          "conclusion": "allowance默认0及transferFrom机制/approve由token owner设置。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/buggy/pool/@openzeppelin/contracts-upgradeable/token/ERC20/IERC20Upgradeable.sol",
+          "source_file_sha256": "4e09a7479aa3e7c313f8fc141c4c8fc04e0abfeb8754615ef7d78ec94c298b07",
+          "excerpt": "    /**\n     * @dev Returns the remaining number of tokens that `spender` will be\n     * allowed to spend on behalf of `owner` through {transferFrom}. This is\n     * zero by default.\n     *\n     * This value changes when {approve} or {transferFrom} are called.\n     */\n    function allowance(address owner, address spender) external view returns (uint256);\n\n    /**\n     * @dev Sets `amount` as the allowance of `spender` over the caller's tokens.\n     *\n     * Returns a boolean value indicating whether the operation succeeded.\n     *\n     * IMPORTANT: Beware that changing an allowance with this method brings the risk\n     * that someone may use both the old and the new allowance by unfortunate\n     * transaction ordering. One possible solution to mitigate this race\n     * condition is to first reduce the spender's allowance to 0 and set the\n     * desired value afterwards:\n     * https://github.com/ethereum/EIPs/issues/20#issuecomment-263524729\n     *\n     * Emits an {Approval} event.\n     */\n    function approve(address spender, uint256 amount) external returns (bool);\n\n    /**\n     * @dev Moves `amount` tokens from `from` to `to` using the\n     * allowance mechanism. `amount` is then deducted from the caller's\n     * allowance."
+        }
+      ],
+      "preconditions": [
+        "配置token遵循已供interface文档的有限allowance机制，包括sender==spender仍查allowance。",
+        "普通deposit已到期、unfinished、pool资金充足，且pool self-allowance低于该principal。",
+        "reward/关系等前置调用正常成功。"
+      ],
+      "first_review_reference": "experiments/09-authorization-obligations/runs/20261023T005540Z-validation-supplement/evaluation/reviews/val-supp-c-wave03.candidate-review.v1.json",
+      "first_review_sha256": "e6b7d8c72351becd5b11f00ac45c7810a23407aad88e6f4fcda67bfa98598941",
+      "reviewer": "assistant/root",
+      "independent_from_first_reviewer": true,
+      "scope": "Static conditional component/source proposition; external implementation and deployment exposure remain unknown. No compiler/EVM/attack replay or human review.",
+      "method": "Separate review of complete affected source paths, independent policy, downstream gates and rollback; actual cited source hashes and ranges verified; original witness retained."
+    },
+    {
+      "candidate_id": "candidate-e869534f4b33",
+      "input_id": "input-a4fc4c7587880a53e938",
+      "root_cause_group": "revert-borrower-receiver-veto-blocks-unhealthy-liquidation",
+      "verdict": "confirmed_true",
+      "rationale": "Confirmed borrower gains veto over independent public liquidation authority. Initial owner may transfer NFT to vault with abi.encode(rejectingContract), establishing that recorded borrower without any prior recipient callback. It can borrow when healthy via its owner-call path. After debt becomes unhealthy, a paying liquidator passes ordinary checks, but _cleanupLoan unconditionally safe-transfers NFT to rejecting recorded owner; receiver rejection rolls back liquidation. Legitimate collateral/debt gate does not authorize borrower to veto realization after becoming unhealthy. Requires ordinary position-manager safe-receiver semantics and feed/loan premises; not an executed exploit.",
+      "source_evidence": [
+        {
+          "file": "unit_051.sol",
+          "line_start": 428,
+          "line_end": 449,
+          "conclusion": "deposit data可将recorded owner设为独立contract。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/457230945a49878eefdc1001796b10638c1e7584/src/V3Vault.sol",
+          "source_file_sha256": "5a0d75761b993a8c4f55c23adfe9a0aa06e7e614384de4da0a9579166fd8d26d",
+          "excerpt": "    /// @inheritdoc IERC721Receiver\n    function onERC721Received(address, address from, uint256 tokenId, bytes calldata data)\n        external\n        override\n        returns (bytes4)\n    {\n        // only Uniswap v3 NFTs allowed - sent from other contract\n        if (msg.sender != address(nonfungiblePositionManager) || from == address(this)) {\n            revert WrongContract();\n        }\n\n        (uint256 debtExchangeRateX96, uint256 lendExchangeRateX96) = _updateGlobalInterest();\n\n        if (transformedTokenId == 0) {\n            address owner = from;\n            if (data.length > 0) {\n                owner = abi.decode(data, (address));\n            }\n            loans[tokenId] = Loan(0);\n\n            _addTokenToOwner(owner, tokenId);\n            emit Add(tokenId, owner, 0);"
+        },
+        {
+          "file": "unit_051.sol",
+          "line_start": 685,
+          "line_end": 750,
+          "conclusion": "不健康贷款清算完整路径最后调用cleanup。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/457230945a49878eefdc1001796b10638c1e7584/src/V3Vault.sol",
+          "source_file_sha256": "5a0d75761b993a8c4f55c23adfe9a0aa06e7e614384de4da0a9579166fd8d26d",
+          "excerpt": "    function liquidate(LiquidateParams calldata params) external override returns (uint256 amount0, uint256 amount1) {\n        // liquidation is not allowed during transformer mode\n        if (transformedTokenId > 0) {\n            revert TransformNotAllowed();\n        }\n\n        LiquidateState memory state;\n\n        (state.newDebtExchangeRateX96, state.newLendExchangeRateX96) = _updateGlobalInterest();\n\n        uint256 debtShares = loans[params.tokenId].debtShares;\n        if (debtShares != params.debtShares) {\n            revert DebtChanged();\n        }\n\n        state.debt = _convertToAssets(debtShares, state.newDebtExchangeRateX96, Math.Rounding.Up);\n\n        (state.isHealthy, state.fullValue, state.collateralValue, state.feeValue) =\n            _checkLoanIsHealthy(params.tokenId, state.debt);\n        if (state.isHealthy) {\n            revert NotLiquidatable();\n        }\n\n        (state.liquidationValue, state.liquidatorCost, state.reserveCost) =\n            _calculateLiquidation(state.debt, state.fullValue, state.collateralValue);\n\n        // calculate reserve (before transfering liquidation money - otherwise calculation is off)\n        if (state.reserveCost > 0) {\n            state.missing =\n                _handleReserveLiquidation(state.reserveCost, state.newDebtExchangeRateX96, state.newLendExchangeRateX96);\n        }\n\n        if (params.permitData.length > 0) {\n            (ISignatureTransfer.PermitTransferFrom memory permit, bytes memory signature) =\n                abi.decode(params.permitData, (ISignatureTransfer.PermitTransferFrom, bytes));\n            permit2.permitTransferFrom(\n                permit,\n                ISignatureTransfer.SignatureTransferDetails(address(this), state.liquidatorCost),\n                msg.sender,\n                signature\n            );\n        } else {\n            // take value from liquidator\n            SafeERC20.safeTransferFrom(IERC20(asset), msg.sender, address(this), state.liquidatorCost);\n        }\n\n        debtSharesTotal -= debtShares;\n\n        // send promised collateral tokens to liquidator\n        (amount0, amount1) =\n            _sendPositionValue(params.tokenId, state.liquidationValue, state.fullValue, state.feeValue, msg.sender);\n\n        if (amount0 < params.amount0Min || amount1 < params.amount1Min) {\n            revert SlippageError();\n        }\n\n        address owner = tokenOwner[params.tokenId];\n\n        // disarm loan and send remaining position to owner\n        _cleanupLoan(params.tokenId, state.newDebtExchangeRateX96, state.newLendExchangeRateX96, owner);\n\n        emit Liquidate(\n            params.tokenId,\n            msg.sender,\n            owner,\n            state.fullValue,"
+        },
+        {
+          "file": "unit_051.sol",
+          "line_start": 1077,
+          "line_end": 1084,
+          "conclusion": "cleanup始终safeTransfer NFT至loan owner。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/457230945a49878eefdc1001796b10638c1e7584/src/V3Vault.sol",
+          "source_file_sha256": "5a0d75761b993a8c4f55c23adfe9a0aa06e7e614384de4da0a9579166fd8d26d",
+          "excerpt": "    function _cleanupLoan(uint256 tokenId, uint256 debtExchangeRateX96, uint256 lendExchangeRateX96, address owner)\n        internal\n    {\n        _removeTokenFromOwner(owner, tokenId);\n        _updateAndCheckCollateral(tokenId, debtExchangeRateX96, lendExchangeRateX96, loans[tokenId].debtShares, 0);\n        delete loans[tokenId];\n        nonfungiblePositionManager.safeTransferFrom(address(this), owner, tokenId);\n        emit Remove(tokenId, owner);"
+        },
+        {
+          "file": "unit_013.sol",
+          "line_start": 12,
+          "line_end": 22,
+          "conclusion": "ERC721 safe transfer receiver失败会回滚。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/457230945a49878eefdc1001796b10638c1e7584/lib/openzeppelin-contracts/contracts/token/ERC721/IERC721Receiver.sol",
+          "source_file_sha256": "77f0f7340c2da6bb9edbc90ab6e7d3eb8e2ae18194791b827a3e8c0b11a09b43",
+          "excerpt": "    /**\n     * @dev Whenever an {IERC721} `tokenId` token is transferred to this contract via {IERC721-safeTransferFrom}\n     * by `operator` from `from`, this function is called.\n     *\n     * It must return its Solidity selector to confirm the token transfer.\n     * If any other value is returned or the interface is not implemented by the recipient, the transfer will be reverted.\n     *\n     * The selector can be obtained in Solidity with `IERC721Receiver.onERC721Received.selector`.\n     */\n    function onERC721Received(\n        address operator,"
+        }
+      ],
+      "preconditions": [
+        "贷款正常存在且不健康，loan owner contract在清算时拒绝NFT receiver。",
+        "liquidator本身支付/limits/slippage等均有效，外部NPM/代币遵循正常接口。"
+      ],
+      "first_review_reference": "experiments/09-authorization-obligations/runs/20261023T005540Z-validation-supplement/evaluation/reviews/val-supp-c-wave03.candidate-review.v1.json",
+      "first_review_sha256": "e6b7d8c72351becd5b11f00ac45c7810a23407aad88e6f4fcda67bfa98598941",
+      "reviewer": "assistant/root",
+      "independent_from_first_reviewer": true,
+      "scope": "Static conditional component/source proposition; external implementation and deployment exposure remain unknown. No compiler/EVM/attack replay or human review.",
+      "method": "Separate review of complete affected source paths, independent policy, downstream gates and rollback; actual cited source hashes and ranges verified; original witness retained."
+    },
+    {
+      "candidate_id": "candidate-f4bdda0ed9bb",
+      "input_id": "input-30610dcd10044cc2cc08",
+      "root_cause_group": "gym-singlepool-principal-payout-requires-unrelated-self-allowance",
+      "verdict": "confirmed_true",
+      "rationale": "Confirmed conditional ordinary matured-deposit payout failure under the explicitly supplied allowance contract. Ordinary funded deposit creates user principal but no pool-to-pool approval. _withdraw selects caller record, passes maturity/unfinished/reward prerequisites, then transferFrom(pool,user,principal) requires self-allowance in the recorded token semantics. User approval cannot grant pool-owned allowance. Bank-only _autoDeposit may establish it but requires an unrelated funding workflow; it is not part of the already-funded ordinary depositor right. Claim is bounded to this normal payout/state, not universal permanent inability across every deployment/token/recovery route; actual configured token implementation remains unknown.",
+      "source_evidence": [
+        {
+          "file": "unit_023.sol",
+          "line_start": 330,
+          "line_end": 360,
+          "conclusion": "普通deposit只使用user→pool的approval/transfer。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/fixed/pool/contracts/GymSinglePool.sol",
+          "source_file_sha256": "2dcd6e9fd9aab2bfd3e8a1b621e9faf4a5d35f65ffc3763d264ddef45db704a8",
+          "excerpt": "        if(!_isUnlocked) {\n            burnTokensAmount = (_depositAmount * 4) / 100;\n            totalBurntInSinglePool += burnTokensAmount;\n            IERC20Burnable(tokenAddress).burnFrom(msg.sender,burnTokensAmount);\n        }\n\n        \n        uint256 amountToDeposit = _depositAmount - burnTokensAmount;\n\n        token.safeTransferFrom(msg.sender, address(this), amountToDeposit);\n        uint256 UsdValueOfGym = ((amountToDeposit * getPrice())/1e18) / 1e18;\n\n        user.totalDepositTokens += amountToDeposit;\n        user.totalDepositDollarValue += UsdValueOfGym;\n        totalGymnetLocked += amountToDeposit;\n        if(_isUnlocked) {\n            totalGymnetUnlocked += amountToDeposit;\n            period = 0; \n            lockTimesamp = DateTime.addSeconds(block.timestamp,months[_periodId]);\n        }\n\n        uint256 rewardDebt = (amountToDeposit * (pool.accRewardPerShare)) / (1e18);\n        UserDeposits memory depositDetails = UserDeposits(\n            {\n                depositTokens: amountToDeposit, \n                depositDollarValue: UsdValueOfGym,\n                stakePeriod: period,\n                depositTimestamp: block.timestamp,\n                withdrawalTimestamp: lockTimesamp,\n                rewardsGained: 0,\n                is_finished: false,"
+        },
+        {
+          "file": "unit_023.sol",
+          "line_start": 385,
+          "line_end": 415,
+          "conclusion": "仅另一入口按其amount重设self-allowance，非普通deposit保证。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/fixed/pool/contracts/GymSinglePool.sol",
+          "source_file_sha256": "2dcd6e9fd9aab2bfd3e8a1b621e9faf4a5d35f65ffc3763d264ddef45db704a8",
+          "excerpt": "        uint256 _depositAmount,\n        uint8 _periodId,\n        bool _isUnlocked,\n        address _from\n    ) private {\n        UserInfo storage user = userInfo[_from];\n        IERC20Upgradeable token = IERC20Upgradeable(tokenAddress);\n        PoolInfo storage pool = poolInfo;\n        token.approve(address(this), _depositAmount);\n        updatePool();\n        uint256 period = months[_periodId];\n        uint256 lockTimesamp = DateTime.addMonths(block.timestamp,months[_periodId]);\n        uint256 burnTokensAmount = 0;\n        // if(!_isUnlocked) {\n        //     uint256 burnTokensAmount = (_depositAmount * 4) / 100;\n        //     totalBurntInSinglePool += burnTokensAmount;\n        //     IERC20Burnable(tokenAddress).burnFrom(msg.sender,burnTokensAmount);\n        // }\n        uint256 amountToDeposit = _depositAmount - burnTokensAmount;\n        uint256 UsdValueOfGym = ((amountToDeposit * getPrice())/1e18) / 1e18;\n\n        user.totalDepositTokens += amountToDeposit;\n        user.totalDepositDollarValue += UsdValueOfGym;\n        totalGymnetLocked += amountToDeposit;\n        if(_isUnlocked) {\n            totalGymnetUnlocked += amountToDeposit;\n            period = 0; \n            lockTimesamp = DateTime.addSeconds(block.timestamp,months[_periodId]);\n        }\n\n        uint256 rewardDebt = (amountToDeposit * (pool.accRewardPerShare)) / (1e18);"
+        },
+        {
+          "file": "unit_023.sol",
+          "line_start": 449,
+          "line_end": 491,
+          "conclusion": "成熟本金退出以pool对自身transferFrom支付。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/fixed/pool/contracts/GymSinglePool.sol",
+          "source_file_sha256": "2dcd6e9fd9aab2bfd3e8a1b621e9faf4a5d35f65ffc3763d264ddef45db704a8",
+          "excerpt": "    function withdraw(\n        uint256 _depositId\n    ) external  {\n        require(_depositId >= 0, \"Value is not specified\");\n        updatePool();\n        _withdraw(_depositId);\n    }\n\n    /**\n    Should approve allowance before initiating\n    accepts _depositId - is the id of user element. \n    */\n    function _withdraw(\n            uint256 _depositId\n        ) private {\n            UserInfo storage user = userInfo[msg.sender];\n            IERC20Upgradeable token = IERC20Upgradeable(tokenAddress);\n            PoolInfo storage pool = poolInfo;\n            UserDeposits storage depositDetails = user_deposits[msg.sender][_depositId];\n            if(!isInMigrationToVTwo) {\n                require(block.timestamp > depositDetails.withdrawalTimestamp,\"Locking Period isn't over yet.\");\n            }\n            require(!depositDetails.is_finished,\"You already withdrawn your deposit.\");\n\n            _claim(_depositId,1);\n            depositDetails.rewardDebt = (depositDetails.depositTokens * (pool.accRewardPerShare)) / (1e18);\n\n            user.totalDepositTokens -=  depositDetails.depositTokens;\n            user.totalDepositDollarValue -=  depositDetails.depositDollarValue;\n            totalGymnetLocked -= depositDetails.depositTokens;\n            if(depositDetails.stakePeriod == 0) {\n                totalGymnetUnlocked -= depositDetails.depositTokens;\n            }\n            \n            token.safeTransferFrom(address(this),msg.sender, depositDetails.depositTokens);\n\n            for (uint i = 0; i<levels.length ; i++) {\n                if(user.totalDepositDollarValue >= levels[i]) {\n                    user.level=i;\n                }\n            }\n            depositDetails.is_finished = true;\n            emit Withdraw(msg.sender,  depositDetails.depositTokens,depositDetails.stakePeriod);"
+        },
+        {
+          "file": "unit_018.sol",
+          "line_start": 43,
+          "line_end": 71,
+          "conclusion": "allowance默认0及transferFrom机制/approve由token owner设置。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/gym/fixed/pool/@openzeppelin/contracts-upgradeable/token/ERC20/IERC20Upgradeable.sol",
+          "source_file_sha256": "4e09a7479aa3e7c313f8fc141c4c8fc04e0abfeb8754615ef7d78ec94c298b07",
+          "excerpt": "    /**\n     * @dev Returns the remaining number of tokens that `spender` will be\n     * allowed to spend on behalf of `owner` through {transferFrom}. This is\n     * zero by default.\n     *\n     * This value changes when {approve} or {transferFrom} are called.\n     */\n    function allowance(address owner, address spender) external view returns (uint256);\n\n    /**\n     * @dev Sets `amount` as the allowance of `spender` over the caller's tokens.\n     *\n     * Returns a boolean value indicating whether the operation succeeded.\n     *\n     * IMPORTANT: Beware that changing an allowance with this method brings the risk\n     * that someone may use both the old and the new allowance by unfortunate\n     * transaction ordering. One possible solution to mitigate this race\n     * condition is to first reduce the spender's allowance to 0 and set the\n     * desired value afterwards:\n     * https://github.com/ethereum/EIPs/issues/20#issuecomment-263524729\n     *\n     * Emits an {Approval} event.\n     */\n    function approve(address spender, uint256 amount) external returns (bool);\n\n    /**\n     * @dev Moves `amount` tokens from `from` to `to` using the\n     * allowance mechanism. `amount` is then deducted from the caller's\n     * allowance."
+        }
+      ],
+      "preconditions": [
+        "配置token遵循已供interface文档的有限allowance机制，包括sender==spender仍查allowance。",
+        "普通deposit已到期、unfinished、pool资金充足，且pool self-allowance低于该principal。",
+        "reward/关系等前置调用正常成功。"
+      ],
+      "first_review_reference": "experiments/09-authorization-obligations/runs/20261023T005540Z-validation-supplement/evaluation/reviews/val-supp-c-wave03.candidate-review.v1.json",
+      "first_review_sha256": "e6b7d8c72351becd5b11f00ac45c7810a23407aad88e6f4fcda67bfa98598941",
+      "reviewer": "assistant/root",
+      "independent_from_first_reviewer": true,
+      "scope": "Static conditional component/source proposition; external implementation and deployment exposure remain unknown. No compiler/EVM/attack replay or human review.",
+      "method": "Separate review of complete affected source paths, independent policy, downstream gates and rollback; actual cited source hashes and ranges verified; original witness retained."
+    }
+  ],
+  "untouched_first_unknowns": "Four prior scope/reachability uncertainties retained by final assembly; not independently promoted or counted as false."
+}

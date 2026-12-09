@@ -1,0 +1,108 @@
+{
+  "caseId": "dc-eth-0x418c24191ae947a78c99fdc0e45a1f96afb254be-01-report",
+  "status": "classified",
+  "patternIds": [
+    "unauthorized-token-issuance"
+  ],
+  "summary": "公开 mint() 缺少发行授权，任意地址可反复为自己铸造 UERII；新增余额可正常转出，公开复现展示了将其出售换取交易池资产的路径。",
+  "reason": "源码注释描述创建时将全部代币预分配给创建者，constructor 也已执行初始发行；运行期 mint() 却允许任何调用者无身份、入金、签名或发行额度检查地再次为自己铸币。_mint() 同时增加总供应量和调用者余额，公开 PoC 展示了新增代币可被转出并兑换。因此本案归入 Unauthorized Token Issuance，依据是公开追加发行路径缺少与源码所述预分配设计相符的发行授权，而非单凭函数为 public 或最终出现交易池损失。合约没有 owner/minter 管理角色，不描述为已有管理员检查被绕过，也不据注释断言项目正式承诺了固定供应。",
+  "record": {
+    "title": "公开 mint() 缺少发行授权，任意地址可重复增发 UERII",
+    "detail": {
+      "background": [
+        "UERII 的 Token 合约继承 ERC20，由内部 _mint() 维护总供应量与地址余额。源码注释将其描述为创建时把全部代币预分配给创建者的简单代币，constructor 也向部署者执行了初始发行。",
+        "部署后合约另有公开 mint()，可继续向调用者发行相同数量的代币。完整源码没有 owner 或 minter 角色，也没有为该运行期入口建立入金、签名或其他受控发行依据；注释和构造路径是预分配设计的源码证据，不等同于已核实项目对固定供应的正式承诺。"
+      ],
+      "roles": [
+        {
+          "actor": "合约创建者",
+          "role": "按源码注释和 constructor 路径取得创建阶段的初始发行。"
+        },
+        {
+          "actor": "普通调用者",
+          "role": "无需发行授权即可调用 mint()，把新增代币记入自己的余额，并通过正常转账或交易路径使用。"
+        },
+        {
+          "actor": "交易池及流动性提供者",
+          "role": "新增 UERII 被出售时，池中 USDC 等资产可经正常兑换路径被换出。"
+        }
+      ],
+      "description": [
+        "MainContractFlattened.sol 第 479–483 行注释描述创建时将全部代币预分配给创建者，第 487–490 行 constructor 完成初始发行。这些源码信息为判断后续公开追加发行是否符合原设计提供了依据，而不是仅凭 public 可见性认定漏洞。",
+        "mint()（第 492–495 行）没有修饰器或条件检查，直接执行 _mint(msg.sender, 100000000000000000)。每次新增 10^17 个最小单位，按 decimals() 返回的 6 位小数折合 1000 亿 UERII；没有身份、付款、有效签名、发行额度或调用次数限制。接收者固定为 msg.sender 只确定代币发给谁，并未验证调用者有权发行。",
+        "内部 _mint()（第 373–382 行）检查接收者非零，然后同时增加 _totalSupply 和 _balances[account]。这里真实创建了新的供应与余额，不是覆盖 owner 配置或直接扣减其他持币人的余额；入口可在算术和交易执行条件允许的范围内反复调用。",
+        "已阅读的 DeFiHackLabs PoC 在历史主网分叉中直接调用一次 mint()，随后授权交易路由，将新增 UERII 换成 USDC，再将 USDC 换成 WETH。该复现支持新增余额能够通过正常交易路径兑现；本轮没有重新执行 fork 测试，也未独立核验实际损失金额。"
+      ],
+      "steps": [
+        "普通地址直接调用 UERII.mint()，无需支付资产或提交发行授权凭证。",
+        "_mint() 增加总供应量及该调用者的余额；mint() 没有一次性标记，可被再次调用。",
+        "调用者授权交易路由并出售新增 UERII。公开 PoC 先兑换为 USDC，再兑换为 WETH；它使用一次 mint() 即展示了兑现路径。"
+      ],
+      "fix": [
+        "若设计只需要创建阶段预分配，删除部署后的公开 mint()，保留 constructor 的初始发行。",
+        "若确需后续发行，应先定义合法发行主体或有效业务凭证，再验证该授权，并按协议设计执行适用的发行预算或供应约束。源码没有现成 owner/minter 角色，不能只声称补一个已有 modifier 即可。",
+        "审查所有可到达 _mint() 的外部路径，确保每次追加发行都具备项目要求的发行依据。以上是依据源码提出的建议，未将其描述为项目方已实施的修复。"
+      ]
+    },
+    "snippets": [
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "Token",
+        "start": 479,
+        "end": 500,
+        "notes": [
+          {
+            "from": 487,
+            "contains": "constructor ()",
+            "title": "预期初始发行",
+            "text": "部署阶段已经发行一次。"
+          },
+          {
+            "from": 492,
+            "contains": "function mint() public",
+            "title": "任意地址可增发",
+            "text": "没有角色或发行额度检查。"
+          },
+          {
+            "from": 493,
+            "contains": "_mint( msg.sender",
+            "title": "发行到调用者",
+            "text": "接收人固定不等于拥有发行权限。"
+          },
+          {
+            "from": 481,
+            "contains": "all tokens are pre-assigned to the creator",
+            "title": "创建阶段预分配的设计线索",
+            "text": "源码注释描述向创建者预分配全部代币；结合构造路径判断公开追加发行，不把此注释等同于项目正式固定供应承诺。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "ERC20",
+        "start": 363,
+        "end": 383,
+        "notes": [
+          {
+            "from": 373,
+            "contains": "function _mint",
+            "title": "内部发行操作",
+            "text": "该内部函数处理发行效果，外部发行入口仍需维护项目要求的授权。"
+          },
+          {
+            "from": 378,
+            "contains": "_totalSupply += amount",
+            "title": "增加真实供应",
+            "text": "本次发行增加总供应量。"
+          },
+          {
+            "from": 379,
+            "contains": "_balances[account] += amount",
+            "title": "增加接收者余额",
+            "text": "余额可经正常转账和交易路径使用；不扣减其他持有人的余额。"
+          }
+        ]
+      }
+    ]
+  }
+}

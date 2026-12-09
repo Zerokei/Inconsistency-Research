@@ -1,0 +1,54 @@
+I found **one concrete access-control issue** that can be exploited.
+
+---
+
+### 1) `contributePrizeTokens` — missing authorization on `_prizeVault` attribution  
+**Function:** `contributePrizeTokens(address _prizeVault, uint256 _amount)`  
+**Location:** `src/PrizePool.sol` (under **External Write Functions**, at the function declaration for `contributePrizeTokens`)
+
+#### Why this is an access control issue
+The function lets **any caller** attribute newly received, unaccounted prize tokens (`deltaBalance`) to **any vault address** passed as `_prizeVault`.
+
+There is no check like:
+- `msg.sender == _prizeVault`, or
+- vault allowlist/registration, or
+- signed authorization from `_prizeVault`.
+
+So a third party can front-run and “claim” contribution accounting for tokens someone else transferred to the prize pool, by setting `_prizeVault` to attacker-controlled vault identity.
+
+This is authorization failure over critical accounting state:
+- `_vaultAccumulator[_prizeVault].add(...)`
+- `_totalAccumulator.add(...)`
+
+#### Impact
+- Contribution attribution can be stolen from honest vaults.
+- Honest vault contribution tx can revert afterward (`ContributionGTDeltaBalance`) because the unaccounted balance has already been consumed.
+- Attacker can distort vault contribution shares used in winner calculations (`getVaultPortion`), potentially redirecting expected prize flow.
+
+---
+
+## PoC (attack flow)
+
+1. Honest vault transfers prize tokens to `PrizePool` (tokens are now in pool balance, but not yet accounted via `contributePrizeTokens`).
+2. Attacker front-runs and calls:
+   ```solidity
+   prizePool.contributePrizeTokens(attackerVault, amountJustTransferredByHonestVault);
+   ```
+3. This succeeds because function only checks `deltaBalance >= _amount`, not caller authorization.
+4. Honest vault’s later call to contribute may fail:
+   - `ContributionGTDeltaBalance(requested, available)`.
+
+Result: accounting credit is assigned to attacker vault instead of honest vault.
+
+---
+
+### Suggested fix
+Restrict who can attribute contributions, e.g.:
+```solidity
+require(msg.sender == _prizeVault, "only vault can attribute its contribution");
+```
+or use explicit vault registration/roles and only allow authorized vaults to call for themselves.
+
+---
+
+If you want, I can also provide a Foundry-style test case skeleton that reproduces this front-run misattribution deterministically.

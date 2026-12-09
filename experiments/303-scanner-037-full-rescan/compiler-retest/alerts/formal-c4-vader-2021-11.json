@@ -1,0 +1,352 @@
+{
+  "job": "formal-c4-vader-2021-11",
+  "cases": [
+    "test_cases/vader-v2-h21",
+    "test_cases/vader-v2-m21"
+  ],
+  "alerts": [
+    {
+      "id": "f227acd7bd9911198042b90fa086270695ddab510a887a8cd202fde149706cb5",
+      "detector": "A2",
+      "contract": "LinearVesting",
+      "entry": "vestFor(address,uint256)",
+      "line": 214,
+      "path": "contracts/tokens/vesting/LinearVesting.sol",
+      "source_sha256": "65c1a0e8cfe3253671e7ba162d20ef915469408542de8d221d43a0b1ab9b414c",
+      "task_id": "30096e7ed7fe26f555ca1c4af308f3e7691e74d4c24bc385efca842c56c21510",
+      "answer": {
+        "task_id": "xcc116-b6a6cdea7351633c8abb7a56",
+        "effects": [
+          {
+            "effect": "独立调用 `vestFor(user, amount)` 为任意尚无 vest 记录的受益人建立由调用者出资的 vest 记录，之后受益人可尝试领取该记录对应的 VADER。",
+            "obligation": "Converter 的正常兑换路径要求调用者提供与 `msg.sender`、`amount` 绑定的 Merkle proof，并在兑换中销毁 Vether；但源码没有证明这些是所有第三方出资 vest 记录都必须满足的条件。直接入口只写入受益人的 vest 记录，并从调用者转入 VADER，没有执行兑换或向受益人发送 Converter 的即时兑换部分。",
+            "authorized_sources": "正常兑换的资格凭据来自 Converter 的 proof 与未领取 leaf 检查；正常兑换还销毁调用者的 Vether。就直接资助而言，代码只从 `msg.sender` 拉取 VADER，没有要求受益人签名或 Converter 凭据。",
+            "current_checks": "`vestFor` 只检查 `vest[user].amount == 0`，随后设置记录并执行 `vader.safeTransferFrom(msg.sender, address(this), amount)`；入口没有调用者角色或 proof 检查。受益人之后只能以自己为 `msg.sender` 走 `claimConverted`，并满足开始时间及可领取金额检查。",
+            "entry_difference": "正常路径由用户调用 Converter，Converter 验证 proof、标记 leaf、销毁 Vether、发送一半 VADER，再调用 vesting 写入另一半。独立路径省略 proof 和 Vether 销毁，但写入的记录由独立调用者出资；它不是同一笔 Converter 兑换，也不会产生 Converter 发给用户的即时一半。",
+            "repair_and_legal_paths": "若产品允许第三方资助受益人的 vest，现有入口允许该行为；本项无需据此认定授权违规。若政策要求 vest 记录只能由 Converter 建立，可将该写入限制为已配置的 Converter，并保留 Converter 的正常路径；输入未证明该限制是现行政策，也未证明第三方资助必须保留。",
+            "conditions_or_gaps": "结论限于“独立调用者取得协议兑换资金或绕过兑换资格取得 Converter 兑换款”这一主张：源码显示直接调用者出资，故不支持该主张。实际 token 地址、标准 ERC20 行为及部署意图未提供；独立调用仍可能影响同一用户的空 vest 槽，见下一项。也没有部署事实证明 Converter 与 vesting 的实际连线。",
+            "verdict": "excluded",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0009",
+              "evidence-0014"
+            ]
+          },
+          {
+            "effect": "独立调用先占用合格用户的空 vest 槽，导致该用户随后一次有效的 Converter 兑换失败。",
+            "obligation": "用户的正常 Converter 兑换资格由 proof 及尚未领取的 leaf 约束；此项裁决的是该合法后续操作是否因独立入口改变了同一 `vest[user]` 对象而失败，不额外断言独立调用者本身取得了受保护的兑换权限。",
+            "authorized_sources": "正常上游要求用户提交 `keccak256(abi.encodePacked(msg.sender, amount))` 对应的 proof，且 leaf 尚未领取；成功兑换还要求销毁 Vether。Converter 的构造函数将 vesting 设为调用目标，并对其批准 VADER 转账。该凭据绑定 Converter 的兑换请求，不绑定独立的 `vestFor` 调用。",
+            "current_checks": "接收端只检查目标的 `vest[user].amount == 0`，不检查调用者是否为 Converter。若初始金额为零，独立调用可以写入非零金额；之后 Converter 的有效调用会在嵌套 `vestFor` 的同一检查处失败。外层交易回滚，因此其 `claimed` 更新、Vether 销毁及即时 VADER 转账均不持久。",
+            "entry_difference": "可比起始状态为目标 `vest[user].amount == 0`、用户持有有效且未领取的 proof，且 Converter 与 vesting/token 配置相容。正常路径先进入 Converter，满足 proof 与销毁条件，再由 Converter 写入 vest 并完成兑换。独立路径先由第三方为同一 `user` 写入非零 vest；之后同一用户、同一 proof 和金额的 `convert` 在 `vestFor` 的“Already a vester”检查处失败。失败范围是这次兑换操作，不是整个 Converter 功能永久不可用。",
+            "repair_and_legal_paths": "将该单槽写入限制为已配置的 Converter，可阻止独立调用预占槽，同时在 Converter 正确配置、且仍满足 proof、销毁和资金条件时保留正常路径。若要保留第三方资助功能，应将其设计为不阻断该用户的 Converter 单槽写入；源码不能证明这种替代流程已经存在。受益人可尝试经 `claimConverted` 逐步减少该 vest 金额；只有金额归零后，空槽检查才再次通过。`claim()` 对这种非零 `start` 的记录不是相应领取分支。无法据现有证据保证何时或是否能归零，也不能认定损害不可恢复。",
+            "conditions_or_gaps": "确认条件：目标初始 vest 金额为零；独立调用的 `amount` 经 `uint192` 转换后仍非零，且从调用者转账成功；随后 Converter 请求的 proof 有效、leaf 未领取、Vether 转账可成功，且独立记录尚未归零。正常路径还要求 Converter 与 vesting 使用相容的 VADER token、vesting 地址及 allowance。源码显示接口调用、实现和构造函数配置方式相容，但没有实际部署地址或参数证明这些实例确已绑定；也没有证据证明所有其他可能入口均已穷尽。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0003",
+              "evidence-0009",
+              "evidence-0011",
+              "evidence-0013",
+              "evidence-0014"
+            ]
+          }
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          10
+        ]
+      ]
+    },
+    {
+      "id": "79725a4ff1975b1909479edba478544477ff973c1b6493204fa496323ec5af46",
+      "detector": "E1",
+      "contract": "UniswapV2Pair",
+      "entry": "burn(address)",
+      "line": 159,
+      "path": "contracts/external/UniswapV2Pair.sol",
+      "source_sha256": "65ca52336cba13d8f4fdb98c3185777a8aa0f85fb5d87cbd36e1f2a3ca3caee0",
+      "task_id": "0561eea50f4b89e3e0b86df3688258569821c2d0b622c07dd215a1bb7f51446f",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "address(this) 是 LP 余额账本持有人及执行合约；msg.sender 是未与份额持有人绑定的外部调用者。",
+        "effect": "当 pair 持有 LP 且两项赎回额均大于零时，调用者可触发销毁其全部余额，并指定底层资产接收地址。",
+        "authorization": "入口为 external；路径未校验调用者、份额来源或接收地址与持有人的授权关系。",
+        "legal_explanation": "持有人通过路由器授权并原子赎回属于合法路径，但不能解释任意调用者处置已留在 pair 的份额；转入 pair 本身未将赎回去向绑定到原持有人。",
+        "missing": "无需补充证据；源码已显示开放调用、全额销毁及向指定地址转账。",
+        "source_lines": [
+          160,
+          167,
+          179,
+          180,
+          46
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          2
+        ]
+      ]
+    },
+    {
+      "id": "a16bf8d8eda4d190e0e832e294e7d2bb368ae25ca576fbbdfb4584792be0d611",
+      "detector": "E2",
+      "contract": "VaderPoolV2",
+      "entry": "mintSynth(contract IERC20,uint256,address,address)",
+      "line": 126,
+      "path": "contracts/dex-v2/pool/VaderPoolV2.sol",
+      "source_sha256": "a097739074b29d5554c23a1de5d1cd59f4617e5c4c8187947266ad396db8e3fd",
+      "task_id": "0c0bb74cd47ea329c0cf7c8d52625cb1656e54486726022e944319bda3d94fa6",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "入口由编译器声明为 external function；msg.sender 可公开调用。",
+        "effect": "成功时从 from 扣取 nativeDeposit 至合约，并向 to 铸造合成资产。",
+        "authorization": "from 对合约的代扣授权约束执行者及可扣额度，但源码未要求 msg.sender == from，也未验证其受 from 委托。",
+        "legal_explanation": "持有人本人调用属合法路径；但其他调用者也能指定 from、金额和 to。若 from 已授权合约且代扣成功，调用者即可决定该笔扣款，超出仅授予合约的权限。",
+        "missing": "具体代币实现未绑定；结论以其正常 transferFrom 授权机制及成功执行为条件。",
+        "source_lines": [
+          129,
+          132,
+          138,
+          166
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "2e83a719551ef25957f76d613bcef31d97700dd06d2a6003de829bc70d4e324b",
+      "detector": "E2",
+      "contract": "VaderPoolV2",
+      "entry": "mintFungible(contract IERC20,uint256,uint256,address,address)",
+      "line": 284,
+      "path": "contracts/dex-v2/pool/VaderPoolV2.sol",
+      "source_sha256": "a097739074b29d5554c23a1de5d1cd59f4617e5c4c8187947266ad396db8e3fd",
+      "task_id": "3b376d19e26ff24c906b069e90fcc8a3ffe3e9dd994db324884901f8e60e6949",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "入口是 external 函数；msg.sender 可为任意调用者。",
+        "effect": "若转账成功，调用者可指定 from、两种资产的存入量及 LP 接收人。",
+        "authorization": "transferFrom 的执行者是池合约；from 对池的额度授权不等于授权 msg.sender 指挥使用。",
+        "legal_explanation": "持有人本人或有效受托人调用可属合法路径；但源码未校验调用者与 from 的授权关系。额度及余额仍限制实际转账，不能消除此越权路径。",
+        "missing": "未见签名、委托或调用者身份校验；成立条件是 from 对池有足够授权和余额，且交易成功。",
+        "source_lines": [
+          290,
+          302,
+          303,
+          332
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          2
+        ]
+      ]
+    },
+    {
+      "id": "43285e7c176d7b1a18184dd24ea2f0a323ff6e2107d38ef5127652343939a192",
+      "detector": "E3",
+      "contract": "VaderPoolV2",
+      "entry": "mintSynth(contract IERC20,uint256,address,address)",
+      "line": 126,
+      "path": "contracts/dex-v2/pool/VaderPoolV2.sol",
+      "source_sha256": "a097739074b29d5554c23a1de5d1cd59f4617e5c4c8187947266ad396db8e3fd",
+      "task_id": "05738924362ad96a9c2f52092a89d369d1ccb29dd744632737b52625266ad7b4",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "编译器声明为 external 函数；外层调用者可传入 to、from 与 nativeDeposit，实际调用 Synth mint 的是池合约。",
+        "effect": "mint 的是 ERC20 数量 amountSynth（按存款和储备计算），受益人 to 可由调用者指定。",
+        "authorization": "from 对池的 allowance 授权划转存款；Synth 的 onlyOwner 约束授权池执行 mint，但未将受益人绑定到 from 或调用者。",
+        "legal_explanation": "若 from 已授权池划款、池是 Synth owner，而持有人未授权该调用者指定受益人，调用者仍可令权益发给其指定的 to，超出存款授权范围。持有人本人或有效委托指定 to 则属合法路径。",
+        "missing": "未见 SynthFactory 的 owner 配置及持有人对受益人安排的额外授权；结论针对满足 onlyOwner 的成功调用。",
+        "source_lines": [
+          132,
+          138,
+          151,
+          166,
+          48
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "8f5e8a4be568620f7de0c47a66bbc189c4a7656ee16585181c9b74b9e717b2fe",
+      "detector": "E3",
+      "contract": "VaderPoolV2",
+      "entry": "mintFungible(contract IERC20,uint256,uint256,address,address)",
+      "line": 284,
+      "path": "contracts/dex-v2/pool/VaderPoolV2.sol",
+      "source_sha256": "a097739074b29d5554c23a1de5d1cd59f4617e5c4c8187947266ad396db8e3fd",
+      "task_id": "417736a58c40cba7cc9bb1e3fa17e306d2e3e7cd48be0384883a0baadff73ade",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "编译器声明确认入口为 external 函数；普通调用者可提交参数。",
+        "effect": "LP 是可替代代币；受益人由 to 指定，发行量 liquidity 依存入量计算。",
+        "authorization": "LPToken 由池持有并允许 owner 铸币（第24、72行）；这授权执行者池，不等于存款人授权调用者分配权益。",
+        "legal_explanation": "若 from 是已批准池转账的第三方，调用者可令其资产进入池，却将 LP 铸给任意 to；代码未绑定 from 与 to，也未验证该受益人获授权（第303、332行）。这是超出仅转账批准范围的条件性效果。本人出资并自行决定受益人则属合法路径。",
+        "missing": "源码不能排除第三方另有明确授权 to；该授权若存在，此情形不构成越权。",
+        "source_lines": [
+          24,
+          72,
+          303,
+          309,
+          332
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          2
+        ]
+      ]
+    },
+    {
+      "id": "cfd579fdd2dac9092f5b6d5a65d14185a8cc19f9eab75df7bd5e613152f8a6c6",
+      "detector": "E3",
+      "contract": "BasePool",
+      "entry": "mint(address)",
+      "line": 149,
+      "path": "contracts/dex/pool/BasePool.sol",
+      "source_sha256": "67b78460e3f1cb6b71e65b05100f59164b46241403ecfb2e1b1c2f3524498f3e",
+      "task_id": "ba0527f2e780dbfc4dfe0593fa43d2ec3430adb9d1809aa50d0526be3ff586bf",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "编译器声明为 external function；任意 msg.sender 可调用，并自行指定 to。",
+        "effect": "成功时 BasePool 按余额增量计算流动性，给 to 铸造一个 NFT，余额加一。",
+        "authorization": "未见调用者身份、资产提供者与受益人授权之间的校验。若余额增量含他人未授权的资产，调用者仍可决定将权益授予 to，超出该提供者授权范围。",
+        "legal_explanation": "最强合法解释是调用者先提供资产，并将权益授予自己或获其授权的受益人；但代码按池的总余额差计算，未将增量绑定到调用者，故不能解释所有成功路径。",
+        "missing": "未见将余额增量归属或授权绑定到调用者的依据。",
+        "source_lines": [
+          149,
+          150,
+          158,
+          181,
+          288
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          14
+        ]
+      ]
+    },
+    {
+      "id": "3f8a414e3829b895e5d215a67bb4300390dc4d35efae0e7fb8b8dd4c3590961c",
+      "detector": "E3",
+      "contract": "VaderPool",
+      "entry": "mint(address)",
+      "line": 149,
+      "path": "contracts/dex/pool/BasePool.sol",
+      "source_sha256": "67b78460e3f1cb6b71e65b05100f59164b46241403ecfb2e1b1c2f3524498f3e",
+      "task_id": "5031bc1b8cef327dc0bdb5cf0edf6d5dc8f10971d5a3aa32e80cd0bb238fda7a",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "入口为 BasePool.mint(address)，编译器声明为 external function；msg.sender 可调用并传入 to。",
+        "effect": "成功时向 to 铸造一枚 NFT，_balances[to] 加一；对应 position 的流动性取决于本次计入的存款。",
+        "authorization": "未见按 msg.sender 或授权凭证核验权益归属；计算使用池内余额相对储备的全部差额。",
+        "legal_explanation": "正常合法路径是出资者存入资产并指定受益人。但若池中已有他人尚未计入储备的余额差额，任意调用者仍可将该差额计作存款并指定 NFT 受益人，效果可能超出其授权。",
+        "missing": "源码未将余额差额绑定到出资人，也未提供能证明其有权处分该差额的授权检查。",
+        "source_lines": [
+          150,
+          156,
+          158,
+          181,
+          183
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          15
+        ]
+      ]
+    },
+    {
+      "id": "5c3e0bc5f6249dcedf98fc7cd688ffeffd734435adf87cbac2675561a4db0db4",
+      "detector": "E3",
+      "contract": "UniswapV2Pair",
+      "entry": "mint(address)",
+      "line": 132,
+      "path": "contracts/external/UniswapV2Pair.sol",
+      "source_sha256": "65ca52336cba13d8f4fdb98c3185777a8aa0f85fb5d87cbd36e1f2a3ca3caee0",
+      "task_id": "08c92cb49df0ec4ec645973439c2ad3b4f760873ede7981e983a970f9cfb7b3a",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "入口由编译器声明确认为外部函数 mint(address)；msg.sender 无须证明是出资人或受托人。",
+        "effect": "余额高于储备且算出的流动性为正时，调用者可指定 to，Pair 将相应 LP 余额记入该地址。",
+        "authorization": "源码未将调用者、受益人或铸造数量绑定到出资人授权；数量仅按余额差及储备公式计算。",
+        "legal_explanation": "若他人转入的资产尚未计入储备，任意调用者可指定受益人并取得该路径产生的 LP 权益，超出可见授权范围。若持有人本人或有效受托人原子调用并指定受益人，则属合法路径。",
+        "missing": "源码未证明余额差的来源或出资人意图；结论限于存在未计入储备的他人资产且调用者未经授权的成功路径。",
+        "source_lines": [
+          132,
+          136,
+          150,
+          151,
+          41
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          18
+        ]
+      ]
+    },
+    {
+      "id": "4f73f0d81e39ca5ffc0c44721636557f2c1e6d457d3f46c8af652340e276c3ae",
+      "detector": "E3",
+      "contract": "XVader",
+      "entry": "enter(uint256)",
+      "line": 28,
+      "path": "contracts/x-vader/XVader.sol",
+      "source_sha256": "aa9a48081a12bd37e86c392bde065ecba469c3350e93cde843e02fcfe8c499c9",
+      "task_id": "b0deb86db96c0e0cf9d9a9699ab11ea55b31eda3c8996b50b6aa9be20ffa821d",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "编译器声明表明 enter(uint256) 是 external 函数；msg.sender 同时是请求人和受益人，XVader 内部执行铸币。",
+        "effect": "余额增加的是计算所得 xVADER 份额：按 _amount 与总份额、VADER 余额的比例计算；不是必然等于 _amount。",
+        "authorization": "正常路径按 XVader 的兑换规则，以调用者授权转入的 VADER 换取份额；未见其他主体审批或额外额度限制。",
+        "legal_explanation": "铸币先于 transferFrom，且调用未检查返回值。若配置的 IERC20 未转账却返回 false，调用仍可成功，调用者获得无对应入金的份额，超出入金兑换范围；此条件下确认超越授权。",
+        "missing": "材料未包含 IERC20 接口及实际配置代币实现，无法确认该条件是否适用于具体部署；但源码存在此未校验路径。",
+        "source_lines": [
+          28,
+          40,
+          42,
+          45,
+          257
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          33
+        ]
+      ]
+    }
+  ]
+}

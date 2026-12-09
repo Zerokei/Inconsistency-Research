@@ -1,0 +1,82 @@
+I found **2 access-control/authorization issues** that are material.
+
+---
+
+### 1) `TokenSale.addMeByRC()` — improper authorization (`tx.origin`-based)
+**Location:** `MainContractFlattened.sol` and `RC.sol`, in `TokenSale` (around the `addMeByRC` function near the end of file)
+
+```solidity
+function addMeByRC() public {
+    require(tx.origin == owner);
+    rc[msg.sender]  = true;
+    emit NewRC(msg.sender);
+}
+```
+
+**Why vulnerable:**
+- This function grants privileged `rc` role, but it does **not** require `msg.sender == owner` (or `onlyOwner`).
+- It uses `tx.origin`, which is unsafe for authorization.
+- Any malicious contract can get itself whitelisted as `rc` if it can make the owner EOA initiate a transaction to it (phishing / callback pattern).
+
+**Impact:**
+- Once whitelisted, attacker can call privileged `onlyRC` functions, especially:
+  - `claim(address _buyer, uint256 _amount)` to transfer sale tokens arbitrarily.
+  - `buyFromRC(...)` pathways as an authorized RC.
+- This is effectively privilege escalation to token-draining authority.
+
+**PoC (conceptual):**
+1. Attacker deploys `MaliciousRCProxy` with:
+   ```solidity
+   function attack(TokenSale ts) external {
+       ts.addMeByRC(); // msg.sender = MaliciousRCProxy, tx.origin = owner (if owner called this)
+   }
+   function drain(TokenSale ts, address to, uint256 amt) external {
+       ts.claim(to, amt); // succeeds because proxy is now rc=true
+   }
+   ```
+2. Owner is tricked into calling `MaliciousRCProxy.attack(ts)`.
+3. `TokenSale.addMeByRC()` passes (`tx.origin == owner`) and whitelists attacker contract.
+4. Attacker calls `drain` and transfers tokens out via `claim`.
+
+**Fix:**
+- Replace with strict owner-controlled registration:
+  ```solidity
+  function addRC(address rcAddr) external onlyOwner { rc[rcAddr] = true; }
+  ```
+- Never use `tx.origin` for auth.
+
+---
+
+### 2) `KYCBase.buyImplementation()` — signature not bound to contract (replay authorization bypass)
+**Location:** `MainContractFlattened.sol` and `RC.sol`, in `KYCBase.buyImplementation` (around hash creation)
+
+```solidity
+bytes32 hash = sha256("Eidoo icoengine authorization", address(0), buyerAddress, buyerId, maxAmount);
+address signer = ecrecover(hash, v, r, s);
+```
+
+**Why vulnerable (authorization scope flaw):**
+- The signed message uses `address(0)` instead of the current contract address.
+- Therefore, a valid KYC signature is reusable across multiple deployed sale contracts using same signers and fields.
+- This breaks intended per-contract authorization domain separation.
+
+**Impact:**
+- A user can reuse one valid signature in other RC/RCpro contracts and bypass intended sale-specific approval boundaries.
+- `alreadyPayed` is per-contract storage, so cap tracking is also bypassed across contracts.
+
+**PoC (conceptual):**
+1. User obtains valid `(v,r,s)` for `(buyerAddress, buyerId, maxAmount)`.
+2. Uses it in `RC_A.buyTokens(...)` up to max.
+3. Reuses same `(v,r,s)` in `RC_B.buyTokens(...)` (or another deployment).
+4. Verification passes again because hash is not contract-specific; user buys again beyond intended global authorization.
+
+**Fix:**
+- Bind signature to this contract:
+  ```solidity
+  bytes32 hash = sha256("Eidoo icoengine authorization", address(this), buyerAddress, buyerId, maxAmount);
+  ```
+- Prefer EIP-712 typed structured data + nonce/expiry.
+
+---
+
+If you want, I can provide a **minimal Foundry test PoC** for issue #1 (privilege escalation + token drain), which is the highest severity access-control bug here.

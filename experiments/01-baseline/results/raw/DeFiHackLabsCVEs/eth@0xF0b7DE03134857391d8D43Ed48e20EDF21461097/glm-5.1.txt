@@ -1,0 +1,68 @@
+After analyzing the smart contracts, I've identified a critical access control vulnerability in the NFT contract.
+
+## Vulnerability Analysis
+
+### 1. NFT.sol `init` function (Critical)
+
+The `init` function in the NFT contract has **no access control** and **no initialization guard**:
+
+```solidity
+function init(
+    address newOwner,
+    string calldata tokenName,
+    string calldata tokenSymbol
+) external {
+    _transferOwnership(newOwner);
+    _tokenName = tokenName;
+    _tokenSymbol = tokenSymbol;
+    // register interfaces...
+}
+```
+
+**Issues:**
+1. No `onlyOwner` modifier - anyone can call this function
+2. No `require(!initialized, ...)` check - can be called multiple times
+3. Transfers ownership to any specified address
+4. Modifies critical state variables (token name, symbol)
+
+**Impact:** An attacker can call `init` on the `depositNFT` or `fundingNFT` contracts used by DInterest to:
+- Take ownership of the NFT contract
+- Mint fake deposit/funding NFTs via `mint()`
+- Burn legitimate NFTs via `burn()`
+- Withdraw funds from the DInterest pool using fake deposit NFTs
+
+### Proof of Concept
+
+```javascript
+// Attacker takes over the depositNFT contract
+await depositNFT.init(attackerAddress, "FakeName", "FakeSymbol");
+
+// Attacker is now the owner and can mint arbitrary NFTs
+await depositNFT.mint(attackerAddress, fakeDepositId);
+
+// Attacker can also burn legitimate users' NFTs
+await depositNFT.burn(legitimateDepositId);
+
+// Attacker withdraws funds using fake deposit
+await dInterest.withdraw(fakeDepositId, fakeFundingId);
+```
+
+### 2. MPHToken.sol `init` function (Medium)
+
+```solidity
+function init() public {
+    require(!initialized, "MPHToken: initialized");
+    initialized = true;
+    _transferOwnership(msg.sender);
+}
+```
+
+Has an initialization guard but no access control - front-running vulnerability where the first caller becomes the owner and can mint unlimited tokens via `ownerMint()`.
+
+---
+
+**Output:**
+
+1. Function `init` in NFT.sol (lines ~645-660 in MainContractFlattened.sol) has access control issues. Reason: The `init` function transfers ownership to any specified address and modifies critical state variables (token name, symbol, interface registrations) without any access control (`onlyOwner` modifier) or initialization guard. Any external address can call this function at any time—even after the contract is already initialized—to take ownership of the NFT contract. Once owner, they can mint/burn NFTs at will, allowing theft of funds from the DInterest pool. It should be protected by both an `onlyOwner` modifier and an initialization check (e.g., `require(!initialized, "NFT: initialized")`).
+
+2. Function `init` in MPHToken.sol (lines ~9-13) has access control issues. Reason: The `init` function sets the contract owner to `msg.sender` without restricting who can call it. While it has an initialization guard, any external address can front-run the legitimate deployer's transaction to become the owner, gaining the ability to mint unlimited MPH tokens via `ownerMint()`. It should be protected by an access control mechanism such as requiring the caller to be the contract deployer or a designated initializer.

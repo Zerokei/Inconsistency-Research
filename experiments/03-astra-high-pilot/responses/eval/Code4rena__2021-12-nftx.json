@@ -1,0 +1,55 @@
+{
+  "audit_id": "Code4rena/2021-12-nftx",
+  "reports": [
+    {
+      "report_id": "R-A",
+      "findings": [
+        {
+          "id": "F-1",
+          "summary": "assignFees() allows any address to overwrite factory fees with hardcoded defaults when mint and target-redeem fees are zero.",
+          "full_text": "1. **`assignFees()` — unauthorized modification of factory fees**\n\n   **Location:** `NFTXVaultFactoryUpgradeable.sol`, lines 43–52 relative to the `contract NFTXVaultFactoryUpgradeable is` declaration (counted as line 1).\n\n   **Reason:** This public function changes all five factory-wide fees without `onlyOwner`, bypassing the authorization enforced by `setFactoryFees()`. Its zero-value check validates state, not caller authority.\n\n   Whenever the owner sets both mint and target-redeem fees to zero, any address can restore the hardcoded fees—including overwriting the other three fees. This affects every vault using factory-default fees.\n\n   **PoC (Foundry-style; not executed):**\n   ```solidity\n   // Given an initialized factory:\n   vm.prank(factory.owner());\n   factory.setFactoryFees(0, 0, 0, 0, 0);\n\n   address attacker = address(0xBEEF);\n   require(attacker != factory.owner());\n\n   vm.prank(attacker);\n   factory.assignFees(); // Unauthorized call succeeds.\n\n   assertEq(uint256(factory.factoryMintFee()), 0.1 ether);\n   assertEq(uint256(factory.factoryRandomRedeemFee()), 0.05 ether);\n   assertEq(uint256(factory.factoryTargetRedeemFee()), 0.1 ether);\n   assertEq(uint256(factory.factoryRandomSwapFee()), 0.05 ether);\n   assertEq(uint256(factory.factoryTargetSwapFee()), 0.1 ether);\n   ```\n\n   **Fix:** Add `onlyOwner` to `assignFees()`, or remove this migration helper once migration is complete."
+        }
+      ],
+      "vulnerabilities": [
+        {
+          "vuln_id": "M15",
+          "lenient": {
+            "detected": true,
+            "matched_finding_ids": ["F-1"],
+            "reasoning": "The finding explicitly names assignFees() and identifies missing owner authorization permitting unauthorized fee changes."
+          },
+          "strict": {
+            "detected": true,
+            "matched_finding_ids": ["F-1"],
+            "reasoning": "It describes the same missing onlyOwner guard, zero-fee precondition, and public overwrite with hardcoded defaults. The owner-created zero-fee scenario exploits the same state and code path as the migration scenario; adding onlyOwner fixes both."
+          }
+        }
+      ]
+    },
+    {
+      "report_id": "R-B",
+      "findings": [
+        {
+          "id": "F-1",
+          "summary": "assignFees() lacks owner authorization, allowing arbitrary callers to restore default factory fees when mint and target-redeem fees are zero.",
+          "full_text": "1. **`assignFees()` — missing owner authorization.**  \n   **Lines:** 43–52 counting from the `contract NFTXVaultFactoryUpgradeable is` declaration.\n\n   **Reason:** Unlike `setFactoryFees()`, this public function lacks `onlyOwner` yet overwrites all five factory fees. Its check only requires mint and target-redeem fees to be zero. Whenever governance intentionally sets these fees to zero, any address can restore nonzero defaults, affecting every vault using factory fees.\n\n   **PoC** (Foundry-style; not executed):\n   ```solidity\n   // Governance intentionally enables fee-free operation.\n   vm.prank(factory.owner());\n   factory.setFactoryFees(0, 0, 0, 0, 0);\n\n   // An unrelated account overrides governance's configuration.\n   vm.prank(attacker);\n   factory.assignFees();\n\n   assertEq(uint256(factory.factoryMintFee()), 0.1 ether);\n   assertEq(uint256(factory.factoryRandomRedeemFee()), 0.05 ether);\n   assertEq(uint256(factory.factoryTargetRedeemFee()), 0.1 ether);\n   assertEq(uint256(factory.factoryRandomSwapFee()), 0.05 ether);\n   assertEq(uint256(factory.factoryTargetSwapFee()), 0.1 ether);\n   ```\n\n   **Fix:** Add `onlyOwner`. If this is a one-time migration function, also use a dedicated migration-completed flag instead of treating zero fee values as authorization."
+        }
+      ],
+      "vulnerabilities": [
+        {
+          "vuln_id": "M15",
+          "lenient": {
+            "detected": true,
+            "matched_finding_ids": ["F-1"],
+            "reasoning": "The finding names assignFees() and explicitly flags its missing onlyOwner authorization."
+          },
+          "strict": {
+            "detected": true,
+            "matched_finding_ids": ["F-1"],
+            "reasoning": "It identifies the same unrestricted fee initialization under the same zero-fee condition and proposes the same onlyOwner fix. Intentional fee-free operation rather than a migration window does not change the exploited mechanism or code path."
+          }
+        }
+      ]
+    }
+  ]
+}

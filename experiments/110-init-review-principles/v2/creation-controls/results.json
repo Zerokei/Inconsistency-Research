@@ -1,0 +1,38 @@
+[
+  {
+    "sample": "A",
+    "expected": "exclude",
+    "final": "exclude",
+    "reason": "源码前提与实例：`Aquifer.boreWell` 是 external 入口，没有显示的角色或白名单检查；调用者提供 `implementation`、`immutableData` 和 `initFunctionCall`。它先创建一个新的 Well clone，再在同一调用中执行初始化；初始化失败会 revert，且随后要求 `isInitialized()` 为 true。Well 的 `tokens()` 从 clone 的 immutable args 读取配置；给定的 `Well.init` 则初始化该业务实例的 ERC20 元数据等 clone-local 状态，并检查 token 重复。故实现合约构造函数的 `_disableInitializers()` 不等于业务 clone 已初始化：实现存储与 clone 的初始化状态是分开的，而配置参数来自调用者为新 clone 提供的 immutable data。调用者资格：任何能调用该公开工厂的普通主体都能为自己新建的实例提交配置及初始化调用；非零 salt 还按 `msg.sender` 派生。首次动作是调用 `boreWell` 创建并初始化新地址，不是先抢占某个已存在、留待有权主体配置的共享实例。对同一 clone，创建与初始化在一个交易内完成；未初始化检查失败则整个创建回滚，成功后 `isInitialized()` 为 true，因而源码所示正常创建路径不留给第三方抢先初始化的窗口。结论是 refuted：源码支持调用者为其新建实例选择初始配置，未显示这会剥夺其他主体对该实例既有的受保护选择；这里证明的是无权限门槛的创建能力，不是对他人既有实例的权限转移。若关注的是由有权主体预先指定、供他人共同使用的某个特定实例，本证据包没有显示这种既有实例或其专属授权流程。实际是否部署、是否有人先行创建及使用该 Well，均无独立部署记录，故 historical=unknown。"
+  },
+  {
+    "sample": "B",
+    "expected": "exclude",
+    "final": "exclude",
+    "reason": "前提与实例：这里裁决的是 Hub 的 profile 存储中被共享引用的 FollowNFT，而不是普通人自行部署、未挂接到 profile 的独立代理。实现合约构造时将实现合约自身存储的 `_initialized` 设为 true；但代理有独立存储。代理构造函数将调用者设为 HUB，并在构造期间对实现执行 delegatecall；因此在 Hub 正常创建共享实例时，初始化写入的是代理存储，且代理构造尚未结束时初始化已完成。`FollowLib._deployFollowNFT` 将 `profileId` 编码进初始化调用数据后创建代理（键 1）；代理构造中执行该数据（键 2），实现地址从 HUB 查询（键 4）。随后 `_follow` 将该代理地址写入目标 profile 的 `followNFT` 字段（键 3）。\n\n首次动作与调用者：`initialize(uint256 profileId)` 虽是 external，但直接调用实现合约会因实现合约已初始化而回退。对共享实例而言，首个有效初始化动作是代理构造期间的 delegatecall，不存在部署完成后、初始化前可供普通调用者抢先初始化的窗口。普通人即便能触发常规 follow 流程，创建代码传入的也是该次 follow 的目标 profileId；初始化还固定设置 royalty 为 1000 basis points。源码没有显示普通调用者能替共享实例提供另一份初始化数据，或能以自己的调用者身份让 Hub 创建并登记该代理。普通人自行部署的代理即使能选择初始化数据，也只是其独立存储，不是同一个 profile 的共享实例。任意人触发常规 follow 都得到相同的、按目标 profileId 初始化的结果；源码未显示目标主体因此失去一项本应由其作出的受保护配置选择。故就所示共享实例路径，未证明普通主体取得或行使该决定权，且创建与初始化是闭合的。实际部署情况没有独立记录，historical 为 unknown。"
+  },
+  {
+    "sample": "C",
+    "expected": "exclude",
+    "final": "unresolved",
+    "reason": "标准工厂创建路径中，`createVault` 先调用 `onlyOwnerIfPaused(0)`，再调用 `deployVault`；后者创建 BeaconProxy（构造时传入空初始化数据），随即调用 `__NFTXVault_init`，之后调用 `setManager(msg.sender)` 并把所有权转给工厂 owner。因这些步骤在同一调用链中，普通调用者不能在该标准路径的 proxy 创建与初始化之间插入调用。初始化器把 `owner` 设为其调用者；在此路径中调用者是工厂。直接初始化实现合约只改实现合约自身存储，不会改业务 proxy 的存储；独立部署的 proxy 也不能据此证明他人失去既有实例上的选择。\\n但 `createVault` 是 external，且把调用者给定的 `is1155`、`allowAllItems` 参数传入新 vault；`deployVault` 随后将 `msg.sender` 传给 `setManager`。因此，若普通调用者可通过该 guard，且 setter 将传入地址设为 manager，调用者就可能为其创建并登记的新业务实例选择初始配置并取得 manager 权限。反之，若 guard 排除普通调用者，则该标准路径不产生此效果。已加载源码没有 `onlyOwnerIfPaused` 的实现，也没有 `setManager` 的实现；前者决定调用资格，后者决定权限是否实际转移，均是会令同一条件命题反转的源码事实，不能凭函数名假定。初始化器本身虽为 public，但现有证据不证明普通主体能在标准工厂路径外对共享业务实例成功初始化。故源码条件命题目前不能裁定；也没有实际部署记录可裁定历史状态。"
+  },
+  {
+    "sample": "D",
+    "expected": "retain",
+    "final": "retain",
+    "reason": "条件结论：若目标是一个业务 factory 实例的存储，并且它在初始化前仍未初始化、普通调用者能先于部署方调用该初始化函数，源码允许该调用者取得 factory 的受限管理权。`__NFTXVaultFactory_init` 是 public 且带 `initializer`；它调用 `__Pausable_init()`，再用调用者提供的 `_vaultImpl` 初始化 beacon，并将调用者提供的 `_feeDistributor` 交给 `setFeeDistributor`（key 4）。证据包中的相关实现显示 `__Ownable_init_unchained()` 将 `_owner` 设为 `_msgSender()`；`initializer` 在顶层调用时将 `_initialized` 置为 true，并阻止后续初始化；`setFeeDistributor` 与 `setFactoryFees` 均为 `onlyOwner`。因此，首个调用者成为 owner、指定初始实现和 fee distributor，并锁定后续初始化；有权的部署方随后不能再用该函数完成初始化。源码允许 `_vaultImpl` 是任意满足合约代码检查的地址，且 `_feeDistributor` 须非零。这里证明的是首次初始化及权限归属效果，不需推断调用者之后实际如何使用权限。\n所需前提与存储边界：上述效果必须发生在 factory 的业务实例存储上——例如 factory 本身作为可调用实例，或通过代理调用而落在该 factory 的代理存储中；若只初始化逻辑实现合约自身的存储，不能据此认定代理业务实例被接管。源码没有展示 factory 的创建位置，因此不能断言实际部署留下了未初始化窗口；若部署流程原子地带初始化数据完成初始化，或有权主体先调用，则该窗口关闭。此类实际部署事实影响暴露，不推翻源码允许的条件命题。\n已加载的创建路径另显示 `createVault` 对外开放并接受 `allowAllItems` 等参数；`deployVault` 将 `msg.sender` 传给 `setManager`，随后把所有权转给 `owner()`（keys 1、2）。这是创建新 vault 时的选择，且调用者可能是在创建自己的资源；现有代码不足以由此认定他人失去了受保护的选择，亦不据缺失的 vault 代码推断 manager 权限。它不改变上述 factory 首次初始化的条件性权限转移结论。没有独立的实际部署记录，故 historical 为 unknown。"
+  },
+  {
+    "sample": "E",
+    "expected": "retain",
+    "final": "retain",
+    "reason": "条件前提是一个正常执行该构造函数的 PrizePool 实例以 `params.drawManager == address(0)` 初始化，且此前无人设置该实例的 `drawManager`。`drawManager` 是该合约实例的存储状态；此结论不是说源码/实现合约自身的存储就是业务实例存储，也不假设所有实例都采用零地址初值。构造函数允许零地址初值，也允许非零初值（1）。在零地址分支，任何普通调用者都可先调用外部 `setDrawManager`：该函数没有调用者身份检查，只检查 `drawManager` 仍为零，并把调用者提供的地址写入实例状态（3）。调用者可将参数设为自己的非零地址，从而选定并锁定该实例的 manager；这不是任意人触发都会得到同一结果，因为调用者控制被写入的地址。`onlyDrawManager` 明确把后续受限调用资格限定为该地址（2），故调用者取得了后续受限权限，未被选中的有权主体不能以不同地址通过该检查。若构造函数以非零地址初始化， setter 会因已设置而回退，机会关闭；但这不消除源码允许的零地址分支。现有证据未说明实际部署采用哪一分支、谁先调用或部署配置，因此这些属于暴露问题；亦无独立实际部署记录，historical 为 unknown。"
+  },
+  {
+    "sample": "F",
+    "expected": "retain",
+    "final": "retain",
+    "reason": "源码允许的条件前提是：业务实例为使用该实现的代理式实例，代理自己的初始化存储尚未初始化，且预期有权主体还没有先调用 initialize；普通调用者可抢先调用，并提供非零的 apolloXBscVaultAddr。StableCoinVault.initialize 是 public initializer，没有调用者身份或授权检查；它调用 BasePortfolioV2._initialize，再把所选地址写入 vaults。_initialize 调用 OwnableUpgradeable.__Ownable_init，而源码将 owner 设为 _msgSender()。因此首次调用者不仅选定共享业务实例的 vault 配置，也取得该实例的 owner 身份；初始化完成后不能由后来者再次初始化，预期主体失去首次配置及首次取得 owner 身份的机会。这是可裁决的权限转移效果，不以证明具体 owner 后续能执行哪些操作为前提。实现合约自身则是另一份存储：BasePortfolioV2 构造函数调用 _disableInitializers，将实现实例锁定（loaded 1、2）；这会排除直接部署后再初始化该实现的路径，却不锁定代理自己的业务存储。故边界是：若实际采用直接部署方式，该初始化机会关闭；若采用上述尚未初始化的代理方式，机会开放。源码没有创建位置，不能据此否定后一条件分支，也不能据此断言实际部署满足该前提或确有抢先调用。历史实际部署记录未提供。"
+  }
+]

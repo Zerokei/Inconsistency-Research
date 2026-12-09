@@ -1,0 +1,118 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed both supplied Solidity units, including ownership, administrative operations, balances, allowances, and blacklist enforcement. Equivalent defects across the two units are merged.",
+  "findings": [
+    {
+      "id": "AUTH-001",
+      "title": "Anyone can replace the administrator through owned()",
+      "authorization_rule": "Administrative authority is initialized to the deployer and may subsequently be transferred only by the current owner.",
+      "rule_basis": "Source-supported rule: MorphToken initializes owner to msg.sender, transferOwnership requires onlyOwner, and minting and blacklist management are explicitly documented as admin-only.",
+      "locations": [
+        {
+          "file": "unit_001.sol",
+          "line": 16,
+          "evidence": "Public owned() unconditionally assigns owner = msg.sender."
+        },
+        {
+          "file": "unit_002.sol",
+          "line": 12,
+          "evidence": "The same unrestricted owned() function is present."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 29,
+          "evidence": "transferOwnership is protected by onlyOwner."
+        },
+        {
+          "file": "unit_002.sol",
+          "line": 25,
+          "evidence": "transferOwnership is protected by onlyOwner."
+        }
+      ],
+      "reachable_path": [
+        "An arbitrary non-owner calls inherited owned() on MorphToken.",
+        "The call overwrites owner with the caller's address.",
+        "The caller can subsequently pass onlyOwner and invoke mintTokens, blacklistAccount, or transferOwnership."
+      ],
+      "preconditions": [
+        "A MorphToken instance using either supplied implementation exists.",
+        "The caller need not have tokens, allowances, or existing administrative authority."
+      ],
+      "impact": "An unauthorized caller can seize administration, mint tokens to itself, change blacklist restrictions, and displace the legitimate owner.",
+      "counterevidence_considered": [
+        "Under Solidity 0.4.18, constructor naming is case-sensitive: owned() does not match Owned and is an ordinary public function.",
+        "MorphToken's constructor correctly initializes owner, but does not prevent later calls to owned().",
+        "The onlyOwner checks on privileged operations read the overwritten owner value and therefore do not prevent this takeover."
+      ],
+      "root_cause": "B4: the public ownership setter bypasses the entire owner-change authorization gate. Corruption of administrative authority is a consequence of that uncovered entry point.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-002",
+      "title": "Delegated transfers bypass blacklist restrictions",
+      "authorization_rule": "Blacklisted accounts must not transfer funds; transfer admission also excludes blacklisted recipients.",
+      "rule_basis": "The blacklistAccount comment explicitly states that blacklisted users cannot transfer funds. transfer checks both sender and recipient blacklist status. Applying these restrictions to delegated movement is a source-supported inference, reinforced by transferFrom being described as sending tokens on the holder's behalf.",
+      "locations": [
+        {
+          "file": "unit_001.sol",
+          "line": 194,
+          "evidence": "Blacklist documentation states that blacklisted users are not able to transfer funds."
+        },
+        {
+          "file": "unit_002.sol",
+          "line": 190,
+          "evidence": "The same blacklist policy is documented."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 75,
+          "evidence": "transfer rejects blacklisted senders and recipients."
+        },
+        {
+          "file": "unit_002.sol",
+          "line": 71,
+          "evidence": "transfer rejects blacklisted senders and recipients."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 102,
+          "evidence": "transferFrom checks balance, allowance, positive amount, and addition safety, then updates balances without checking blacklist status."
+        },
+        {
+          "file": "unit_002.sol",
+          "line": 98,
+          "evidence": "The same transferFrom admission predicate omits blacklist status."
+        }
+      ],
+      "reachable_path": [
+        "A funded holder approves a spender; approval may occur before or after blacklisting.",
+        "The legitimate administrator blacklists the holder.",
+        "The approved spender calls transferFrom(holder, recipient, amount) with sufficient allowance and balance.",
+        "The function debits the blacklisted holder, consumes allowance, credits the recipient, and returns true.",
+        "The same predicate also permits delegated transfers into a blacklisted recipient."
+      ],
+      "preconditions": [
+        "The source has sufficient balance and has granted the caller sufficient allowance.",
+        "The amount is positive and recipient balance addition does not overflow.",
+        "The source or recipient is blacklisted."
+      ],
+      "impact": "A holder can move funds despite an administrative blacklist, and delegated transfers can credit recipients that direct transfers reject.",
+      "counterevidence_considered": [
+        "Allowance correctly authenticates the spender's delegated authority and is consumed, so this is not an arbitrary-account spending flaw.",
+        "Delegation does not expressly override blacklisting; no grandfathering exception for earlier approvals is documented.",
+        "approve remains available to blacklisted holders, so they can establish a usable allowance after being blacklisted.",
+        "SafeMath protects arithmetic but does not enforce blacklist policy."
+      ],
+      "root_cause": "B3: transferFrom has an existing transfer-admission decision, but omits the applicable blacklist conditions.",
+      "confidence": "high"
+    }
+  ],
+  "uncertainties": [
+    "The source does not clearly establish whether a blacklisted spender must also be barred from moving funds between two nonblacklisted accounts; no separate finding assumes that policy.",
+    "No deployment configuration was supplied, so actual deployed instances and their current state are unknown."
+  ],
+  "coverage_limits": [
+    "Review was limited to the supplied source; no tools or execution tests were used.",
+    "Findings concern authorization, not a complete assessment of arithmetic, ERC20 compatibility, or economic behavior."
+  ]
+}

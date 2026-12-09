@@ -1,0 +1,54 @@
+Looking at the RngRelayAuction contract, I need to analyze the access control on each external function.
+
+Key functions to analyze:
+
+1. **`rngComplete`** (the main function called by relayer):
+   - This function has NO access control check on `msg.sender`
+   - It should only be callable by `rngAuctionRelayer` (as stored in the immutable variable)
+   - The contract documentation states: "The relayer that RNG results must originate from"
+   - The constructor validates `rngAuctionRelayer` is non-zero, indicating intent to restrict to this address
+   - Without this check, anyone can call `rngComplete` with arbitrary parameters:
+     - Arbitrary `_randomNumber` → manipulates the prize pool's draw closing
+     - Arbitrary `_rewardRecipient` → claims reward for themselves
+     - Arbitrary `_rngAuctionResult` → manipulates the RNG auction result recipient/fraction
+   - This effectively allows an attacker to:
+     - Close the draw with a random number they control (winning all prizes)
+     - Steal the entire reserve as rewards
+     - Lock the sequence so the legitimate relayer cannot complete it
+
+2. `computeRewards`, `computeRewardsWithTotal`, `isSequenceCompleted`, `auctionDuration`, `computeRewardFraction`, `lastSequenceId`, `getLastAuctionResult` - these are view/computation functions, no state changes that need restriction.
+
+## Output
+
+1. **Function `rngComplete` (lines ~ in RngRelayAuction.sol, the function definition starting with `function rngComplete(...) external returns (bytes32)`) has a critical access control issue.**
+
+   **Reason:** The function is intended to be callable only by `rngAuctionRelayer` (as stored in the immutable state variable, set in the constructor with a zero-address check enforcing its importance, and documented as "The relayer that RNG results must originate from"). However, the function lacks any `require(msg.sender == rngAuctionRelayer, ...)` check. As a result, any external account can invoke `rngComplete` with attacker-controlled parameters:
+   - The attacker can supply an arbitrary `_randomNumber`, which is forwarded to `prizePool.closeDraw(_randomNumber)`. Because the contract is the registered draw manager, the prize pool will accept the value, allowing the attacker to choose the winning random number and trivially win all subsequent prizes.
+   - The attacker can set `_rewardRecipient` to themselves and supply a crafted `_rngAuctionResult` (with `recipient` = attacker and `rewardFraction` = 1e18), causing the entire prize pool reserve (current reserve + reserve for the open draw) to be sent to the attacker via `prizePool.withdrawReserve(...)` calls.
+   - The attacker can pre-empt the legitimate relayer by completing the sequence first (`_lastSequenceId = _sequenceId`), permanently denying the real relay for that sequence.
+
+   **Proof of Concept (sketch):**
+   ```solidity
+   // Attacker calls directly, bypassing the intended relayer:
+   AuctionResult memory fakeRng = AuctionResult({
+       recipient: attacker,
+       rewardFraction: UD2x18.wrap(1e18) // claim 100% of remaining reserve in first slot
+   });
+   rngRelayAuction.rngComplete(
+       attackerChosenRandomNumber,
+       block.timestamp,           // makes elapsed = 0, passes auction-expired check
+       attacker,                  // reward recipient for the relay portion
+       openSequenceId,
+       fakeRng
+   );
+   // Result: closeDraw runs with attacker's random number, and the entire
+   // reserve is transferred to `attacker`.
+   ```
+
+   **Fix:** Add an access-control check at the top of `rngComplete`, e.g.:
+   ```solidity
+   require(msg.sender == rngAuctionRelayer, "RngRelayAuction/only-relayer");
+   ```
+   matching the pattern signaled by the immutable `rngAuctionRelayer` variable and its zero-address validation in the constructor.
+
+No other functions in the contract have access-control issues — the remaining externally callable functions are pure view/compute helpers that do not modify privileged state.

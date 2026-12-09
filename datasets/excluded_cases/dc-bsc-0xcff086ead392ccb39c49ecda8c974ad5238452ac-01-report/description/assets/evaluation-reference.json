@@ -1,0 +1,206 @@
+{
+  "schema_version": 1,
+  "revision": 2,
+  "findings": [
+    {
+      "id": "V-1",
+      "description": "Carrot 的正常奖励路径只向固定 Pool 发送 getReward()，但公开 transReward(bytes) 不校验请求者或限制指令，将任意 calldata 以 Carrot 自身身份转交 Pool。公开复现及研究者轨迹显示，在 Pool 接受 Carrot 调用的状态下，普通调用者可用 0xbf699b4b 和自选地址改写 Pool owner，借用 Carrot 的下游权限接管管理权。缺陷定位于 Carrot 原始源码的转发入口；Pool 行为由公开复现、轨迹与运行时分析支持，其登记 Solidity 仅为选定路径重建。",
+      "qualifications": [
+        {
+          "kind": "unknown",
+          "affects": "exploitability",
+          "statement": "本轮未重放历史攻击，也未独立读取攻击前 Pool 的 owner、授权映射和模式状态；具体历史成功路径采用公开研究者复现证据，不能推广为所有 Pool 状态下均可接管。现有较新区块 runtime 和合成差分不替代历史状态证明。",
+          "evidence_ids": [
+            "E-poc-owner",
+            "E-researcher",
+            "E-code-2",
+            "E-researcher-trace"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "localization",
+          "statement": "Pool 原始 Solidity 及 0xbf699b4b 的原始函数名未恢复；PoolOwner.reconstructed.sol 仅为辅助解释的选定路径重建。源码确认范围是 Carrot 侧公开任意指令转发缺陷，不将 Pool 重建文件升级为原始源码，也不主张 Pool 自身没有权限检查。",
+          "evidence_ids": [
+            "E-code-1",
+            "E-code-2",
+            "E-researcher"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "token",
+          "function": "transReward(bytes)",
+          "start_line": 1405,
+          "end_line": 1407,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/PoolOwner.reconstructed.sol",
+          "contract": "CarrotPoolOwnerReconstruction",
+          "function": "fallback() / _updateOwnerFromObservedSelector(address) (reconstructed)",
+          "start_line": 28,
+          "end_line": 53,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "token",
+          "function": "swapAndLiquifyV3(uint256)",
+          "start_line": 1543,
+          "end_line": 1546,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "34e6ae900e8015a1e16ce8d1842f77addcccf54a88213ed9762c4800650f30f1"
+          },
+          {
+            "path": "buggy/PoolOwner.reconstructed.sol",
+            "sha256": "0336692dc30e258efb223535968c94c5ac44f2d16b300bb6f6ce75104d248de7"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "34e6ae900e8015a1e16ce8d1842f77addcccf54a88213ed9762c4800650f30f1",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1400,
+          "end_line": 1407,
+          "quote": "\t  function initPool(address _Pool) public onlyOwner {\n        require(pool == address(0));\n        pool = _Pool;\n    }\n\n    function transReward(bytes memory data) public {\n        pool.functionCall(data);\n    }",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/PoolOwner.reconstructed.sol",
+          "sha256": "0336692dc30e258efb223535968c94c5ac44f2d16b300bb6f6ce75104d248de7",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1,
+          "end_line": 61,
+          "quote": "// SPDX-License-Identifier: UNLICENSED\npragma solidity ^0.8.6;\n\n/// @notice Selected-path semantic reconstruction, NOT recovered project source.\n/// @dev Target: BSC 0x6863b549bf730863157318df4496eD111aDFA64f.\n/// Only the owner getter, empty-calldata receive, and selector 0xbf699b4b are\n/// reconstructed. Other Pool functions and constructor initialization are omitted.\n/// This is not a complete Pool implementation or a deployment replacement.\n/// Field names are analytical names; reserved fields align observed storage slots.\ncontract CarrotPoolOwnerReconstruction {\n    uint256 private reservedSlot0;\n    mapping(address => uint8) private authorizedCaller; // slot 1, low byte\n    uint256 private reservedSlot2;\n    uint8 private contractOwnerMode; // slot 3, low byte; sticky on this path\n    uint256 private reservedSlot4;\n    address private currentOwner; // slot 5, low 160 bits\n\n    // Original selector 0x8da5cb5b: runtime 0x0133 -> 0x11d1.\n    function owner() external view returns (address) {\n        return currentOwner;\n    }\n\n    // Original dispatcher accepts empty calldata, including a nonzero value.\n    receive() external payable {}\n\n    // Preserve the observed selector without guessing its original function name.\n    // The original nonpayable wrapper is at runtime 0x01c7-0x01ef.\n    fallback() external {\n        if (msg.sig != bytes4(0xbf699b4b)) {\n            revert(); // Other nonempty selectors are outside this reconstruction.\n        }\n        // Require at least one ABI word and a canonical address (upper bits zero).\n        // Trailing calldata is accepted, as in the observed ABI decoder.\n        address newOwner = abi.decode(msg.data[4:], (address));\n        _updateOwnerFromObservedSelector(newOwner);\n    }\n\n    // Reconstructed from runtime 0x18b7-0x1a7f, not a recovered original name.\n    function _updateOwnerFromObservedSelector(address newOwner) internal {\n        if (_hasCode(currentOwner)) {\n            contractOwnerMode = 1;\n        }\n\n        if (contractOwnerMode != 0) {\n            require(msg.sender == currentOwner);\n        } else {\n            require(msg.sender == currentOwner || authorizedCaller[msg.sender] != 0);\n        }\n\n        // The original path has no nonzero-address restriction and emits no event.\n        // Address assignment preserves the other bits in storage slot 5.\n        currentOwner = newOwner;\n    }\n\n    // Original EXTCODESIZE helper: runtime 0x1c0f-0x1c31.\n    function _hasCode(address account) internal view returns (bool result) {\n        uint256 size;\n        assembly { size := extcodesize(account) }\n        result = size > 0;\n    }\n}",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "038a7ec9188323d14d8373181c90eb2ffec1254eaa16cf917fceba8490940377",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "直接入口在 Carrot 原始源码 1400–1407 行：initPool 要求 onlyOwner 且 pool 尚未设置；transReward 却没有调用者授权检查，也没有限制 data 中的 selector 或参数，直接执行 pool.functionCall(data)。固定目标不能阻止对该目标执行其他敏感操作。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-normal-reward",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "34e6ae900e8015a1e16ce8d1842f77addcccf54a88213ed9762c4800650f30f1",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1543,
+          "end_line": 1546,
+          "quote": "    function swapAndLiquifyV3(uint256 contractTokenBalance) internal {\n        swapTokensForOther(contractTokenBalance);\n        transReward(abi.encodeWithSignature(\"getReward()\"));\n    }",
+          "supports": [
+            "authorization_boundary",
+            "path"
+          ]
+        },
+        {
+          "id": "E-ordinary-call",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "34e6ae900e8015a1e16ce8d1842f77addcccf54a88213ed9762c4800650f30f1",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1165,
+          "end_line": 1174,
+          "quote": "    function functionCallWithValue(\n        address target,\n        bytes memory data,\n        uint256 value,\n        string memory errorMessage\n    ) internal returns (bytes memory) {\n        require(address(this).balance >= value, \"Address: insufficient balance for call\");\n        (bool success, bytes memory returndata) = target.call{value: value}(data);\n        return verifyCallResultFromTarget(target, success, returndata, errorMessage);\n    }",
+          "supports": [
+            "path"
+          ]
+        },
+        {
+          "id": "E-poc-owner",
+          "kind": "original_report",
+          "path": "description/assets/evaluation-reference/r2/Carrot_exp.annotated-poc.sol",
+          "sha256": "d2240826b410676a01a1e763afcb3980f14dfcdd35596927efa231e7c3af4996",
+          "capture_scope": "full_document",
+          "origin_url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/f945144838399b0c06966333de5b8926926764a2/src/test/Carrot_exp.sol",
+          "start_line": 68,
+          "end_line": 69,
+          "quote": "Finally to set the owner of the Pool Contract the transReward on the token is called with the change owner\nfunction selector \"0xbf699b4b\" and the address desired, in the attack this would be \"0x5575406ef6b15eec1986c412b9fbe144522c45ae\"",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-researcher",
+          "kind": "original_report",
+          "path": "description/assets/evaluation-reference/r2/researcher-root-cause.txt",
+          "sha256": "ad3bcda26481ae21c8c9f981267c5c5edfdf1321ad45a3ed3b090271ad1e58f2",
+          "capture_scope": "excerpt",
+          "origin_url": "https://x.com/1nf0s3cpt/status/1580116116151889920",
+          "start_line": 3,
+          "end_line": 3,
+          "quote": "Root cause: Call 0xbf699b4b (set owner) on pool contract through functionCall of transReward.",
+          "supports": [
+            "root_cause",
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-researcher-trace",
+          "kind": "original_report",
+          "path": "description/assets/evaluation-reference/r2/researcher-trace-transcript.txt",
+          "sha256": "99ec197bc397ff7fbf16f3ef282beee613892e164a6d6c500f5cfcfdf3b8d1ba",
+          "capture_scope": "excerpt",
+          "origin_url": "https://x.com/1nf0s3cpt/status/1580116116151889920",
+          "start_line": 5,
+          "end_line": 10,
+          "quote": "[PASS] testExploit() (gas: 185076)\nPerform transReward to transfer owner\nPerform transferFrom\nAfter exploiting, Carrot balance: 310344\nPool getter result visible in the trace (0x8da5cb5b):\n0x000000000000000000000000b4c79dab8f259c7aee6e5b2aa729821864227e84",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/eight_case_source_review",
+        "reviewed_at": "2026-10-29T15:21:37.887834+00:00",
+        "reviewed_content_sha256": "d81e6c8e11fe6d00ff31ce494216b1aa9e98a82ba5a30af8d9afd67b7fbb98a4",
+        "note": "重新核对 Carrot 原始入口、正常奖励调用及普通 CALL 语义，并查看 SunSec 原始复现轨迹图片（PASS、Pool owner getter 返回攻击合约）和反编译图；归档固定版本 PoC 与原始根因短摘录。既有证据支持借权 owner 接管，未发现实质相反证据。原始 Pool 源码缺失限制下游源码完整性，历史状态未独立重放限制部署实证，不再将其泛化为 Carrot 原始入口缺陷的争议。非完整双合约原始 Solidity 样本；未运行模型、编译或 PoC。"
+      }
+    }
+  ]
+}

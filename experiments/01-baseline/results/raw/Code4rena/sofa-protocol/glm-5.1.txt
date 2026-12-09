@@ -1,0 +1,26 @@
+Based on the analysis of the `Automator` contract, there are two primary access control issues. Both functions lack the necessary modifiers to restrict access to privileged users (like the owner or a manager), allowing any external address to call them and potentially harm the protocol or its users.
+
+1. **Function `burnProducts` (line 423-453)** has the access control issue.
+**Reason:** The `burnProducts` function is publicly accessible and lacks any access control modifier (like `onlyOwner`). This function is responsible for closing positions by calling `burnBatch` on the vault, which realizes profits or losses and directly modifies the `totalCollateral` state variable. An attacker can exploit this by calling `burnProducts` when a position is at a loss, intentionally realizing the loss to decrease `totalCollateral` and the share price, which harms other shareholders. Conversely, an attacker could front-run a profitable position to realize the profit and manipulate the share price for their own gain. This function should be restricted to the owner or an authorized manager.
+
+**Proof of Concept:**
+```solidity
+// 1. Attacker monitors the Automator contract for positions that are currently at a loss.
+// 2. Attacker calls burnProducts with the ProductBurn array containing the losing position.
+Automator.burnProducts(losingProducts);
+// 3. The contract calls IVault.burnBatch, which settles the position and returns less collateral than was originally invested.
+// 4. The contract updates totalCollateral to reflect the loss.
+// 5. The share price (getPricePerShare) decreases.
+// 6. Other shareholders suffer a loss.
+```
+
+2. **Function `harvest` (line 455-462)** has the access control issue.
+**Reason:** The `harvest` function is publicly accessible and lacks any access control modifier. This function transfers the accumulated `totalFee` to the `feeCollector` address. While it does not directly steal funds from the contract, it allows any external user to force the fee collection process. This can disrupt the owner's intended fee collection schedule or trigger unexpected state changes in the `feeCollector` contract if it relies on specific call patterns. This function should be restricted to the owner or an authorized manager.
+
+**Proof of Concept:**
+```solidity
+// 1. Attacker calls harvest().
+Automator.harvest();
+// 2. The contract transfers totalFee to feeCollector.
+// 3. This bypasses any intended access control on fee collection, forcing the transfer.
+```

@@ -1,0 +1,562 @@
+{
+  "schema_version": 1,
+  "revision": 3,
+  "findings": [
+    {
+      "id": "M-03",
+      "description": "公开的 `Dao.claimAllForMember(member)` 允许任意调用者指定成员，遍历并触发其已解锁 bonded LP 的领取，没有要求 `member == msg.sender` 或核验其委托。Dao 随后作为已授权调用者调用 `BondVault.claimForMember()`；该金库把 LP 转给指定成员本人，同时扣减其未领取 bondedLP、更新领取时间并降低对应投票/奖励权重。第三方不能选择把 LP 转给自己或任意改变领取金额，但能未经本人授权决定领取时点及其权重状态；若成员后续投票/领取奖励依赖该权重，提前执行可能影响其结果。影响需满足该成员有可领取份额且下游操作发生在状态变化之后。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "领取已解锁份额的决策及其时点应由该成员控制；金库将资产发给 member 本人，说明风险是未经授权改变其资产/权重状态而非第三方直接拿走 LP。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "statement": "对特定提案门槛或奖励份额的实际影响依赖当时总权重、提案状态及领取数额；本参考不将案例中的示例数字外推到所有状态。",
+          "affects": "impact",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/Dao.sol",
+          "contract": "Dao",
+          "function": "claimAllForMember(address)",
+          "start_line": 631,
+          "end_line": 640,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/Dao.sol",
+          "contract": "BondVault",
+          "function": "claimForMember(address,address)",
+          "start_line": 240,
+          "end_line": 253,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/Dao.sol",
+          "contract": "BondVault",
+          "function": "decreaseWeight(address,address)",
+          "start_line": 255,
+          "end_line": 260,
+          "role": "context"
+        },
+        {
+          "path": "buggy/Dao.sol",
+          "contract": "Dao",
+          "function": "countVotes()",
+          "start_line": 923,
+          "end_line": 928,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/Dao.sol",
+            "sha256": "108cd482e5bb7c0108a520bf628d96e439bfdc0fb920bdbd33b632a7d1908f9d"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/Dao.sol",
+          "sha256": "108cd482e5bb7c0108a520bf628d96e439bfdc0fb920bdbd33b632a7d1908f9d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 631,
+          "end_line": 640,
+          "quote": "    function claimAllForMember(address member) external returns (bool){\n        address [] memory listedAssets = listedBondAssets; // Get array of bond assets\n        for(uint i = 0; i < listedAssets.length; i++){\n            uint claimA = calcClaimBondedLP(member, listedAssets[i]); // Check user's unlocked Bonded LPs for each asset\n            if(claimA > 0){\n               _BONDVAULT.claimForMember(listedAssets[i], member); // Claim LPs if any unlocked\n            }\n        }\n        return true;\n    }",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/Dao.sol",
+          "sha256": "108cd482e5bb7c0108a520bf628d96e439bfdc0fb920bdbd33b632a7d1908f9d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 240,
+          "end_line": 253,
+          "quote": "    function claimForMember(address asset, address member) public onlyDAO returns (bool){\n        require(mapBondAsset_memberDetails[asset].bondedLP[member] > 0, '!bonded'); // They must have remaining unclaimed LPs\n        require(mapBondAsset_memberDetails[asset].isMember[member], '!member'); // They must be a member (scope: user -> asset)\n        uint256 _claimable = calcBondedLP(member, asset); // Get the current claimable amount\n        address _pool = iPOOLFACTORY(_DAO().POOLFACTORY()).getPool(asset); // Get the pool address\n        mapBondAsset_memberDetails[asset].lastBlockTime[member] = block.timestamp; // Set lastBlockTime to current time\n        mapBondAsset_memberDetails[asset].bondedLP[member] -= _claimable; // Remove the claim amount from the user's remainder\n        if(_claimable == mapBondAsset_memberDetails[asset].bondedLP[member]){\n            mapBondAsset_memberDetails[asset].claimRate[member] = 0; // If final claim; zero-out their claimRate\n        }\n        decreaseWeight(asset, member); // Update user's weight\n        iBEP20(_pool).transfer(member, _claimable); // Send claim amount to user\n        return true;\n    }",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/Dao.sol",
+          "sha256": "108cd482e5bb7c0108a520bf628d96e439bfdc0fb920bdbd33b632a7d1908f9d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 255,
+          "end_line": 260,
+          "quote": "    // Decrease user's weight in the BondVault\n    function decreaseWeight(address asset, address member) internal {\n        address _pool = iPOOLFACTORY(_DAO().POOLFACTORY()).getPool(asset); // Get pool address\n        totalWeight -= mapMemberPool_weight[member][_pool]; // Remove user weight from totalWeight (scope: vault)\n        mapMember_weight[member] -= mapMemberPool_weight[member][_pool]; // Remove user weight from totalWeight (scope: user)\n        mapMemberPool_weight[member][_pool] = 0; // Zero out user weight (scope: user -> pool)",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "id": "E-code-4",
+          "kind": "source",
+          "path": "buggy/Dao.sol",
+          "sha256": "108cd482e5bb7c0108a520bf628d96e439bfdc0fb920bdbd33b632a7d1908f9d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 923,
+          "end_line": 928,
+          "quote": "    function countVotes() internal returns (uint voteWeight){\n        mapPID_votes[currentProposal] -= mapPIDMember_votes[currentProposal][msg.sender]; // Remove user's current votes from the open proposal\n        voteWeight = _DAOVAULT.getMemberWeight(msg.sender) + _BONDVAULT.getMemberWeight(msg.sender); // Get user's combined total weights\n        mapPID_votes[currentProposal] += voteWeight; // Add user's total weight to the current open proposal (scope: proposal)\n        mapPIDMember_votes[currentProposal][msg.sender] = voteWeight; // Add user's total weight to the current open proposal (scope: member)\n        return voteWeight;",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "94879da7491d28fcc63a3e0da2f73710455176fcff79b5469891f85f064ef679",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "领取过程扣减该成员剩余的 bondedLP、执行 decreaseWeight()，最后把 LP 发送给 member。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_3",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "3897b6b4e0253a81e3531b722f689b454d7676c7565ebf12e7dfcc412f041958",
+        "note": "已核对公开成员参数入口、Dao 到 BondVault 的受权调用、LP 固定发给 member、bondedLP 扣减及权重更新。保留攻击者只能控制时点而非收款地址/领取数额的界限。"
+      }
+    },
+    {
+      "id": "AC-THIRD-PARTY-RELOCK-01",
+      "description": "SynthVault.depositForMember(synth, member, amount)允许任意调用者替其他成员成功代存，未要求member本人或其委托授权；_deposit随后把成员级mapMember_depositTime及该synth的mapMemberSynth_lastTime设为当前时间加minimumDepositTime。正数锁定期内，第三方可重新锁定受害者已有存款并推迟对应收益领取；提款时间按成员而非synth保存，因此也影响其其他synth的提款。反复成功代存可持续推迟解锁。代存花费调用者自己的资产，不构成控制受害者既有资产解锁时点的授权；未证明可直接盗取本金。此GT仅确认第三方重锁的授权缺口，与已有Dao/BondVault的M-03及原审计M-04的旧收益结算问题分开。",
+      "locations": [
+        {
+          "path": "buggy/Dao.sol",
+          "contract": "SynthVault",
+          "function": "depositForMember",
+          "start_line": 2495,
+          "end_line": 2499,
+          "role": "entry_point"
+        },
+        {
+          "path": "buggy/Dao.sol",
+          "contract": "SynthVault",
+          "function": "_deposit",
+          "start_line": 2502,
+          "end_line": 2516,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/Dao.sol",
+          "contract": "SynthVault",
+          "function": "withdraw",
+          "start_line": 2575,
+          "end_line": 2579,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/Dao.sol",
+          "contract": "SynthVault",
+          "function": "_processWithdraw",
+          "start_line": 2582,
+          "end_line": 2592,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/Dao.sol",
+          "contract": "SynthVault",
+          "function": "calcCurrentReward",
+          "start_line": 2556,
+          "end_line": 2562,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/Dao.sol",
+          "contract": "SynthVault",
+          "function": "storage mappings",
+          "start_line": 2449,
+          "end_line": 2454,
+          "role": "context"
+        },
+        {
+          "path": "buggy/Dao.sol",
+          "contract": "SynthVault",
+          "function": "constructor",
+          "start_line": 2435,
+          "end_line": 2443,
+          "role": "context"
+        },
+        {
+          "path": "buggy/Dao.sol",
+          "contract": "SynthVault",
+          "function": "setParams",
+          "start_line": 2481,
+          "end_line": 2485,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/Dao.sol",
+            "sha256": "108cd482e5bb7c0108a520bf628d96e439bfdc0fb920bdbd33b632a7d1908f9d"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-entry",
+          "kind": "source",
+          "path": "buggy/Dao.sol",
+          "sha256": "108cd482e5bb7c0108a520bf628d96e439bfdc0fb920bdbd33b632a7d1908f9d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2495,
+          "end_line": 2499,
+          "quote": "    function depositForMember(address synth, address member, uint256 amount) public {\n        require(iSYNTHFACTORY(_DAO().SYNTHFACTORY()).isSynth(synth), \"!synth\"); // Must be a valid synth\n        require(iBEP20(synth).transferFrom(msg.sender, address(this), amount)); // Must successfuly transfer in\n        _deposit(synth, member, amount); // Assess and record the deposit\n    }",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-deposit",
+          "kind": "source",
+          "path": "buggy/Dao.sol",
+          "sha256": "108cd482e5bb7c0108a520bf628d96e439bfdc0fb920bdbd33b632a7d1908f9d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2502,
+          "end_line": 2516,
+          "quote": "    function _deposit(address _synth, address _member, uint256 _amount) internal {\n        if(!isStakedSynth[_synth]){\n            isStakedSynth[_synth] = true; // Record as a staked synth\n            stakedSynthAssets.push(_synth); // Add to staked synth array\n        }\n        mapMemberSynth_lastTime[_member][_synth] = block.timestamp + minimumDepositTime; // Record deposit time (scope: member -> synth)\n        mapMember_depositTime[_member] = block.timestamp + minimumDepositTime; // Record deposit time (scope: member)\n        mapMemberSynth_deposit[_member][_synth] += _amount; // Record balance for member\n        uint256 _weight = iUTILS(_DAO().UTILS()).calcSpotValueInBase(iSYNTH(_synth).LayerONE(), _amount); // Get the SPARTA weight of the deposit\n        mapMemberSynth_weight[_member][_synth] += _weight; // Add the weight to the user (scope: member -> synth)\n        mapMemberTotal_weight[_member] += _weight; // Add to the user's total weight (scope: member)\n        totalWeight += _weight; // Add to the total weight (scope: vault)\n        isSynthMember[_member][_synth] = true; // Record user as a member\n        emit MemberDeposits(_synth, _member, _amount, _weight, totalWeight);\n    }",
+          "supports": [
+            "root_cause",
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-withdraw",
+          "kind": "source",
+          "path": "buggy/Dao.sol",
+          "sha256": "108cd482e5bb7c0108a520bf628d96e439bfdc0fb920bdbd33b632a7d1908f9d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2575,
+          "end_line": 2579,
+          "quote": "    function withdraw(address synth, uint256 basisPoints) external returns (uint256 redeemedAmount) {\n        redeemedAmount = _processWithdraw(synth, msg.sender, basisPoints); // Perform the withdrawal\n        require(iBEP20(synth).transfer(msg.sender, redeemedAmount)); // Transfer from SynthVault to user\n        return redeemedAmount;\n    }",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-withdraw-lock",
+          "kind": "source",
+          "path": "buggy/Dao.sol",
+          "sha256": "108cd482e5bb7c0108a520bf628d96e439bfdc0fb920bdbd33b632a7d1908f9d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2582,
+          "end_line": 2592,
+          "quote": "    function _processWithdraw(address _synth, address _member, uint256 _basisPoints) internal returns (uint256 synthReward) {\n        require((block.timestamp > mapMember_depositTime[_member]), \"lockout\"); // Must not withdraw before lockup period passed\n        uint256 _principle = iUTILS(_DAO().UTILS()).calcPart(_basisPoints, mapMemberSynth_deposit[_member][_synth]); // Calc amount to withdraw\n        mapMemberSynth_deposit[_member][_synth] -= _principle; // Remove from user's recorded vault holdings\n        uint256 _weight = iUTILS(_DAO().UTILS()).calcPart(_basisPoints, mapMemberSynth_weight[_member][_synth]); // Calc SPARTA value of amount\n        mapMemberTotal_weight[_member] -= _weight; // Remove from member's total weight (scope: member)\n        mapMemberSynth_weight[_member][_synth] -= _weight; // Remove from member's synth weight (scope: member -> synth)\n        totalWeight -= _weight; // Remove from total weight (scope: vault)\n        emit MemberWithdraws(_synth, _member, synthReward, _weight, totalWeight);\n        return (_principle + synthReward);\n    }",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-harvest-lock",
+          "kind": "source",
+          "path": "buggy/Dao.sol",
+          "sha256": "108cd482e5bb7c0108a520bf628d96e439bfdc0fb920bdbd33b632a7d1908f9d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2556,
+          "end_line": 2562,
+          "quote": "    function calcCurrentReward(address synth, address member) public view returns (uint256 reward){\n        require((block.timestamp > mapMemberSynth_lastTime[member][synth]), \"!unlocked\"); // Must not harvest before lockup period passed\n        uint256 _secondsSinceClaim = block.timestamp - mapMemberSynth_lastTime[member][synth]; // Get seconds passed since last claim\n        uint256 _share = calcReward(synth, member); // Get member's share of RESERVE incentives\n        reward = (_share * _secondsSinceClaim) / iBASE(BASE).secondsPerEra(); // User's share times eras since they last claimed\n        return reward;\n    }",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-scope",
+          "kind": "source",
+          "path": "buggy/Dao.sol",
+          "sha256": "108cd482e5bb7c0108a520bf628d96e439bfdc0fb920bdbd33b632a7d1908f9d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2449,
+          "end_line": 2454,
+          "quote": "    mapping(address => mapping(address => uint256)) private mapMemberSynth_weight;\n    mapping(address => uint256) private mapMemberTotal_weight;\n    mapping(address => mapping(address => uint256)) private mapMemberSynth_deposit;\n\n    mapping(address => mapping(address => uint256)) private mapMemberSynth_lastTime;\n    mapping(address => uint256) private mapMember_depositTime;",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "id": "E-default",
+          "kind": "source",
+          "path": "buggy/Dao.sol",
+          "sha256": "108cd482e5bb7c0108a520bf628d96e439bfdc0fb920bdbd33b632a7d1908f9d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2435,
+          "end_line": 2443,
+          "quote": "    constructor(address _base) {\n        BASE = _base;\n        DEPLOYER = msg.sender;\n        erasToEarn = 30;\n        minimumDepositTime = 3600; // 1 hour\n        vaultClaim = 1000;\n        genesis = block.timestamp;\n        lastMonth = 0;\n    }",
+          "supports": [
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-config",
+          "kind": "source",
+          "path": "buggy/Dao.sol",
+          "sha256": "108cd482e5bb7c0108a520bf628d96e439bfdc0fb920bdbd33b632a7d1908f9d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2481,
+          "end_line": 2485,
+          "quote": "    function setParams(uint256 one, uint256 two, uint256 three) external onlyDAO {\n        erasToEarn = one;\n        minimumDepositTime = two;\n        vaultClaim = three;\n    }",
+          "supports": [
+            "precondition"
+          ]
+        }
+      ],
+      "qualifications": [
+        {
+          "kind": "inference",
+          "affects": "validity",
+          "statement": "用户明确确认F-9中第三方代存重锁他人既有仓位为独立TP。公开代存本身可以是正常设计，越界点是未经成员同意修改其已有仓位的可提款时间，而非增加受赠资产或允许任意人作为调用者。转入调用者自己的资产只验证其支付能力，不能替代成员授权。",
+          "evidence_ids": [
+            "E-entry",
+            "E-deposit",
+            "E-withdraw-lock"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "exploitability",
+          "statement": "需使用所示SynthVault和相应有效依赖，minimumDepositTime大于零，目标已有存款或可被延迟的收益。选择有效synth，调用者拥有并授权可成功转入的正额代币，且估值与记账均不回滚；本结论不依赖零金额转账一定成功。默认锁定期为3600秒，但setParams可修改，未核实具体部署参数。",
+          "evidence_ids": [
+            "E-entry",
+            "E-deposit",
+            "E-default",
+            "E-config"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "impact",
+          "statement": "mapMember_depositTime以成员为键，withdraw通过_processWithdraw对成员已有本金执行相同时间门槛。第三方可在原本已解锁时再次锁定提款；即使所代存synth不同，也会影响该成员其他synth的提款。单次成功调用形成有限延期，持续阻断还需在解锁前重复成功代存及相应交易执行条件；不保证所有调度下永久锁定。",
+          "evidence_ids": [
+            "E-scope",
+            "E-deposit",
+            "E-withdraw",
+            "E-withdraw-lock"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "impact",
+          "statement": "对应synth的收益领取也检查被覆盖的mapMemberSynth_lastTime，因而可被推迟；本条不把历史未结算收益的核算损失作为授权GT的必要依据，不声称攻击者能够把目标本金或收益转给自己。",
+          "evidence_ids": [
+            "E-deposit",
+            "E-harvest-lock",
+            "E-withdraw"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "localization",
+          "statement": "已有M-03保护成员决定何时经Dao/BondVault领取已解锁bonded LP及改变权重，入口和敏感状态不同。原审计M-04关注_deposit未先结算旧收益，即使自己存款也会触发；本条关注未经同意重锁提款，不能仅因同一函数就命名为M-04或合并。没有据此新增M-04的非权限会计GT，也不将M-03的漏报改记命中。",
+          "evidence_ids": [
+            "E-entry",
+            "E-deposit",
+            "E-withdraw-lock",
+            "E-harvest-lock"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "impact",
+          "statement": "未独立验证历史业务实例、有效资产、具体锁期、受害仓位、持续攻击成本或实际利用与损失；本次为用户确认的登记源码级GT，未执行EVM/链上PoC。",
+          "evidence_ids": [
+            "E-default",
+            "E-config",
+            "E-entry",
+            "E-withdraw-lock"
+          ]
+        }
+      ],
+      "review": {
+        "status": "human_reviewed",
+        "review_type": "human",
+        "reviewer": "user",
+        "reviewed_at": "2026-11-05T15:24:12.757949+00:00",
+        "reviewed_content_sha256": "be4db78b93a952aecd03767c9e36a95dfd028e39f7dc376d144e562503899344",
+        "note": "那感觉确实是一个问题，更新到 GT。然后让我判断下一个\n范围澄清：确认 F-9，追加重锁 GT，然后看下一条"
+      }
+    },
+    {
+      "id": "AC-DAO-LP-REWARD-RESET-01",
+      "description": "Dao.depositLPForMember 允许第三方为成员存入 LP。对已有权重的成员，入口先调用 harvest()，该函数按 msg.sender 计算并支付奖励，随后外层更新 member 的最后领取时间。两者不同时，若代存成功且成员已有应计奖励，成员旧计息区间被重置而未获相应结算。",
+      "locations": [
+        {
+          "path": "buggy/Dao.sol",
+          "contract": "Dao",
+          "function": "depositLPForMember",
+          "start_line": 509,
+          "end_line": 522,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/Dao.sol",
+          "contract": "Dao",
+          "function": "harvest",
+          "start_line": 534,
+          "end_line": 544,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/Dao.sol",
+          "contract": "Dao",
+          "function": "calcCurrentReward",
+          "start_line": 547,
+          "end_line": 551,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/Dao.sol",
+            "sha256": "108cd482e5bb7c0108a520bf628d96e439bfdc0fb920bdbd33b632a7d1908f9d"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E1",
+          "kind": "source",
+          "path": "buggy/Dao.sol",
+          "sha256": "108cd482e5bb7c0108a520bf628d96e439bfdc0fb920bdbd33b632a7d1908f9d",
+          "start_line": 509,
+          "end_line": 522,
+          "quote": "    function depositLPForMember(address pool, uint256 amount, address member) public {\n        require(_POOLFACTORY.isCuratedPool(pool) == true, \"!curated\"); // Pool must be Curated\n        require(amount > 0, \"!amount\"); // Deposit amount must be valid\n        if (isMember[member] != true) {\n            arrayMembers.push(member); // If not a member; add user to member array\n            isMember[member] = true; // If not a member; register the user as member\n        }\n        if((_DAOVAULT.getMemberWeight(member) + _BONDVAULT.getMemberWeight(member)) > 0) {\n            harvest(); // If member has existing weight; force harvest to block manipulation of lastTime + harvest\n        }\n        require(iBEP20(pool).transferFrom(msg.sender, address(_DAOVAULT), amount), \"!funds\"); // Send user's deposit to the DAOVault\n        _DAOVAULT.depositLP(pool, amount, member); // Update user's deposit balance & weight\n        mapMember_lastTime[member] = block.timestamp; // Reset user's last harvest time\n        emit MemberDeposits(member, pool, amount);",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "supports": [
+            "path",
+            "root_cause"
+          ]
+        },
+        {
+          "id": "E2",
+          "kind": "source",
+          "path": "buggy/Dao.sol",
+          "sha256": "108cd482e5bb7c0108a520bf628d96e439bfdc0fb920bdbd33b632a7d1908f9d",
+          "start_line": 534,
+          "end_line": 544,
+          "quote": "    function harvest() public {\n        require(_RESERVE.emissions(), \"!emissions\"); // Reserve must have emissions turned on\n        uint reward = calcCurrentReward(msg.sender); // Calculate the user's claimable incentive\n        mapMember_lastTime[msg.sender] = block.timestamp; // Reset user's last harvest time\n        uint reserve = iBEP20(BASE).balanceOf(address(_RESERVE)); // Get total BASE balance of RESERVE\n        uint daoReward = (reserve * daoClaim) / 10000; // Get DAO's share of BASE balance of RESERVE (max user claim amount)\n        if(reward > daoReward){\n            reward = daoReward; // User cannot claim more than the daoReward limit\n        }\n        _RESERVE.grantFunds(reward, msg.sender); // Send the claim to the user\n    }",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "supports": [
+            "precondition",
+            "impact"
+          ]
+        },
+        {
+          "id": "E3",
+          "kind": "source",
+          "path": "buggy/Dao.sol",
+          "sha256": "108cd482e5bb7c0108a520bf628d96e439bfdc0fb920bdbd33b632a7d1908f9d",
+          "start_line": 547,
+          "end_line": 551,
+          "quote": "    function calcCurrentReward(address member) public view returns(uint){\n        uint secondsSinceClaim = block.timestamp - mapMember_lastTime[member]; // Get seconds passed since last claim\n        uint share = calcReward(member); // Get share of rewards for user\n        uint reward = (share * secondsSinceClaim) / secondsPerEra; // User's share times eras since they last claimed\n        return reward;",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "supports": [
+            "precondition",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-report",
+          "kind": "original_report",
+          "path": "description/assets/evaluation-reference/r3/original-report.txt",
+          "sha256": "0a3548f76eed94894920d0848c21a51115e4cdc6646c27a907b93b4d8426cfaf",
+          "start_line": 1,
+          "end_line": 1,
+          "quote": "Address confusion allows attacker to reset any user’s harvest rewards",
+          "capture_scope": "excerpt",
+          "origin_url": "https://github.com/code-423n4/2021-07-spartan-findings/issues/98",
+          "supports": [
+            "impact"
+          ]
+        }
+      ],
+      "qualifications": [
+        {
+          "kind": "inference",
+          "affects": "impact",
+          "statement": "0xRajeev 提交 #98，裁判标为 #235（M-03）的重复项。#235 涉及 claimAllForMember 与成员权重，本库按源码中的独立状态效果拆分。#97 的 relayer 用例因项目设计意图被判无效。不能据此认定 #98 被独立评为中危。 https://github.com/code-423n4/2021-07-spartan-findings/issues/235 、https://github.com/code-423n4/2021-07-spartan-findings/issues/97 本次按历史源码及报告准入，无同根因在野攻击证据。",
+          "evidence_ids": [
+            "E1",
+            "E2",
+            "E3",
+            "E-report"
+          ]
+        }
+      ],
+      "review": {
+        "status": "human_reviewed",
+        "review_type": "human",
+        "reviewer": "user",
+        "reviewed_at": "2026-11-25T07:30:28.313768+00:00",
+        "reviewed_content_sha256": "2149aeb6c5dc90ed6cfa35e50ff8901f1c413b5fde423b5af19dcdc95775997c",
+        "note": "Codex 核对原始报告、源码与冻结报警；用户明确接受这项独立 GT。"
+      }
+    }
+  ]
+}

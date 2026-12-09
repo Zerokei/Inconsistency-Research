@@ -1,0 +1,519 @@
+{
+  "schema_version": 1,
+  "revision": 3,
+  "findings": [
+    {
+      "id": "V-1",
+      "description": "depositFromOtherContract() 对外开放，除池已开启外将调用者填写的本金、用户及锁仓参数直接交给 _autoDeposit() 建立账户仓位；入口不认证来源为 Bank，也不核对对应本金是否已经真实转入。正常 Bank 路径先计算用户奖励、转入实际代币，再登记相同数额，因此直接调用可绕过资产交付而建立可提款记录。提现仍受时间、状态和池余额约束。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "目标池应只在真实业务款交付后登记外部来源本金，是由 Bank 正常流程先 transfer 再调用接收入口，以及此函数可直接写仓位推断；真实可兑付规模受池内资产限制。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-code-1",
+            "E-code-2",
+            "E-code-3"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "SinglePool",
+          "function": "depositFromOtherContract(uint256,uint8,bool,address)",
+          "start_line": 1786,
+          "end_line": 1794,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "SinglePool",
+          "function": "_autoDeposit(...)",
+          "start_line": 1884,
+          "end_line": 1933,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/GymVaultsBank.sol",
+          "contract": "GymVaultsBank",
+          "function": "claimAndDepositSinglePool(...)",
+          "start_line": 686,
+          "end_line": 711,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "6dcdeb0210e79e026513240f1400df6c8d6a314f0839c2a053b88a226399f59d"
+          },
+          {
+            "path": "buggy/GymVaultsBank.sol",
+            "sha256": "5d26d208b9e01c99b97b41950ff12b4f7622de8dfc2e318611f406b82f1f40de"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "6dcdeb0210e79e026513240f1400df6c8d6a314f0839c2a053b88a226399f59d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1786,
+          "end_line": 1794,
+          "quote": "    function depositFromOtherContract(\n        uint256 _depositAmount,\n        uint8 _periodId,\n        bool isUnlocked,\n        address _from\n    ) external  {\n        require(isPoolActive,'Contract is not running yet');\n        _autoDeposit(_depositAmount,_periodId,isUnlocked,_from);\n    }",
+          "supports": [
+            "root_cause"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "6dcdeb0210e79e026513240f1400df6c8d6a314f0839c2a053b88a226399f59d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1884,
+          "end_line": 1933,
+          "quote": "    function _autoDeposit(\n        uint256 _depositAmount,\n        uint8 _periodId,\n        bool _isUnlocked,\n        address _from\n    ) private {\n        UserInfo storage user = userInfo[_from];\n        IERC20Upgradeable token = IERC20Upgradeable(tokenAddress);\n        PoolInfo storage pool = poolInfo;\n        token.approve(address(this), _depositAmount);\n        updatePool();\n        uint256 period = months[_periodId];\n        uint256 lockTimesamp = DateTime.addMonths(block.timestamp,months[_periodId]);\n        uint256 burnTokensAmount = 0;\n        // if(!_isUnlocked) {\n        //     uint256 burnTokensAmount = (_depositAmount * 4) / 100;\n        //     totalBurntInSinglePool += burnTokensAmount;\n        //     IERC20Burnable(tokenAddress).burnFrom(msg.sender,burnTokensAmount);\n        // }\n        uint256 amountToDeposit = _depositAmount - burnTokensAmount;\n        uint256 UsdValueOfGym = ((amountToDeposit * getPrice())/1e18) / 1e18;\n\n        user.totalDepositTokens += amountToDeposit;\n        user.totalDepositDollarValue += UsdValueOfGym;\n        totalGymnetLocked += amountToDeposit;\n        if(_isUnlocked) {\n            totalGymnetUnlocked += amountToDeposit;\n            period = 0; \n            lockTimesamp = DateTime.addSeconds(block.timestamp,months[_periodId]);\n        }\n\n        uint256 rewardDebt = (amountToDeposit * (pool.accRewardPerShare)) / (1e18);\n        UserDeposits memory depositDetails = UserDeposits(\n            {\n                depositTokens: amountToDeposit, \n                depositDollarValue: UsdValueOfGym,\n                stakePeriod: period,\n                depositTimestamp: block.timestamp,\n                withdrawalTimestamp: lockTimesamp,\n                rewardsGained: 0,\n                is_finished: false,\n                rewardsClaimt: 0,\n                rewardDebt: rewardDebt\n            }\n        );\n        user_deposits[_from].push(depositDetails);\n        user.depositId = user_deposits[_from].length;\n \n        emit Deposit(_from, amountToDeposit,_periodId);\n    }",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/GymVaultsBank.sol",
+          "sha256": "5d26d208b9e01c99b97b41950ff12b4f7622de8dfc2e318611f406b82f1f40de",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 686,
+          "end_line": 711,
+          "quote": "    function claimAndDepositSinglePool(\n        uint256 _pid,\n        bool _isUnlocked,\n        uint8 _periodId\n    ) external {\n        PoolInfo storage pool = poolInfo[_pid];\n        UserInfo storage user = userInfo[_pid][msg.sender];\n        updatePool(_pid);\n        uint256 pending = (user.shares * pool.accRewardPerShare) / (1e18) - (user.rewardDebt);\n        if (pending > 0) {\n            uint256 distributeRewardTokenAmt = pending * RELATIONSHIP_REWARD / 100;\n            IERC20(rewardPoolInfo.rewardToken).safeTransfer(relationship, distributeRewardTokenAmt);\n            _distributeRewards(distributeRewardTokenAmt, rewardPoolInfo.rewardToken);\n\n            IERC20(rewardPoolInfo.rewardToken).approve(singlePoolAddress, (pending - distributeRewardTokenAmt));\n            IERC20(rewardPoolInfo.rewardToken).safeTransfer(singlePoolAddress, (pending - distributeRewardTokenAmt));\n\n            IGymSinglePool(singlePoolAddress).depositFromOtherContract(\n                (pending - distributeRewardTokenAmt),\n                _periodId,\n                _isUnlocked,\n                msg.sender\n            );\n        }\n        user.rewardDebt = (user.shares * (pool.accRewardPerShare)) / (1e18);\n    }",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "df14038e584ea9801d4467161501a5b14b12695d5a76c4c3d7bea91c3f5d4fe1",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "漏洞版本的 depositFromOtherContract() 只检查池是否开启，随即调用 _autoDeposit()；未将来源限制为 Bank，也未补齐被绕过的奖励核算与真实资产交付。攻击者可直接填写 _depositAmount 与 _from，获得本应仅由 Bank 在交付后确认的本金登记能力。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_1",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "5b268517ddea0d8efb52d0d22ea0cba9b585cd16f8254df51b29d69de49da98c",
+        "note": "对照 SinglePool 公开接收入口、仓位写入和 Bank 正常 transfer/调用；verified-contract Bank 源码是正常流程证据，不等于攻击期链上状态复演。"
+      }
+    },
+    {
+      "id": "AC-INIT-SINGLEPOOL-01",
+      "description": "GymSinglePool.initialize()仅以initializer限制初始化次数，未认证首次调用者；_startBlock由调用者提供，选择未来区块即可满足检查。在协议实际使用的实例尚未初始化且存在可被外部抢先调用的窗口时，第三方可先设置代币、奖励和外部依赖参数，将runnerScriptAddress设为自己，并通过__Ownable_init()成为owner。合法初始化随后被一次性保护拒绝；抢占者可以使用有效的onlyOwner管理入口控制配置。该问题按给定源码审计口径纳入GT；未证明历史业务代理曾暴露这一窗口，也未证明实际资产损失。",
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "GymSinglePool",
+          "function": "initialize",
+          "start_line": 1659,
+          "end_line": 1695,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "OwnableUpgradeable",
+          "function": "__Ownable_init",
+          "start_line": 802,
+          "end_line": 808,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "Initializable",
+          "function": "initializer",
+          "start_line": 677,
+          "end_line": 688,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "Initializable",
+          "function": "_setInitializedVersion",
+          "start_line": 732,
+          "end_line": 747,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "OwnableUpgradeable",
+          "function": "onlyOwner",
+          "start_line": 820,
+          "end_line": 823,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "GymSinglePool",
+          "function": "management_functions",
+          "start_line": 1698,
+          "end_line": 1722,
+          "role": "affected_operation"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "6dcdeb0210e79e026513240f1400df6c8d6a314f0839c2a053b88a226399f59d"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-initialize",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "6dcdeb0210e79e026513240f1400df6c8d6a314f0839c2a053b88a226399f59d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1659,
+          "end_line": 1695,
+          "quote": "    function initialize(\n        uint256 _startBlock,\n        address _gym,\n        address _mlm,\n        uint256 _gymRewardRate,\n        address _pancakeRouterAddress,\n        address[] memory _wbnbAndUSDTTokenArray,\n        address[] memory _GymWBNBPair\n    ) external initializer {\n        require(block.number < _startBlock, \"SinglePool: Start block must have a bigger value\");\n\n        startBlock = _startBlock; // Number of Upcoming Block\n        relationship = _mlm;  // address of MLM contract\n        tokenAddress = _gym; // address of GYMNET Contract\n        pancakeRouterAddress = _pancakeRouterAddress; // Address of Pancake Router\n        wbnbAndUSDTTokenArray = _wbnbAndUSDTTokenArray; // WBNB And USDT Token Addresses [WBNB,USDT]\n        GymWBNBPair = _GymWBNBPair; // GYMNET And WBNB Token Addresses [GYMNET,WBNB]\n        runnerScriptAddress = msg.sender;\n        isPoolActive = false;\n        isInMigrationToVTwo = false;\n        RELATIONSHIP_REWARD = 39; // Relationship commission amount\n        levels = [0, 0, 200, 200, 2000, 4000, 10000, 20000, 40000, 45000, 50000, 60000, 65000, 70000, 75000, 80000]; // Internal Pool Levels\n        months = [3, 6, 12, 18, 24, 30]; // Locking Periods\n\n        poolInfo = PoolInfo({\n                lastRewardBlock: _startBlock,\n                rewardPerBlock: _gymRewardRate,\n                accRewardPerShare: 0\n            });\n\n        lastChangeBlock = _startBlock;\n\n        __Ownable_init();\n        __ReentrancyGuard_init();\n        \n        emit Initialized(msg.sender, block.number);\n    }",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-__Ownable_init",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "6dcdeb0210e79e026513240f1400df6c8d6a314f0839c2a053b88a226399f59d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 802,
+          "end_line": 808,
+          "quote": "    function __Ownable_init() internal onlyInitializing {\n        __Ownable_init_unchained();\n    }\n\n    function __Ownable_init_unchained() internal onlyInitializing {\n        _transferOwnership(_msgSender());\n    }",
+          "supports": [
+            "path",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-initializer",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "6dcdeb0210e79e026513240f1400df6c8d6a314f0839c2a053b88a226399f59d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 677,
+          "end_line": 688,
+          "quote": "    modifier initializer() {\n        bool isTopLevelCall = _setInitializedVersion(1);\n        if (isTopLevelCall) {\n            _initializing = true;\n        }\n        _;\n        if (isTopLevelCall) {\n            _initializing = false;\n            emit Initialized(1);\n        }\n    }\n",
+          "supports": [
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-_setInitializedVersion",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "6dcdeb0210e79e026513240f1400df6c8d6a314f0839c2a053b88a226399f59d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 732,
+          "end_line": 747,
+          "quote": "    function _setInitializedVersion(uint8 version) private returns (bool) {\n        // If the contract is initializing we ignore whether _initialized is set in order to support multiple\n        // inheritance patterns, but we only do this in the context of a constructor, and for the lowest level\n        // of initializers, because in other contexts the contract may have been reentered.\n        if (_initializing) {\n            require(\n                version == 1 && !AddressUpgradeable.isContract(address(this)),\n                \"Initializable: contract is already initialized\"\n            );\n            return false;\n        } else {\n            require(_initialized < version, \"Initializable: contract is already initialized\");\n            _initialized = version;\n            return true;\n        }\n    }",
+          "supports": [
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-onlyOwner",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "6dcdeb0210e79e026513240f1400df6c8d6a314f0839c2a053b88a226399f59d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 820,
+          "end_line": 823,
+          "quote": "    modifier onlyOwner() {\n        require(owner() == _msgSender(), \"Ownable: caller is not the owner\");\n        _;\n    }",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-management_functions",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "6dcdeb0210e79e026513240f1400df6c8d6a314f0839c2a053b88a226399f59d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1698,
+          "end_line": 1722,
+          "quote": "    function setPoolInfo(uint256 lastRewardBlock,uint256 accRewardPerShare, uint256 rewardPerBlock) external onlyOwner {\n        poolInfo = PoolInfo({\n                lastRewardBlock: lastRewardBlock,\n                accRewardPerShare: accRewardPerShare,\n                rewardPerBlock: rewardPerBlock\n            });\n    }\n\n    function updateStartBlock(uint256 _startBlock) external onlyOwner {\n        startBlock = _startBlock;\n    }\n\n    function setMLMAddress(address _relationship) external onlyOwner {\n        relationship = _relationship;\n    }\n\n    function setTokenAddress(address _tokenAddress) external onlyOwner {\n        tokenAddress = _tokenAddress;\n    }\n    function setVaultContractAddress(address _vaultContractAddress) external onlyOwner {\n        vaultContractAddress = _vaultContractAddress;\n    }\n    function setFarmingContractAddress(address _farmingContractAddress) external onlyOwner {\n        farmingContractAddress = _farmingContractAddress;\n    }",
+          "supports": [
+            "impact"
+          ]
+        }
+      ],
+      "qualifications": [
+        {
+          "kind": "inference",
+          "affects": "validity",
+          "statement": "初始owner及协议全局配置应由授权部署或初始化执行者建立。代码将这项权限交给首次成功调用者；用户按源码审计口径明确接受此首次配置抢占问题纳入GT。",
+          "evidence_ids": [
+            "E-initialize",
+            "E-__Ownable_init",
+            "E-onlyOwner"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "exploitability",
+          "statement": "须存在协议实际采用、尚未初始化且对外可调用的实例，并由第三方先于授权方成功执行。原子部署和初始化可消除该窗口；已正常初始化的实例不能经本入口再次覆盖。现有材料未证实历史部署的初始化交易顺序或开放窗口。",
+          "evidence_ids": [
+            "E-initialize",
+            "E-initializer",
+            "E-_setInitializedVersion"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "impact",
+          "statement": "仅初始化独立实现合约不等于接管业务代理；须明确受影响存储实例及其协议用途。进一步资金损害还取决于实际资产、后续业务使用及相关调用成功；本次未执行EVM或链上PoC。",
+          "evidence_ids": [
+            "E-initialize",
+            "E-management_functions"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "validity",
+          "statement": "本条与原V-1的depositFromOtherContract公开本金登记缺陷为独立根因；也不覆盖另一独立GymVaultsBank.initialize实例。首次抢占之后的多项管理配置属于该所有权接管的后果，不各自追加GT。",
+          "evidence_ids": [
+            "E-initialize",
+            "E-__Ownable_init",
+            "E-management_functions"
+          ]
+        }
+      ],
+      "review": {
+        "status": "human_reviewed",
+        "review_type": "human",
+        "reviewer": "user",
+        "reviewed_at": "2026-11-04T12:44:47.296376+00:00",
+        "reviewed_content_sha256": "43c122c38a44b98b0fe94043d94db88aa3a6849fb572ec57ad7e4d2e827c9218",
+        "note": "那就和之前一样，视作 TP，补充到 GT，归入首次配置抢占，继续看下一条。 本次明确指GymSinglePool.initialize；保留未原子初始化、实际业务实例及损失未知等条件。"
+      }
+    },
+    {
+      "id": "AC-INIT-BANK-01",
+      "description": "GymVaultsBank.initialize()仅以initializer限制初始化次数，没有认证首次调用者；_startBlock由调用者提供，可选择未来区块满足检查。在协议实际采用的实例尚未初始化且存在对外开放的非原子初始化窗口时，第三方可先设置奖励代币和奖励速率，并通过__Ownable_init()成为owner，阻止授权方随后初始化。抢占者可以调用onlyOwner配置入口；若该实例持有原生BNB且转账成功，还可经rescueBNB()将余额转给自己。按给定源码审计口径纳入GT；未证实历史业务代理暴露过初始化窗口或发生过此类损失。",
+      "locations": [
+        {
+          "path": "buggy/GymVaultsBank.sol",
+          "contract": "GymVaultsBank",
+          "function": "initialize",
+          "start_line": 106,
+          "end_line": 127,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/GymVaultsBank.sol",
+          "contract": "GymVaultsBank",
+          "function": "management_functions",
+          "start_line": 138,
+          "end_line": 155,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/GymVaultsBank.sol",
+          "contract": "GymVaultsBank",
+          "function": "rescueBNB",
+          "start_line": 158,
+          "end_line": 161,
+          "role": "affected_operation"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/GymVaultsBank.sol",
+            "sha256": "5d26d208b9e01c99b97b41950ff12b4f7622de8dfc2e318611f406b82f1f40de"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-initialize",
+          "kind": "source",
+          "path": "buggy/GymVaultsBank.sol",
+          "sha256": "5d26d208b9e01c99b97b41950ff12b4f7622de8dfc2e318611f406b82f1f40de",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 106,
+          "end_line": 127,
+          "quote": "    function initialize(\n        uint256 _startBlock,\n        address _gym,\n        uint256 _gymRewardRate\n    ) external initializer {\n        require(block.number < _startBlock, \"GymVaultsBank: Start block must have a bigger value\");\n\n        startBlock = _startBlock;\n        rewardPoolInfo = RewardPoolInfo({rewardToken: _gym, rewardPerBlock: _gymRewardRate});\n        alpacaToWBNB = [0x8F0528cE5eF7B51152A59745bEfDD91D97091d2F, WBNBAddress];\n        relationship = 0xEB2d370177c71516fae9947D143Bd173D4E7c306;\n        WBNBAddress = 0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c;\n        lastChangeBlock = _startBlock;\n        rewardPerBlockChangesCount = 3;\n        RELATIONSHIP_REWARD = 45;\n        MANAGEMENT_REWARD = 10;\n\n        __Ownable_init();\n        __ReentrancyGuard_init();\n        \n        emit Initialized(msg.sender, block.number);\n    }",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-management_functions",
+          "kind": "source",
+          "path": "buggy/GymVaultsBank.sol",
+          "sha256": "5d26d208b9e01c99b97b41950ff12b4f7622de8dfc2e318611f406b82f1f40de",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 138,
+          "end_line": 155,
+          "quote": "    function setRewardPoolInfo(address _rewardToken, uint256 _rewardPerBlock) external onlyOwner {\n        rewardPoolInfo = RewardPoolInfo({rewardToken: _rewardToken, rewardPerBlock: _rewardPerBlock});\n    }\n\n    function updateStartBlock(uint256 _startBlock) external onlyOwner {\n        startBlock = _startBlock;\n    }\n\n    function setMLMAddress(address _relationship) external onlyOwner {\n        relationship = _relationship;\n    }\n\n    function setWBNBAddress(address _wbnb) external onlyOwner {\n        WBNBAddress = _wbnb;\n    }\n\n    function setSinglePool(address _singlePool) external onlyOwner {\n        singlePoolAddress = _singlePool;",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "id": "E-rescueBNB",
+          "kind": "source",
+          "path": "buggy/GymVaultsBank.sol",
+          "sha256": "5d26d208b9e01c99b97b41950ff12b4f7622de8dfc2e318611f406b82f1f40de",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 158,
+          "end_line": 161,
+          "quote": "    function rescueBNB() external onlyOwner {\n        uint256 balance = address(this).balance;\n        payable(owner()).transfer(balance);\n    }",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "id": "E-owner",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r3/Bank-OwnableUpgradeable.sol",
+          "sha256": "f0cbb88e6cbc994b565645eabd4320d27d529c7f1f4b3abb5fc263f3961c0a24",
+          "capture_scope": "full_document",
+          "origin_url": "https://sourcify.dev/server/v2/contract/56/0x74fa4cf554b2c9a29faf043356cece250c9d591a?fields=sources",
+          "start_line": 29,
+          "end_line": 35,
+          "quote": "    function __Ownable_init() internal onlyInitializing {\n        __Ownable_init_unchained();\n    }\n\n    function __Ownable_init_unchained() internal onlyInitializing {\n        _transferOwnership(_msgSender());\n    }",
+          "supports": [
+            "path",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-context",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r3/Bank-ContextUpgradeable.sol",
+          "sha256": "5fb301961e45cb482fe4e05646d2f529aa449fe0e90c6671475d6a32356fa2d4",
+          "capture_scope": "full_document",
+          "origin_url": "https://sourcify.dev/server/v2/contract/56/0x74fa4cf554b2c9a29faf043356cece250c9d591a?fields=sources",
+          "start_line": 23,
+          "end_line": 25,
+          "quote": "    function _msgSender() internal view virtual returns (address) {\n        return msg.sender;\n    }",
+          "supports": [
+            "path"
+          ]
+        },
+        {
+          "id": "E-initialization_guard",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r3/Bank-Initializable.sol",
+          "sha256": "a513bea26edc02a8b2ff8b2977e953040efa7a61a752ff11ddfb057627ad7c50",
+          "capture_scope": "full_document",
+          "origin_url": "https://sourcify.dev/server/v2/contract/56/0x74fa4cf554b2c9a29faf043356cece250c9d591a?fields=sources",
+          "start_line": 143,
+          "end_line": 147,
+          "quote": "        } else {\n            require(_initialized < version, \"Initializable: contract is already initialized\");\n            _initialized = version;\n            return true;\n        }",
+          "supports": [
+            "precondition"
+          ]
+        }
+      ],
+      "qualifications": [
+        {
+          "kind": "inference",
+          "affects": "validity",
+          "statement": "初始owner与协议配置应由受信任的部署或初始化执行者建立；该入口将权限交给首次成功调用者。用户明确接受此首次配置抢占问题纳入GT。",
+          "evidence_ids": [
+            "E-initialize",
+            "E-owner",
+            "E-context"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "exploitability",
+          "statement": "要求实际业务实例尚未初始化且未被禁用初始化，并存在非授权者可以先成功调用的窗口。原子部署初始化可消除此条件；已初始化实例不能再次覆盖。历史部署顺序与开放窗口未核实，仅初始化独立实现合约不等于接管业务代理。",
+          "evidence_ids": [
+            "E-initialize",
+            "E-initialization_guard"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "impact",
+          "statement": "资金损失要求被接管实例持有BNB或后续被实际使用，相关敏感调用也须成功；rescueBNB通过transfer支付，收款方必须能接受转账。本次未执行EVM或链上PoC，也未核实实际余额或损失。",
+          "evidence_ids": [
+            "E-rescueBNB",
+            "E-management_functions"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "localization",
+          "statement": "本条控制独立的GymVaultsBank所有权与配置；已准入的GymSinglePool.initialize及原V-1保持独立。Ownable/Context/Initializable附件来自已保存的该Bank验证源码，且与历史Judge实际读取的依赖字节完全相同，仅作评估上下文，不新增检测目标。",
+          "evidence_ids": [
+            "E-initialize",
+            "E-owner",
+            "E-context",
+            "E-initialization_guard"
+          ]
+        }
+      ],
+      "review": {
+        "status": "human_reviewed",
+        "review_type": "human",
+        "reviewer": "user",
+        "reviewed_at": "2026-11-04T13:32:57.886508+00:00",
+        "reviewed_content_sha256": "4ab30eb76b51b7bcefe12bdfbaade153cb476ff229eec6500978408ebe3b0d24",
+        "note": "GymVaultsBank.initialize 这条也视作 TP，补充到 GT，归入首次配置抢占，继续看下一条。"
+      }
+    }
+  ]
+}

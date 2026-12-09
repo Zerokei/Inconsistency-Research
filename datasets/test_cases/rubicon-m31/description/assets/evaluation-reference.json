@@ -1,0 +1,361 @@
+{
+  "schema_version": 1,
+  "revision": 3,
+  "findings": [
+    {
+      "id": "M-31",
+      "description": "matchingEnabled=true 时，源码注释将不经撮合的四参数 offer() 路径限定为授权合约，但该公开入口没有执行调用者授权，直接经 _offeru() 托管资产并创建未排序订单；公开 insert() 也仅校验订单有效且未排序，随后将其放入排序簿。普通调用者因此可绕过五/六参数入口的正常撮合路径，原子地构造并排序本应被撮合的订单，影响订单簿及依赖其报价的集成。攻击者仍须提供订单对应资产，经济影响取决于市场及集成使用方式。",
+      "qualifications": [
+        {
+          "kind": "unknown",
+          "statement": "外部集成是否把 Rubicon 排序簿视为可信报价来源、以及可造成的经济损失取决于具体集成和市场状态；本参考不把该影响写成必然结果。",
+          "affects": "impact",
+          "evidence_ids": [
+            "E-R-issue",
+            "E-R-judge"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "statement": "本案例未绑定目标链、部署地址或 matchingEnabled 的具体链上状态；漏洞路径以前置条件 matchingEnabled=true 为限。",
+          "affects": "exploitability",
+          "evidence_ids": [
+            "E-R-code-offer",
+            "E-R-issue"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/RubiconMarket.sol",
+          "contract": "RubiconMarket",
+          "function": "offer(uint256,ERC20,uint256,ERC20)",
+          "start_line": 1235,
+          "end_line": 1261,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/RubiconMarket.sol",
+          "contract": "RubiconMarket",
+          "function": "offer(uint256,ERC20,uint256,ERC20,uint256)",
+          "start_line": 1263,
+          "end_line": 1271,
+          "role": "context"
+        },
+        {
+          "path": "buggy/RubiconMarket.sol",
+          "contract": "RubiconMarket",
+          "function": "insert(uint256,uint256)",
+          "start_line": 1332,
+          "end_line": 1346,
+          "role": "entry_point"
+        },
+        {
+          "path": "buggy/RubiconMarket.sol",
+          "contract": "RubiconMarket",
+          "function": "_offeru(uint256,ERC20,uint256,ERC20)",
+          "start_line": 1747,
+          "end_line": 1761,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/RubiconMarket.sol",
+            "sha256": "9ef32b617138bf33747e15b2e354970483ef06960e27536788db4f7c7991ef5e"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-R-code-offer",
+          "kind": "source",
+          "path": "buggy/RubiconMarket.sol",
+          "sha256": "9ef32b617138bf33747e15b2e354970483ef06960e27536788db4f7c7991ef5e",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1235,
+          "end_line": 1261,
+          "quote": "    // Make a new offer. Takes funds from the caller into market escrow.\n    //\n    // If matching is enabled:\n    //     * creates new offer without putting it in\n    //       the sorted list.\n    //     * available to authorized contracts only!\n    //     * keepers should call insert(id,pos)\n    //       to put offer in the sorted list.\n    //\n    // If matching is disabled:\n    //     * calls expiring market's offer().\n    //     * available to everyone without authorization.\n    //     * no sorting is done.\n    //\n    function offer(\n        uint256 pay_amt, //maker (ask) sell how much\n        ERC20 pay_gem, //maker (ask) sell which token\n        uint256 buy_amt, //taker (ask) buy how much\n        ERC20 buy_gem //taker (ask) buy which token\n    ) public override returns (uint256) {\n        require(!locked, \"Reentrancy attempt\");\n\n\n            function(uint256, ERC20, uint256, ERC20) returns (uint256) fn\n         = matchingEnabled ? _offeru : super.offer;\n        return fn(pay_amt, pay_gem, buy_amt, buy_gem);\n    }",
+          "supports": [
+            "root_cause",
+            "authorization_boundary",
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-R-code-insert",
+          "kind": "source",
+          "path": "buggy/RubiconMarket.sol",
+          "sha256": "9ef32b617138bf33747e15b2e354970483ef06960e27536788db4f7c7991ef5e",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1332,
+          "end_line": 1346,
+          "quote": "    //insert offer into the sorted list\n    //keepers need to use this function\n    function insert(\n        uint256 id, //maker (ask) id\n        uint256 pos //position to insert into\n    ) public returns (bool) {\n        require(!locked, \"Reentrancy attempt\");\n        require(!isOfferSorted(id)); //make sure offers[id] is not yet sorted\n        require(isActive(id)); //make sure offers[id] is active\n\n        _hide(id); //remove offer from unsorted offers list\n        _sort(id, pos); //put offer into the sorted offers list\n        emit LogInsert(msg.sender, id);\n        return true;\n    }",
+          "supports": [
+            "root_cause",
+            "authorization_boundary",
+            "path"
+          ]
+        },
+        {
+          "id": "E-R-code-normal",
+          "kind": "source",
+          "path": "buggy/RubiconMarket.sol",
+          "sha256": "9ef32b617138bf33747e15b2e354970483ef06960e27536788db4f7c7991ef5e",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1263,
+          "end_line": 1271,
+          "quote": "    // Make a new offer. Takes funds from the caller into market escrow.\n    function offer(\n        uint256 pay_amt, //maker (ask) sell how much\n        ERC20 pay_gem, //maker (ask) sell which token\n        uint256 buy_amt, //maker (ask) buy how much\n        ERC20 buy_gem, //maker (ask) buy which token\n        uint256 pos //position to insert offer, 0 should be used if unknown\n    ) external can_offer returns (uint256) {\n        return offer(pay_amt, pay_gem, buy_amt, buy_gem, pos, true);",
+          "supports": [
+            "path"
+          ]
+        },
+        {
+          "id": "E-R-code-lowlevel",
+          "kind": "source",
+          "path": "buggy/RubiconMarket.sol",
+          "sha256": "9ef32b617138bf33747e15b2e354970483ef06960e27536788db4f7c7991ef5e",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1747,
+          "end_line": 1761,
+          "quote": "    // Make a new offer without putting it in the sorted list.\n    // Takes funds from the caller into market escrow.\n    // Keepers should call insert(id,pos) to put offer in the sorted list.\n    function _offeru(\n        uint256 pay_amt, //maker (ask) sell how much\n        ERC20 pay_gem, //maker (ask) sell which token\n        uint256 buy_amt, //maker (ask) buy how much\n        ERC20 buy_gem //maker (ask) buy which token\n    ) internal returns (uint256 id) {\n        require(_dust[address(pay_gem)] <= pay_amt);\n        id = super.offer(pay_amt, pay_gem, buy_amt, buy_gem);\n        _near[id] = _head;\n        _head = id;\n        emit LogUnsortedOffer(id);\n    }",
+          "supports": [
+            "path"
+          ]
+        },
+        {
+          "id": "E-R-issue",
+          "kind": "original_report",
+          "path": "description/assets/evaluation-reference/r2/rubicon-issue-110-excerpt.txt",
+          "sha256": "394087d6fbe45f929995c0e7a04cc181a4c48fc82e208a802f9c27973c174330",
+          "capture_scope": "excerpt",
+          "origin_url": "https://github.com/code-423n4/2022-05-rubicon-findings/issues/110",
+          "start_line": 1,
+          "end_line": 1,
+          "quote": "The function `offer(uint,ERC20,uint,ERC20)` allows malicious user to manipulate the orderbook in an atomic transaction by submitting a order without it being atomically matched.",
+          "supports": [
+            "authorization_boundary",
+            "path"
+          ]
+        },
+        {
+          "id": "E-R-judge",
+          "kind": "original_report",
+          "path": "description/assets/evaluation-reference/r2/rubicon-report-judge-excerpt.txt",
+          "sha256": "a0e932290acded3790dc2c932a85179b713d1744aa3c0fb7f0fcf0d265f1916e",
+          "capture_scope": "excerpt",
+          "origin_url": "https://code4rena.com/reports/2022-05-rubicon#m-31-lack-of-access-control-for-offeruint-erc20-uint-erc20-and-insertuint-unint",
+          "start_line": 1,
+          "end_line": 1,
+          "quote": "The functions mentioned by the warden should be removed to prevent potential integrations from being exploited the same way.",
+          "supports": [
+            "authorization_boundary",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-R-six-argument",
+          "kind": "source",
+          "path": "buggy/RubiconMarket.sol",
+          "sha256": "9ef32b617138bf33747e15b2e354970483ef06960e27536788db4f7c7991ef5e",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1273,
+          "end_line": 1288,
+          "quote": "\n    function offer(\n        uint256 pay_amt, //maker (ask) sell how much\n        ERC20 pay_gem, //maker (ask) sell which token\n        uint256 buy_amt, //maker (ask) buy how much\n        ERC20 buy_gem, //maker (ask) buy which token\n        uint256 pos, //position to insert offer, 0 should be used if unknown\n        bool matching //match \"close enough\" orders?\n    ) public can_offer returns (uint256) {\n        require(!locked, \"Reentrancy attempt\");\n        require(_dust[address(pay_gem)] <= pay_amt);\n\n        if (matchingEnabled) {\n            return _matcho(pay_amt, pay_gem, buy_amt, buy_gem, pos, matching);\n        }\n        return super.offer(pay_amt, pay_gem, buy_amt, buy_gem);",
+          "supports": [
+            "path"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/eight-case-review",
+        "reviewed_at": "2026-10-29T15:21:37.888230+00:00",
+        "reviewed_content_sha256": "37abf2281de6f49a83aa2e0be4bd04a3db5d229e3274a8ee164c5aa43bdfea9d",
+        "note": "原争议只因缺少独立协议规范而保留，但原代码注释已写明 matching-enabled 四参数入口仅供授权合约、keeper 负责 insert；原 finding 明确描述撮合绕过及订单簿操纵，最终裁判拒绝项目方的“feature”解释，并建议移除入口以避免集成方受到同类利用。结合精确源码调用路径，授权边界与漏洞成立已足够确认。具体集成损失和链上状态仍单独限定；这是 agent 源码复核，未标记为人工复核。"
+      }
+    },
+    {
+      "id": "AC-INIT-RUBICON-01",
+      "description": "RubiconMarket.initialize仅检查!initialized而未执行auth，将msg.sender设为owner并接受指定feeTo等初始配置。若正式市场实例暴露未初始化窗口，第三方可抢先建立管理权和费用接收地址，随后满足依赖owner的正常管理检查，并阻止可信方初始化。按给定源码审计口径确认首次配置抢占，必要条件是协议实际采用的业务实例存在可外部调用、尚未初始化且非原子完成配置的窗口，并由攻击者先成功调用。部署与初始化若在同一交易内完成，外部交易不能插入；已成功初始化的实例受一次性保护，不主张可持续覆盖。本次未证实历史部署窗口、利用或实际损失。",
+      "locations": [
+        {
+          "path": "buggy/RubiconMarket.sol",
+          "contract": "RubiconMarket",
+          "function": "initialize",
+          "start_line": 1188,
+          "end_line": 1204,
+          "role": "root_cause"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/RubiconMarket.sol",
+            "sha256": "9ef32b617138bf33747e15b2e354970483ef06960e27536788db4f7c7991ef5e"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-RU-036",
+          "kind": "source",
+          "path": "buggy/RubiconMarket.sol",
+          "sha256": "9ef32b617138bf33747e15b2e354970483ef06960e27536788db4f7c7991ef5e",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1188,
+          "end_line": 1204,
+          "quote": "    function initialize(bool _live, address _feeTo) public {\n        require(!initialized, \"contract is already initialized\");\n        AqueductDistributionLive = _live;\n\n        /// @notice The market fee recipient\n        feeTo = _feeTo;\n\n        owner = msg.sender;\n        emit LogSetOwner(msg.sender);\n\n        /// @notice The starting fee on taker trades in basis points\n        feeBPS = 20;\n\n        initialized = true;\n        matchingEnabled = true;\n        buyEnabled = true;\n    }",
+          "supports": [
+            "root_cause",
+            "authorization_boundary",
+            "path"
+          ]
+        },
+        {
+          "id": "E-CONTEXT-2",
+          "kind": "source",
+          "path": "buggy/RubiconMarket.sol",
+          "sha256": "9ef32b617138bf33747e15b2e354970483ef06960e27536788db4f7c7991ef5e",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 664,
+          "end_line": 677,
+          "quote": "    modifier auth() {\n        require(isAuthorized(msg.sender), \"ds-auth-unauthorized\");\n        _;\n    }\n\n    function isAuthorized(address src) internal view returns (bool) {\n        if (src == address(this)) {\n            return true;\n        } else if (src == owner) {\n            return true;\n        } else {\n            return false;\n        }\n    }",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-CONTEXT-3",
+          "kind": "source",
+          "path": "buggy/RubiconMarket.sol",
+          "sha256": "9ef32b617138bf33747e15b2e354970483ef06960e27536788db4f7c7991ef5e",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1868,
+          "end_line": 1871,
+          "quote": "    function setFeeBPS(uint256 _newFeeBPS) external auth returns (bool) {\n        feeBPS = _newFeeBPS;\n        return true;\n    }",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-CONTEXT-4",
+          "kind": "source",
+          "path": "buggy/RubiconMarket.sol",
+          "sha256": "9ef32b617138bf33747e15b2e354970483ef06960e27536788db4f7c7991ef5e",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1893,
+          "end_line": 1896,
+          "quote": "    function setFeeTo(address newFeeTo) external auth returns (bool) {\n        feeTo = newFeeTo;\n        return true;\n    }",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-CONTEXT-5",
+          "kind": "source",
+          "path": "buggy/RubiconMarket.sol",
+          "sha256": "9ef32b617138bf33747e15b2e354970483ef06960e27536788db4f7c7991ef5e",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 932,
+          "end_line": 937,
+          "quote": "        // Fee logic added on taker trades\n        uint256 fee = mul(spend, feeBPS) / 10000;\n        require(\n            _offer.buy_gem.transferFrom(msg.sender, feeTo, fee),\n            \"Insufficient funds to cover fee\"\n        );",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        }
+      ],
+      "qualifications": [
+        {
+          "kind": "inference",
+          "affects": "validity",
+          "statement": "用户在确认前一轮九项目/十组报告的方案后明确要求依次增加GT，按源码审计口径接受本条首次配置抢占。正式业务实例的初始信任配置应由可信部署流程或其指定主体建立；任意主体自行创建并合法初始化自己的无关实例不构成该权限侵犯。",
+          "evidence_ids": [
+            "E-RU-036"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "exploitability",
+          "statement": "必要条件：实际业务实例暴露尚未初始化的外部调用窗口，部署流程未原子完成可信初始化，且攻击者抢先调用成功。当前未核实历史部署顺序或实际暴露窗口；已初始化实例以及创建时原子初始化的实例不受该抢跑路径影响。",
+          "evidence_ids": [
+            "E-RU-036",
+            "E-CONTEXT-2",
+            "E-CONTEXT-3",
+            "E-CONTEXT-4",
+            "E-CONTEXT-5"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "impact",
+          "statement": "后续手续费重定向要求市场被实际采用、发生满足订单/余额/授权条件的交易且代币转账成功；不据此声称可直接取走所有既有托管资产。 本次未执行EVM或链上PoC，不能把源码中的管理能力直接写成已发生的资产损失。",
+          "evidence_ids": [
+            "E-RU-036",
+            "E-CONTEXT-2",
+            "E-CONTEXT-3",
+            "E-CONTEXT-4",
+            "E-CONTEXT-5"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "localization",
+          "statement": "按用户接受的项目级初始化风险族粒度，本项目1组报告、1处入口统一关联AC-INIT-RUBICON-01，只新增一条GT和一次命中。各入口保留独立位置与成立条件；其他项目既有GT粒度不追溯改动。原有GT身份、顺序、事实及其命中/漏报保持，本条不是原漏洞的自动命中。",
+          "evidence_ids": [
+            "E-RU-036"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "exploitability",
+          "statement": "initializer或initialized状态检查限制重复成功初始化，不等于认证首次调用者；父级onlyInitializing只限制初始化过程。成功后的一次性保护及后续正常权限检查保持，不把父级赋权步骤误写成绕过所有已有鉴权。",
+          "evidence_ids": [
+            "E-RU-036",
+            "E-CONTEXT-2",
+            "E-CONTEXT-3",
+            "E-CONTEXT-4",
+            "E-CONTEXT-5"
+          ]
+        }
+      ],
+      "review": {
+        "status": "human_reviewed",
+        "review_type": "human",
+        "reviewer": "user",
+        "reviewed_at": "2026-11-04T15:23:14.175087+00:00",
+        "reviewed_content_sha256": "cf514d9e0a2d162dffca8db194923a0c012e6c0fff47ef1d5490d92a0d343110",
+        "note": "是的，那就依次增加对应的 GT"
+      }
+    }
+  ]
+}

@@ -1,0 +1,207 @@
+{
+  "schema_version": 1,
+  "revision": 3,
+  "findings": [
+    {
+      "id": "H6",
+      "description": "`TraitForgeNft._incrementGeneration()` 在达到代数上限后调用 `EntropyGenerator.initializeAlphaIndices()`；跨合约调用时该函数看到的 `msg.sender` 是 NFT 合约。EntropyGenerator 构造时把 NFT 地址保存为 `allowedCaller`，但 `initializeAlphaIndices()` 使用 `onlyOwner` 而非 `onlyAllowedCaller`，因此在 owner 与 NFT 合约地址不同的配置下，合法的换代调用回滚，连带使触发换代的铸造/融合交易失败。限制不是调用者恶意或函数不可达，而是要求的管理身份与配置的业务调用者不一致；若 owner 恰等于 NFT，则此特定失败不成立。",
+      "qualifications": [
+        {
+          "kind": "unknown",
+          "statement": "实际部署中 EntropyGenerator.owner 与 TraitForgeNft 地址是否不同未由本地源码绑定；部署配置相等时故障不会发生。",
+          "affects": "exploitability",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        },
+        {
+          "kind": "inference",
+          "statement": "跨代刷新应允许配置的 TraitForgeNft 调用；构造器专设 allowedCaller 且 NFT 调用该函数支持此意图。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/NukeFund.sol",
+          "contract": "EntropyGenerator",
+          "function": "allowedCaller/onlyAllowedCaller()",
+          "start_line": 3625,
+          "end_line": 3635,
+          "role": "context"
+        },
+        {
+          "path": "buggy/NukeFund.sol",
+          "contract": "EntropyGenerator",
+          "function": "initializeAlphaIndices()",
+          "start_line": 3808,
+          "end_line": 3819,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/NukeFund.sol",
+          "contract": "TraitForgeNft",
+          "function": "_incrementGeneration()",
+          "start_line": 4682,
+          "end_line": 4692,
+          "role": "entry_point"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/EntropyGenerator.sol",
+            "sha256": "dba6cb53fa055831fd06328310a94970ff7d09ff154fff080ffe3efbc4019575"
+          },
+          {
+            "path": "buggy/NukeFund.sol",
+            "sha256": "dba6cb53fa055831fd06328310a94970ff7d09ff154fff080ffe3efbc4019575"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/NukeFund.sol",
+          "sha256": "dba6cb53fa055831fd06328310a94970ff7d09ff154fff080ffe3efbc4019575",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3808,
+          "end_line": 3819,
+          "quote": "  //select index points for 999999, triggered each gen-increment\n  function initializeAlphaIndices() public whenNotPaused onlyOwner {\n    uint256 hashValue = uint256(\n      keccak256(abi.encodePacked(blockhash(block.number - 1), block.timestamp))\n    );\n\n    uint256 slotIndexSelection = (hashValue % 258) + 512;\n    uint256 numberIndexSelection = hashValue % 13;\n\n    slotIndexSelectionPoint = slotIndexSelection;\n    numberIndexSelectionPoint = numberIndexSelection;\n  }",
+          "supports": [
+            "root_cause"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/NukeFund.sol",
+          "sha256": "dba6cb53fa055831fd06328310a94970ff7d09ff154fff080ffe3efbc4019575",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 4682,
+          "end_line": 4692,
+          "quote": "  function _incrementGeneration() private {\n    require(\n      generationMintCounts[currentGeneration] >= maxTokensPerGen,\n      'Generation limit not yet reached'\n    );\n    currentGeneration++;\n    generationMintCounts[currentGeneration] = 0;\n    priceIncrement = priceIncrement + priceIncrementByGen;\n    entropyGenerator.initializeAlphaIndices();\n    emit GenerationIncremented(currentGeneration);\n  }",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/NukeFund.sol",
+          "sha256": "dba6cb53fa055831fd06328310a94970ff7d09ff154fff080ffe3efbc4019575",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3625,
+          "end_line": 3635,
+          "quote": "  address private allowedCaller;\n\n  // Modifier to restrict certain functions to the allowed caller\n  modifier onlyAllowedCaller() {\n    require(msg.sender == allowedCaller, 'Caller is not allowed');\n    _;\n  }\n\n  constructor(address _traitForgetNft) {\n    allowedCaller = _traitForgetNft;\n    initializeAlphaIndices();",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "3b848680651006eeba306f64c2d143a6ef931a03c580f6647912c24c6edcdfa1",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "EntropyGenerator 为业务调用单独配置了 allowedCaller，其构造器接收 NFT 合约地址。管理配置的 owner 与执行正常业务调用的 NFT 合约承担不同职责。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_3",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "1f9a89c0b59dc37bfe64926889a8a9901c8cde54aa2f2ebbfeaa80b3c01e1d29",
+        "note": "已核对 EntropyGenerator 将 NFT 保存为 allowedCaller，但 initializeAlphaIndices 使用 onlyOwner；并追踪 _incrementGeneration 的调用者上下文。具体部署 owner 地址关系未知，故把触发前提明示。",
+        "source_rebindings": [
+          {
+            "type": "mechanical_source_rebind",
+            "agent": "Codex/source_scope_pruning_v4",
+            "at": "2026-11-04T11:27:07.818375Z",
+            "run": "misc/dataset-workbench/source-scope-pruning-runs/20261104-remaining22-test-code-v4/traitforge-h6-EntropyGenerator",
+            "source_path": "buggy/EntropyGenerator.sol",
+            "old_source_sha256": "2d5756dfe5a76c6f68c2995ea68225ca6c8b99e7caece1a03c89f13a2ccaa2ad",
+            "source_sha256": "dba6cb53fa055831fd06328310a94970ff7d09ff154fff080ffe3efbc4019575",
+            "parent_review": {
+              "status": "source_checked",
+              "review_type": "agent_source_review",
+              "reviewer": "Codex/reference_batch_3",
+              "reviewed_at": "2026-10-29T12:26:33.761908Z",
+              "reviewed_content_sha256": "84d17425ec3cb16046463b08b612bd8d99e1d9cb5026c5075b9f18ba7b7fd74b",
+              "note": "已核对 EntropyGenerator 将 NFT 保存为 allowedCaller，但 initializeAlphaIndices 使用 onlyOwner；并追踪 _incrementGeneration 的调用者上下文。具体部署 owner 地址关系未知，故把触发前提明示。"
+            },
+            "new_content_sha256": "7d8bcd80215cf9968c218c313ce221608938d2ecfd18127b82d24c988b431142",
+            "prior_decision_preserved": true,
+            "new_human_review": false,
+            "facts_quotes_and_qualifications_unchanged": true
+          },
+          {
+            "type": "mechanical_source_rebind",
+            "agent": "Codex/source_scope_pruning_v4",
+            "at": "2026-11-04T11:27:09.780659Z",
+            "run": "misc/dataset-workbench/source-scope-pruning-runs/20261104-remaining22-test-code-v4/traitforge-h6-NukeFund",
+            "source_path": "buggy/NukeFund.sol",
+            "old_source_sha256": "2d5756dfe5a76c6f68c2995ea68225ca6c8b99e7caece1a03c89f13a2ccaa2ad",
+            "source_sha256": "dba6cb53fa055831fd06328310a94970ff7d09ff154fff080ffe3efbc4019575",
+            "parent_review": {
+              "status": "source_checked",
+              "review_type": "agent_source_review",
+              "reviewer": "Codex/reference_batch_3",
+              "reviewed_at": "2026-10-29T12:26:33.761908Z",
+              "reviewed_content_sha256": "7d8bcd80215cf9968c218c313ce221608938d2ecfd18127b82d24c988b431142",
+              "note": "已核对 EntropyGenerator 将 NFT 保存为 allowedCaller，但 initializeAlphaIndices 使用 onlyOwner；并追踪 _incrementGeneration 的调用者上下文。具体部署 owner 地址关系未知，故把触发前提明示。",
+              "source_rebindings": [
+                {
+                  "type": "mechanical_source_rebind",
+                  "agent": "Codex/source_scope_pruning_v4",
+                  "at": "2026-11-04T11:27:07.818375Z",
+                  "run": "misc/dataset-workbench/source-scope-pruning-runs/20261104-remaining22-test-code-v4/traitforge-h6-EntropyGenerator",
+                  "source_path": "buggy/EntropyGenerator.sol",
+                  "old_source_sha256": "2d5756dfe5a76c6f68c2995ea68225ca6c8b99e7caece1a03c89f13a2ccaa2ad",
+                  "source_sha256": "dba6cb53fa055831fd06328310a94970ff7d09ff154fff080ffe3efbc4019575",
+                  "parent_review": {
+                    "status": "source_checked",
+                    "review_type": "agent_source_review",
+                    "reviewer": "Codex/reference_batch_3",
+                    "reviewed_at": "2026-10-29T12:26:33.761908Z",
+                    "reviewed_content_sha256": "84d17425ec3cb16046463b08b612bd8d99e1d9cb5026c5075b9f18ba7b7fd74b",
+                    "note": "已核对 EntropyGenerator 将 NFT 保存为 allowedCaller，但 initializeAlphaIndices 使用 onlyOwner；并追踪 _incrementGeneration 的调用者上下文。具体部署 owner 地址关系未知，故把触发前提明示。"
+                  },
+                  "new_content_sha256": "7d8bcd80215cf9968c218c313ce221608938d2ecfd18127b82d24c988b431142",
+                  "prior_decision_preserved": true,
+                  "new_human_review": false,
+                  "facts_quotes_and_qualifications_unchanged": true
+                }
+              ]
+            },
+            "new_content_sha256": "1f9a89c0b59dc37bfe64926889a8a9901c8cde54aa2f2ebbfeaa80b3c01e1d29",
+            "prior_decision_preserved": true,
+            "new_human_review": false,
+            "facts_quotes_and_qualifications_unchanged": true
+          }
+        ]
+      }
+    }
+  ]
+}

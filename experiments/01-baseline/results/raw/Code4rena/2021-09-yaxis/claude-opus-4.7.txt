@@ -1,0 +1,58 @@
+Analyzing the Controller contract for access control issues:
+
+**Functions and their access controls:**
+
+1. `addStrategy` - `onlyStrategist`, `notHalted`, `onlyStrategy` ✓
+2. `inCaseStrategyGetStuck` - `onlyStrategist` ✓
+3. `inCaseTokensGetStuck` - `onlyStrategist` ✓
+4. `removeStrategy` - `onlyStrategist`, `notHalted` ✓
+5. `reorderStrategies` - `onlyStrategist`, `notHalted` ✓
+6. `setCap` - `onlyStrategist`, `notHalted`, `onlyStrategy` ✓
+7. `setConverter` - `onlyStrategist`, `notHalted` ✓
+8. `setInvestEnabled` - `onlyStrategist`, `notHalted` ✓
+9. `setMaxStrategies` - `onlyStrategist`, `notHalted` ✓
+10. `skim` - `onlyStrategist`, `onlyStrategy` ✓
+11. `withdrawAll` - `onlyStrategist`, `onlyStrategy` ✓
+12. `harvestStrategy` - `onlyHarvester`, `onlyStrategy`, `notHalted` ✓
+13. `earn` - `notHalted`, `onlyStrategy`, `onlyVault(_token)` ✓
+14. `withdraw` - `onlyVault(_token)` ⚠️
+
+**Vulnerability found:**
+
+### Function: `withdraw` (lines ~447-477)
+
+**Reason:** The `withdraw` function only validates the caller via `onlyVault(_token)`, which checks that `msg.sender == manager.vaults(_token)`. However, it does not validate that the strategies it iterates over actually belong to the calling vault.
+
+More critically, look at the `setConverter` flow combined with this: `withdraw` is reachable only by a registered vault, BUT the function uses `_vaultDetails[msg.sender].converter` and decrements `_vaultDetails[msg.sender].balance` by an amount derived from `IERC20(_token).balanceOf(address(this))`.
+
+The real issue: in `withdraw`, the line
+```
+_vaultDetails[msg.sender].balance = _vaultDetails[msg.sender].balance.sub(_amount);
+```
+uses `_amount = IERC20(_token).balanceOf(address(this))`. If the controller already holds residual `_token` (e.g. donated, or left from `inCaseStrategyGetStuck` where token wasn't transferred away in time, or from `skim` processes), the `_amount` could exceed the actually withdrawn portion, causing `balance.sub` to underflow and revert (denial of service). 
+
+However the most concrete access-control issue is:
+
+### Function: `addStrategy` / `removeStrategy` / `reorderStrategies` / `setCap` / `setConverter`
+
+These are all controlled by `onlyStrategist`. No issues from `manager`-side perspective.
+
+### Real Access Control Issue: Function `setConverter` (and the flow it enables)
+
+`setConverter` allows the strategist to set ANY allowed converter for ANY address (including non-vault addresses, since it doesn't validate `manager.allowedVaults(_vault)`). While this is strategist-only and minor, it permits storage pollution.
+
+### Most Significant Issue: Function `harvestStrategy`
+
+`harvestStrategy` is `onlyHarvester` + `onlyStrategy(_strategy)`. However, it does NOT verify that `_strategy` belongs to a specific vault — it simply reads `_vaultStrategies[_strategy]` to find the vault. If `_strategy` is allowed in the manager but has not been added via `addStrategy` (so `_vaultStrategies[_strategy] == address(0)`), then `_vault` resolves to address(0), and `_vaultDetails[address(0)].balance` would be incremented — a state corruption issue, not a major one but a missing validation.
+
+---
+
+**Primary Findings:**
+
+1. **Function `withdraw` (lines ~447-477)** — Missing validation that the strategies returned by `getBestStrategyWithdraw` belong to the calling vault. `getBestStrategyWithdraw` looks up strategies via `manager.vaults(_token)`, but the function then mutates `_vaultDetails[msg.sender].balance`. Since `onlyVault(_token)` ensures `msg.sender == manager.vaults(_token)`, this happens to align — but the balance subtraction uses the controller's full token balance (`IERC20(_token).balanceOf(address(this))`), not just the withdrawn amount. Any pre-existing token balance in the controller will cause an underflow revert (DoS) or incorrect accounting.
+
+2. **Function `harvestStrategy` (lines ~377-394)** — Missing check that `_vaultStrategies[_strategy] != address(0)`. If a strategy is allowed in the manager but not added to a vault, calling `harvestStrategy` corrupts `_vaultDetails[address(0)]` storage.
+
+3. **Function `setConverter` (lines ~301-311)** — Missing `manager.allowedVaults(_vault)` check, allowing strategist to set converter mappings on arbitrary addresses (minor; strategist-only).
+
+The most exploitable access-control-adjacent issue is in **`withdraw`**, where the accounting logic combined with insufficient input validation can be abused to break the vault accounting.

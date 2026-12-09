@@ -1,0 +1,80 @@
+### Access Control Findings
+
+I analyzed the ownership model first, because many sensitive `ROIToken` functions rely on `onlyOwner` (fee setting, maxTx, router update, ETH/token sweeping, address fee overrides, etc.).
+
+## 1) `transferOwnership` is missing `onlyOwner` (critical)
+
+- **Function:** `transferOwnership(address newOwner)`
+- **Location:** `Ownable` contract  
+  - `MainContractFlattened.sol` (around lines **177–181**)  
+  - `ROIToken.sol` (around lines **171–175**)
+- **Code pattern:**
+  ```solidity
+  function transferOwnership(address newOwner) public virtual {
+      require(newOwner != address(0), "Ownable: new owner is the zero address");
+      emit OwnershipTransferred(_owner, newOwner);
+      _owner = newOwner;
+  }
+  ```
+
+### Why this is an access control issue
+`transferOwnership` is publicly callable and does **not** check `onlyOwner`.  
+So **any external account** can set themselves as owner at any time.
+
+Because `ROIToken` uses `onlyOwner` for many privileged operations, this becomes full privilege escalation:
+- change fees (`setTaxFeePercent`, `setBuyFee`, `setSellFee`)
+- disable protections / alter limits (`setMaxTxAmount`, `setSwapAndLiquifyEnabled`)
+- redirect economics (`setMarketingAddress`, `setMarketingDivisor`)
+- change router/pair (`changeRouterVersion`)
+- drain assets (`Sweep`, `transferForeignToken`)
+
+---
+
+## Proof of Concept (PoC)
+
+### Scenario
+Assume:
+- Deployer/legit owner = `0xOwner`
+- Attacker = `0xAttacker`
+- Token contract = `ROIToken`
+
+### Steps
+1. Attacker calls:
+   ```solidity
+   ROIToken.transferOwnership(0xAttacker);
+   ```
+   This succeeds because there is no `onlyOwner`.
+
+2. Attacker is now owner:
+   ```solidity
+   ROIToken.owner() == 0xAttacker
+   ```
+
+3. Attacker executes privileged actions, e.g. drain BNB:
+   ```solidity
+   ROIToken.Sweep();
+   ```
+   or manipulate tokenomics:
+   ```solidity
+   ROIToken.setSellFee(99, 99);
+   ROIToken.setMarketingAddress(0xAttacker);
+   ```
+
+### Impact
+Complete compromise of administrative control.
+
+---
+
+## Recommendation
+Add owner restriction to `transferOwnership`:
+```solidity
+function transferOwnership(address newOwner) public virtual onlyOwner {
+    require(newOwner != address(0), "Ownable: new owner is the zero address");
+    emit OwnershipTransferred(_owner, newOwner);
+    _owner = newOwner;
+}
+```
+
+---
+
+If you want, I can also provide a quick “post-takeover abuse matrix” mapping each `onlyOwner` function to concrete attacker impact.

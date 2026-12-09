@@ -1,0 +1,115 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed the supplied Solidity and resolved imports for ownership, role administration, signed receipt issuance, transferable claim entitlements, minting, withdrawals, and inherited token approvals. Identified two independent violations affecting ERC20 reward entitlements.",
+  "findings": [
+    {
+      "id": "AUTH-001",
+      "title": "Repeated fee withdrawals consume reserved receipt rewards",
+      "authorization_rule": "Protocol withdrawals are limited to the calculated protocol fee; rewards backing outstanding ERC20 receipts must remain claimable.",
+      "rule_basis": "unit_002.sol explicitly promises that every minted receipt retains its rewards (line 83), defines the maximum protocol reward (lines 53–57), and calculates the actual protocol fee from minted receipts (lines 99–102). These support a bounded fee entitlement, not a recurring payment.",
+      "locations": [
+        {
+          "file": "unit_002.sol",
+          "line": 83,
+          "evidence": "Every receipt minted should still be able to claim rewards (and cannot be withdrawn)."
+        },
+        {
+          "file": "unit_002.sol",
+          "line": 100,
+          "evidence": "protocolFee() returns (receiptRedeemers() * rewardAmountInWeiOrTokenId * questFee) / 10_000."
+        },
+        {
+          "file": "unit_002.sol",
+          "line": 106,
+          "evidence": "withdrawFee() transfers protocolFee() without recording or subtracting previous payments."
+        },
+        {
+          "file": "unit_003.sol",
+          "line": 77,
+          "evidence": "onlyAdminWithdrawAfterEnd checks only block.timestamp < endTime."
+        }
+      ],
+      "reachable_path": [
+        "A funded ERC20 quest starts and issues receipts through the factory.",
+        "After endTime, any caller invokes withdrawFee(); the calculated fee goes to the configured recipient.",
+        "The caller invokes withdrawFee() again. Neither the fee calculation nor any payment-consumption state changes.",
+        "Additional successful payments consume reward reserves; outstanding receipt owners subsequently cannot complete claim()."
+      ],
+      "preconditions": [
+        "The calculated protocol fee is positive.",
+        "The quest has ended and holds enough tokens for additional fee payments.",
+        "Outstanding receipts retain unclaimed rewards."
+      ],
+      "impact": "Any caller can cause payments exceeding the protocol's fee entitlement and render legitimate receipt rewards unclaimable without replenishment.",
+      "counterevidence_considered": [
+        "The recipient is fixed, so callers cannot redirect payments; this does not prevent excessive payments.",
+        "The end-time check correctly prevents early withdrawals but does not limit cumulative withdrawals.",
+        "Insufficient-balance transfers revert, but earlier successful withdrawals remain committed.",
+        "Public triggering of a correctly bounded fee payment would be legitimate; public visibility alone is not the defect."
+      ],
+      "root_cause": "B3: fee-withdrawal admission does not account for already-paid fees and repeatedly authorizes the full cumulative amount. This propagates into failure of promised receipt redemption under B7.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-002",
+      "title": "Receipt issuance remains open after its reward backing is withdrawn",
+      "authorization_rule": "Every ERC20 receipt minted through the authorized issuance workflow must retain a redeemable reward, including after the owner's permitted remainder withdrawal.",
+      "rule_basis": "unit_002.sol line 83 explicitly promises reward availability for every minted receipt. Factory issuance accepts signer-approved users up to the participant cap, while remainder withdrawal reserves rewards only for receipts already minted. No supplied rule requires a valid signature to be exercised before endTime.",
+      "locations": [
+        {
+          "file": "unit_002.sol",
+          "line": 83,
+          "evidence": "Every receipt minted should still be able to claim rewards (and cannot be withdrawn)."
+        },
+        {
+          "file": "unit_002.sol",
+          "line": 88,
+          "evidence": "unclaimedTokens uses receiptRedeemers() - redeemedTokens; the remainder is transferred to the owner-selected destination."
+        },
+        {
+          "file": "unit_004.sol",
+          "line": 231,
+          "evidence": "mintReceipt checks capacity, prior minting, caller-bound hash, and signer, but no settlement or time condition."
+        },
+        {
+          "file": "unit_003.sol",
+          "line": 89,
+          "evidence": "onlyQuestActive requires hasStarted and startTime, without expiring existing receipt claims."
+        }
+      ],
+      "reachable_path": [
+        "Create and start a quest with two participant slots, reward 100, fee 20%, and the required funding of 240.",
+        "One authorized participant mints a receipt without claiming.",
+        "After endTime, the owner legitimately calls withdrawRemainingTokens(): it reserves 100 for the receipt and 20 for fees, withdrawing 120.",
+        "A second participant with a valid signature calls mintReceipt(); the unused slot and all signature checks permit issuance.",
+        "The quest now owes 200 in receipt rewards but holds only 120. Either participant can claim 100, after which the other cannot redeem."
+      ],
+      "preconditions": [
+        "An ERC20 quest ends with unused participant capacity.",
+        "The owner withdraws the calculated remainder before all authorized receipt issuance occurs.",
+        "An unminted participant possesses a signature accepted by the current signer configuration.",
+        "No additional funding replenishes the released backing."
+      ],
+      "impact": "Normal authorized issuance and owner withdrawal can leave valid receipts underfunded, defeating the explicit redemption entitlement. Late claimants can also consume backing previously reserved for earlier receipt holders.",
+      "counterevidence_considered": [
+        "The second participant still needs an authentic caller-and-quest-bound signature; no signature forgery is asserted.",
+        "The participant cap remains enforced, but does not preserve funding once unused-slot backing has been released.",
+        "The owner respects both ownership and end-time restrictions; the failure does not require administrator misconduct.",
+        "An off-chain issuance deadline could mitigate the path, but none is supplied or enforced, and previously issued signatures remain acceptable.",
+        "Adding funds can restore redemption, but requires new external funding beyond the correctly funded and settled workflow."
+      ],
+      "root_cause": "B7: settlement releases backing for unused slots while the authorized receipt-granting path remains available. Issuance and settlement lack a coordinated closure or funding-reservation mechanism.",
+      "confidence": "high"
+    }
+  ],
+  "uncertainties": [
+    "Signatures omit chain and factory domains, but no deployment relationships or requirement for domain-specific authorization were supplied; cross-deployment replay is not confirmed.",
+    "ERC1155 remainder withdrawal explicitly transfers the entire post-end balance. The stronger perpetual reserve promise is documented specifically for ERC20 quests, so an equivalent ERC1155 violation is not confirmed.",
+    "Proxy deployment initialization, off-chain signer policies, and actual external reward-token implementations were not supplied."
+  ],
+  "coverage_limits": [
+    "Source-only review; no tools, compilation, execution tests, or deployment inspection were used.",
+    "Reviewed inherited authorization, callback ordering, rollback, and structural ownership bindings; no additional supported authorization violations were identified.",
+    "Findings describe reachable source-supported conditions, not observed production incidents or a proof of overall security."
+  ]
+}

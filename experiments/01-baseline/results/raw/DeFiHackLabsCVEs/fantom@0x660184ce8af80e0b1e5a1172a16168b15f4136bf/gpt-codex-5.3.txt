@@ -1,0 +1,63 @@
+I found **one concrete access-control related issue** in `GrimBoostVault` (present in both `GrimBoostVault.sol` and duplicated in `MainContractFlattened.sol`).
+
+---
+
+### 1) `depositFor(...)` — missing authorization on a share-minting path  
+**Function:** `depositFor(address token, uint _amount, address user)`  
+**Location:** `GrimBoostVault.sol` (last function in contract; near end of file) and same in `MainContractFlattened.sol`.
+
+#### Why this is an access control issue
+`depositFor` is fully `public` and performs a privileged state change: it eventually calls `_mint(user, shares)`.
+
+However, it lacks critical restrictions:
+- no caller restriction (`onlyOwner` / `onlyWhitelistedBooster` / similar),
+- no validation that `token == address(want())`,
+- no `nonReentrant` guard (unlike `deposit`).
+
+Because arbitrary callers can choose arbitrary `token` contracts, they can route execution through attacker-controlled logic and still reach the mint path.
+
+---
+
+### Exploit PoC (high-level)
+A malicious caller can use a malicious `token` contract to reenter during `safeTransferFrom` and inflate minted shares.
+
+#### Setup
+1. Vault has existing liquidity (e.g., 100 WANT, 100 shares).
+2. Attacker deploys `MalToken` with custom `transferFrom` that reenters vault.
+3. `MalToken` is preloaded with 10 WANT and approves vault for WANT.
+
+#### Attack call
+Attacker calls:
+```solidity
+vault.depositFor(address(malToken), 10e18, attackerEOA);
+```
+
+#### Inside `MalToken.transferFrom(...)`
+It reenters once:
+```solidity
+vault.deposit(10e18);
+```
+This mints normal shares first.
+
+Then outer `depositFor` resumes and computes `_amount = _after - _pool` (which now includes the inner deposit effect), and mints **again** via `_mint(user, shares)`.
+
+Result: attacker gets significantly more shares than justified by net assets, then withdraws for profit (draining vault value from honest LPs).
+
+---
+
+### Root cause summary
+`depositFor` exposes a minting flow to arbitrary external callers without proper access control / input control on trusted token source, enabling unauthorized execution of a privileged mint path (and practical exploitation when combined with reentrancy).
+
+---
+
+## Recommended fix
+At minimum:
+1. Restrict caller:
+   - `onlyOwner` or dedicated role (e.g., trusted booster/zap).
+2. Restrict token:
+   - `require(token == address(want()), "!want");`
+3. Add reentrancy guard:
+   - `nonReentrant`.
+4. Add `_amount > 0` check for consistency with `deposit`.
+
+If you want, I can provide a concrete patched version of `depositFor` and a minimal Foundry test PoC.

@@ -1,0 +1,36 @@
+Based on my analysis of the DelegateToken contract, I've identified a significant access control issue in the `withdraw` function.
+
+## Access Control Issue Found
+
+**Function: `withdraw` (lines in DelegateToken.sol)**
+
+**Issue:** The `withdraw` function requires the caller to be approved or owner of the principal token (via `burnPrincipal`), even when the caller is the delegate token holder attempting an early withdrawal. This contradicts the documented interface which states: *"Can also be called early if the caller is approved or owner of the delegate token (i.e. they wouldn't need to call rescind & withdraw), or approved operator of the delegate token holder"*
+
+The `revertInvalidWithdrawalConditions` function correctly allows the delegate token holder to pass the first access check (before expiry), but the subsequent `burnPrincipal` call requires principal token approval:
+
+```solidity
+// In withdraw():
+DelegateTokenStorageHelpers.revertInvalidWithdrawalConditions(...);  // Passes for delegate holder
+// ...
+DelegateTokenStorageHelpers.burnPrincipal(principalToken, principalBurnAuthorization, delegateTokenId);  // Fails without principal approval
+
+// In burnPrincipal():
+PrincipalToken(principalToken).burn(msg.sender, delegateTokenId);  // msg.sender must be approved/owner of principal token
+
+// In PrincipalToken.burn():
+if (_isApprovedOrOwner(spender, id)) {  // This check fails for delegate holder
+```
+
+**Proof of Concept:**
+
+1. Alice creates a delegate token with herself as `delegateHolder` and Bob as `principalHolder`
+2. Alice receives the delegate token; Bob receives the principal token
+3. Before expiry, Alice calls `withdraw(delegateTokenId)` expecting to withdraw early
+4. `revertInvalidWithdrawalConditions` passes because Alice is the delegate holder
+5. `burnPrincipal` calls `PrincipalToken.burn(Alice, delegateTokenId)`
+6. `_isApprovedOrOwner(Alice, delegateTokenId)` returns false (Bob owns the principal token, Alice is not approved)
+7. Transaction reverts with `NotApproved(Alice, delegateTokenId)`
+
+**Impact:** Delegate token holders cannot exercise their documented right to withdraw early, effectively locking their delegation rights until expiry unless the principal token holder explicitly approves them. This creates a trust dependency that contradicts the interface specification.
+
+**Recommendation:** The `withdraw` function should allow the delegate token holder to withdraw early without requiring principal token approval, as documented. This could be implemented by modifying `burnPrincipal` to accept an additional parameter indicating whether the caller is authorized via the delegate token, and adjusting the `PrincipalToken.burn` logic accordingly.

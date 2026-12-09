@@ -1,0 +1,51 @@
+Looking at this contract collection, I need to find access control issues. Let me focus on the main file `JoinFactory.sol` and look at key functions.
+
+## Analysis
+
+Looking at `JoinFactory.createJoin`:
+
+```solidity
+function createJoin(address asset) external override returns (address) {
+    _nextAsset = asset;
+    Join join = new Join{salt: keccak256(abi.encodePacked(asset))}();
+    _nextAsset = address(0);
+
+    join.grantRole(join.ROOT(), msg.sender);
+    join.renounceRole(join.ROOT(), address(this));
+    
+    emit JoinCreated(asset, address(join));
+    return address(join);
+}
+```
+
+This function has **no access control** (no `auth` modifier or `onlyOwner` check). Anyone can call `createJoin` for any arbitrary asset address and become the `ROOT` admin of the resulting Join contract.
+
+While the `Wand.addAsset` function (which calls `joinFactory.createJoin`) is `auth`-protected, the `JoinFactory.createJoin` itself can be called directly by any external user. This means:
+
+1. An attacker can call `createJoin(maliciousToken)` to create a Join with themselves as ROOT.
+2. The attacker becomes ROOT admin of that Join, controlling all `auth`-protected functions: `setFlashFeeFactor`, `join`, `exit`, `retrieve`.
+3. If a legitimate Join hasn't yet been created for a given asset, the attacker could front-run and become its ROOT admin (since the Join address is deterministic via CREATE2 based on the asset address).
+
+### Proof of Concept
+
+```solidity
+// Attacker front-runs the protocol's intended Join deployment
+address victimAsset = 0x...; // e.g., a token the protocol plans to integrate
+address maliciousJoin = joinFactory.createJoin(victimAsset);
+// Attacker is now ROOT of this Join (joins[victimAsset] = maliciousJoin once Wand registers it)
+// The Wand contract will skip creating a new Join because the address is deterministic and already deployed.
+// Or, more specifically, when Wand calls createJoin later, it will revert because CREATE2 with same salt fails.
+```
+
+Even more critically, when Wand later tries to add this asset using its own `addAsset`, the `new Join{salt: ...}()` call will **revert** because the contract already exists at that address (CREATE2 collision). This effectively allows an attacker to DoS protocol asset onboarding, OR if the protocol uses the existing pre-deployed join, the attacker controls it.
+
+## Output
+
+**1. Function `JoinFactory.createJoin` (lines ~creating join) has access control issues.**
+
+Reason: The `createJoin` function lacks any access control (no `auth`, `onlyOwner`, or equivalent modifier). It can be called by any external account. After deploying the Join via CREATE2 with a deterministic salt based only on the asset address, the function grants the ROOT role of the new Join to `msg.sender` and renounces the factory's own role. This allows:
+
+- **Front-running / griefing**: An attacker can pre-deploy a Join for any asset the protocol intends to onboard. Because the address is deterministic (CREATE2 with `keccak256(abi.encodePacked(asset))` as salt), the legitimate `Wand.addAsset` call will revert when attempting to deploy at the same address, blocking onboarding (DoS).
+- **Privilege escalation**: The attacker becomes ROOT admin of the resulting Join contract and can grant/revoke any role on it, including the `JOIN`/`EXIT` roles, and can call `setFlashFeeFactor` and `retrieve` (for non-asset tokens). 
+
+The fix: add the `auth` modifier (inheriting `AccessControl`) so only authorized callers (such as the `Wand` contract) can deploy joins, matching the pattern used elsewhere in the codebase (e.g., `Cauldron.addAsset` is `auth`-protected, and `Wand.addAsset` is `auth`-protected, but the link between them through `JoinFactory.createJoin` is not).

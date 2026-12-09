@@ -1,0 +1,151 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "findings": [
+    {
+      "id": "H-01",
+      "description": "BranchPort 的策略新增取款由 `manage()` 执行，但其 `requiresPortStrategy` 只验证调用者仍登记为该代币的策略，没有检查治理维护的 `isStrategyToken[token]` 当前许可。治理停用代币后，既有策略登记不会自动清除；该策略仍可在每日额度及可用储备允许时增加债务并取款，尽管登记入口原本要求代币处于启用状态。普通调用者仍不能绕过策略身份检查。停用后 `replenishReserves()` 也因检查代币启用而回滚，可能阻碍原有债务回收，但这属于不同操作的伴随约束，不据此推断资产必然损失。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "治理停用代币的意图是阻止之后新增策略取款；这一授权边界由管理接口及当前案例分析所述协议约定支持，源码本身不能单独证明治理意图。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/BranchPort.sol",
+          "contract": "BranchPort",
+          "function": "manage(address,uint256)",
+          "start_line": 1248,
+          "end_line": 1258,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/BranchPort.sol",
+          "contract": "BranchPort",
+          "function": "requiresPortStrategy(address)",
+          "start_line": 1504,
+          "end_line": 1508,
+          "role": "context"
+        },
+        {
+          "path": "buggy/BranchPort.sol",
+          "contract": "BranchPort",
+          "function": "addPortStrategy(address,address,uint256)",
+          "start_line": 1439,
+          "end_line": 1449,
+          "role": "context"
+        },
+        {
+          "path": "buggy/BranchPort.sol",
+          "contract": "BranchPort",
+          "function": "toggleStrategyToken(address)",
+          "start_line": 1432,
+          "end_line": 1436,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/BranchPort.sol",
+            "sha256": "19b8152470505b1ad7e971d8f55b13233b4826f8a17b67f6ec2a3690c9a5ed9c"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/BranchPort.sol",
+          "sha256": "19b8152470505b1ad7e971d8f55b13233b4826f8a17b67f6ec2a3690c9a5ed9c",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1248,
+          "end_line": 1258,
+          "quote": "    function manage(address _token, uint256 _amount) external requiresPortStrategy(_token) {\n        if (_amount > _excessReserves(_token)) revert InsufficientReserves();\n\n        _checkTimeLimit(_token, _amount);\n\n        getStrategyTokenDebt[_token] += _amount;\n        getPortStrategyTokenDebt[msg.sender][_token] += _amount;\n\n        _token.safeTransfer(msg.sender, _amount);\n\n        emit DebtCreated(msg.sender, _token, _amount);",
+          "supports": [
+            "root_cause",
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/BranchPort.sol",
+          "sha256": "19b8152470505b1ad7e971d8f55b13233b4826f8a17b67f6ec2a3690c9a5ed9c",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1504,
+          "end_line": 1508,
+          "quote": "    /// @notice Modifier that require msg sender to be an active Port Strategy\n    modifier requiresPortStrategy(address _token) {\n        if (!isPortStrategy[msg.sender][_token]) revert UnrecognizedPortStrategy();\n        _;\n    }",
+          "supports": [
+            "root_cause"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/BranchPort.sol",
+          "sha256": "19b8152470505b1ad7e971d8f55b13233b4826f8a17b67f6ec2a3690c9a5ed9c",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1439,
+          "end_line": 1449,
+          "quote": "    function addPortStrategy(address _portStrategy, address _token, uint256 _dailyManagementLimit)\n        external\n        requiresCoreRouter\n    {\n        if (!isStrategyToken[_token]) revert UnrecognizedStrategyToken();\n        portStrategies.push(_portStrategy);\n        portStrategiesLenght++;\n        strategyDailyLimitAmount[_portStrategy][_token] = _dailyManagementLimit;\n        isPortStrategy[_portStrategy][_token] = true;\n\n        emit PortStrategyAdded(_portStrategy, _token, _dailyManagementLimit);",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-code-4",
+          "kind": "source",
+          "path": "buggy/BranchPort.sol",
+          "sha256": "19b8152470505b1ad7e971d8f55b13233b4826f8a17b67f6ec2a3690c9a5ed9c",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1432,
+          "end_line": 1436,
+          "quote": "    function toggleStrategyToken(address _token) external requiresCoreRouter {\n        isStrategyToken[_token] = !isStrategyToken[_token];\n\n        emit StrategyTokenToggled(_token);\n    }",
+          "supports": [
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "7df90dd9f0fcaea55ac4c2cd8e3108c80385ace22745fea78e657613b60915b4",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "授权不一致发生在策略登记与实际取款两个阶段：`addPortStrategy()` 明确检查 `isStrategyToken[_token]`，但 `manage()` 使用的 `requiresPortStrategy(_token)` 仅检查 `isPortStrategy[msg.sender][_token]`，遗漏目标代币当前是否仍被许可。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_3",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "10c428697ee6fc2727521fe60bb491fd7b8371f3b0e1f32362f284d10ca5486e",
+        "note": "已核对 manage、requiresPortStrategy、addPortStrategy 和 toggleStrategyToken 的实际代码。登记与使用阶段检查不同可由源码确认；“停用应阻止新增取款”是协议授权意图，需依赖既有协议说明/项目修复佐证；另行指出 replenishReserves 阻断，不把它合并成取款根因。"
+      }
+    }
+  ]
+}

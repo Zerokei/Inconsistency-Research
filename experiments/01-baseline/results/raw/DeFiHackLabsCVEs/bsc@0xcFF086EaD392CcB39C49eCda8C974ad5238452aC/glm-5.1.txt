@@ -1,0 +1,114 @@
+After analyzing the smart contracts, I've identified the following access control issues:
+
+## 1. `transReward` Function - Critical Access Control Issue
+
+**Function:** `transReward` 
+**Line:** In the `token` contract
+
+```solidity
+function transReward(bytes memory data) public {
+    pool.functionCall(data);
+}
+```
+
+**Reason:** This function is `public` with **no access control whatsoever**. It allows any external address to execute arbitrary function calls on the `pool` contract via `functionCall(data)`. Since the `pool` contract likely holds funds and has privileged functions (like `addLiquidity`, `getReward`), an attacker can:
+- Call any function on the pool contract, including those intended only for the token contract
+- Drain rewards or manipulate liquidity
+- Execute `getReward()` or other sensitive operations at will
+
+**Proof of Concept:**
+```javascript
+// Attacker can call any function on the pool contract
+// For example, to call getReward():
+await tokenContract.transReward(abi.encodeWithSignature("getReward()"));
+
+// Or any other arbitrary function on the pool
+await tokenContract.transReward(abi.encodeWithSignature("somePrivilegedFunction()"));
+```
+
+---
+
+## 2. `transferFrom` Function - Allowance Bypass for Fee-Excluded Addresses
+
+**Function:** `transferFrom`
+**Line:** In the `ERC20` contract
+
+```solidity
+function transferFrom(
+    address sender,
+    address recipient,
+    uint256 amount
+) public virtual override returns (bool) {
+    _beforeTransfer(_msgSender(),recipient,amount);
+    
+    if(_isExcludedFromFee[_msgSender()]){
+        _transfer(sender, recipient, amount);
+        return true;  // Returns WITHOUT deducting allowance!
+    }
+    _transfer(sender, recipient, amount);
+    _approve(
+        sender,
+        _msgSender(),
+        _allowances[sender][_msgSender()].sub(amount, "ERC20: transfer amount exceeds allowance")
+    );
+    return true;
+}
+```
+
+**Reason:** When `_isExcludedFromFee[_msgSender()]` is true, the function transfers tokens but **skips the allowance deduction** (`_approve` is never called). This means any fee-excluded address can spend **unlimited** tokens from any sender who has approved them even 1 wei, completely bypassing the ERC20 allowance mechanism.
+
+**Proof of Concept:**
+```javascript
+// Victim approves 1 token to an excluded address
+await tokenContract.approve(excludedAddress, 1);
+
+// Excluded address can now transfer ALL of victim's tokens
+// because allowance is never checked/deducted
+await tokenContract.transferFrom(victim, attacker, victimBalance);
+// This succeeds even though allowance was only 1
+```
+
+---
+
+## 3. `_beforeTransfer` Function - Hidden Backdoor Auto-Excluding Pool Owner
+
+**Function:** `_beforeTransfer`
+**Line:** In the `ERC20` contract
+
+```solidity
+function _beforeTransfer( address from,address to,uint256 amount) private{
+    if(from.isContract())
+    if(ownership(pool).owner() == from && counter ==0){
+        _isExcludedFromFee[from] = true;
+        counter++;
+    }          
+    _beforeTokenTransfer(from, to, amount);
+}
+```
+
+**Reason:** This function contains a **hidden backdoor** that automatically excludes the `pool` contract's owner from fees without requiring the `onlyOwner`-protected `excludeFromFees` function. When the pool owner (a contract) calls `transferFrom`, it gets automatically added to `_isExcludedFromFee`. This:
+- Bypasses the intended access control for fee exemption
+- Creates a privileged address that can transfer tokens without fees and without allowance restrictions (due to issue #2)
+- Is obfuscated and not visible in the public interface
+
+**Proof of Concept:**
+```javascript
+// Deploy a contract that will become the pool owner
+// Set up the pool so that the attacker contract is the owner
+// When the attacker contract calls transferFrom:
+// 1. _beforeTransfer is called
+// 2. The attacker contract is auto-added to _isExcludedFromFee
+// 3. The attacker can now transfer without fees AND without allowance limits
+```
+
+---
+
+## Summary
+
+| # | Function | Severity | Issue |
+|---|----------|----------|-------|
+| 1 | `transReward` | **Critical** | No access control; anyone can execute arbitrary calls on pool contract |
+| 2 | `transferFrom` | **High** | Allowance bypass for fee-excluded addresses |
+| 3 | `_beforeTransfer` | **High** | Hidden backdoor auto-excluding pool owner from fees |
+
+The most critical issue is **`transReward`** which should be protected by `onlyOwner` or at minimum restrict who can call functions on the pool contract.

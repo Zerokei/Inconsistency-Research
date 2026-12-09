@@ -1,0 +1,454 @@
+// src-303c466f1f0f4803b8b8:424795:1715
+function rngComplete(
+    uint256 _randomNumber,
+    uint256 _rngCompletedAt,
+    address _rewardRecipient,
+    uint32 _sequenceId,
+    AuctionResult calldata _rngAuctionResult
+  ) external returns (bytes32) {
+    if (_sequenceHasCompleted(_sequenceId)) revert SequenceAlreadyCompleted();
+    uint64 _auctionElapsedSeconds = uint64(block.timestamp < _rngCompletedAt ? 0 : block.timestamp - _rngCompletedAt);
+    if (_auctionElapsedSeconds > (_auctionDurationSeconds-1)) revert AuctionExpired();
+    // Calculate the reward fraction and set the draw auction results
+    UD2x18 rewardFraction = _fractionalReward(_auctionElapsedSeconds);
+    _auctionResults.rewardFraction = rewardFraction;
+    _auctionResults.recipient = _rewardRecipient;
+    _lastSequenceId = _sequenceId;
+
+    AuctionResult[] memory auctionResults = new AuctionResult[](2);
+    auctionResults[0] = _rngAuctionResult;
+    auctionResults[1] = AuctionResult({
+      rewardFraction: rewardFraction,
+      recipient: _rewardRecipient
+    });
+
+    uint32 drawId = prizePool.closeDraw(_randomNumber);
+
+    uint256 futureReserve = prizePool.reserve() + prizePool.reserveForOpenDraw();
+    uint256[] memory _rewards = RewardLib.rewards(auctionResults, futureReserve);
+
+    emit RngSequenceCompleted(
+      _sequenceId,
+      drawId,
+      _rewardRecipient,
+      _auctionElapsedSeconds,
+      rewardFraction
+    );
+
+    for (uint8 i = 0; i < _rewards.length; i++) {
+      uint104 _reward = uint104(_rewards[i]);
+      if (_reward > 0) {
+        prizePool.withdrawReserve(auctionResults[i].recipient, _reward);
+        emit AuctionRewardDistributed(_sequenceId, auctionResults[i].recipient, i, _reward);
+      }
+    }
+
+    return bytes32(uint(drawId));
+  }
+
+// src-303c466f1f0f4803b8b8:396185:268
+function withdrawReserve(address _to, uint104 _amount) external onlyDrawManager {
+    if (_amount > _reserve) {
+      revert InsufficientReserve(_amount, _reserve);
+    }
+    _reserve -= _amount;
+    _transfer(_to, _amount);
+    emit WithdrawReserve(_to, _amount);
+  }
+
+// src-303c466f1f0f4803b8b8:128386:175
+function safeTransfer(IERC20 token, address to, uint256 value) internal {
+        _callOptionalReturn(token, abi.encodeWithSelector(token.transfer.selector, to, value));
+    }
+
+// src-303c466f1f0f4803b8b8:128800:203
+function safeTransferFrom(IERC20 token, address from, address to, uint256 value) internal {
+        _callOptionalReturn(token, abi.encodeWithSelector(token.transferFrom.selector, from, to, value));
+    }
+
+// src-303c466f1f0f4803b8b8:399269:1831
+function claimPrize(
+    address _winner,
+    uint8 _tier,
+    uint32 _prizeIndex,
+    address _prizeRecipient,
+    uint96 _fee,
+    address _feeRecipient
+  ) external returns (uint256) {
+    Tier memory tierLiquidity = _getTier(_tier, numberOfTiers);
+
+    if (_fee > tierLiquidity.prizeSize) {
+      revert FeeTooLarge(_fee, tierLiquidity.prizeSize);
+    }
+
+    (SD59x18 _vaultPortion, SD59x18 _tierOdds, uint16 _drawDuration) = _computeVaultTierDetails(
+      msg.sender,
+      _tier,
+      numberOfTiers,
+      lastClosedDrawId
+    );
+
+    if (
+      !_isWinner(msg.sender, _winner, _tier, _prizeIndex, _vaultPortion, _tierOdds, _drawDuration)
+    ) {
+      revert DidNotWin(msg.sender, _winner, _tier, _prizeIndex);
+    }
+
+    if (claimedPrizes[msg.sender][_winner][lastClosedDrawId][_tier][_prizeIndex]) {
+      revert AlreadyClaimedPrize(msg.sender, _winner, _tier, _prizeIndex, _prizeRecipient);
+    }
+
+    claimedPrizes[msg.sender][_winner][lastClosedDrawId][_tier][_prizeIndex] = true;
+
+    if (_isCanaryTier(_tier, numberOfTiers)) {
+      canaryClaimCount++;
+    } else {
+      claimCount++;
+    }
+
+    if (largestTierClaimed < _tier) {
+      largestTierClaimed = _tier;
+    }
+
+    // `amount` is a snapshot of the reserve before consuming liquidity
+    _consumeLiquidity(tierLiquidity, _tier, tierLiquidity.prizeSize);
+
+    if (_fee != 0) {
+      emit IncreaseClaimRewards(_feeRecipient, _fee);
+      claimerRewards[_feeRecipient] += _fee;
+    }
+
+    // `amount` is now the payout amount
+    uint256 amount = tierLiquidity.prizeSize - _fee;
+
+    emit ClaimedPrize(
+      msg.sender,
+      _winner,
+      _prizeRecipient,
+      lastClosedDrawId,
+      _tier,
+      _prizeIndex,
+      uint152(amount),
+      _fee,
+      _feeRecipient
+    );
+
+    _transfer(_prizeRecipient, amount);
+
+    return tierLiquidity.prizeSize;
+  }
+
+// src-303c466f1f0f4803b8b8:132641:642
+function _callOptionalReturn(IERC20 token, bytes memory data) private {
+        // We need to perform a low level call here, to bypass Solidity's return data size checking mechanism, since
+        // we're implementing it ourselves. We use {Address-functionCall} to perform this call, which verifies that
+        // the target address contains contract code and also asserts for success in the low-level call.
+
+        bytes memory returndata = address(token).functionCall(data, "SafeERC20: low-level call failed");
+        require(returndata.length == 0 || abi.decode(returndata, (bool)), "SafeERC20: ERC20 operation did not succeed");
+    }
+
+// src-303c466f1f0f4803b8b8:401286:356
+function withdrawClaimRewards(address _to, uint256 _amount) external {
+    uint256 _available = claimerRewards[msg.sender];
+
+    if (_amount > _available) {
+      revert InsufficientRewardsError(_amount, _available);
+    }
+
+    claimerRewards[msg.sender] -= _amount;
+    _transfer(_to, _amount);
+    emit WithdrawClaimRewards(_to, _amount, _available);
+  }
+
+// src-303c466f1f0f4803b8b8:79904:446
+function functionCallWithValue(
+        address target,
+        bytes memory data,
+        uint256 value,
+        string memory errorMessage
+    ) internal returns (bytes memory) {
+        require(address(this).balance >= value, "Address: insufficient balance for call");
+        (bool success, bytes memory returndata) = target.call{value: value}(data);
+        return verifyCallResultFromTarget(target, success, returndata, errorMessage);
+    }
+
+// src-303c466f1f0f4803b8b8:415172:138
+function _transfer(address _to, uint256 _amount) internal {
+    _totalWithdrawn += _amount;
+    prizeToken.safeTransfer(_to, _amount);
+  }
+
+// src-303c466f1f0f4803b8b8:401895:197
+function increaseReserve(uint104 _amount) external {
+    _reserve += _amount;
+    prizeToken.safeTransferFrom(msg.sender, address(this), _amount);
+    emit IncreaseReserve(msg.sender, _amount);
+  }
+
+// src-303c466f1f0f4803b8b8:130027:280
+function safeIncreaseAllowance(IERC20 token, address spender, uint256 value) internal {
+        uint256 oldAllowance = token.allowance(address(this), spender);
+        _callOptionalReturn(token, abi.encodeWithSelector(token.approve.selector, spender, oldAllowance + value));
+    }
+
+// src-303c466f1f0f4803b8b8:374098:1338
+function startRngRequest(address _rewardRecipient) external {
+    if (!_canStartNextSequence()) revert CannotStartNextSequence();
+
+    RNGInterface rng = _nextRng;
+
+    uint64 _auctionElapsedTimeSeconds = _auctionElapsedTime();
+    if (_auctionElapsedTimeSeconds > auctionDuration) revert AuctionExpired();
+
+    (address _feeToken, uint256 _requestFee) = rng.getRequestFee();
+    if (_feeToken != address(0) && _requestFee > 0) {
+      if (IERC20(_feeToken).balanceOf(address(this)) < _requestFee) {
+        // Transfer tokens from caller to this contract before continuing
+        IERC20(_feeToken).transferFrom(msg.sender, address(this), _requestFee);
+      }
+      // Increase allowance for the RNG service to take the request fee
+      IERC20(_feeToken).safeIncreaseAllowance(address(rng), _requestFee);
+    }
+
+    (uint32 rngRequestId,) = rng.requestRandomNumber();
+    uint32 sequenceId = _openSequenceId();
+    UD2x18 rewardFraction = _currentFractionalReward();
+
+    _lastAuction = RngAuctionResult({
+      recipient: _rewardRecipient,
+      rewardFraction: rewardFraction,
+      sequenceId: sequenceId,
+      rng: rng,
+      rngRequestId: rngRequestId
+    });
+
+    emit RngAuctionCompleted(
+      _rewardRecipient,
+      sequenceId,
+      rng,
+      rngRequestId,
+      _auctionElapsedTimeSeconds,
+      rewardFraction
+    );
+  }
+
+// src-303c466f1f0f4803b8b8:78847:223
+function functionCall(
+        address target,
+        bytes memory data,
+        string memory errorMessage
+    ) internal returns (bytes memory) {
+        return functionCallWithValue(target, data, 0, errorMessage);
+    }
+
+// src-303c466f1f0f4803b8b8:396762:1123
+function closeDraw(uint256 winningRandomNumber_) external onlyDrawManager returns (uint16) {
+    // check winning random number
+    if (winningRandomNumber_ == 0) {
+      revert RandomNumberIsZero();
+    }
+    if (block.timestamp < _openDrawEndsAt()) {
+      revert DrawNotFinished(_openDrawEndsAt(), uint64(block.timestamp));
+    }
+
+    uint8 _numTiers = numberOfTiers;
+    uint8 _nextNumberOfTiers = _numTiers;
+
+    if (lastClosedDrawId != 0) {
+      _nextNumberOfTiers = _computeNextNumberOfTiers(_numTiers);
+    }
+
+    uint64 openDrawStartedAt_ = _openDrawStartedAt();
+
+    _nextDraw(_nextNumberOfTiers, uint96(_contributionsForDraw(lastClosedDrawId + 1)));
+
+    _winningRandomNumber = winningRandomNumber_;
+    claimCount = 0;
+    canaryClaimCount = 0;
+    largestTierClaimed = 0;
+    _lastClosedDrawStartedAt = openDrawStartedAt_;
+    _lastClosedDrawAwardedAt = uint64(block.timestamp);
+
+    emit DrawClosed(
+      lastClosedDrawId,
+      winningRandomNumber_,
+      _numTiers,
+      _nextNumberOfTiers,
+      _reserve,
+      prizeTokenPerShare,
+      _lastClosedDrawStartedAt
+    );
+
+    return lastClosedDrawId;
+  }
+
+// src-303c466f1f0f4803b8b8:350501:1041
+function _consumeLiquidity(
+    Tier memory _tierStruct,
+    uint8 _tier,
+    uint104 _liquidity
+  ) internal returns (Tier memory) {
+    uint8 _shares = _computeShares(_tier, numberOfTiers);
+    uint104 remainingLiquidity = uint104(
+      convert_2(
+        _getTierRemainingLiquidity(
+          _shares,
+          intoUD60x18_3(_tierStruct.prizeTokenPerShare),
+          intoUD60x18_3(prizeTokenPerShare)
+        )
+      )
+    );
+    if (_liquidity > remainingLiquidity) {
+      uint104 excess = _liquidity - remainingLiquidity;
+      if (excess > _reserve) {
+        revert InsufficientLiquidity(_liquidity);
+      }
+      _reserve -= excess;
+      emit ReserveConsumed(excess);
+      _tierStruct.prizeTokenPerShare = prizeTokenPerShare;
+    } else {
+      UD34x4 delta = fromUD60x18(convert_3(_liquidity).div_1(convert_3(_shares)));
+      _tierStruct.prizeTokenPerShare = UD34x4.wrap(
+        UD34x4.unwrap(_tierStruct.prizeTokenPerShare) + UD34x4.unwrap(delta)
+      );
+    }
+    _tiers[_tier] = _tierStruct;
+    return _tierStruct;
+  }
+
+// src-303c466f1f0f4803b8b8:342402:1443
+function _nextDraw(uint8 _nextNumberOfTiers, uint96 _prizeTokenLiquidity) internal {
+    if (_nextNumberOfTiers < MINIMUM_NUMBER_OF_TIERS) {
+      revert NumberOfTiersLessThanMinimum(_nextNumberOfTiers);
+    }
+
+    uint8 numTiers = numberOfTiers;
+    UD60x18 _prizeTokenPerShare = intoUD60x18_3(prizeTokenPerShare);
+    (
+      uint16 closedDrawId,
+      uint104 newReserve,
+      UD60x18 newPrizeTokenPerShare
+    ) = _computeNewDistributions(
+        numTiers,
+        _nextNumberOfTiers,
+        _prizeTokenPerShare,
+        _prizeTokenLiquidity
+      );
+
+    // need to redistribute to the canary tier and any new tiers (if expanding)
+    uint8 start;
+    uint8 end;
+    // if we are expanding, need to reset the canary tier and all of the new tiers
+    if (_nextNumberOfTiers > numTiers) {
+      start = numTiers - 1;
+      end = _nextNumberOfTiers;
+    } else {
+      // just reset the canary tier
+      start = _nextNumberOfTiers - 1;
+      end = _nextNumberOfTiers;
+    }
+    for (uint8 i = start; i < end; i++) {
+      _tiers[i] = Tier({
+        drawId: closedDrawId,
+        prizeTokenPerShare: prizeTokenPerShare,
+        prizeSize: uint96(
+          _computePrizeSize(i, _nextNumberOfTiers, _prizeTokenPerShare, newPrizeTokenPerShare)
+        )
+      });
+    }
+
+    prizeTokenPerShare = fromUD60x18(newPrizeTokenPerShare);
+    numberOfTiers = _nextNumberOfTiers;
+    lastClosedDrawId = closedDrawId;
+    _reserve += newReserve;
+  }
+
+// src-303c466f1f0f4803b8b8:418659:573
+function _getVaultUserBalanceAndTotalSupplyTwab(
+    address _vault,
+    address _user,
+    uint256 _drawDuration
+  ) internal view returns (uint256 twab, uint256 twabTotalSupply) {
+    uint32 _endTimestamp = uint32(_lastClosedDrawStartedAt + drawPeriodSeconds);
+    uint32 _startTimestamp = uint32(_endTimestamp - _drawDuration * drawPeriodSeconds);
+
+    twab = twabController.getTwabBetween(_vault, _user, _startTimestamp, _endTimestamp);
+
+    twabTotalSupply = twabController.getTotalSupplyTwabBetween(
+      _vault,
+      _startTimestamp,
+      _endTimestamp
+    );
+  }
+
+// src-303c466f1f0f4803b8b8:409927:244
+function getVaultUserBalanceAndTotalSupplyTwab(
+    address _vault,
+    address _user,
+    uint256 _drawDuration
+  ) external view returns (uint256, uint256) {
+    return _getVaultUserBalanceAndTotalSupplyTwab(_vault, _user, _drawDuration);
+  }
+
+// src-303c466f1f0f4803b8b8:408184:403
+function isWinner(
+    address _vault,
+    address _user,
+    uint8 _tier,
+    uint32 _prizeIndex
+  ) external view returns (bool) {
+    (SD59x18 vaultPortion, SD59x18 tierOdds, uint16 drawDuration) = _computeVaultTierDetails(
+      _vault,
+      _tier,
+      numberOfTiers,
+      lastClosedDrawId
+    );
+    return _isWinner(_vault, _user, _tier, _prizeIndex, vaultPortion, tierOdds, drawDuration);
+  }
+
+// src-303c466f1f0f4803b8b8:415693:959
+function _isWinner(
+    address _vault,
+    address _user,
+    uint8 _tier,
+    uint32 _prizeIndex,
+    SD59x18 _vaultPortion,
+    SD59x18 _tierOdds,
+    uint16 _drawDuration
+  ) internal view returns (bool) {
+    uint8 _numberOfTiers = numberOfTiers;
+    uint32 tierPrizeCount = _getTierPrizeCount(_tier, _numberOfTiers);
+
+    if (_prizeIndex >= tierPrizeCount) {
+      revert InvalidPrizeIndex(_prizeIndex, tierPrizeCount, _tier);
+    }
+
+    uint256 userSpecificRandomNumber = TierCalculationLib.calculatePseudoRandomNumber(
+      _user,
+      _tier,
+      _prizeIndex,
+      _winningRandomNumber
+    );
+    (uint256 _userTwab, uint256 _vaultTwabTotalSupply) = _getVaultUserBalanceAndTotalSupplyTwab(
+      _vault,
+      _user,
+      _drawDuration
+    );
+
+    return
+      TierCalculationLib.isWinner(
+        userSpecificRandomNumber,
+        uint128(_userTwab),
+        uint128(_vaultTwabTotalSupply),
+        _vaultPortion,
+        _tierOdds
+      );
+  }
+
+// src-303c466f1f0f4803b8b8:426769:249
+function computeRewards(AuctionResult[] calldata __auctionResults) external returns (uint256[] memory) {
+    uint256 totalReserve = prizePool.reserve() + prizePool.reserveForOpenDraw();
+    return _computeRewards(__auctionResults, totalReserve);
+  }
+

@@ -1,0 +1,219 @@
+{
+  "caseId": "dc-eth-0xa035b9e130f2b1aedc733eefb1c67ba4c503491f-01-report",
+  "status": "excluded",
+  "patternIds": [],
+  "summary": "sweepToken() 将代币地址不等误当成资产不同；历史 TUSD 的旧转发入口与 underlying 共享余额，导致底层资金被当作误转代币整笔扫给 admin，并影响市场现金和 cTUSD 汇率。",
+  "reason": "按用户确认剔除出访问控制 GroundTruth。源码注释明确 sweepToken() 是公开回收误转 ERC-20 的功能，收款人固定为 admin；underlying 则被无条件排除，管理员也不应通过此入口扫走底层资金。缺陷在于 address(token) != underlying 不能识别 TUSD 两个入口实际上操作同一资产，属于资产身份识别与多入口代币兼容性错误。正确保护 underlying 后可保留公开调用，不需要恢复遗漏的调用者角色、所有权或委托授权关系；本次不将资产排除条件的业务识别失效扩大为 Unauthorized Asset Disposition。getCashPrior() 读取真实减少后的余额，兑换比例变化属于资金误清除的后果，也不据此改归 Economic Input Manipulation。ChainSecurity 的 admin 权限建议是限制触发的措施，不代表管理员获准扫走 underlying；更通用的修复是维护扫前后 underlying 余额不变。保留真实漏洞及公开复现资料；OpenZeppelin 复盘记载实际修复发生在 TUSD 侧，且没有资金损失。",
+  "record": {
+    "title": "TUSD 双入口导致底层资产被误判为可回收代币",
+    "snippets": [
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "CErc20",
+        "start": 2768,
+        "end": 2776,
+        "notes": [
+          {
+            "from": 2773,
+            "contains": "address(token) != underlying",
+            "title": "地址不同不代表资产不同",
+            "text": "TUSD 的另一入口影响同一余额。"
+          },
+          {
+            "from": 2774,
+            "contains": "token.balanceOf(address(this))",
+            "title": "读取的仍可能是底层储备",
+            "text": "接口兼容无法证明它是无关资产。"
+          },
+          {
+            "from": 2775,
+            "contains": "token.transfer(admin, balance)",
+            "title": "真实储备被扫往管理员",
+            "text": "不能把这里的直接收款人描述为攻击者。"
+          },
+          {
+            "from": 2768,
+            "to": 2773,
+            "title": "公开回收是设计，底层资产仍被禁止",
+            "text": "注释明确本函数公开回收误转代币，收款人固定为 admin；下一行排除 underlying 的条件不区分调用者，不能解释为 admin 有权通过本函数扫走底层资产。",
+            "contains": "A public function to sweep accidental ERC-20 transfers"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "CErc20 · 实际现金余额读取",
+        "start": 2789,
+        "end": 2797,
+        "notes": [
+          {
+            "from": 2794,
+            "to": 2797,
+            "title": "现金来自真实 underlying 余额",
+            "text": "getCashPrior() 通过登记的 underlying 读取市场实际余额。经别名入口转走同一资产后，这里的余额确实减少，不是单独伪造了经济核算读数。",
+            "contains": "return token.balanceOf(address(this));"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "CToken · 兑换比例依据",
+        "start": 1532,
+        "end": 1566,
+        "notes": [
+          {
+            "from": 1545,
+            "to": 1559,
+            "title": "比例变化来自先前真实资金被转走",
+            "text": "总供应量非零时，汇率按 (totalCash + totalBorrows - totalReserves) / totalSupply 计算。披露场景中 sweep 误清除真实现金，从而影响比例；本次未据此认定公式存在重复计入或历史状态遗漏。",
+            "contains": "exchangeRate = (totalCash + totalBorrows - totalReserves) / totalSupply"
+          }
+        ]
+      }
+    ],
+    "detail": {
+      "background": [
+        "Compound 的 sweepToken() 用于回收误转入的非底层 ERC-20，注释明确它是公开功能，回收资产发送给 admin（Timelock）。正常公开触发并不改变接收者；支撑市场借贷和 cToken 赎回的 underlying 则不应从这条回收路径转出。",
+        "underlying 排除条件不因调用者身份而改变，不能解读为只有 admin 才可以扫走 underlying。问题需要区分公开回收策略和资产识别逻辑：回收误转币可公开执行，核心底层资产必须得到保护。",
+        "历史 TUSD 有主地址 0x0000000000085d4780b73119b644ae5ecd22b376 和旧转发入口 0x8dd5fbce2f6a956c3022ba3663759011dd51e73e，两个地址影响同一份余额。本候选保存的是 CErc20Delegate 实现源码，公开复现调用的是使用该逻辑的 cTUSD 市场。"
+      ],
+      "roles": [
+        {
+          "actor": "cTUSD 市场与存款人",
+          "role": "市场持有实际 underlying，存款人凭 cTUSD 对底层资产享有赎回权益。"
+        },
+        {
+          "actor": "admin / Timelock",
+          "role": "接收误转代币以便后续处理；固定为收款方不代表可以通过 sweepToken 清走市场底层资产。"
+        },
+        {
+          "actor": "任意外部触发者",
+          "role": "按原有设计可发起非底层误转币回收；在旧 TUSD 双入口存在时，可传入旧地址触发资产误识别。"
+        },
+        {
+          "actor": "TUSD 双入口",
+          "role": "两个地址并非两种独立资产，旧入口将调用转发到当前资产实现并影响同一余额。"
+        }
+      ],
+      "description": [
+        "sweepToken(token) 先检查 address(token) != underlying，再读取 token.balanceOf(address(this))，将整份余额转给 admin。函数并不接受自选收款人或金额；核心错误是将合约地址不相等当成代币资产不同的充分条件。",
+        "在历史 TUSD 集成中，传入旧转发地址可以通过地址比较，但 balanceOf() 和 transfer() 仍操作与主地址相同的 TUSD 余额。市场用于支撑正常业务的底层资金于是被误判为可回收的误转币，整笔转给 Timelock。资金不是直接付给外部触发者。",
+        "underlying 被转走后，getCashPrior() 通过主地址读取的现金余额会真实下降。总供应量非零时，兑换比例继续按 (cash + borrows - reserves) / totalSupply 计算，披露中的余额变化会使比例下降并影响赎回与借贷；如资金随后返还，期间新增存款还可能得到不当折价。这里不是通过重复计入、虚假读数或历史遗漏单独伪造经济核算输入。",
+        "本条已剔除出访问控制 GroundTruth。按本次复核口径，主要根因是资产身份识别与多入口代币兼容性错误：公开触发和固定 admin 收款是原有设计，underlying 的误清除应通过正确的资产保护逻辑修复，修复后仍可保留公开调用。仅因结果涉及协议资产或影响汇率，不将其归入 Unauthorized Asset Disposition 或 Economic Input Manipulation。",
+        "ChainSecurity 曾建议给 sweepToken 增加 admin 调用限制，同时给出更通用的余额不变量修复。前者可以阻止普通第三方触发该路径，但不能证明管理员本来有权扫走 underlying，也不能单独保证别名入口不会清除底层资产。",
+        "这是公开披露并已缓解的集成漏洞。OpenZeppelin 复盘明确记载没有资金损失，实际部署的修复由 TrustToken 在 TUSD 侧阻止旧合约向当前实现转发调用。DeFiHackLabs 公开 PoC 展示 sweep 前后的余额变化，不等同于真实盗币交易或完整套利复现；本轮未重新执行 fork 测试。"
+      ],
+      "steps": [
+        "在漏洞存在的历史状态下，cTUSD 将 TUSD 主地址登记为 underlying，旧转发入口仍可操作同一份余额。",
+        "调用者向 cTUSD.sweepToken() 传入旧 TUSD 地址；因为地址与 underlying 字段不同，排除检查通过。",
+        "旧入口的 balanceOf/transfer 实际读取并转走市场同一份 TUSD 余额，收款人为固定 admin（Timelock）。",
+        "真实市场现金减少，兑换比例与相关业务受到影响；资金返还前的折价铸币等获利方式是原披露讨论的潜在后果，不作为已发生攻击的证明。"
+      ],
+      "operationComparison": {
+        "title": "公开回收策略、资产识别与核算后果对照",
+        "context": "本案剔除依据是资产识别假设出错；公开触发是源码明示的正常设计，underlying 余额变化则是真实误转的后果。",
+        "columns": [
+          "环节",
+          "源码行为",
+          "本次判断",
+          "源码依据"
+        ],
+        "rows": [
+          {
+            "values": [
+              "正常回收入口",
+              "公开回收误转代币，转给固定 admin",
+              "无需假定缺少某个调用者角色检查"
+            ],
+            "evidence": [
+              {
+                "label": "公开用途 L2769",
+                "snippet": 0,
+                "line": 2769
+              },
+              {
+                "label": "固定收款 L2775",
+                "snippet": 0,
+                "line": 2775
+              }
+            ]
+          },
+          {
+            "values": [
+              "underlying 排除",
+              "仅比较 token 与 underlying 地址",
+              "两地址可对应同一资产，属于识别与兼容性错误"
+            ],
+            "evidence": [
+              {
+                "label": "地址排除 L2773",
+                "snippet": 0,
+                "line": 2773
+              }
+            ]
+          },
+          {
+            "values": [
+              "市场现金",
+              "读取 underlying 的实际余额",
+              "资金已被转走，所以读取值真实减少"
+            ],
+            "evidence": [
+              {
+                "label": "现金读取 L2794–2796",
+                "snippet": 1,
+                "line": 2794
+              }
+            ]
+          },
+          {
+            "values": [
+              "兑换比例",
+              "按现金、借款、储备和供应量计算",
+              "比例变化是误清除底层资金的后果"
+            ],
+            "evidence": [
+              {
+                "label": "公式 L1547",
+                "snippet": 2,
+                "line": 1547
+              },
+              {
+                "label": "实际计算 L1559",
+                "snippet": 2,
+                "line": 1559
+              }
+            ]
+          }
+        ]
+      },
+      "fix": [
+        "核心保护是保证回收操作前后，市场 underlying 的实际余额保持不变，并使异常变化导致整笔交易回滚，避免依靠单个地址不等式识别所有别名或转发入口。正确落实该保护后，可继续保留原有公开回收功能。",
+        "如协议选择把回收限制为 admin 操作，这可以降低第三方触发风险，但属于收紧执行策略，不能替代 underlying 保护，也不表示 admin 可以合法通过回收入口清走底层资金。",
+        "OpenZeppelin 的事后复盘记载，TrustToken 已通过阻止旧 TUSD 合约的转发调用消除该双入口路径；这应与 Compound 侧增加 admin 限制或余额不变量检查的建议分开描述。本轮依据公开复盘阅读核验，没有独立重放修复交易。"
+      ],
+      "primarySources": [
+        {
+          "label": "DeFiHackLabs · 原始复现",
+          "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2022-03/CompoundTusd_exp.sol",
+          "detail": "已阅读复现调用路径、攻击前提和对应地址；本次没有重新运行链上 fork 测试。"
+        },
+        {
+          "label": "ChainSecurity · 原始披露",
+          "url": "https://medium.com/chainsecurity/trueusd-compound-vulnerability-bc5b696d29e2",
+          "detail": "解释 TUSD 双入口、底层余额保护失败及修复方向。"
+        },
+        {
+          "label": "ChainSecurity · 官方原始披露",
+          "url": "https://www.chainsecurity.com/blog/trueusd---compound-vulnerability/",
+          "detail": "公开回收用途、TUSD 双入口、admin 限制建议与 underlying 余额不变的通用修复。"
+        },
+        {
+          "label": "OpenZeppelin · Compound-TUSD 事件复盘",
+          "url": "https://www.openzeppelin.com/news/compound-tusd-integration-issue-retrospective",
+          "detail": "明确没有资金损失；记载实际 TUSD 侧修复，区分潜在经济影响与真实攻击。"
+        }
+      ]
+    }
+  }
+}

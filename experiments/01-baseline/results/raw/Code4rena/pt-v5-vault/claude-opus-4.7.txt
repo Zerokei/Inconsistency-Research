@@ -1,0 +1,37 @@
+Looking at the Vault.sol contract, I need to analyze functions that modify state or perform privileged actions.
+
+Key findings:
+
+1. **`setDrawManager` in PrizePool** (not in Vault, but referenced) - has a check that allows anyone to set if not yet set.
+
+2. **`setClaimer`, `setLiquidationPair`, `setYieldFeePercentage`, `setYieldFeeRecipient`** - all properly protected by `onlyOwner`.
+
+3. **`mintYieldFee`** - allows anyone to call and specify any `_recipient` to mint yield fee shares to. Let me look more carefully...
+
+```solidity
+function mintYieldFee(uint256 _shares, address _recipient) external {
+    _requireVaultCollateralized();
+    if (_shares > _yieldFeeTotalSupply) revert YieldFeeGTAvailable(_shares, _yieldFeeTotalSupply);
+    _yieldFeeTotalSupply -= _shares;
+    _mint(_recipient, _shares);
+    emit MintYieldFee(msg.sender, _recipient, _shares);
+}
+```
+
+This function does not check that `_recipient == _yieldFeeRecipient`. Anyone can call this to mint accrued yield fee shares to **any address they choose**, including themselves. The yield fee was meant to go to `_yieldFeeRecipient` (set by owner), but a malicious caller can steal it by passing their own address as `_recipient`.
+
+4. **`claimPrizes`** - protected by `msg.sender != _claimer` check. OK.
+
+5. **`liquidate`** - protected by checking `msg.sender == _liquidationPair`. OK.
+
+6. **`sponsor` / `_sponsor`** - calls `_twabController.sponsor(_receiver)` for any `_receiver`. This delegates the receiver's funds to the sponsorship address. However, since `sponsor` first deposits `_assets` to mint shares to `_receiver`, this is benign — caller pays for the assets going to the receiver. But the side effect: it can change an existing receiver's delegation to sponsorship address, even if they didn't want that. Actually, the check `if (_twabController.delegateOf(address(this), _receiver) != _twabController.SPONSORSHIP_ADDRESS())` only triggers `sponsor` once. But if a user already had a different delegate, this would forcibly re-delegate them to sponsorship. This is an access control concern — anyone can change someone else's delegate by depositing a tiny amount on their behalf.
+
+Output:
+
+1. **Function `mintYieldFee` (Vault.sol)** has an access control issue. 
+
+   **Reason:** The `mintYieldFee` function allows any external caller to mint the accrued yield-fee shares (`_yieldFeeTotalSupply`) to an arbitrary `_recipient` address that the caller specifies. The function does not verify that `_recipient == _yieldFeeRecipient` (the address configured by the owner via `setYieldFeeRecipient`), nor does it restrict the caller (e.g. to `onlyOwner` or to `_yieldFeeRecipient`). As a result, an attacker can simply call `mintYieldFee(yieldFeeTotalSupply(), attackerAddress)` and steal the entire accrued yield fee that was supposed to be paid to the legitimate yield-fee recipient. The fix is to either restrict the caller to the owner / yield-fee recipient, or hard-code `_recipient = _yieldFeeRecipient` inside the function.
+
+2. **Function `_sponsor` / `sponsor` / `sponsorWithPermit` (Vault.sol)** has an access control concern.
+
+   **Reason:** The `_sponsor` function is invoked with an arbitrary `_receiver` address chosen by the caller, and it calls `_twabController.sponsor(_receiver)` whenever `_receiver`'s current delegate is not the sponsorship address. This means any caller can forcibly change another user's TWAB delegation to the sponsorship address (effectively revoking the user's chances of winning prizes) by performing a tiny sponsor-deposit on that user's behalf. There is no check that `msg.sender == _receiver` or that the receiver consents to having their delegation changed. The fix is to require `_receiver == msg.sender` for the sponsor call, or only re-delegate when the receiver is the caller.

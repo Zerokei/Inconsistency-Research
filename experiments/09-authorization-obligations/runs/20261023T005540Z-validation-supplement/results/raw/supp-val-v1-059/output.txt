@@ -1,0 +1,111 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed the supplied sources for ownership, delegated transformations, lender withdrawal entitlements, automation permissions, callbacks, and administrative boundaries.",
+  "findings": [
+    {
+      "id": "AUTH-01",
+      "title": "Withdrawals can transfer assets without consuming corresponding shares",
+      "authorization_rule": "A withdrawal must be backed by the owner's shares and, for delegated withdrawals, sufficient share allowance.",
+      "rule_basis": "IERC4626 requires burning the corresponding shares and reverting when the owner lacks sufficient shares. The vault also explicitly checks delegated share allowance.",
+      "locations": [
+        {
+          "file": "unit_005.sol",
+          "line": 179,
+          "evidence": "Withdrawal burns shares from owner; insufficient owner shares must cause a revert."
+        },
+        {
+          "file": "unit_051.sol",
+          "line": 1009,
+          "evidence": "When shares exceed ownerBalance, shares are capped but assets are calculated from the original amount."
+        },
+        {
+          "file": "unit_051.sol",
+          "line": 1015,
+          "evidence": "Allowance is spent only for the capped shares."
+        },
+        {
+          "file": "unit_051.sol",
+          "line": 1026,
+          "evidence": "_burn(owner, shares) is followed by transfer of assets to receiver."
+        }
+      ],
+      "reachable_path": [
+        "An account with zero shares calls redeem with a positive share amount, itself as owner, and its chosen receiver.",
+        "_withdraw computes positive assets, then caps shares to zero without reducing assets to zero.",
+        "The liquidity check passes if the vault holds enough assets.",
+        "Burning zero shares succeeds, and the receiver receives the requested assets."
+      ],
+      "preconditions": [
+        "The vault has transferable underlying assets.",
+        "The requested amount converts to positive assets within the available balance."
+      ],
+      "impact": "An unprivileged account can drain available vault assets without depositing or holding shares. Both redeem and withdraw reach the faulty branch.",
+      "counterevidence_considered": [
+        "The liquidity check limits the withdrawal to available assets but does not establish entitlement.",
+        "ERC20 balance checks do not help because only the capped share amount is burned.",
+        "Delegated allowance checks similarly operate on the capped amount; using the caller as owner requires no allowance."
+      ],
+      "root_cause": "The insufficient-balance branch disconnects the transferred asset amount from the shares actually authorized and burned.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-02",
+      "title": "Temporary NFT custody authorizes unrelated reentrant callers",
+      "authorization_rule": "Instructions affecting an NFT must originate from its owner, an authorized vault transformation, or the authenticated transfer workflow—not an unrelated recipient callback.",
+      "rule_basis": "Transformer implements owner and active-vault checks, while V3Utils accepts instructions through an authenticated NFT transfer and promises to return the original NFT. Temporary custody does not explicitly delegate instruction authority to arbitrary callers.",
+      "locations": [
+        {
+          "file": "unit_061.sol",
+          "line": 53,
+          "evidence": "Caller validation accepts any caller when owner == address(this)."
+        },
+        {
+          "file": "unit_062.sol",
+          "line": 132,
+          "evidence": "The NFT receiver executes instructions before returning the original NFT."
+        },
+        {
+          "file": "unit_062.sol",
+          "line": 145,
+          "evidence": "Public execute relies on _validateCaller."
+        },
+        {
+          "file": "unit_062.sol",
+          "line": 731,
+          "evidence": "A newly minted NFT is safely transferred to the specified recipient, invoking its receiver callback."
+        }
+      ],
+      "reachable_path": [
+        "An owner safely transfers an NFT to V3Utils with CHANGE_RANGE instructions that remove only part of its liquidity.",
+        "V3Utils holds the original NFT while minting and safely transferring the new NFT to a contract recipient.",
+        "That recipient reenters execute for the original NFT with instructions to withdraw its remaining liquidity to an attacker-controlled recipient.",
+        "_validateCaller accepts the unrelated caller because V3Utils owns the original NFT.",
+        "The nested withdrawal completes, and the outer workflow returns the depleted original NFT."
+      ],
+      "preconditions": [
+        "The owner uses the safe-transfer instruction workflow.",
+        "The original NFT retains liquidity or collectible assets during an external recipient callback.",
+        "The specified new-NFT recipient is a contract that performs the unauthorized nested call."
+      ],
+      "impact": "A recipient entrusted only to receive a newly minted NFT can withdraw additional assets from the original NFT beyond the owner's instructions.",
+      "counterevidence_considered": [
+        "The position manager's ownership protection permits the nested operation because V3Utils is the actual custodian.",
+        "Returning the original NFT does not restore withdrawn liquidity.",
+        "The path uses ordinary NFT receiver callbacks and requires no malicious token or router implementation.",
+        "This path concerns direct NFT custody, so vault collateral-health rollback does not protect it."
+      ],
+      "root_cause": "Caller validation treats contract custody as universal caller authorization rather than binding execution to the authenticated custody workflow.",
+      "confidence": "high"
+    }
+  ],
+  "uncertainties": [
+    "External position-manager, pool, router, token, and Permit2 implementations were supplied only as interfaces; their internal enforcement was not verified.",
+    "The sequencer check in unit_050.sol:361 contradicts its documented answer semantics and can block normal oracle-dependent operations. This is a supported functional defect, but a distinct authorization boundary is not sufficiently established to classify it here.",
+    "LeverageDown can leave repayment-token balances and allowances after a capped repayment, potentially blocking later safeApprove calls; the intended entitlement to these leftovers is not sufficiently specified for a separate authorization finding."
+  ],
+  "coverage_limits": [
+    "Static review only; no tools or execution tests were used.",
+    "No deployment addresses, active configurations, or live state were assumed.",
+    "Findings concern authorization; this is not a comprehensive accounting, oracle, or economic-security audit."
+  ]
+}

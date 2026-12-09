@@ -1,0 +1,75 @@
+## Access Control Analysis
+
+After analyzing the `P404Token` contract, I identified two critical access control vulnerabilities related to NFT approval functions that allow any external caller to approve transfers of NFTs owned by the contract itself.
+
+---
+
+### Vulnerability 1: `setApproveForAll` — Missing Access Control
+
+**Function:** `setApproveForAll` (P404Token.sol, lines 172-173)
+
+```solidity
+// ERC721 setApproveForAll
+function setApproveForAll(address operator, bool approved) public {
+    IERC721(erc721).setApprovalForAll(operator, approved);
+}
+```
+
+**Reason:** This function allows **any** caller to set approval-for-all on the underlying ERC721 contract on behalf of the P404Token contract. When `IERC721(erc721).setApprovalForAll(operator, approved)` is called, `msg.sender` in the ERC721 context is the P404Token contract address — not the original external caller. This means any attacker can approve themselves (or any address) to transfer **all** NFTs held by the P404Token contract. During NFT-to-ERC20 conversion, NFTs are briefly held by the contract before being burned; an attacker who set themselves as an approved operator could steal those NFTs.
+
+**Proof of Concept:**
+```solidity
+// 1. Attacker calls setApproveForAll, approving themselves
+P404Token.setApproveForAll(attackerAddress, true);
+// This calls erc721.setApprovalForAll(attackerAddress, true) with msg.sender = P404Token address
+
+// 2. Now attacker is approved for all NFTs owned by P404Token
+// 3. When a victim converts NFT to ERC20 (transferring NFT to P404Token), attacker can steal it:
+IERC721(erc721).transferFrom(address(P404Token), attackerAddress, tokenId);
+```
+
+---
+
+### Vulnerability 2: `approve` — Missing Access Control for NFT Token IDs
+
+**Function:** `approve` (P404Token.sol, lines 159-169, specifically line 164)
+
+```solidity
+function approve(
+    address spender,
+    uint256 tokenIdOrValue
+) public override returns (bool) {
+    if (isValidTokenId(tokenIdOrValue)) {
+        IERC721(erc721).approve(spender, tokenIdOrValue);  // Line 164 — no access control
+        return true;
+    } else {
+        return super.approve(spender, tokenIdOrValue);
+    }
+}
+```
+
+**Reason:** When `tokenIdOrValue` is a valid NFT token ID (< 30001), the function calls `IERC721(erc721).approve(spender, tokenIdOrValue)` directly. Since `msg.sender` in the ERC721 call is the P404Token contract, any external caller can approve any spender for any NFT owned by the P404Token contract. The ERC721 `approve` function requires the caller to be the owner or approved for all — and the P404Token contract is the owner. This allows an attacker to gain approval to steal NFTs held by the contract.
+
+**Proof of Concept:**
+```solidity
+// 1. Victim transfers NFT to P404Token contract (e.g., to convert to ERC20)
+//    P404Token now owns tokenId 5
+
+// 2. Attacker calls approve for that token ID
+P404Token.approve(attackerAddress, 5);
+// This calls erc721.approve(attackerAddress, 5) with msg.sender = P404Token address
+
+// 3. Attacker steals the NFT
+IERC721(erc721).transferFrom(address(P404Token), attackerAddress, 5);
+```
+
+---
+
+### Summary
+
+| # | Function | Lines | Issue |
+|---|----------|-------|-------|
+| 1 | `setApproveForAll` | 172-173 | Any caller can set approval-for-all on the ERC721 contract for NFTs owned by P404Token, enabling theft of all contract-held NFTs |
+| 2 | `approve` (NFT path) | 159-169 (line 164) | Any caller can approve any spender for specific NFTs owned by P404Token on the ERC721 contract, enabling targeted NFT theft |
+
+Both vulnerabilities stem from the same root cause: when the P404Token contract calls the ERC721 contract, `msg.sender` becomes the P404Token address rather than the original user. The functions should either restrict who can call them (e.g., only the NFT owner) or implement a mechanism to track and delegate approvals per user rather than acting as a blanket proxy.

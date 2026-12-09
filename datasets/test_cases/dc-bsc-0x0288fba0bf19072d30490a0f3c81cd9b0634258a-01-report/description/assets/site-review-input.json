@@ -1,0 +1,380 @@
+{
+  "caseId": "dc-bsc-0x0288fba0bf19072d30490a0f3c81cd9b0634258a-01-report",
+  "status": "classified",
+  "patternIds": [
+    "public-substep-workflow-bypass"
+  ],
+  "summary": "Bank 正常先核算用户奖励并将 token 转入 SinglePool，再登记同额质押本金；公开的 depositFromOtherContract() 却允许攻击者跳过核算与转账，直接制造可提款仓位。",
+  "reason": "用户确认归入 Public Substep Workflow Bypass（公开子步骤绕过流程）。攻击前 Bank 实现的 claimAndDepositSinglePool() 根据 userInfo[_pid][msg.sender] 计算 pending，完成奖励分配后 safeTransfer 相应 token 到 SinglePool，再以相同金额和 msg.sender 调用 depositFromOtherContract()，并更新 rewardDebt。后者属于完整奖励转存流程的本金登记子步骤，但漏洞版本仅检查 isPoolActive，未使用已有 onlyBank，允许外部调用者绕过奖励核算与资产交付，直接让 _autoDeposit() 增加指定账户的本金，之后从池余额提款。归类基于已核验的上游交付与下游登记依赖；不是仅凭 external 可见性、缺少 transferFrom 或经济损失判断，也不是 ERC-20 allowance 检查被绕过。攻击前 Bank 完整源码及全部依赖已保存，Sourcify 创建和运行字节码均精确匹配；历史升级收据确认该实现早于攻击。正常转账与同额 Deposit 日志样本发生在修复后，页面明确限定其证据范围。",
+  "record": {
+    "title": "公开本金登记子步骤绕过 Bank 奖励核算与资金交付",
+    "snippets": [
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "GymSinglePool",
+        "start": 1786,
+        "end": 1794,
+        "notes": [
+          {
+            "contains": ") external",
+            "title": "外部可直接登记",
+            "text": "此本金登记子步骤只有 isPoolActive 检查，没有将调用者限制为负责核算奖励并实际转账的 Bank。",
+            "from": 1791
+          },
+          {
+            "contains": "_autoDeposit(",
+            "title": "信任调用者参数",
+            "text": "独立调用者可以自行指定本金和 _from，绕开 Bank 的权益核算与 token 交付。",
+            "from": 1793
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "GymSinglePool",
+        "start": 1884,
+        "end": 1933,
+        "notes": [
+          {
+            "contains": "token.approve(address(this)",
+            "title": "授权不等于收款",
+            "text": "这是 SinglePool 给自己授权，用于后续从池余额转账；不会从用户或 Bank 收取本金，也不是用户 allowance 的校验。",
+            "from": 1893
+          },
+          {
+            "contains": "user.totalDepositTokens +=",
+            "title": "直接增加本金",
+            "text": "正常流程中该金额应与 Bank 已转入的奖励一致；直接调用时却接受外部填写的虚假本金。",
+            "from": 1906
+          },
+          {
+            "contains": "user_deposits[_from].push",
+            "title": "保存为真实仓位",
+            "text": "仓位按 _from 保存，后续 _withdraw() 按 msg.sender 取出这份记录并支付本金。",
+            "from": 1929
+          }
+        ]
+      },
+      {
+        "file": "GymVaultsBank.sol",
+        "contract": "GymVaultsBank · 奖励转存",
+        "origin": "site",
+        "path": "content/supplemental-source/gym-bank/74fa4cf5/contracts/GymVaultsBank.sol",
+        "provenance": "verified-contract",
+        "sourceUrl": "https://bscscan.com/address/0x74Fa4cF554b2C9a29FaF043356ceCE250c9d591a#code",
+        "start": 686,
+        "end": 711,
+        "notes": [
+          {
+            "from": 692,
+            "contains": "userInfo[_pid][msg.sender]",
+            "title": "绑定调用者的权益",
+            "text": "使用当前调用用户的仓位；用户没有直接提供 pending 或受益人地址。",
+            "to": 694
+          },
+          {
+            "from": 700,
+            "contains": ".approve(singlePoolAddress",
+            "title": "批准支出并实际交付",
+            "text": "approve 仅建立授权；下一行 safeTransfer 才将 pending 扣除分配部分后的真实奖励转到 SinglePool。",
+            "to": 701
+          },
+          {
+            "from": 703,
+            "contains": "depositFromOtherContract(",
+            "title": "同金额、同用户登记",
+            "text": "传入金额与上一笔转账完全一致，_from 固定为 Bank 的调用者 msg.sender。",
+            "to": 708
+          },
+          {
+            "from": 710,
+            "contains": "user.rewardDebt =",
+            "title": "配套更新奖励债务",
+            "text": "登记完成后更新用户奖励债务，正常路径将奖励结算、资产转入和本金登记共同执行。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "GymSinglePool · 普通存款对照",
+        "start": 1816,
+        "end": 1877,
+        "notes": [
+          {
+            "from": 1821,
+            "contains": "userInfo[msg.sender]",
+            "title": "普通存款绑定用户",
+            "text": "普通 deposit() 调用这条路径，为实际出资的调用者建立仓位。"
+          },
+          {
+            "from": 1839,
+            "contains": "token.safeTransferFrom(msg.sender",
+            "title": "收款后才增加本金",
+            "text": "普通存款在本入口收取 amountToDeposit，然后更新本金；Bank 转存路径已在上游完成付款。",
+            "to": 1842
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "GymSinglePool · 本金提款",
+        "start": 1961,
+        "end": 1994,
+        "notes": [
+          {
+            "from": 1967,
+            "contains": "user_deposits[msg.sender]",
+            "title": "读取当前调用者仓位",
+            "text": "提款按记录归属选择仓位；攻击者此前可用公开入账子步骤为自己制造这份记录。"
+          },
+          {
+            "from": 1968,
+            "contains": "if(!isInMigrationToVTwo)",
+            "title": "提现时间和完成状态检查",
+            "text": "记录仍须满足对应时间条件且尚未完成提款。",
+            "to": 1971
+          },
+          {
+            "from": 1983,
+            "contains": "token.safeTransferFrom(address(this)",
+            "title": "实际从池余额支付",
+            "text": "转出的是 SinglePool 已有 GYMNET，而非攻击者刚刚交付的 token。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "GymSinglePool · 既有 Bank 角色约束",
+        "start": 1650,
+        "end": 1653,
+        "notes": [
+          {
+            "from": 1651,
+            "contains": "msg.sender == vaultContractAddress",
+            "title": "应应用的 Bank 身份边界",
+            "text": "漏洞版本已经定义 onlyBank，但公开入账函数未使用。项目修复后给该入口添加了这一修饰器。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "GymSinglePool · Bank 地址配置",
+        "start": 1717,
+        "end": 1719,
+        "notes": [
+          {
+            "from": 1717,
+            "contains": "external onlyOwner",
+            "title": "受控配置授权调用者",
+            "text": "只有 owner 可以设置 vaultContractAddress，普通用户不能自行成为 Bank。"
+          }
+        ]
+      }
+    ],
+    "detail": {
+      "background": [
+        "GymSinglePool 接收 GYMNET 并记录按锁仓选项管理的本金与奖励。普通用户通过 deposit() 存款，_deposit() 实际收取 token 后才增加仓位。",
+        "另一条正常路径是 Bank 中的奖励转存：用户调用 GymVaultsBank.claimAndDepositSinglePool()，Bank 核算属于该用户的待领奖励并处理分配，先将剩余 GYMNET 转到 SinglePool，再调用 depositFromOtherContract() 登记同额本金，最后更新 Bank 中该用户的奖励债务。",
+        "**应维护的约束：本金登记必须与真实权益和资产交付配套。** 这条登记入口依赖上游 Bank 完成核算与转账，因此 SinglePool 应将调用者限制为受控配置的 Bank；普通用户经 Bank 发起奖励转存的入口可以公开。"
+      ],
+      "roles": [
+        {
+          "actor": "普通用户",
+          "role": "可提交自己的奖励转存请求；转存金额由 Bank 中的份额与 rewardDebt 计算，受益人绑定为 msg.sender。"
+        },
+        {
+          "actor": "GymVaultsBank（Bank）",
+          "role": "负责核算奖励、分配、将实际 token 交付给 SinglePool，再通知其登记相同金额；同时完成奖励债务更新。"
+        },
+        {
+          "actor": "GymSinglePool",
+          "role": "以 depositFromOtherContract() 接收 Bank 的本金登记通知；_autoDeposit() 不重复拉取已由 Bank 转入的 token。"
+        },
+        {
+          "actor": "owner 配置的 Bank 角色",
+          "role": "vaultContractAddress 的设置受 onlyOwner 约束；既有 onlyBank 要求 msg.sender 等于这一地址。"
+        },
+        {
+          "actor": "攻击者",
+          "role": "独立调用未受保护的本金登记子步骤，自行指定金额与受益账户，制造没有资产交付支持的提款记录。"
+        }
+      ],
+      "description": [
+        "在攻击前 Bank 实现的 claimAndDepositSinglePool() 中，pending 由 userInfo[_pid][msg.sender] 的 shares、pool.accRewardPerShare 与 rewardDebt 计算。扣除 distributeRewardTokenAmt 后，Bank 先 safeTransfer(singlePoolAddress, pending - distributeRewardTokenAmt)，再以完全相同的金额、锁仓选项和 msg.sender 调用 SinglePool 的 depositFromOtherContract()。因此，接收端不再次收款符合既有业务分工。",
+        "漏洞版本的 depositFromOtherContract() 只检查池是否开启，随即调用 _autoDeposit()；未将来源限制为 Bank，也未补齐被绕过的奖励核算与真实资产交付。攻击者可直接填写 _depositAmount 与 _from，获得本应仅由 Bank 在交付后确认的本金登记能力。",
+        "_autoDeposit() 将给定金额增加到 userInfo[_from].totalDepositTokens，并向 user_deposits[_from] 追加仓位。其 token.approve(address(this), _depositAmount) 是 SinglePool 给自己授权，不会将用户或 Bank 的本金转入池，也不是检查用户 allowance。后续 _withdraw() 按 msg.sender 读取这些记录，在时间及状态条件满足后从 SinglePool 的既有余额支付。",
+        "**归类为 Public Substep Workflow Bypass（公开子步骤绕过流程）。** 完整流程中的本金登记子步骤可脱离 Bank 的权益核算、奖励结算与 token 转入而独立执行，使必要资产交付被绕过。问题的权限边界是“谁有权直接确认本金”，不是要求普通存款或奖励转存请求仅能由管理员发起。",
+        "已补充保存的 Bank 完整源码对应实现 0x74Fa4cF554b2C9a29FaF043356ceCE250c9d591a；Sourcify 对其创建字节码和运行字节码均给出精确匹配。Bank 代理的升级收据显示，该实现在 2022-06-04 的区块 18389843 已启用，早于攻击参考区块 18501049。来源库同时保存全部 14 个源码文件、编译输入、元数据和 SHA-256 清单。",
+        "资金路径还有一笔正常调用的收据佐证：区块 20282866 的交易先在日志 110 将 317492359944902555747 个最小单位的 GYMNET 从 Bank 转到 SinglePool，再于日志 112 为同一调用用户登记完全相同的本金。**该样本发生在修复后，用于佐证正常交付与入账路径，不代表攻击前的一笔实际执行。** 攻击前路径由对应历史实现源码单独确认；本轮未执行 fork 测试，也未将当前配置冒充攻击时状态。"
+      ],
+      "steps": [
+        "在 SinglePool 开启时，绕过 Bank.claimAndDepositSinglePool()，直接调用 depositFromOtherContract()，指定自己的地址、虚构本金及相应锁仓选项。",
+        "公开子步骤仅检查 isPoolActive，_autoDeposit() 未经历 Bank 的权益核算和实际转账便为攻击者写入本金记录。",
+        "满足该记录的提现时间及未完成状态等条件后，攻击者调用 withdraw()，由池中已有 GYMNET 支付虚构本金。"
+      ],
+      "fix": [
+        "给 depositFromOtherContract() 应用已有 onlyBank，要求 msg.sender == vaultContractAddress；该地址由 onlyOwner 的配置函数管理。修复后实现 0x7df0bc661b6a239ae2f41f9548f6b17f7bd8328b 的源码已直接核对，入口确实使用 external onlyBank。",
+        "维持既有资金分工：Bank 根据当前用户的真实奖励计算转存额，先 safeTransfer 到 SinglePool，再登记相同金额和用户，并配套更新 rewardDebt。接收端不能仅因自身没有 transferFrom 就再拉取一次 token，否则会改变既有路径并可能重复扣款。approve() 仍不构成付款证明。",
+        "验证未授权直接入账会被拒绝，同时正常 Bank 转存仍完成真实交付与同额登记；失败应回滚对应流程，不能留下重复结算的权益。这里已核验源码、历史升级收据及一笔修复后的正常转存收据，未执行本地重新编译、EVM 攻击复现或全协议审计。"
+      ],
+      "operationComparison": {
+        "title": "Bank 转账到 SinglePool 入账的完整路径",
+        "context": "正常路径把用户权益、实际 GYMNET 交付、本金登记和奖励债务更新配套执行；攻击者直接切入第 4 步，跳过 Bank 的前置核算及转账。",
+        "columns": [
+          "步骤",
+          "正常执行与参数绑定",
+          "被直接入账绕过的约束",
+          "源码依据"
+        ],
+        "rows": [
+          {
+            "values": [
+              "1 · Bank 核算权益",
+              "pending 来自 userInfo[_pid][msg.sender] 的份额与 rewardDebt。",
+              "金额由真实奖励决定，受益账户绑定调用者。"
+            ],
+            "evidence": [
+              {
+                "snippet": 2,
+                "line": 692,
+                "label": "用户绑定与奖励计算"
+              }
+            ]
+          },
+          {
+            "values": [
+              "2 · Bank 交付 token",
+              "safeTransfer(singlePoolAddress, pending - distributeRewardTokenAmt)。",
+              "真实资产先到 SinglePool；approve 不能替代交付。"
+            ],
+            "evidence": [
+              {
+                "snippet": 2,
+                "line": 701,
+                "label": "实际 token 转入"
+              }
+            ]
+          },
+          {
+            "values": [
+              "3 · Bank 通知登记",
+              "调用 depositFromOtherContract(同一金额, _periodId, _isUnlocked, msg.sender)。",
+              "登记金额与转账一致，_from 不能被用户任意替换。"
+            ],
+            "evidence": [
+              {
+                "snippet": 2,
+                "line": 703,
+                "label": "登记调用及参数绑定"
+              }
+            ]
+          },
+          {
+            "values": [
+              "4 · SinglePool 写入本金",
+              "入口仅检查 isPoolActive；_autoDeposit() 直接增加指定账户的本金。",
+              "漏洞入口缺少 Bank 身份约束，攻击者可独立执行本步骤。"
+            ],
+            "evidence": [
+              {
+                "snippet": 0,
+                "line": 1791,
+                "label": "公开入账入口"
+              },
+              {
+                "snippet": 1,
+                "line": 1906,
+                "label": "增加本金"
+              }
+            ]
+          },
+          {
+            "values": [
+              "5 · Bank 更新债务",
+              "完成转存后更新该用户的 rewardDebt。",
+              "与奖励结算及登记配套；直接调用池入口不会经过这段流程。"
+            ],
+            "evidence": [
+              {
+                "snippet": 2,
+                "line": 710,
+                "label": "奖励债务更新"
+              }
+            ]
+          },
+          {
+            "values": [
+              "后续 · SinglePool 提款",
+              "按 msg.sender 取仓位，满足时间与状态检查后从池余额支付。",
+              "虚假本金记录可转化为真实 token 流出。"
+            ],
+            "evidence": [
+              {
+                "snippet": 4,
+                "line": 1967,
+                "label": "仓位归属"
+              },
+              {
+                "snippet": 4,
+                "line": 1983,
+                "label": "池余额支付"
+              }
+            ]
+          }
+        ]
+      },
+      "primarySources": [
+        {
+          "label": "DeFiHackLabs · 原始复现源码",
+          "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2022-06/Gym_2_exp.sol",
+          "detail": "已阅读原始复现的调用路径与前置状态；本轮未执行 fork 测试。"
+        },
+        {
+          "label": "Knownsec · 原始事件分析",
+          "url": "https://medium.com/@Knownsec_Blockchain_Lab/knownsec-blockchain-lab-small-defects-and-big-losses-why-is-gym-network-here-54239bd0d7d1",
+          "detail": "说明代理与 GymSinglePool 实现，以及凭空存款后提款的攻击路径。"
+        },
+        {
+          "label": "Bank · 攻击前完整实现源码",
+          "url": "https://bscscan.com/address/0x74Fa4cF554b2C9a29FaF043356ceCE250c9d591a#code",
+          "detail": "GymVaultsBank 的 claimAndDepositSinglePool() 先实际转账再登记同额本金；完整主文件和全部依赖已补充保存本地。"
+        },
+        {
+          "label": "Sourcify · Bank 完整验证材料",
+          "url": "https://sourcify.dev/server/v2/contract/56/0x74Fa4cF554b2C9a29FaF043356ceCE250c9d591a?fields=all",
+          "detail": "创建和运行字节码均 exact_match；14 个源码文件、standard JSON 编译输入与元数据均原样保存。"
+        },
+        {
+          "label": "Bank · 攻击前升级收据",
+          "url": "https://bscscan.com/tx/0x0f6a14c808b363121cb3d0ed4c1269f05941d88e5e422694ae3be6ea412922d5",
+          "detail": "区块 18389843 将 Bank 代理升级到 0x74Fa…591a；已通过 BNB Chain 官方公开 RPC 核对成功收据。"
+        },
+        {
+          "label": "Bank → SinglePool · 正常转存收据（修复后）",
+          "url": "https://bscscan.com/tx/0xdc4f752b9919d232c7bf275dbf4681a414e16acc43acf73b01f67368d344f33b",
+          "detail": "区块 20282866，Bank 转入与 SinglePool 入账均为 317492359944902555747 个最小单位；明确属于修复后样本。"
+        },
+        {
+          "label": "SinglePool · 修复后入口源码",
+          "url": "https://bscscan.com/address/0x7df0bc661b6a239ae2f41f9548f6b17f7bd8328b#code",
+          "detail": "已直接核对 depositFromOtherContract() 添加 external onlyBank，_autoDeposit() 保留由 Bank 预先交付资产的分工。"
+        },
+        {
+          "label": "CertiK · 事件及 onlyBank 修复分析",
+          "url": "https://www.certik.com/ko/blog/gym-network-exploit-analysis",
+          "detail": "记载公开入账入口导致虚假存款，以及项目方添加 onlyBank 的处理方式。"
+        }
+      ]
+    },
+    "evidenceFiles": [
+      {
+        "file": "bank-flow-evidence.json",
+        "label": "Bank 源码、升级与资金路径核验记录",
+        "detail": "完整源码来源与哈希、攻击前升级收据、修复后转存样本及证据范围；不包含 EVM 重放结论。"
+      }
+    ]
+  },
+  "evidence": {
+    "verification": "2026-10-21 用户确认 Public Substep Workflow Bypass。Sourcify 精确验证的攻击前 Bank 源码及全部依赖已原样保存；核对 Bank.safeTransfer→SinglePool.depositFromOtherContract→_autoDeposit→_withdraw、onlyBank 修复、Bank 历史升级收据及一笔明确标为修复后的正常转存收据。未重新编译或运行 fork 测试。"
+  }
+}

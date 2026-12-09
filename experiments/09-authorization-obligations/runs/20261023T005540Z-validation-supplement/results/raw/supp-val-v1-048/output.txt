@@ -1,0 +1,112 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed supplied implementations for proxy ownership and delegation, registry bindings, vault configuration, flashloan callbacks, managed and automated rebalances, and asset-return paths. Identified two supported authorization root causes.",
+  "findings": [
+    {
+      "id": "AUTH-01",
+      "title": "Former proxy owners retain authority to change vault configuration",
+      "authorization_rule": "Only the current vault owner, or the current owner of its proxy, may configure vault automation and management.",
+      "rule_basis": "Explicit owner-only requirements in setAutomation and setManagement; proxy ownership is transferable. Treating a proxy's owner as the vault controller is a source-supported inference from both configuration checks.",
+      "locations": [
+        {
+          "file": "unit_007.sol",
+          "line": 36,
+          "evidence": "setAutomation accepts the caller when getCurrentProxy(msg.sender) equals vaultOwner, without checking the proxy's current owner."
+        },
+        {
+          "file": "unit_018.sol",
+          "line": 37,
+          "evidence": "setManagement uses the same registry-based ownership check before writing management parameters."
+        },
+        {
+          "file": "unit_061.sol",
+          "line": 33,
+          "evidence": "getCurrentProxy returns the stored mapping without validating current ownership."
+        },
+        {
+          "file": "unit_059.sol",
+          "line": 117,
+          "evidence": "transferOwnership changes owner but does not update the registry."
+        }
+      ],
+      "reachable_path": [
+        "Owner A deploys registered proxy P and creates a vault owned by P.",
+        "A transfers P to B; the registry still maps A to P.",
+        "A calls setAutomation or setManagement directly for P's vault.",
+        "The registry equality passes and A's replacement parameters are committed despite A no longer owning P."
+      ],
+      "preconditions": [
+        "A registered proxy has transferred ownership.",
+        "The former owner's registry entry has not been replaced by deploying another proxy.",
+        "Submitted parameters satisfy the applicable fee or manager-whitelist checks."
+      ],
+      "impact": "A former owner can enable, disable, or alter automation and management, including selecting a whitelisted manager and changing fees and risk limits. Subsequent execution remains subject to the proxy's independent permissions.",
+      "counterevidence_considered": [
+        "Proxy execution, permission changes, and ownership transfers correctly check the current owner, but configuration setters do not pass through those checks.",
+        "Management requires a whitelisted manager; this limits manager selection but does not authenticate the configuring caller.",
+        "The new owner can configure through the proxy, but this does not revoke the former owner's stale registry-based authority."
+      ],
+      "root_cause": "A historical registry association is treated as proof of current proxy ownership.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-02",
+      "title": "Empty-vault proceeds remain pooled and can subsidize another user's operation",
+      "authorization_rule": "After repayment of the flashloan, the emptied vault's remaining collateral belongs to its owner, not to subsequent callers.",
+      "rule_basis": "unit_001.sol explicitly promises to repay a vault's debt and send its collateral to the owner. The callback instead retains all collateral beyond flashloan repayment in the shared action contract.",
+      "locations": [
+        {
+          "file": "unit_001.sol",
+          "line": 38,
+          "evidence": "The operation promises to repay all debts and send all collateral in the vault to its owner."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 127,
+          "evidence": "emptyVaultOperation withdraws the entire collateral balance and transfers it to msg.sender, which is the action contract during the proxy callback."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 96,
+          "evidence": "Repayment is checked against the action contract's aggregate token balance; only the loan repayment allowance is then increased, with no surplus return."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 45,
+          "evidence": "The initiating user supplies the flashloan amount and swap data; neither is bound to the vault's debt."
+        }
+      ],
+      "reachable_path": [
+        "An owner executes an empty-vault operation through an authorized proxy.",
+        "The proxy transfers the entire withdrawn collateral to the shared action contract.",
+        "The pool collects the loan and premium; remaining collateral stays in the action contract rather than returning to the owner.",
+        "Another owner initiates an empty-vault operation using the same collateral, borrowing and swapping more than needed to repay their own vault debt.",
+        "Excess PAR remains in that caller's proxy, while the shared collateral balance covers the shortfall between their withdrawal and flashloan repayment."
+      ],
+      "preconditions": [
+        "The first successful operation leaves collateral exceeding its flashloan repayment.",
+        "The subsequent caller has a proxy-owned vault and grants the necessary callback permission.",
+        "A supported swap and available pool liquidity permit the second operation, with its repayment shortfall covered by the retained balance.",
+        "External core and pool operations complete according to their documented workflow."
+      ],
+      "impact": "The first owner's collateral surplus is not returned. A later caller can consume that surplus to finance their own operation and retain excess swapped PAR.",
+      "counterevidence_considered": [
+        "Pool and initiator checks authenticate each caller's own flashloan, but do not isolate balances belonging to previous owners.",
+        "Proxy permissions and core ownership checks can remain fully enforced: the subsequent caller operates only on their own proxy and vault.",
+        "Insufficient aggregate repayment funds cause rollback; the supported path requires enough previously retained collateral."
+      ],
+      "root_cause": "Owner proceeds are retained without attribution, and subsequent repayment checks treat the pooled balance as available funding.",
+      "confidence": "high"
+    }
+  ],
+  "uncertainties": [
+    "Core, pool, token, oracle, and aggregator implementations are absent; their internal authorization and exact execution behavior cannot be verified.",
+    "Late operation-tracker updates suggest possible reentrant quota bypasses, but a complete committing path for multiple actual rebalances is not established from the supplied external implementations.",
+    "Arbitrary aggregator calldata and manager-selected flashloan receivers warrant integration review; their flexibility alone does not establish an authorization violation."
+  ],
+  "coverage_limits": [
+    "Source-only review; no tools or execution tests were used.",
+    "No deployment addresses, live permissions, supported assets, or configured aggregators were assumed.",
+    "Interface-only governance, core, and liquidity-mining components could not be assessed for implementation-level authorization."
+  ]
+}

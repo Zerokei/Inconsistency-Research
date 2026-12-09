@@ -1,0 +1,131 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "findings": [
+    {
+      "id": "V-1",
+      "description": "BancorNetwork 继承的公开 safeTransferFrom 接受外部调用者指定的 token、付款人、收款人和金额，并以 BancorNetwork 身份调用 ERC-20 transferFrom。它没有验证 caller 能否代表付款人处分资产。若受害者曾向该 BancorNetwork 地址授予足额 allowance，第三方可把受害者设为 from、自己设为 to；正常兑换路径则固定从业务发起者 msg.sender 扣款。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "正常兑换始终把付款人绑定业务调用者；将用户预授给 BancorNetwork 的 allowance 解释为所有外部 caller 均可发起任意扣款，和该内部流程不符。此协议级 caller 约束由源码对照推断。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-code-1",
+            "E-analysis"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "TokenHandler",
+          "function": "safeTransferFrom(IERC20Token,address,address,uint256)",
+          "start_line": 537,
+          "end_line": 539,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "TokenHandler",
+          "function": "execute(IERC20Token,bytes)",
+          "start_line": 549,
+          "end_line": 568,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "BancorNetwork",
+          "function": "handleSourceToken(IERC20Token,IConverterAnchor,uint256)",
+          "start_line": 1158,
+          "end_line": 1192,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "186fbd1e0065b3badfef00604396107e56ba71c782b961d36fb153c3506384a5"
+          }
+        ],
+        "deployment": {
+          "chain": "Ethereum",
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "186fbd1e0065b3badfef00604396107e56ba71c782b961d36fb153c3506384a5",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 537,
+          "end_line": 539,
+          "quote": "    function safeTransferFrom(IERC20Token _token, address _from, address _to, uint256 _value) public {\n       execute(_token, abi.encodeWithSelector(TRANSFER_FROM_FUNC_SELECTOR, _from, _to, _value));\n    }",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "186fbd1e0065b3badfef00604396107e56ba71c782b961d36fb153c3506384a5",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 549,
+          "end_line": 568,
+          "quote": "    function execute(IERC20Token _token, bytes memory _data) private {\n        uint256[1] memory ret = [uint256(1)];\n\n        assembly {\n            let success := call(\n                gas,            // gas remaining\n                _token,         // destination address\n                0,              // no ether\n                add(_data, 32), // input buffer (starts after the first 32 bytes in the `data` array)\n                mload(_data),   // input length (loaded from the first 32 bytes in the `data` array)\n                ret,            // output buffer\n                32              // output length\n            )\n            if iszero(success) {\n                revert(0, 0)\n            }\n        }\n\n        require(ret[0] != 0, \"ERR_TRANSFER_FAILED\");\n    }",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "186fbd1e0065b3badfef00604396107e56ba71c782b961d36fb153c3506384a5",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1158,
+          "end_line": 1192,
+          "quote": "    function handleSourceToken(IERC20Token _sourceToken, IConverterAnchor _anchor, uint256 _amount) private {\n        IConverter firstConverter = IConverter(_anchor.owner());\n        bool isNewerConverter = isV28OrHigherConverter(firstConverter);\n\n        // ETH\n        if (msg.value > 0) {\n            // validate msg.value\n            require(msg.value == _amount, \"ERR_ETH_AMOUNT_MISMATCH\");\n\n            // EtherToken converter - deposit the ETH into the EtherToken\n            // note that it can still be a non ETH converter if the path is wrong\n            // but such conversion will simply revert\n            if (!isNewerConverter)\n                IEtherToken(getConverterEtherTokenAddress(firstConverter)).deposit.value(msg.value)();\n        }\n        // EtherToken\n        else if (etherTokens[_sourceToken]) {\n            // claim the tokens - if the source token is ETH reserve, this call will fail\n            // since in that case the transaction must be sent with msg.value\n            safeTransferFrom(_sourceToken, msg.sender, this, _amount);\n\n            // ETH converter - withdraw the ETH\n            if (isNewerConverter)\n                IEtherToken(_sourceToken).withdraw(_amount);\n        }\n        // other ERC20 token\n        else {\n            // newer converter - transfer the tokens from the sender directly to the converter\n            // otherwise claim the tokens\n            if (isNewerConverter)\n                safeTransferFrom(_sourceToken, msg.sender, firstConverter, _amount);\n            else\n                safeTransferFrom(_sourceToken, msg.sender, this, _amount);\n        }\n    }",
+          "supports": [
+            "authorization_boundary",
+            "path"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "588779b19810e2da25ae55d37e39b8cb6e985c8feb7681ce744043ea7b62dae5",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "TokenHandler.safeTransferFrom(_token, _from, _to, _value)（MainContractFlattened.sol L537–538）是 public，完整接受调用者提供的 token、付款人、接收人和金额。它没有将 _from 绑定到 msg.sender，也没有验证调用者是否另有代表该付款人转账的权限，直接将参数编码后交给 execute()。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_2",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "fb90f6b911ebaa6df822c84dafe571defba5b65ff27f832917aa428c45a3f9af",
+        "note": "已核对继承关系、公开参数、CALL 语义及正常兑换付款人绑定；攻击仍受受害者余额、既有 allowance 和 token 转账条件限制。"
+      }
+    }
+  ]
+}

@@ -1,0 +1,241 @@
+{
+  "caseId": "dc-eth-0x4b15b2d301dd81e05fc404e16bdd138b29dcdefd-01-report",
+  "status": "excluded",
+  "patternIds": [],
+  "summary": "transferFrom() 的余额与溢出判断写反，结合整数回绕，可使名义接收者余额清零、名义付款者余额增加。allowance 比较也写反，但修正授权判断并合法自授权后，核心盗币路径仍然成立。",
+  "reason": "用户确认将 Virgo_ZodiacToken（CVE-2018-14089）剔除出访问控制 GroundTruth。原披露将 allowance <= _value 概括为任意盗转，但完整源码同时要求 fromBalance <= _value 和 !(balances[_to] + _value > balances[_to])；普通转入零余额攻击者的正数转账会被最后一项挡住，不能由授权子条件通过直接推出整条分支可执行。可由源码构造的盗币机制依赖 Solidity 0.4.21 的 uint256 回绕：令 M=2^256，攻击者余额10、受害者余额100，以攻击者为调用者及 _from、受害者为 _to，调用 transferFrom(attacker, victim, M-100)，接收加法回绕为0、来源减法回绕为110。仅将授权比较修正为 >=，由攻击者先通过 approve() 合法给自己授权 M-100 后，同一调用仍能盗取受害者余额，且额度正常扣至0。因此该候选所讨论的核心盗币不以绕过受害者授权为必要条件，按算术根因剔除。保留 allowance 比较错误这一实际存在的并存鉴权缺陷，不宣称整份合约没有权限问题；若另将该错误作为独立访问控制案例，需另行建立完整越权路径。保留 CVE、来源、冻结源码和验算依据；本轮为精确模运算核验，未执行 EVM 或确认历史攻击交易。",
+  "record": {
+    "project": "Virgo_ZodiacToken",
+    "audit": "DeFiHackLabsCVEs/eth@0x4b15b2D301dD81e05fc404e16bdd138b29dcDeFd",
+    "ref": "V-1",
+    "severity": "—",
+    "dataset": "DeFiHackLabsCVEs",
+    "candidateKeys": [
+      "DeFiHackLabsCVEs/eth@0x4b15b2D301dD81e05fc404e16bdd138b29dcDeFd#entry-01"
+    ],
+    "title": "transferFrom 反向比较与算术回绕可转移他人余额（CVE-2018-14089）",
+    "snippets": [
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "Virgo_ZodiacToken · 完整 transferFrom 条件与余额更新",
+        "start": 90,
+        "end": 112,
+        "notes": [
+          {
+            "from": 96,
+            "to": 97,
+            "contains": "uint256 fromBalance = balances[_from];",
+            "title": "余额和额度绑定名义来源地址",
+            "text": "来源余额取自 _from，授权额度取自 allowed[_from][msg.sender]。算术构造让攻击者同时作为调用者和 _from，受害者作为 _to。"
+          },
+          {
+            "from": 99,
+            "contains": "bool sufficientFunds = fromBalance <= _value;",
+            "title": "余额条件反向，允许超额名义付款",
+            "text": "正确条件应为 fromBalance >= value。原条件使余额10的攻击者可以提交 M-100，为后续减法下溢提供条件。"
+          },
+          {
+            "from": 100,
+            "contains": "bool sufficientAllowance = allowance <= _value;",
+            "title": "并存的 allowance 比较错误",
+            "text": "零授权可通过这个子条件，但仍须满足完整分支。该比较应为 >=；本次剔除算术盗币候选，不否认这一鉴权错误。"
+          },
+          {
+            "from": 101,
+            "to": 103,
+            "contains": "bool overflowed = balances[_to] + _value > balances[_to];",
+            "title": "普通转入被挡，接收回绕反而放行",
+            "text": "正数加法正常增大余额时 overflowed 为 true，!overflowed 拒绝执行；接收余额加法回绕后反而可能通过。不能只看 allowance 子条件判断可利用性。"
+          },
+          {
+            "from": 104,
+            "to": 105,
+            "contains": "balances[_to] += _value;",
+            "title": "名义方向与实际余额变化相反",
+            "text": "M=2^256、value=M-100 时，受害者作为 _to 的余额100加至0；攻击者作为 _from 的余额10减至110，均依赖未检查的整数回绕。"
+          },
+          {
+            "from": 107,
+            "contains": "allowed[_from][msg.sender] -= _value;",
+            "title": "区分额度回绕与核心盗币",
+            "text": "原始零授权会回绕为100；若先合法自授权且修正比较，额度正常减为0，余额盗取仍然成立。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "Virgo_ZodiacToken · 普通 transfer 的对照",
+        "start": 70,
+        "end": 88,
+        "notes": [
+          {
+            "from": 78,
+            "contains": "bool sufficientFunds = fromBalance >= _value;",
+            "title": "正常来源余额比较",
+            "text": "普通 transfer 要求余额足以覆盖转账额，直接对照 transferFrom 写反的 <=。"
+          },
+          {
+            "from": 79,
+            "to": 81,
+            "contains": "bool overflowed = balances[_to] + _value < balances[_to];",
+            "title": "正常接收余额溢出判断",
+            "text": "接收加法回绕至更小值时标为 overflowed，再由 !overflowed 拒绝；transferFrom 使用相反的 >。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "Virgo_ZodiacToken · 合法自授权依据",
+        "start": 114,
+        "end": 126,
+        "notes": [
+          {
+            "from": 116,
+            "contains": "if (_value != 0 && allowed[msg.sender][_spender] != 0) { return false; }",
+            "title": "已有非零额度需先清零",
+            "text": "数值示例假设初始自授权为0；若已有非零额度，可先 approve(attacker, 0) 再设置新额度。"
+          },
+          {
+            "from": 118,
+            "contains": "allowed[msg.sender][_spender] = _value;",
+            "title": "攻击者可授权自己的账户",
+            "text": "仅写调用者自己的授权表，允许 spender 为自己，也不要求额度小于余额。修正 allowance 比较后，攻击者可以合法自授权 M-100，不需要受害者批准。"
+          }
+        ]
+      }
+    ],
+    "evidenceFiles": [
+      {
+        "file": "arithmetic-verification.json",
+        "label": "完整条件与修正授权判断后的算术验算",
+        "detail": "对照普通盗转失败、原始回绕构造和仅修正授权比较并合法自授权的结果。使用精确256位模运算，非EVM复现，非历史攻击交易还原。"
+      }
+    ],
+    "detail": {
+      "background": [
+        "Virgo_ZodiacToken（CVE-2018-14089）是采用 Solidity 0.4.21 的代币合约，使用 balances 记录余额、allowed[owner][spender] 记录代扣额度。approve() 修改调用者自己的授权表，transferFrom() 消费 _from 对调用者的额度。",
+        "普通 transfer() 使用 >= 检查来源余额，并以接收加法结果 < 原余额检测溢出。transferFrom() 的对应比较以及 allowance 比较却全部反向，必须结合完整分支及状态更新分析后果。",
+        "本页保留 CVE 和原披露身份。原披露将问题概括为 allowance 比较错误导致任意盗转；以下依据完整源码区分该鉴权错误与可构造的算术盗币机制，不将 CVE 记录日期当作已确认攻击日期。"
+      ],
+      "roles": [
+        {
+          "actor": "代币持有人／授权人",
+          "role": "通过 approve() 决定自己账户对 spender 的额度，正常应由 transferFrom() 检查并扣减。"
+        },
+        {
+          "actor": "攻击者／名义付款者",
+          "role": "算术示例中同时作为调用者和 _from，可给自己合法授权；余额因来源减法下溢增加。"
+        },
+        {
+          "actor": "受害者／名义接收者",
+          "role": "示例中作为不同于攻击者的 _to，已有余额因接收加法回绕清零，并未授予攻击者代扣权限。"
+        },
+        {
+          "actor": "普通 spender",
+          "role": "正常应满足 allowance >= value；原始 <= 是仍然保留说明的实际鉴权错误，但通过此子条件不代表整个调用成功。"
+        }
+      ],
+      "description": [
+        "transferFrom() 同时要求 fromBalance <= value、allowance <= value，以及 !(balances[_to] + value > balances[_to])。三个比较方向都异常，不能仅根据授权子条件推出任意转账成功。",
+        "例如受害者余额100、攻击者余额0时，直接调用 transferFrom(victim, attacker, 100)，前两项虽成立，接收加法正常得到100却使 overflowed=true，整条分支返回false。因此原披露的普通无授权盗转叙述缺少完整条件约束。",
+        "但源码仍存在可构造的盗币：令 M=2^256，攻击者余额10、受害者余额100（均为最小单位），攻击者调用 transferFrom(attacker, victim, M-100)。接收余额100+(M-100)回绕至0，!overflowed 放行；来源余额10-(M-100)回绕至110。名义上给受害者转账，实际余额变化却把其100单位转给攻击者。",
+        "原始 allowance=0 时，错误授权比较会通过，额度扣减也回绕为100。为了检验根因，仅把该比较修正为 allowance >= value，攻击者先合法调用 approve(attacker, M-100)，同一转账仍会得到受害者0、攻击者110，且额度正常减至0。若已有非零自授权，先按 approve() 的限制清零。",
+        "上述反事实表明，核心盗币不依赖绕过受害者授权或额度下溢，而依赖错误余额条件、反向溢出判断和未检查的加减法回绕。仅修复 allowance 比较无法消除它；修正来源余额条件或阻止相关余额回绕会拒绝该构造。",
+        "**allowance 比较错误仍然存在。** <= 会把不充分额度误判为满足条件，应独立修正为 >=。本次剔除不是认定源码没有权限控制缺陷；若将该授权错误另立为访问控制案例，仍需为其建立完整、可达的越权证据。",
+        "**已剔除出访问控制 GroundTruth。** 本候选的核心盗币机制按算术回绕处理，同时保留 allowance 错误、CVE、原始披露和源码。该结论来自源码及精确模运算验算，未执行新的 EVM 复现，也不声称还原了历史攻击交易或核验项目方最终补丁。"
+      ],
+      "steps": [
+        "取不同的攻击者和受害者地址，余额分别为10和100，M=2^256。先验证普通 transferFrom(victim, attacker, 100) 在零余额接收者处会被 !overflowed 拒绝。",
+        "原始代码下，攻击者以自己为 _from、受害者为 _to，提交 value=M-100，三个条件通过，受害者余额回绕为0，攻击者余额回绕为110。",
+        "为区分授权与算术根因，仅将 allowance 比较改为 >=，其余代码保持原样；攻击者经 approve() 为自己的账户合法授予 value 额度。",
+        "执行同一数值构造仍得到受害者0、攻击者110，而授权额度正常减至0。以上是源码验算步骤，不是历史攻击PoC或新EVM执行记录。"
+      ],
+      "fix": [
+        "修正来源余额比较为 fromBalance >= value，并正确检测和拒绝接收加法溢出，使用安全算术保护余额加减。普通 transfer() 可作为这两项条件的源码对照。",
+        "独立将 allowance 条件修正为 allowance >= value，并安全扣减额度。只修正该条件仍会留下上述算术盗币构造，不能视为完整修复。",
+        "采用经过审查的标准代币实现和安全算术，或迁移至默认检查整数回绕的编译器版本，验证正常转账、余额和额度不足、接近uint256边界等情况。以上为源码推导的建议，未核验项目方最终补丁。"
+      ],
+      "operationComparison": {
+        "title": "完整条件、算术盗币与授权修正的对照",
+        "context": "M=2^256，余额均以最小单位表示；每行独立设置初始状态。数值构造用于源码验算，不代表已确认的历史攻击参数。",
+        "columns": [
+          "情形",
+          "调用与授权",
+          "执行结果及根因含义",
+          "源码依据"
+        ],
+        "rows": [
+          {
+            "values": [
+              "普通盗转尝试",
+              "受害者100、攻击者0、零授权；transferFrom(victim, attacker, 100)。",
+              "接收加法未回绕，overflowed=true，分支拒绝执行；不能只看 allowance 子条件。"
+            ],
+            "evidence": [
+              {"snippet": 0, "line": 100, "label": "授权子条件"},
+              {"snippet": 0, "line": 101, "label": "反向溢出判断"},
+              {"snippet": 0, "line": 103, "label": "完整分支条件"}
+            ]
+          },
+          {
+            "values": [
+              "原始代码的回绕构造",
+              "攻击者10、受害者100、零授权；transferFrom(attacker, victim, M-100)。",
+              "受害者100→0，攻击者10→110，额度回绕为100；实际价值方向与名义转账相反。"
+            ],
+            "evidence": [
+              {"snippet": 0, "line": 99, "label": "余额反向比较"},
+              {"snippet": 0, "line": 104, "label": "接收加法回绕"},
+              {"snippet": 0, "line": 105, "label": "来源减法下溢"},
+              {"snippet": 0, "line": 107, "label": "额度更新"}
+            ]
+          },
+          {
+            "values": [
+              "仅修正授权比较并合法自授权",
+              "先由攻击者 approve(attacker, M-100)，将比较改为 >=，再执行同一构造。",
+              "正确授权检查通过，额度正常减为0；受害者仍为0、攻击者仍为110，核心盗币仍成立。"
+            ],
+            "evidence": [
+              {"snippet": 2, "line": 116, "label": "已有额度先清零"},
+              {"snippet": 2, "line": 118, "label": "自己的合法授权"},
+              {"snippet": 0, "line": 104, "label": "仍有余额回绕"},
+              {"snippet": 0, "line": 107, "label": "正常扣减额度"}
+            ]
+          },
+          {
+            "values": [
+              "修正余额条件或阻止回绕",
+              "合法自授权不变，拒绝来源余额不足或接收余额加法溢出。",
+              "10不足以支付M-100，或余额加法被拒绝；上述数值构造无法完成。"
+            ],
+            "evidence": [
+              {"snippet": 1, "line": 78, "label": "正确余额条件对照"},
+              {"snippet": 1, "line": 79, "label": "正确溢出判断对照"}
+            ]
+          }
+        ]
+      },
+      "primarySources": [
+        {
+          "label": "CVE记录 · CVE-2018-14089",
+          "url": "https://www.cve.org/CVERecord?id=CVE-2018-14089",
+          "detail": "保留原始候选所附CVE来源，不将公开漏洞披露等同于已确认的恶意攻击。"
+        },
+        {
+          "label": "原始披露 · transferFrom.md",
+          "url": "https://github.com/hellowuzekai/blockchains/blob/master/transferFrom.md",
+          "detail": "给出同一地址及完整transferFrom代码，并声称授权比较错误导致任意盗转。本页结合全部条件修正其简化叙述；自授权反事实属于本次源码验算，不归为原披露PoC。"
+        },
+        {
+          "label": "NVD · CVE-2018-14089",
+          "url": "https://nvd.nist.gov/vuln/detail/CVE-2018-14089",
+          "detail": "保留CVE描述及原始披露引用；本次剔除是研究数据集的根因范围决定，不声称CVE已被官方撤销或标记争议。"
+        }
+      ]
+    }
+  },
+  "evidence": {
+    "verification": "2026-10-22：用户确认将 Virgo_ZodiacToken（CVE-2018-14089）算术盗币候选剔除出访问控制GroundTruth，保留allowance比较错误。核对transfer、transferFrom、approve源码，以精确256位模运算验证普通盗转失败、原始回绕路径及修正授权比较并合法自授权后仍能盗币。未执行EVM，未确认历史攻击交易，未核验项目方最终补丁。"
+  }
+}

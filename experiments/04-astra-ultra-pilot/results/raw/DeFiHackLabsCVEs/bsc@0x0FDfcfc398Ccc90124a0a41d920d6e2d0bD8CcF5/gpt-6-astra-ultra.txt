@@ -1,0 +1,21 @@
+1. **`burn` permits destroying supply exceeding the caller’s balance.**
+   - **CoinToken.sol:** lines **671–673**, calling `_burn` at **685–690**.
+   - **MainContractFlattened.sol:** lines **674–676**, calling `_burn` at **688–693**.
+
+   **Reason:** `_burn` checks a token-denominated amount against `_rOwned`, which uses much larger reflection units. Consequently, it does not enforce that callers own the tokens being burned. A small holder can destroy the entire circulating supply. This is an incorrect balance-authorization check caused by reflection-accounting errors, not simply a missing `onlyOwner`.
+
+   **PoC:** Deploy with supply `1,000`, decimals `0`, and zero fees. Transfer `1` token to an attacker. The attacker calls `burn(1000)`: their reflected balance satisfies the check, and `totalSupply()` becomes zero. Subsequent reflection-based balance queries and transfers revert through division by zero.
+
+   **Fix:** Validate and debit the caller’s balance in consistent units and update both token and reflection accounting correctly.
+
+2. **`deliver` and `burn` bypass pause restrictions.**
+   - **CoinToken.sol:** `deliver`, lines **616–623**; `burn`, **671–673**.
+   - **MainContractFlattened.sol:** `deliver`, lines **619–626**; `burn`, **674–676**.
+
+   **Reason:** Neither function applies `whenNotPaused`. Ordinary holders can redistribute reflected balances or reduce supply even after `pause(true, true)`, while transfers and approvals are blocked. This is incomplete pause enforcement if the emergency pause is intended to freeze balance-changing operations.
+
+   **PoC:** On a fresh zero-fee deployment with supply `1,000`, give an ordinary holder `100` tokens, then call `pause(true, true)` as owner. The holder can still call `deliver(10)`, increasing `totalFees()` by `10`, and `burn(1)`, reducing supply to `999`.
+
+   **Fix:** Apply `whenNotPaused` to both functions if they should obey the emergency pause.
+
+*These PoCs are source-derived reproduction sequences; they were not executed.*

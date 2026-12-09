@@ -1,0 +1,158 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{max-width:1100px;margin:2rem auto;padding:0 1.2rem;font:16px/1.65 system-ui,sans-serif;color:#20242a}h1,h2,h3{line-height:1.25}section{margin:2rem 0;padding:1rem;border:1px solid #d8dee7;border-radius:8px}code,pre{font-family:ui-monospace,SFMono-Regular,monospace}code{background:#f0f2f5;padding:.1em .25em;border-radius:3px}pre{overflow:auto;background:#f6f8fa;padding:1rem;border-radius:6px;max-width:100%}.source-line{display:block;white-space:pre;min-width:max-content}.line-no{display:inline-block;width:4.5em;color:#778196;text-align:right;margin-right:1em;user-select:none}table{border-collapse:collapse;width:100%;display:block;overflow-x:auto}th,td{border:1px solid #ccd3dd;padding:.55rem;vertical-align:top}th{background:#f3f5f8}aside{margin:.5rem 0 1rem 1rem;padding:.5rem .8rem;border-left:3px solid #8aa4c7;background:#f8faff}dl{display:grid;grid-template-columns:minmax(8rem,20%) 1fr;gap:.3rem 1rem}dt{font-weight:700}dd{margin:0}details{margin:.5rem 0}a{overflow-wrap:anywhere}</style>
+<title>桥接回调成为绕过收费及签名校验的替代入口</title><body>
+<article id="case" data-record-type="case" data-case-id="decent-utb-m3" data-status="classified" data-legacy-id="decent-utb-m3">
+<h1>桥接回调成为绕过收费及签名校验的替代入口</h1>
+<p data-field="shortDescription" data-legacy-json="&quot;receiveFromBridge() 未限制可信桥适配器来源，任意用户可借回调进入 _swapAndExecute，绕过普通入口的收费与签名准入约束。&quot;">receiveFromBridge() 未限制可信桥适配器来源，任意用户可借回调进入 _swapAndExecute，绕过普通入口的收费与签名准入约束。</p>
+<section data-record-type="background" data-field="background"><h2>背景</h2><div data-field="background" data-legacy-json="[&quot;UTB 的普通 swapAndExecute/bridgeAndExecute 在配置 feeCollector 时先收取费用并验证交易指令签名。&quot;,&quot;目标链 receiveFromBridge 用于接收可信适配器已处理的桥接结果，不应对任意外部调用开放这种信任。&quot;]"><ul><li><span data-field="background" data-legacy-json="&quot;UTB 的普通 swapAndExecute/bridgeAndExecute 在配置 feeCollector 时先收取费用并验证交易指令签名。&quot;">UTB 的普通 swapAndExecute/bridgeAndExecute 在配置 feeCollector 时先收取费用并验证交易指令签名。</span></li><li><span data-field="background" data-legacy-json="&quot;目标链 receiveFromBridge 用于接收可信适配器已处理的桥接结果，不应对任意外部调用开放这种信任。&quot;">目标链 receiveFromBridge 用于接收可信适配器已处理的桥接结果，不应对任意外部调用开放这种信任。</span></li></ul></div></section>
+<section data-record-type="roles" data-field="roles"><h2>角色</h2><div data-field="roles" data-legacy-json="[{&quot;actor&quot;:&quot;普通用户&quot;,&quot;role&quot;:&quot;经正常签名和收费入口使用服务。&quot;},{&quot;actor&quot;:&quot;登记桥适配器&quot;,&quot;role&quot;:&quot;在验证桥执行来源后提交目标链回调。&quot;}]"><ul><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;普通用户&quot;,&quot;role&quot;:&quot;经正常签名和收费入口使用服务。&quot;}"><dt>普通用户</dt><dd>经正常签名和收费入口使用服务。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;登记桥适配器&quot;,&quot;role&quot;:&quot;在验证桥执行来源后提交目标链回调。&quot;}"><dt>登记桥适配器</dt><dd>在验证桥执行来源后提交目标链回调。</dd></dl></li></ul></div></section>
+<section data-record-type="description" data-field="description"><h2>问题说明</h2><div data-field="description" data-legacy-json="[&quot;普通 swapAndExecute() 在配置 feeCollector 时先经 retrieveAndCollectFees 收费并验证指令与费用签名，再调用 _swapAndExecute()。桥接入口 bridgeAndExecute() 同样执行该修饰器，然后发起桥接流程。&quot;,&quot;receiveFromBridge() 用于承接可信桥适配器提交的结果，目标链回调不必重复源链的收费与验签；它应核验实际 msg.sender 是否属于可信桥适配器。审计版本没有该来源限制，却直接调用 _swapAndExecute()，因此普通用户也能把它当成替代入口使用。&quot;,&quot;用户提交可由底层 swapper 执行的指令及必要资金或授权，便可绕开正常入口的收费和签名验证，执行兑换及 payload。原报告确认的直接影响是费用损失及未签名载荷执行，不应泛化成无条件盗走所有用户资金。&quot;,&quot;分类依据是相关入口没有共同维护业务授权边界，属于 Inconsistent Authorization Constraints。正常用户入口与桥接回调可以使用不同的准入机制；缺陷不在于回调没有复制收费验签代码，而在于它既不重复校验，也未限制可信流程来源。仅因两条路径调用相同内部函数不足以认定漏洞，本案还存在明确的准入规则及可利用的替代入口。&quot;,&quot;可信适配器白名单是信任交接，不能独立证明源链已经完成收费验签；适配器及上游桥接流程仍需正确执行各自的来源验证。&quot;]"><ul><li><span data-field="description" data-legacy-json="&quot;普通 swapAndExecute() 在配置 feeCollector 时先经 retrieveAndCollectFees 收费并验证指令与费用签名，再调用 _swapAndExecute()。桥接入口 bridgeAndExecute() 同样执行该修饰器，然后发起桥接流程。&quot;">普通 swapAndExecute() 在配置 feeCollector 时先经 retrieveAndCollectFees 收费并验证指令与费用签名，再调用 _swapAndExecute()。桥接入口 bridgeAndExecute() 同样执行该修饰器，然后发起桥接流程。</span></li><li><span data-field="description" data-legacy-json="&quot;receiveFromBridge() 用于承接可信桥适配器提交的结果，目标链回调不必重复源链的收费与验签；它应核验实际 msg.sender 是否属于可信桥适配器。审计版本没有该来源限制，却直接调用 _swapAndExecute()，因此普通用户也能把它当成替代入口使用。&quot;">receiveFromBridge() 用于承接可信桥适配器提交的结果，目标链回调不必重复源链的收费与验签；它应核验实际 msg.sender 是否属于可信桥适配器。审计版本没有该来源限制，却直接调用 _swapAndExecute()，因此普通用户也能把它当成替代入口使用。</span></li><li><span data-field="description" data-legacy-json="&quot;用户提交可由底层 swapper 执行的指令及必要资金或授权，便可绕开正常入口的收费和签名验证，执行兑换及 payload。原报告确认的直接影响是费用损失及未签名载荷执行，不应泛化成无条件盗走所有用户资金。&quot;">用户提交可由底层 swapper 执行的指令及必要资金或授权，便可绕开正常入口的收费和签名验证，执行兑换及 payload。原报告确认的直接影响是费用损失及未签名载荷执行，不应泛化成无条件盗走所有用户资金。</span></li><li><span data-field="description" data-legacy-json="&quot;分类依据是相关入口没有共同维护业务授权边界，属于 Inconsistent Authorization Constraints。正常用户入口与桥接回调可以使用不同的准入机制；缺陷不在于回调没有复制收费验签代码，而在于它既不重复校验，也未限制可信流程来源。仅因两条路径调用相同内部函数不足以认定漏洞，本案还存在明确的准入规则及可利用的替代入口。&quot;">分类依据是相关入口没有共同维护业务授权边界，属于 Inconsistent Authorization Constraints。正常用户入口与桥接回调可以使用不同的准入机制；缺陷不在于回调没有复制收费验签代码，而在于它既不重复校验，也未限制可信流程来源。仅因两条路径调用相同内部函数不足以认定漏洞，本案还存在明确的准入规则及可利用的替代入口。</span></li><li><span data-field="description" data-legacy-json="&quot;可信适配器白名单是信任交接，不能独立证明源链已经完成收费验签；适配器及上游桥接流程仍需正确执行各自的来源验证。&quot;">可信适配器白名单是信任交接，不能独立证明源链已经完成收费验签；适配器及上游桥接流程仍需正确执行各自的来源验证。</span></li></ul></div></section>
+<section data-record-type="steps" data-field="steps"><h2>触发步骤</h2><div data-field="steps" data-legacy-json="[&quot;用户准备能被底层 swapper 执行的指令与必要资金或授权。&quot;,&quot;直接调用 receiveFromBridge，而不是需要费用与签名的正常入口。&quot;,&quot;内部兑换和 payload 执行完成，但收费与签名验证从未发生。&quot;]"><ol><li><span data-field="steps" data-legacy-json="&quot;用户准备能被底层 swapper 执行的指令与必要资金或授权。&quot;">用户准备能被底层 swapper 执行的指令与必要资金或授权。</span></li><li><span data-field="steps" data-legacy-json="&quot;直接调用 receiveFromBridge，而不是需要费用与签名的正常入口。&quot;">直接调用 receiveFromBridge，而不是需要费用与签名的正常入口。</span></li><li><span data-field="steps" data-legacy-json="&quot;内部兑换和 payload 执行完成，但收费与签名验证从未发生。&quot;">内部兑换和 payload 执行完成，但收费与签名验证从未发生。</span></li></ol></div></section>
+<section data-record-type="fix" data-field="fix"><h2>修复与边界</h2><div data-field="fix" data-legacy-json="[&quot;为 receiveFromBridge() 添加按实际 msg.sender 地址核验的可信桥适配器白名单，阻止普通用户直接调用。不能仅调用 msg.sender.getId() 后检查该 ID 是否存在，因为攻击合约可伪报 ID。&quot;,&quot;保留正常入口的收费与签名流程，以及适配器、上游桥接流程的来源验证。回调在承接可信流程的设计下不必重复收费验签；不得将复制 retrieveAndCollectFees 作为本案必需的修复条件。&quot;]"><ul><li><span data-field="fix" data-legacy-json="&quot;为 receiveFromBridge() 添加按实际 msg.sender 地址核验的可信桥适配器白名单，阻止普通用户直接调用。不能仅调用 msg.sender.getId() 后检查该 ID 是否存在，因为攻击合约可伪报 ID。&quot;">为 receiveFromBridge() 添加按实际 msg.sender 地址核验的可信桥适配器白名单，阻止普通用户直接调用。不能仅调用 msg.sender.getId() 后检查该 ID 是否存在，因为攻击合约可伪报 ID。</span></li><li><span data-field="fix" data-legacy-json="&quot;保留正常入口的收费与签名流程，以及适配器、上游桥接流程的来源验证。回调在承接可信流程的设计下不必重复收费验签；不得将复制 retrieveAndCollectFees 作为本案必需的修复条件。&quot;">保留正常入口的收费与签名流程，以及适配器、上游桥接流程的来源验证。回调在承接可信流程的设计下不必重复收费验签；不得将复制 retrieveAndCollectFees 作为本案必需的修复条件。</span></li></ul></div></section>
+<section data-record-type="classification" data-status="classified" data-pattern-ids="inconsistent-authorization-constraints">
+<h2>分类与排除理由</h2>
+<div data-field="summary" data-legacy-json="&quot;receiveFromBridge() 未限制可信桥适配器来源，任意用户可借回调进入 _swapAndExecute，绕过普通入口的收费与签名准入约束。&quot;"><h3>案例总结</h3><p>receiveFromBridge() 未限制可信桥适配器来源，任意用户可借回调进入 _swapAndExecute，绕过普通入口的收费与签名准入约束。</p></div>
+<div data-field="reason" data-legacy-json="&quot;按用户确认归入 Inconsistent Authorization Constraints。普通 swapAndExecute/bridgeAndExecute 入口在配置 feeCollector 时通过 retrieveAndCollectFees 收费并验证指令与费用签名；桥接回调可承接可信桥接流程，不必在目标链重复收费验签，但应限制为可信桥适配器调用。receiveFromBridge 未检查实际调用来源，却直接进入与普通入口相同的 _swapAndExecute，使任意用户通过替代入口绕过正常准入约束。共同要求是维护业务授权边界，不要求各入口执行相同修饰器。适配器白名单仅建立本地信任交接，仍依赖适配器及上游桥接流程正确验证来源，不能独立证明源链已经收费验签。保留原报告 M-03 / Medium 评级和费用损失、未签名载荷执行的影响边界。&quot;"><h3>纳入或排除理由</h3><p>按用户确认归入 Inconsistent Authorization Constraints。普通 swapAndExecute/bridgeAndExecute 入口在配置 feeCollector 时通过 retrieveAndCollectFees 收费并验证指令与费用签名；桥接回调可承接可信桥接流程，不必在目标链重复收费验签，但应限制为可信桥适配器调用。receiveFromBridge 未检查实际调用来源，却直接进入与普通入口相同的 _swapAndExecute，使任意用户通过替代入口绕过正常准入约束。共同要求是维护业务授权边界，不要求各入口执行相同修饰器。适配器白名单仅建立本地信任交接，仍依赖适配器及上游桥接流程正确验证来源，不能独立证明源链已经收费验签。保留原报告 M-03 / Medium 评级和费用损失、未签名载荷执行的影响边界。</p></div>
+<div data-record-type="pattern-summary" data-pattern-id="inconsistent-authorization-constraints" data-legacy-json="&quot;receiveFromBridge() 未限制可信桥适配器来源，任意用户可借回调进入 _swapAndExecute，绕过普通入口的收费与签名准入约束。&quot;"><h3>Inconsistent Authorization Constraints</h3><p>receiveFromBridge() 未限制可信桥适配器来源，任意用户可借回调进入 _swapAndExecute，绕过普通入口的收费与签名准入约束。</p></div>
+</section>
+<details data-record-type="confirmation" data-legacy-json="{&quot;date&quot;:&quot;2026-10-19&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;reason&quot;:&quot;按用户确认归入 Inconsistent Authorization Constraints。普通 swapAndExecute/bridgeAndExecute 入口在配置 feeCollector 时通过 retrieveAndCollectFees 收费并验证指令与费用签名；桥接回调可承接可信桥接流程，不必在目标链重复收费验签，但应限制为可信桥适配器调用。receiveFromBridge 未检查实际调用来源，却直接进入与普通入口相同的 _swapAndExecute，使任意用户通过替代入口绕过正常准入约束。共同要求是维护业务授权边界，不要求各入口执行相同修饰器。适配器白名单仅建立本地信任交接，仍依赖适配器及上游桥接流程正确验证来源，不能独立证明源链已经收费验签。保留原报告 M-03 / Medium 评级和费用损失、未签名载荷执行的影响边界。&quot;}"><summary>确认记录</summary><div data-field="confirmation" data-legacy-json="{&quot;date&quot;:&quot;2026-10-19&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;reason&quot;:&quot;按用户确认归入 Inconsistent Authorization Constraints。普通 swapAndExecute/bridgeAndExecute 入口在配置 feeCollector 时通过 retrieveAndCollectFees 收费并验证指令与费用签名；桥接回调可承接可信桥接流程，不必在目标链重复收费验签，但应限制为可信桥适配器调用。receiveFromBridge 未检查实际调用来源，却直接进入与普通入口相同的 _swapAndExecute，使任意用户通过替代入口绕过正常准入约束。共同要求是维护业务授权边界，不要求各入口执行相同修饰器。适配器白名单仅建立本地信任交接，仍依赖适配器及上游桥接流程正确验证来源，不能独立证明源链已经收费验签。保留原报告 M-03 / Medium 评级和费用损失、未签名载荷执行的影响边界。&quot;}"><div data-key="date"><strong>date</strong><span data-field="confirmation" data-legacy-json="&quot;2026-10-19&quot;">2026-10-19</span></div><div data-key="basis"><strong>basis</strong><span data-field="confirmation" data-legacy-json="&quot;user-decision&quot;">user-decision</span></div><div data-key="classification"><strong>classification</strong><span data-field="confirmation" data-legacy-json="&quot;classified&quot;">classified</span></div><div data-key="reason"><strong>reason</strong><span data-field="confirmation" data-legacy-json="&quot;按用户确认归入 Inconsistent Authorization Constraints。普通 swapAndExecute/bridgeAndExecute 入口在配置 feeCollector 时通过 retrieveAndCollectFees 收费并验证指令与费用签名；桥接回调可承接可信桥接流程，不必在目标链重复收费验签，但应限制为可信桥适配器调用。receiveFromBridge 未检查实际调用来源，却直接进入与普通入口相同的 _swapAndExecute，使任意用户通过替代入口绕过正常准入约束。共同要求是维护业务授权边界，不要求各入口执行相同修饰器。适配器白名单仅建立本地信任交接，仍依赖适配器及上游桥接流程正确验证来源，不能独立证明源链已经收费验签。保留原报告 M-03 / Medium 评级和费用损失、未签名载荷执行的影响边界。&quot;">按用户确认归入 Inconsistent Authorization Constraints。普通 swapAndExecute/bridgeAndExecute 入口在配置 feeCollector 时通过 retrieveAndCollectFees 收费并验证指令与费用签名；桥接回调可承接可信桥接流程，不必在目标链重复收费验签，但应限制为可信桥适配器调用。receiveFromBridge 未检查实际调用来源，却直接进入与普通入口相同的 _swapAndExecute，使任意用户通过替代入口绕过正常准入约束。共同要求是维护业务授权边界，不要求各入口执行相同修饰器。适配器白名单仅建立本地信任交接，仍依赖适配器及上游桥接流程正确验证来源，不能独立证明源链已经收费验签。保留原报告 M-03 / Medium 评级和费用损失、未签名载荷执行的影响边界。</span></div></div></details>
+<section data-record-type="primary-sources" data-legacy-json="[{&quot;label&quot;:&quot;Code4rena · Decent · UTB M-03&quot;,&quot;url&quot;:&quot;https://code4rena.com/reports/2024-01-decent#m-03-missing-access-control-on-utbreceivefrombridge-allows-utb-swaps-to-be-executed-without-spending-bridge-fees-while-bypassing-feeswap-instruction-signature-verification&quot;,&quot;detail&quot;:&quot;原始漏洞描述、影响和修复建议。&quot;},{&quot;label&quot;:&quot;UTB.sol · 审计源码&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2024-01-decent/blob/011f62059f3a0b1f3577c8ccd1140f0cf3e7bb29/src/UTB.sol&quot;,&quot;detail&quot;:&quot;核对实际函数及相关调用关系；网页代码行号对应本地源码副本。&quot;}]"><h2>主要来源</h2><ul><li data-legacy-json="{&quot;label&quot;:&quot;Code4rena · Decent · UTB M-03&quot;,&quot;url&quot;:&quot;https://code4rena.com/reports/2024-01-decent#m-03-missing-access-control-on-utbreceivefrombridge-allows-utb-swaps-to-be-executed-without-spending-bridge-fees-while-bypassing-feeswap-instruction-signature-verification&quot;,&quot;detail&quot;:&quot;原始漏洞描述、影响和修复建议。&quot;}"><a href="https://code4rena.com/reports/2024-01-decent#m-03-missing-access-control-on-utbreceivefrombridge-allows-utb-swaps-to-be-executed-without-spending-bridge-fees-while-bypassing-feeswap-instruction-signature-verification">Code4rena · Decent · UTB M-03</a><p>原始漏洞描述、影响和修复建议。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;UTB.sol · 审计源码&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2024-01-decent/blob/011f62059f3a0b1f3577c8ccd1140f0cf3e7bb29/src/UTB.sol&quot;,&quot;detail&quot;:&quot;核对实际函数及相关调用关系；网页代码行号对应本地源码副本。&quot;}"><a href="https://github.com/code-423n4/2024-01-decent/blob/011f62059f3a0b1f3577c8ccd1140f0cf3e7bb29/src/UTB.sol">UTB.sol · 审计源码</a><p>核对实际函数及相关调用关系；网页代码行号对应本地源码副本。</p></li></ul></section>
+<section data-record-type="source-snippets"><h2>登记源码片段与逐行注释</h2>
+<article id="snippet-0" data-record-type="snippet" data-snippet-index="0" data-source-file="UTB.sol" data-start="534" data-end="542" data-legacy-json="{&quot;file&quot;:&quot;UTB.sol&quot;,&quot;contract&quot;:&quot;UTB&quot;,&quot;start&quot;:534,&quot;end&quot;:542,&quot;notes&quot;:[{&quot;from&quot;:540,&quot;contains&quot;:&quot;) public {&quot;,&quot;title&quot;:&quot;外部直接可达&quot;,&quot;text&quot;:&quot;没有验证实际 caller 是否为登记适配器。&quot;},{&quot;from&quot;:541,&quot;contains&quot;:&quot;_swapAndExecute&quot;,&quot;title&quot;:&quot;未验证来源即执行&quot;,&quot;text&quot;:&quot;回调可承接可信流程而不重复收费验签，但这里未核验适配器来源，普通用户也能直接进入执行。&quot;}]}"><h3>UTB.sol:534-542</h3>
+<a href="../buggy/UTB.sol#L534">打开登记源码行 534–542</a>
+<span class="source-line" id="snippet-0-L534"><span class="line-no">534</span>    function receiveFromBridge(</span>
+<span class="source-line" id="snippet-0-L535"><span class="line-no">535</span>        SwapInstructions memory postBridge,</span>
+<span class="source-line" id="snippet-0-L536"><span class="line-no">536</span>        address target,</span>
+<span class="source-line" id="snippet-0-L537"><span class="line-no">537</span>        address paymentOperator,</span>
+<span class="source-line" id="snippet-0-L538"><span class="line-no">538</span>        bytes memory payload,</span>
+<span class="source-line" id="snippet-0-L539"><span class="line-no">539</span>        address payable refund</span>
+<span class="source-line" id="snippet-0-L540"><span class="line-no">540</span>    ) public {</span>
+<span class="source-line" id="snippet-0-L541"><span class="line-no">541</span>        _swapAndExecute(postBridge, target, paymentOperator, payload, refund);</span>
+<span class="source-line" id="snippet-0-L542"><span class="line-no">542</span>    }</span>
+<aside data-record-type="snippet-note" data-from="540" data-to="None" data-contains=") public {" data-legacy-json="{&quot;from&quot;:540,&quot;contains&quot;:&quot;) public {&quot;,&quot;title&quot;:&quot;外部直接可达&quot;,&quot;text&quot;:&quot;没有验证实际 caller 是否为登记适配器。&quot;}"><a href="#snippet-0-L540">行 540–540</a> <strong>外部直接可达</strong><p>没有验证实际 caller 是否为登记适配器。</p></aside>
+<aside data-record-type="snippet-note" data-from="541" data-to="None" data-contains="_swapAndExecute" data-legacy-json="{&quot;from&quot;:541,&quot;contains&quot;:&quot;_swapAndExecute&quot;,&quot;title&quot;:&quot;未验证来源即执行&quot;,&quot;text&quot;:&quot;回调可承接可信流程而不重复收费验签，但这里未核验适配器来源，普通用户也能直接进入执行。&quot;}"><a href="#snippet-0-L541">行 541–541</a> <strong>未验证来源即执行</strong><p>回调可承接可信流程而不重复收费验签，但这里未核验适配器来源，普通用户也能直接进入执行。</p></aside>
+<!-- fixed-version:start -->
+<section id="fixed-version" data-record-type="detail-field" data-field="fixedVersion">
+<h2>修复代码来源</h2>
+<p>候选待核验</p>
+</section><!-- fixed-version:end -->
+<!-- evaluation-reference:start -->
+<section id="evaluation-reference" data-record-type="evaluation-reference"><h2>Judge 漏洞参考</h2>
+<p>格式 v1 · 内容修订 2；agent 核验与人工复核分别记录。</p>
+<h3>M-03</h3>
+<p>receiveFromBridge() 公开接受桥接回调参数后直接进入 _swapAndExecute，没有验证调用者是否是可信桥或适配器。普通 swapAndExecute 路径则通过收费/签名修饰器准入。未授权地址因而可尝试伪造桥接后的指令，绕过预期来源限制；是否能产生资产影响取决于后续 token 余额、指令和执行目标。</p>
+<p>核验状态：source_checked；核验者：Codex/source_supplement_081。</p>
+<p>inference / impact：已核对入口和下游调用；需配置与资产条件支持利用，未重新执行攻击。</p>
+<p>inference / validity：桥接回调应由可信 bridge/adapter 发起的来源约束，依据普通收费签名入口及桥接回调用途推断；当前摘录未冻结部署期适配器地址。</p>
+<p>inference / validity：所补执行器与接口的两个重载兼容。UTB 允许 owner 配置 executor 地址，登记材料未绑定具体部署。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/UTB.sol#L534">buggy/UTB.sol:534–542</a> receiveFromBridge(SwapInstructions,address,address,bytes,address)</p>
+<p>context：<a href="../buggy/UTB.sol#L331">buggy/UTB.sol:331–347</a> swapAndExecute(SwapAndExecuteInstructions,FeeStructure,bytes)</p>
+<p>affected_operation：<a href="../buggy/UTB.sol#L357">buggy/UTB.sol:357–385</a> _swapAndExecute(SwapInstructions,address,address,bytes,address)</p>
+<p>context：<a href="../buggy/src/UTBExecutor.sol#L41">buggy/src/UTBExecutor.sol:41–81</a> execute(address,address,bytes,address,uint256,address,uint256)</p>
+<p>E-code-1 · source：<a href="../buggy/UTB.sol">冻结材料 534–542</a></p><pre><code>    function receiveFromBridge(
+        SwapInstructions memory postBridge,
+        address target,
+        address paymentOperator,
+        bytes memory payload,
+        address payable refund
+    ) public {
+        _swapAndExecute(postBridge, target, paymentOperator, payload, refund);
+    }</code></pre>
+<p>E-code-2 · source：<a href="../buggy/UTB.sol">冻结材料 331–347</a></p><pre><code>    function swapAndExecute(
+        SwapAndExecuteInstructions calldata instructions,
+        FeeStructure calldata fees,
+        bytes calldata signature
+    )
+        public
+        payable
+        retrieveAndCollectFees(fees, abi.encode(instructions, fees), signature)
+    {
+        _swapAndExecute(
+            instructions.swapInstructions,
+            instructions.target,
+            instructions.paymentOperator,
+            instructions.payload,
+            instructions.refund
+        );
+    }</code></pre>
+<p>E-code-3 · source：<a href="../buggy/UTB.sol">冻结材料 357–385</a></p><pre><code>    function _swapAndExecute(
+        SwapInstructions memory swapInstructions,
+        address target,
+        address paymentOperator,
+        bytes memory payload,
+        address payable refund
+    ) private {
+        (address tokenOut, uint256 amountOut) = performSwap(swapInstructions);
+        if (tokenOut == address(0)) {
+            executor.execute{value: amountOut}(
+                target,
+                paymentOperator,
+                payload,
+                tokenOut,
+                amountOut,
+                refund
+            );
+        } else {
+            IERC20(tokenOut).approve(address(executor), amountOut);
+            executor.execute(
+                target,
+                paymentOperator,
+                payload,
+                tokenOut,
+                amountOut,
+                refund
+            );
+        }
+    }</code></pre>
+<p>E-analysis · secondary：<a href="../description/assets/evaluation-reference/r1/analysis-1.txt">冻结材料 5–5</a></p><pre><code>普通 swapAndExecute() 在配置 feeCollector 时先经 retrieveAndCollectFees 收费并验证指令与费用签名，再调用 _swapAndExecute()。桥接入口 bridgeAndExecute() 同样执行该修饰器，然后发起桥接流程。</code></pre>
+<p>E-code-4 · source：<a href="../buggy/src/UTBExecutor.sol">冻结材料 26–29</a></p><pre><code>    ) public payable onlyOwner {
+        return
+            execute(target, paymentOperator, payload, token, amount, refund, 0);
+    }</code></pre>
+<p>E-code-5 · source：<a href="../buggy/src/UTBExecutor.sol">冻结材料 51–52</a></p><pre><code>        if (token == address(0)) {
+            (success, ) = target.call{value: amount}(payload);</code></pre>
+<p>E-code-6 · source：<a href="../buggy/src/UTBExecutor.sol">冻结材料 69–71</a></p><pre><code>        } else {
+            (success, ) = target.call(payload);
+        }</code></pre>
+<p>E-code-7 · source：<a href="../buggy/UTB.sol">冻结材料 251–253</a></p><pre><code>    function setExecutor(address _executor) public onlyOwner {
+        executor = IUTBExecutor(_executor);
+    }</code></pre>
+</details>
+</section>
+<!-- evaluation-reference:end -->
+</article>
+<article id="snippet-1" data-record-type="snippet" data-snippet-index="1" data-source-file="UTB.sol" data-start="331" data-end="347" data-legacy-json="{&quot;file&quot;:&quot;UTB.sol&quot;,&quot;contract&quot;:&quot;UTB&quot;,&quot;start&quot;:331,&quot;end&quot;:347,&quot;notes&quot;:[{&quot;from&quot;:338,&quot;contains&quot;:&quot;retrieveAndCollectFees&quot;,&quot;title&quot;:&quot;正常入口的准入约束&quot;,&quot;text&quot;:&quot;配置 feeCollector 时先收费并验证指令与费用签名，再调用相同的 _swapAndExecute。回调应通过可信来源限制承接流程，不要求复制此修饰器。&quot;}]}"><h3>UTB.sol:331-347</h3>
+<a href="../buggy/UTB.sol#L331">打开登记源码行 331–347</a>
+<span class="source-line" id="snippet-1-L331"><span class="line-no">331</span>    function swapAndExecute(</span>
+<span class="source-line" id="snippet-1-L332"><span class="line-no">332</span>        SwapAndExecuteInstructions calldata instructions,</span>
+<span class="source-line" id="snippet-1-L333"><span class="line-no">333</span>        FeeStructure calldata fees,</span>
+<span class="source-line" id="snippet-1-L334"><span class="line-no">334</span>        bytes calldata signature</span>
+<span class="source-line" id="snippet-1-L335"><span class="line-no">335</span>    )</span>
+<span class="source-line" id="snippet-1-L336"><span class="line-no">336</span>        public</span>
+<span class="source-line" id="snippet-1-L337"><span class="line-no">337</span>        payable</span>
+<span class="source-line" id="snippet-1-L338"><span class="line-no">338</span>        retrieveAndCollectFees(fees, abi.encode(instructions, fees), signature)</span>
+<span class="source-line" id="snippet-1-L339"><span class="line-no">339</span>    {</span>
+<span class="source-line" id="snippet-1-L340"><span class="line-no">340</span>        _swapAndExecute(</span>
+<span class="source-line" id="snippet-1-L341"><span class="line-no">341</span>            instructions.swapInstructions,</span>
+<span class="source-line" id="snippet-1-L342"><span class="line-no">342</span>            instructions.target,</span>
+<span class="source-line" id="snippet-1-L343"><span class="line-no">343</span>            instructions.paymentOperator,</span>
+<span class="source-line" id="snippet-1-L344"><span class="line-no">344</span>            instructions.payload,</span>
+<span class="source-line" id="snippet-1-L345"><span class="line-no">345</span>            instructions.refund</span>
+<span class="source-line" id="snippet-1-L346"><span class="line-no">346</span>        );</span>
+<span class="source-line" id="snippet-1-L347"><span class="line-no">347</span>    }</span>
+<aside data-record-type="snippet-note" data-from="338" data-to="None" data-contains="retrieveAndCollectFees" data-legacy-json="{&quot;from&quot;:338,&quot;contains&quot;:&quot;retrieveAndCollectFees&quot;,&quot;title&quot;:&quot;正常入口的准入约束&quot;,&quot;text&quot;:&quot;配置 feeCollector 时先收费并验证指令与费用签名，再调用相同的 _swapAndExecute。回调应通过可信来源限制承接流程，不要求复制此修饰器。&quot;}"><a href="#snippet-1-L338">行 338–338</a> <strong>正常入口的准入约束</strong><p>配置 feeCollector 时先收费并验证指令与费用签名，再调用相同的 _swapAndExecute。回调应通过可信来源限制承接流程，不要求复制此修饰器。</p></aside>
+</article>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;decent-utb-m3&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/Code4rena/2024-01-decent/source_code/UTB.sol&quot;,&quot;sha256&quot;:&quot;49dadaed06c7b82dd16abc44a4cecbf033f70d587b1b123ba9942712f8b96824&quot;,&quot;start&quot;:534,&quot;end&quot;:542,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/0e6e4bccb3e8913b.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;decent-utb-m3&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/Code4rena/2024-01-decent/source_code/UTB.sol&quot;,&quot;sha256&quot;:&quot;49dadaed06c7b82dd16abc44a4cecbf033f70d587b1b123ba9942712f8b96824&quot;,&quot;start&quot;:331,&quot;end&quot;:347,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/0e6e4bccb3e8913b.sol&quot;}"></div>
+</section>
+<section data-record-type="review-history"><h2>复核记录</h2>
+<details data-record-type="review-event" data-date="2026-10-19" data-legacy-json="{&quot;date&quot;:&quot;2026-10-19&quot;,&quot;caseId&quot;:&quot;decent-utb-m3&quot;,&quot;before&quot;:null,&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;receiveFromBridge() 未限制可信桥适配器来源，任意用户可借回调进入 _swapAndExecute，绕过普通入口的收费与签名准入约束。&quot;,&quot;reason&quot;:&quot;按用户确认归入 Inconsistent Authorization Constraints。普通 swapAndExecute/bridgeAndExecute 入口在配置 feeCollector 时通过 retrieveAndCollectFees 收费并验证指令与费用签名；桥接回调可承接可信桥接流程，不必在目标链重复收费验签，但应限制为可信桥适配器调用。receiveFromBridge 未检查实际调用来源，却直接进入与普通入口相同的 _swapAndExecute，使任意用户通过替代入口绕过正常准入约束。共同要求是维护业务授权边界，不要求各入口执行相同修饰器。适配器白名单仅建立本地信任交接，仍依赖适配器及上游桥接流程正确验证来源，不能独立证明源链已经收费验签。保留原报告 M-03 / Medium 评级和费用损失、未签名载荷执行的影响边界。&quot;,&quot;patternId&quot;:&quot;inconsistent-authorization-constraints&quot;},&quot;recordFields&quot;:[&quot;detail&quot;,&quot;snippets&quot;]}"><summary>2026-10-19</summary><div data-field="reviewEvent" data-legacy-json="{&quot;date&quot;:&quot;2026-10-19&quot;,&quot;caseId&quot;:&quot;decent-utb-m3&quot;,&quot;before&quot;:null,&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;receiveFromBridge() 未限制可信桥适配器来源，任意用户可借回调进入 _swapAndExecute，绕过普通入口的收费与签名准入约束。&quot;,&quot;reason&quot;:&quot;按用户确认归入 Inconsistent Authorization Constraints。普通 swapAndExecute/bridgeAndExecute 入口在配置 feeCollector 时通过 retrieveAndCollectFees 收费并验证指令与费用签名；桥接回调可承接可信桥接流程，不必在目标链重复收费验签，但应限制为可信桥适配器调用。receiveFromBridge 未检查实际调用来源，却直接进入与普通入口相同的 _swapAndExecute，使任意用户通过替代入口绕过正常准入约束。共同要求是维护业务授权边界，不要求各入口执行相同修饰器。适配器白名单仅建立本地信任交接，仍依赖适配器及上游桥接流程正确验证来源，不能独立证明源链已经收费验签。保留原报告 M-03 / Medium 评级和费用损失、未签名载荷执行的影响边界。&quot;,&quot;patternId&quot;:&quot;inconsistent-authorization-constraints&quot;},&quot;recordFields&quot;:[&quot;detail&quot;,&quot;snippets&quot;]}"><div data-key="date"><strong>date</strong><span data-field="reviewEvent" data-legacy-json="&quot;2026-10-19&quot;">2026-10-19</span></div><div data-key="caseId"><strong>caseId</strong><span data-field="reviewEvent" data-legacy-json="&quot;decent-utb-m3&quot;">decent-utb-m3</span></div><div data-key="before"><strong>before</strong><span data-field="reviewEvent" data-legacy-json="null">None</span></div><div data-key="after"><strong>after</strong><div data-field="reviewEvent" data-legacy-json="{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;receiveFromBridge() 未限制可信桥适配器来源，任意用户可借回调进入 _swapAndExecute，绕过普通入口的收费与签名准入约束。&quot;,&quot;reason&quot;:&quot;按用户确认归入 Inconsistent Authorization Constraints。普通 swapAndExecute/bridgeAndExecute 入口在配置 feeCollector 时通过 retrieveAndCollectFees 收费并验证指令与费用签名；桥接回调可承接可信桥接流程，不必在目标链重复收费验签，但应限制为可信桥适配器调用。receiveFromBridge 未检查实际调用来源，却直接进入与普通入口相同的 _swapAndExecute，使任意用户通过替代入口绕过正常准入约束。共同要求是维护业务授权边界，不要求各入口执行相同修饰器。适配器白名单仅建立本地信任交接，仍依赖适配器及上游桥接流程正确验证来源，不能独立证明源链已经收费验签。保留原报告 M-03 / Medium 评级和费用损失、未签名载荷执行的影响边界。&quot;,&quot;patternId&quot;:&quot;inconsistent-authorization-constraints&quot;}"><div data-key="status"><strong>status</strong><span data-field="reviewEvent" data-legacy-json="&quot;classified&quot;">classified</span></div><div data-key="summary"><strong>summary</strong><span data-field="reviewEvent" data-legacy-json="&quot;receiveFromBridge() 未限制可信桥适配器来源，任意用户可借回调进入 _swapAndExecute，绕过普通入口的收费与签名准入约束。&quot;">receiveFromBridge() 未限制可信桥适配器来源，任意用户可借回调进入 _swapAndExecute，绕过普通入口的收费与签名准入约束。</span></div><div data-key="reason"><strong>reason</strong><span data-field="reviewEvent" data-legacy-json="&quot;按用户确认归入 Inconsistent Authorization Constraints。普通 swapAndExecute/bridgeAndExecute 入口在配置 feeCollector 时通过 retrieveAndCollectFees 收费并验证指令与费用签名；桥接回调可承接可信桥接流程，不必在目标链重复收费验签，但应限制为可信桥适配器调用。receiveFromBridge 未检查实际调用来源，却直接进入与普通入口相同的 _swapAndExecute，使任意用户通过替代入口绕过正常准入约束。共同要求是维护业务授权边界，不要求各入口执行相同修饰器。适配器白名单仅建立本地信任交接，仍依赖适配器及上游桥接流程正确验证来源，不能独立证明源链已经收费验签。保留原报告 M-03 / Medium 评级和费用损失、未签名载荷执行的影响边界。&quot;">按用户确认归入 Inconsistent Authorization Constraints。普通 swapAndExecute/bridgeAndExecute 入口在配置 feeCollector 时通过 retrieveAndCollectFees 收费并验证指令与费用签名；桥接回调可承接可信桥接流程，不必在目标链重复收费验签，但应限制为可信桥适配器调用。receiveFromBridge 未检查实际调用来源，却直接进入与普通入口相同的 _swapAndExecute，使任意用户通过替代入口绕过正常准入约束。共同要求是维护业务授权边界，不要求各入口执行相同修饰器。适配器白名单仅建立本地信任交接，仍依赖适配器及上游桥接流程正确验证来源，不能独立证明源链已经收费验签。保留原报告 M-03 / Medium 评级和费用损失、未签名载荷执行的影响边界。</span></div><div data-key="patternId"><strong>patternId</strong><span data-field="reviewEvent" data-legacy-json="&quot;inconsistent-authorization-constraints&quot;">inconsistent-authorization-constraints</span></div></div></div><div data-key="recordFields"><strong>recordFields</strong><div data-field="reviewEvent" data-legacy-json="[&quot;detail&quot;,&quot;snippets&quot;]"><ul><li><span data-field="reviewEvent" data-legacy-json="&quot;detail&quot;">detail</span></li><li><span data-field="reviewEvent" data-legacy-json="&quot;snippets&quot;">snippets</span></li></ul></div></div></div></details>
+</section>
+<section data-record-type="attachments"><h2>研究附件</h2>
+</section><!-- metadata-details:start -->
+<section id="metadata-details" data-record-type="metadata-details"><h2>结构化详情附件</h2><ul><li><a href="assets/source-records.json">来源与导入记录</a></li><li><a href="assets/fixed-version.json">修复版本调研详情</a></li><li><a href="assets/evaluation-reference.json">Judge 证据与审核详情</a></li></ul></section>
+<!-- metadata-details:end -->
+<section data-record-type="source-supplement"><h2>同版本调用链源码补充</h2><p>补齐 081 同一审计提交的执行器，以校验接口调用的条件性上下文。</p><p>审计提交：011f62059f3a0b1f3577c8ccd1140f0cf3e7bb29。补入与原 UTB 记录相同审计提交的执行器。原 _swapAndExecute 的引用坐标校正至 357–385 行。登记输入可支持条件性的执行器调用路径，实际部署绑定仍未知。</p><ul><li><a href="../buggy/src/UTBExecutor.sol">buggy/src/UTBExecutor.sol</a></li></ul></section>
+</article></body></html>

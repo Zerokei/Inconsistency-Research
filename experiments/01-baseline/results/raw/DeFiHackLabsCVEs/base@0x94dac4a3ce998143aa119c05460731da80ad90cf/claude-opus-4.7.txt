@@ -1,0 +1,50 @@
+Analyzing the contracts for access control issues:
+
+**LeetSwapV2Pair contract** has a critical access control vulnerability:
+
+## Vulnerability: `_transferFeesSupportingTaxTokens` is `public` instead of `internal`
+
+```solidity
+function _transferFeesSupportingTaxTokens(address token, uint256 amount)
+    public
+    returns (uint256)
+{
+    if (amount == 0) {
+        return 0;
+    }
+
+    uint256 balanceBefore = IERC20(token).balanceOf(fees);
+    _safeTransfer(token, fees, amount);
+    uint256 balanceAfter = IERC20(token).balanceOf(fees);
+
+    return balanceAfter - balanceBefore;
+}
+```
+
+This function:
+1. Has `public` visibility (despite the underscore-prefixed name suggesting internal use)
+2. Has no access control (no `lock` modifier, no caller restrictions)
+3. Calls `_safeTransfer(token, fees, amount)` which will transfer `amount` of ANY arbitrary `token` from the pair contract (`address(this)`) to the `fees` contract.
+
+### Attack Vector / Proof of Concept
+
+An attacker can:
+1. Call `pair._transferFeesSupportingTaxTokens(token0, pair.balanceOf(token0))` to drain ALL of `token0` reserves from the pair to the `fees` contract.
+2. The fees contract will then disburse these tokens via the fee-distribution accounting (`claimFeesFor`) — but since the index isn't updated (the call to `_update0`/`_update1` is internal and not invoked), the tokens are simply trapped in the `fees` contract, locked away from LP withdrawals.
+3. After draining, the pair's actual `balanceOf(token0)` is far less than `reserve0`. Since `burn()` computes `amount0 = (_liquidity * _balance0) / _totalSupply` using the actual balance, LP holders attempting to burn will receive far fewer tokens than their fair share — effectively losing their liquidity.
+4. Alternatively, by manipulating balances before calling `swap`, the invariant check `_k(_balance0, _balance1) < _k(_reserve0, _reserve1)` can be bypassed in destructive ways, or the attacker can grief the pool indefinitely.
+
+Worse: an attacker could call this with arbitrary `token` addresses unrelated to the pair (e.g., tokens accidentally sent to the pair) and ship them off to the `fees` contract, where only `claimFeesFor` (restricted to pair) can move them via `token0`/`token1` only — meaning unrelated tokens get permanently locked.
+
+### Output
+
+**Vulnerable Function:** `_transferFeesSupportingTaxTokens` (LeetSwapV2Pair.sol, lines ~244-256; in MainContractFlattened similar location)
+
+**Reason:** The function is declared `public` but performs a privileged operation — transferring arbitrary `token` amounts from the pair contract to the `fees` contract using `_safeTransfer`. There is no access control (no `lock` modifier, no caller restriction). It should be marked `internal` (matching the `_` naming convention) since it is only meant to be invoked from `_update0` and `_update1` during fee accrual in a swap. As-is, any external caller can:
+- Drain pair reserves of `token0` or `token1` into the `fees` contract, breaking the AMM invariant and harming LPs who burn their LP tokens (they receive proportionally less because balance vs. reserves diverges, and the next `swap` will sync reserves down).
+- Send any unrelated ERC20 the pair holds into the `fees` contract, where it becomes permanently locked (the `fees.claimFeesFor` only handles `token0`/`token1`).
+
+**Fix:** Change visibility from `public` to `internal`:
+```solidity
+function _transferFeesSupportingTaxTokens(address token, uint256 amount) internal returns (uint256) { ... }
+```

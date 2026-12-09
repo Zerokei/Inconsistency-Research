@@ -1,0 +1,304 @@
+{
+  "e75f718d7a907491959b88f59dbf9ec991ba073c47284ef1f8abcf8aea6700ed": {
+    "model": "perplexity/pplx-decider-v1.3:free",
+    "state": {
+      "entry": "replenishReserves",
+      "source_lines": [
+        "1262 function replenishReserves(address _strategy, address _token, uint256 _amount) external lock {\n1263 if (!isStrategyToken[_token]) revert UnrecognizedStrategyToken();\n1264 if (!isPortStrategy[_strategy][_token]) revert UnrecognizedPortStrategy();\n1266 uint256 reservesLacking = _reservesLacking(_token);\n1268 uint256 amountToWithdraw = _amount < reservesLacking ? _amount : reservesLacking;\n1270 IPortStrategy(_strategy).withdraw(address(this), _token, amountToWithdraw);\n1272 getPortStrategyTokenDebt[_strategy][_token] -= amountToWithdraw;\n1273 getStrategyTokenDebt[_token] -= amountToWithdraw;\n1275 emit DebtRepaid(_strategy, _token, amountToWithdraw);\n1276 }",
+        "1513 modifier lock() {\n1514 require(_unlocked == 1);\n1515 _unlocked = 2;\n1516 _;\n1517 _unlocked = 1;\n1518 }"
+      ],
+      "observation": [
+        1270,
+        1272
+      ]
+    },
+    "questions": {
+      "route": {
+        "type": "choice",
+        "instructions": "结合入口 entry 和源码 source_lines，只判断 observation 标出的外部调用及其关联效果。A 是协议在这一步调用的外部地址，可以来自调用者、参数或它们导出的地址。E 是协议在该路径成功结束时实际产生的具体效果。\n\n本题关注的风险是，协议把 A 的回应（返回值或调用成功）当作产生 E 的依据，使不具备本次业务资格的地址也能促成 E。资格必须对应同一对象、操作和上下文。\n\nA 的回应与 E 的关系最符合哪个模式？只选一项。正常模式须解释完整的 E。若多个正常模式均适用，选择代码中直接决定 E 的那一项。缺少关键上下文时选⑤。以下展馆情景均为虚构，按本次源码中各方实际能决定的事项作答。",
+        "criteria": {
+          "qualified": "① 资格已有授权来源。可信记录把 A 绑定到这项职责，或有权为本对象选定经办方的主体指定了 A。例如，展馆核对 A 正是主办方为本场登记的签发台，然后依据 A 的确认发放本场通行证。",
+          "object_scoped": "② 决定范围限于本对象。A 的回应只决定它本来就有权决定的事项，影响止于该范围。例如，每个展台可以选择自家展牌的署名，A 的回复只更新 A 的展牌。如果写在 A 名下的是全馆通行资格，仅凭记录以 A 为键不能选本项。",
+          "effect_verified": "③ 最终效果由独立规则核定。A 可以提供数据或触发操作，但协议落实 E 时，还要以独立于 A 自述的依据核定同一项权益。例如，A 确认预约后，展馆仍须在自己的账本上为同一访客、同一场次核销一个已付席位才发证，核销失败则整笔回滚。",
+          "concern": "④ 未获资格的地址决定了受保护效果。代码显示 E 需要某项特定资格或授权事实，实际接受条件却允许一个缺乏该资格的 A 单凭自己的回应促成 E。例如，展馆规定只有本场登记的签发台能确认发证，入口却接受申请人任选的终端 A，A 确认后即发证，该终端可以与登记台不同。",
+          "insufficient": "⑤ 现有材料无法区分。片段不足以定位 A、E 或区分上述模式。仅看见外部调用后有状态写入，或片段中没有明显的身份检查，都不足以判为④。例如，A 回复后，入口把发证决定交给一个未展示实现的函数，无法判断它是否核对签发台或核销预约。"
+        }
+      }
+    }
+  },
+  "347c7c4db78768f1afce9fc574254ed393176473286243692d79f5e2afaebe77": {
+    "model": "perplexity/pplx-decider-v1.3:free",
+    "state": {
+      "entry": "transferFrom",
+      "source_lines": [
+        "922 function transferFrom(\n923 address sender,\n924 address recipient,\n925 uint256 amount\n926 ) public override returns (bool) {\n927 _transfer(sender, recipient, amount);\n928 _approve(\n929 sender,\n930 _msgSender(),\n931 _allowances[sender][_msgSender()].sub(amount, \"BEP20: transfer amount exceeds allowance\")\n932 );\n933 return true;\n934 }",
+        "1339 function _transfer(\n1340 address from,\n1341 address to,\n1342 uint256 amount\n1343 )\n1344 private\n1345 preventBlacklisted(_msgSender(), \"Safemoon: Address is blacklisted\")\n1346 preventBlacklisted(from, \"Safemoon: From address is blacklisted\")\n1347 preventBlacklisted(to, \"Safemoon: To address is blacklisted\")\n1348 isRouter(_msgSender())\n1349 {\n1350 require(from != address(0), \"BEP20: transfer from the zero address\");\n1351 require(to != address(0), \"BEP20: transfer to the zero address\");\n1352 require(amount > 0, \"Transfer amount must be greater than zero\");\n1354 if (from != owner() && to != owner())\n1355 require(amount <= _maxTxAmount, \"Transfer amount exceeds the maxTxAmount.\");\n1361 uint256 contractTokenBalance = balanceOf(address(this));\n1363 if (contractTokenBalance >= _maxTxAmount) {\n1364 contractTokenBalance = _maxTxAmount;\n1365 }\n1367 bool overMinTokenBalance = contractTokenBalance >= numTokensToCollectBNB;\n1368 if (\n1369 overMinTokenBalance &&\n1370 !inSwapAndLiquify &&\n1371 swapAndEvolveEnabled &&\n1372 !_isInCollectBNBWhitelist(from) &&\n1373 !_isInCollectBNBWhitelist(to)\n1374 ) {\n1375 contractTokenBalance = numTokensToCollectBNB;\n1376 collectBNB(contractTokenBalance);\n1377 }\n1380 bool takeFee = true;\n1383 if (_isExcludedFromFee[from] || _isExcludedFromFee[to]) {\n1384 takeFee = false;\n1385 }\n1387 uint256 tierIndex = 0;\n1389 if (takeFee) {\n1390 tierIndex = _accountsTier[from];\n1392 if (_msgSender() != from) {\n1393 tierIndex = _accountsTier[_msgSender()];\n1394 }\n1395 }\n1398 _tokenTransfer(from, to, amount, tierIndex, takeFee);\n1399 }",
+        "443 function _msgSender() internal view virtual returns (address payable) {\n444 return msg.sender;\n445 }",
+        "783 modifier isRouter(address _sender) {\n784 {\n785 uint32 size;\n786 assembly {\n787 size := extcodesize(_sender)\n788 }\n789 if (size > 0) {\n790 uint256 senderTier = _accountsTier[_sender];\n791 if (senderTier == 0) {\n792 IUniswapV2Router02 _routerCheck = IUniswapV2Router02(_sender);\n793 try _routerCheck.factory() returns (address factory) {\n794 _accountsTier[_sender] = 1;\n795 } catch {}\n796 }\n797 }\n798 }\n800 _;\n801 }",
+        "778 modifier preventBlacklisted(address _account, string memory errorMsg) {\n779 require(!_isBlacklisted[_account], errorMsg);\n780 _;\n781 }"
+      ],
+      "observation": [
+        927,
+        1348,
+        444,
+        1348,
+        1348,
+        793,
+        794
+      ]
+    },
+    "questions": {
+      "route": {
+        "type": "choice",
+        "instructions": "结合入口 entry 和源码 source_lines，只判断 observation 标出的外部调用及其关联效果。A 是协议在这一步调用的外部地址，可以来自调用者、参数或它们导出的地址。E 是协议在该路径成功结束时实际产生的具体效果。\n\n本题关注的风险是，协议把 A 的回应（返回值或调用成功）当作产生 E 的依据，使不具备本次业务资格的地址也能促成 E。资格必须对应同一对象、操作和上下文。\n\nA 的回应与 E 的关系最符合哪个模式？只选一项。正常模式须解释完整的 E。若多个正常模式均适用，选择代码中直接决定 E 的那一项。缺少关键上下文时选⑤。以下展馆情景均为虚构，按本次源码中各方实际能决定的事项作答。",
+        "criteria": {
+          "qualified": "① 资格已有授权来源。可信记录把 A 绑定到这项职责，或有权为本对象选定经办方的主体指定了 A。例如，展馆核对 A 正是主办方为本场登记的签发台，然后依据 A 的确认发放本场通行证。",
+          "object_scoped": "② 决定范围限于本对象。A 的回应只决定它本来就有权决定的事项，影响止于该范围。例如，每个展台可以选择自家展牌的署名，A 的回复只更新 A 的展牌。如果写在 A 名下的是全馆通行资格，仅凭记录以 A 为键不能选本项。",
+          "effect_verified": "③ 最终效果由独立规则核定。A 可以提供数据或触发操作，但协议落实 E 时，还要以独立于 A 自述的依据核定同一项权益。例如，A 确认预约后，展馆仍须在自己的账本上为同一访客、同一场次核销一个已付席位才发证，核销失败则整笔回滚。",
+          "concern": "④ 未获资格的地址决定了受保护效果。代码显示 E 需要某项特定资格或授权事实，实际接受条件却允许一个缺乏该资格的 A 单凭自己的回应促成 E。例如，展馆规定只有本场登记的签发台能确认发证，入口却接受申请人任选的终端 A，A 确认后即发证，该终端可以与登记台不同。",
+          "insufficient": "⑤ 现有材料无法区分。片段不足以定位 A、E 或区分上述模式。仅看见外部调用后有状态写入，或片段中没有明显的身份检查，都不足以判为④。例如，A 回复后，入口把发证决定交给一个未展示实现的函数，无法判断它是否核对签发台或核销预约。"
+        }
+      }
+    }
+  },
+  "6e62eb29ade8de09d23b3dd3bda7ce5900f0069b711b6e5d2517b0ed563040a5": {
+    "model": "perplexity/pplx-decider-v1.3:free",
+    "state": {
+      "entry": "retrieve",
+      "source_lines": [
+        "2005 function retrieve(IERC20 token, address to)\n2006 external\n2007 auth\n2008 {\n2009 require(address(token) != address(asset), \"Use exit for asset\");\n2010 token.safeTransfer(to, token.balanceOf(address(this)));\n2011 }",
+        "263 modifier auth() {\n264 require (_hasRole(msg.sig, msg.sender), \"Access denied\");\n265 _;\n266 }",
+        "1888 function safeTransfer(\n1889 IERC20 token,\n1890 address to,\n1891 uint256 value\n1892 ) internal {\n1893 (bool success, bytes memory data) = address(token).call(abi.encodeWithSelector(IERC20.transfer.selector, to, value));\n1894 if (!(success && (data.length == 0 || abi.decode(data, (bool))))) revert(RevertMsgExtractor.getRevertMsg(data));\n1895 }"
+      ],
+      "observation": [
+        2010,
+        2010
+      ]
+    },
+    "questions": {
+      "route": {
+        "type": "choice",
+        "instructions": "结合入口 entry 和源码 source_lines，只判断 observation 标出的外部调用及其关联效果。A 是协议在这一步调用的外部地址，可以来自调用者、参数或它们导出的地址。E 是协议在该路径成功结束时实际产生的具体效果。\n\n本题关注的风险是，协议把 A 的回应（返回值或调用成功）当作产生 E 的依据，使不具备本次业务资格的地址也能促成 E。资格必须对应同一对象、操作和上下文。\n\nA 的回应与 E 的关系最符合哪个模式？只选一项。正常模式须解释完整的 E。若多个正常模式均适用，选择代码中直接决定 E 的那一项。缺少关键上下文时选⑤。以下展馆情景均为虚构，按本次源码中各方实际能决定的事项作答。",
+        "criteria": {
+          "qualified": "① 资格已有授权来源。可信记录把 A 绑定到这项职责，或有权为本对象选定经办方的主体指定了 A。例如，展馆核对 A 正是主办方为本场登记的签发台，然后依据 A 的确认发放本场通行证。",
+          "object_scoped": "② 决定范围限于本对象。A 的回应只决定它本来就有权决定的事项，影响止于该范围。例如，每个展台可以选择自家展牌的署名，A 的回复只更新 A 的展牌。如果写在 A 名下的是全馆通行资格，仅凭记录以 A 为键不能选本项。",
+          "effect_verified": "③ 最终效果由独立规则核定。A 可以提供数据或触发操作，但协议落实 E 时，还要以独立于 A 自述的依据核定同一项权益。例如，A 确认预约后，展馆仍须在自己的账本上为同一访客、同一场次核销一个已付席位才发证，核销失败则整笔回滚。",
+          "concern": "④ 未获资格的地址决定了受保护效果。代码显示 E 需要某项特定资格或授权事实，实际接受条件却允许一个缺乏该资格的 A 单凭自己的回应促成 E。例如，展馆规定只有本场登记的签发台能确认发证，入口却接受申请人任选的终端 A，A 确认后即发证，该终端可以与登记台不同。",
+          "insufficient": "⑤ 现有材料无法区分。片段不足以定位 A、E 或区分上述模式。仅看见外部调用后有状态写入，或片段中没有明显的身份检查，都不足以判为④。例如，A 回复后，入口把发证决定交给一个未展示实现的函数，无法判断它是否核对签发台或核销预约。"
+        }
+      }
+    }
+  },
+  "77734c68597a763126e7d622e397c8cd4b72120784685030811b8228e0d44274": {
+    "model": "perplexity/pplx-decider-v1.3:free",
+    "state": {
+      "entry": "migrateStake",
+      "source_lines": [
+        "1133 function migrateStake(address oldStaking, uint256 amount) external {\n1134 StaxLPStaking(oldStaking).migrateWithdraw(msg.sender, amount);\n1135 _applyStake(msg.sender, amount);\n1136 }",
+        "1021 function _applyStake(address _for, uint256 _amount) internal updateReward(_for) {\n1022 _totalSupply += _amount;\n1023 _balances[_for] += _amount;\n1024 emit Staked(_for, _amount);\n1025 }"
+      ],
+      "observation": [
+        1134,
+        1135
+      ]
+    },
+    "questions": {
+      "route": {
+        "type": "choice",
+        "instructions": "结合入口 entry 和源码 source_lines，只判断 observation 标出的外部调用及其关联效果。A 是协议在这一步调用的外部地址，可以来自调用者、参数或它们导出的地址。E 是协议在该路径成功结束时实际产生的具体效果。\n\n本题关注的风险是，协议把 A 的回应（返回值或调用成功）当作产生 E 的依据，使不具备本次业务资格的地址也能促成 E。资格必须对应同一对象、操作和上下文。\n\nA 的回应与 E 的关系最符合哪个模式？只选一项。正常模式须解释完整的 E。若多个正常模式均适用，选择代码中直接决定 E 的那一项。缺少关键上下文时选⑤。以下展馆情景均为虚构，按本次源码中各方实际能决定的事项作答。",
+        "criteria": {
+          "qualified": "① 资格已有授权来源。可信记录把 A 绑定到这项职责，或有权为本对象选定经办方的主体指定了 A。例如，展馆核对 A 正是主办方为本场登记的签发台，然后依据 A 的确认发放本场通行证。",
+          "object_scoped": "② 决定范围限于本对象。A 的回应只决定它本来就有权决定的事项，影响止于该范围。例如，每个展台可以选择自家展牌的署名，A 的回复只更新 A 的展牌。如果写在 A 名下的是全馆通行资格，仅凭记录以 A 为键不能选本项。",
+          "effect_verified": "③ 最终效果由独立规则核定。A 可以提供数据或触发操作，但协议落实 E 时，还要以独立于 A 自述的依据核定同一项权益。例如，A 确认预约后，展馆仍须在自己的账本上为同一访客、同一场次核销一个已付席位才发证，核销失败则整笔回滚。",
+          "concern": "④ 未获资格的地址决定了受保护效果。代码显示 E 需要某项特定资格或授权事实，实际接受条件却允许一个缺乏该资格的 A 单凭自己的回应促成 E。例如，展馆规定只有本场登记的签发台能确认发证，入口却接受申请人任选的终端 A，A 确认后即发证，该终端可以与登记台不同。",
+          "insufficient": "⑤ 现有材料无法区分。片段不足以定位 A、E 或区分上述模式。仅看见外部调用后有状态写入，或片段中没有明显的身份检查，都不足以判为④。例如，A 回复后，入口把发证决定交给一个未展示实现的函数，无法判断它是否核对签发台或核销预约。"
+        }
+      }
+    }
+  },
+  "3ac9f5a86a1bd8982cb86a86eaebe0ecc4f7482ad09bc99a7328cb4f929f6fe0": {
+    "model": "perplexity/pplx-decider-v1.3:free",
+    "state": {
+      "entry": "deposit",
+      "source_lines": [
+        "3633 function deposit(address _stakedTokenAddress, uint256 amount) public nonReentrant whenNotPaused {\n3634 StakedTokenMapping memory stakedTokenMapping = stakedTokens[_stakedTokenAddress];\n3636 require(stakedTokenMapping.whitelisted, \"AstridProtocol: Staked token not whitelisted\");\n3637 require(IERC20(_stakedTokenAddress).balanceOf(msg.sender) >= amount, \"AstridProtocol: Insufficient balance of staked token\");\n3638 require(IERC20(_stakedTokenAddress).allowance(msg.sender, address(this)) >= amount, \"AstridProtocol: Insufficient allowance of staked token\");\n3641 bool amountSent = Utils.payMe(msg.sender, amount, _stakedTokenAddress);\n3642 require(amountSent, \"AstridProtocol: Failed to send staked token\");\n3645 IRestakedETH(stakedTokenMapping.restakedTokenAddress).mint(msg.sender, amount);\n3648 deposits[msg.sender].push(DepositInfo({\n3649 staker: msg.sender,\n3650 stakedTokenAddress: _stakedTokenAddress,\n3651 amount: amount,\n3652 stakedAt: block.timestamp\n3653 }));\n3656 emit DepositPerformed(msg.sender, _stakedTokenAddress, amount);\n3657 }",
+        "2654 modifier nonReentrant() {\n2655 _nonReentrantBefore();\n2656 _;\n2657 _nonReentrantAfter();\n2658 }",
+        "1217 modifier whenNotPaused() {\n1218 _requireNotPaused();\n1219 _;\n1220 }"
+      ],
+      "observation": [
+        3637,
+        3645
+      ]
+    },
+    "questions": {
+      "route": {
+        "type": "choice",
+        "instructions": "结合入口 entry 和源码 source_lines，只判断 observation 标出的外部调用及其关联效果。A 是协议在这一步调用的外部地址，可以来自调用者、参数或它们导出的地址。E 是协议在该路径成功结束时实际产生的具体效果。\n\n本题关注的风险是，协议把 A 的回应（返回值或调用成功）当作产生 E 的依据，使不具备本次业务资格的地址也能促成 E。资格必须对应同一对象、操作和上下文。\n\nA 的回应与 E 的关系最符合哪个模式？只选一项。正常模式须解释完整的 E。若多个正常模式均适用，选择代码中直接决定 E 的那一项。缺少关键上下文时选⑤。以下展馆情景均为虚构，按本次源码中各方实际能决定的事项作答。",
+        "criteria": {
+          "qualified": "① 资格已有授权来源。可信记录把 A 绑定到这项职责，或有权为本对象选定经办方的主体指定了 A。例如，展馆核对 A 正是主办方为本场登记的签发台，然后依据 A 的确认发放本场通行证。",
+          "object_scoped": "② 决定范围限于本对象。A 的回应只决定它本来就有权决定的事项，影响止于该范围。例如，每个展台可以选择自家展牌的署名，A 的回复只更新 A 的展牌。如果写在 A 名下的是全馆通行资格，仅凭记录以 A 为键不能选本项。",
+          "effect_verified": "③ 最终效果由独立规则核定。A 可以提供数据或触发操作，但协议落实 E 时，还要以独立于 A 自述的依据核定同一项权益。例如，A 确认预约后，展馆仍须在自己的账本上为同一访客、同一场次核销一个已付席位才发证，核销失败则整笔回滚。",
+          "concern": "④ 未获资格的地址决定了受保护效果。代码显示 E 需要某项特定资格或授权事实，实际接受条件却允许一个缺乏该资格的 A 单凭自己的回应促成 E。例如，展馆规定只有本场登记的签发台能确认发证，入口却接受申请人任选的终端 A，A 确认后即发证，该终端可以与登记台不同。",
+          "insufficient": "⑤ 现有材料无法区分。片段不足以定位 A、E 或区分上述模式。仅看见外部调用后有状态写入，或片段中没有明显的身份检查，都不足以判为④。例如，A 回复后，入口把发证决定交给一个未展示实现的函数，无法判断它是否核对签发台或核销预约。"
+        }
+      }
+    }
+  },
+  "eee40a60bf799a70e9995477e0c5bf4ac2166fb63f34d00891a22d74407b0c62": {
+    "model": "perplexity/pplx-decider-v1.3:free",
+    "state": {
+      "entry": "swapExactTokensForTokens",
+      "source_lines": [
+        "2265 function swapExactTokensForTokens(\n2266 uint amountIn,\n2267 uint amountOutMin,\n2268 address[] memory path,\n2269 address[] memory factories,\n2270 uint[] memory fees,\n2271 address to,\n2272 uint deadline\n2273 ) external virtual override ensure(deadline) returns (uint[] memory amounts) {\n2274 amounts = BabyLibrarySmartRouter.getAggregationAmountsOut(factories, fees, amountIn, path);\n2275 require(amounts[amounts.length - 1] >= amountOutMin, 'BabyRouter: INSUFFICIENT_OUTPUT_AMOUNT');\n2276 amounts[0] = routerFee(factories[0], msg.sender, path[0], amounts[0]);\n2277 TransferHelper.safeTransferFrom(\n2278 path[0], msg.sender, BabyLibrarySmartRouter.pairFor(factories[0], path[0], path[1]), amounts[0]\n2279 );\n2280 _swap(amounts, path, factories, to);\n2281 }",
+        "1965 function getAggregationAmountsOut(address[] memory factories, uint[] memory fees, uint amountIn, address[] memory path) internal view returns (uint[] memory amounts) {\n1966 require(path.length >= 2 && path.length - 1 == factories.length && factories.length == fees.length, 'BabyLibrary: INVALID_PATH');\n1967 amounts = new uint[](path.length);\n1968 amounts[0] = amountIn;\n1969 for (uint i; i < path.length - 1; i++) {\n1970 (uint reserveIn, uint reserveOut) = getReserves(factories[i], path[i], path[i + 1]);\n1971 amounts[i + 1] = getAmountOutWithFee(amounts[i], reserveIn, reserveOut, fees[i]);\n1972 console.log(\"reserveIn, reserveOut\", reserveIn, reserveOut);\n1973 }\n1974 }",
+        "1903 function getReserves(address factory, address tokenA, address tokenB) internal view returns (uint reserveA, uint reserveB) {\n1904 (address token0,) = sortTokens(tokenA, tokenB);\n1905 pairFor(factory, tokenA, tokenB);\n1906 (uint reserve0, uint reserve1,) = IBabyPair(pairFor(factory, tokenA, tokenB)).getReserves();\n1907 (reserveA, reserveB) = tokenA == token0 ? (reserve0, reserve1) : (reserve1, reserve0);\n1908 }",
+        "1898 function pairFor(address factory, address tokenA, address tokenB) internal view returns (address pair) {\n1899 return IBabyFactory(factory).getPair(tokenA, tokenB);\n1900 }",
+        "1927 function getAmountOutWithFee(uint amountIn, uint reserveIn, uint reserveOut, uint fee) internal pure returns (uint amountOut) {\n1928 require(amountIn > 0, 'BabyLibrary: INSUFFICIENT_INPUT_AMOUNT');\n1929 require(reserveIn > 0 && reserveOut > 0, 'BabyLibrary: INSUFFICIENT_LIQUIDITY');\n1930 uint amountInWithFee = amountIn.mul(FEE_BASE.sub(fee));\n1931 uint numerator = amountInWithFee.mul(reserveOut);\n1932 uint denominator = reserveIn.mul(FEE_BASE).add(amountInWithFee);\n1933 amountOut = numerator / denominator;\n1934 }",
+        "2240 function _swap(\n2241 uint[] memory amounts,\n2242 address[] memory path,\n2243 address[] memory factories,\n2244 address _to\n2245 ) internal virtual {\n2246 for (uint i; i < path.length - 1; i++) {\n2247 (address input, address output) = (path[i], path[i + 1]);\n2248 (address token0,) = BabyLibrarySmartRouter.sortTokens(input, output);\n2249 uint amountOut = amounts[i + 1];\n2250 if (swapMining != address(0)) {\n2251 ISwapMining(swapMining).swap(msg.sender, input, output, amountOut);\n2252 }\n2253 (uint amount0Out, uint amount1Out) = input == token0 ? (uint(0), amountOut) : (amountOut, uint(0));\n2254 address to = i < path.length - 2 ? address(this) : _to;\n2255 IBabyPair(BabyLibrarySmartRouter.pairFor(factories[i], input, output)).swap(\n2256 amount0Out, amount1Out, to, new bytes(0)\n2257 );\n2258 if (i < path.length - 2) {\n2259 amounts[i + 1] = routerFee(factories[i + 1], address(this), path[i + 1], amounts[i + 1]);\n2260 TransferHelper.safeTransfer(path[i + 1], BabyLibrarySmartRouter.pairFor(factories[i + 1], output, path[i + 2]), amounts[i + 1]);\n2261 }\n2262 }\n2263 }",
+        "2166 modifier ensure(uint deadline) {\n2167 require(deadline >= block.timestamp, 'BabyRouter: EXPIRED');\n2168 _;\n2169 }",
+        "245 function mul(uint256 a, uint256 b) internal pure returns (uint256) {\n249 if (a == 0) {\n250 return 0;\n251 }\n253 uint256 c = a * b;\n254 require(c / a == b, 'SafeMath: multiplication overflow');\n256 return c;\n257 }"
+      ],
+      "observation": [
+        2269,
+        2274,
+        1970,
+        1970,
+        1906,
+        1899,
+        1906,
+        1906,
+        1970,
+        1971,
+        1931,
+        1931,
+        1971,
+        1971,
+        2274,
+        2280,
+        2249,
+        2251
+      ]
+    },
+    "questions": {
+      "route": {
+        "type": "choice",
+        "instructions": "结合入口 entry 和源码 source_lines，只判断 observation 标出的外部调用及其关联效果。A 是协议在这一步调用的外部地址，可以来自调用者、参数或它们导出的地址。E 是协议在该路径成功结束时实际产生的具体效果。\n\n本题关注的风险是，协议把 A 的回应（返回值或调用成功）当作产生 E 的依据，使不具备本次业务资格的地址也能促成 E。资格必须对应同一对象、操作和上下文。\n\nA 的回应与 E 的关系最符合哪个模式？只选一项。正常模式须解释完整的 E。若多个正常模式均适用，选择代码中直接决定 E 的那一项。缺少关键上下文时选⑤。以下展馆情景均为虚构，按本次源码中各方实际能决定的事项作答。",
+        "criteria": {
+          "qualified": "① 资格已有授权来源。可信记录把 A 绑定到这项职责，或有权为本对象选定经办方的主体指定了 A。例如，展馆核对 A 正是主办方为本场登记的签发台，然后依据 A 的确认发放本场通行证。",
+          "object_scoped": "② 决定范围限于本对象。A 的回应只决定它本来就有权决定的事项，影响止于该范围。例如，每个展台可以选择自家展牌的署名，A 的回复只更新 A 的展牌。如果写在 A 名下的是全馆通行资格，仅凭记录以 A 为键不能选本项。",
+          "effect_verified": "③ 最终效果由独立规则核定。A 可以提供数据或触发操作，但协议落实 E 时，还要以独立于 A 自述的依据核定同一项权益。例如，A 确认预约后，展馆仍须在自己的账本上为同一访客、同一场次核销一个已付席位才发证，核销失败则整笔回滚。",
+          "concern": "④ 未获资格的地址决定了受保护效果。代码显示 E 需要某项特定资格或授权事实，实际接受条件却允许一个缺乏该资格的 A 单凭自己的回应促成 E。例如，展馆规定只有本场登记的签发台能确认发证，入口却接受申请人任选的终端 A，A 确认后即发证，该终端可以与登记台不同。",
+          "insufficient": "⑤ 现有材料无法区分。片段不足以定位 A、E 或区分上述模式。仅看见外部调用后有状态写入，或片段中没有明显的身份检查，都不足以判为④。例如，A 回复后，入口把发证决定交给一个未展示实现的函数，无法判断它是否核对签发台或核销预约。"
+        }
+      }
+    }
+  },
+  "606207077458975a4c01829b7bd78895130ed859c33bfb490a62ae0333558317": {
+    "model": "perplexity/pplx-decider-v1.3:free",
+    "state": {
+      "entry": "setLifeGuard",
+      "source_lines": [
+        "1483 function setLifeGuard(address _lifeGuard) external onlyOwner {\n1484 require(_lifeGuard != address(0), \"setLifeGuard: 0x\");\n1485 lifeGuard = _lifeGuard;\n1486 buoy = ILifeGuard(_lifeGuard).getBuoy();\n1487 emit LogNewLifeguard(_lifeGuard);\n1488 }",
+        "554 modifier onlyOwner() {\n555 require(_owner == _msgSender(), \"Ownable: caller is not the owner\");\n556 _;\n557 }"
+      ],
+      "observation": [
+        1486,
+        1486
+      ]
+    },
+    "questions": {
+      "route": {
+        "type": "choice",
+        "instructions": "结合入口 entry 和源码 source_lines，只判断 observation 标出的外部调用及其关联效果。A 是协议在这一步调用的外部地址，可以来自调用者、参数或它们导出的地址。E 是协议在该路径成功结束时实际产生的具体效果。\n\n本题关注的风险是，协议把 A 的回应（返回值或调用成功）当作产生 E 的依据，使不具备本次业务资格的地址也能促成 E。资格必须对应同一对象、操作和上下文。\n\nA 的回应与 E 的关系最符合哪个模式？只选一项。正常模式须解释完整的 E。若多个正常模式均适用，选择代码中直接决定 E 的那一项。缺少关键上下文时选⑤。以下展馆情景均为虚构，按本次源码中各方实际能决定的事项作答。",
+        "criteria": {
+          "qualified": "① 资格已有授权来源。可信记录把 A 绑定到这项职责，或有权为本对象选定经办方的主体指定了 A。例如，展馆核对 A 正是主办方为本场登记的签发台，然后依据 A 的确认发放本场通行证。",
+          "object_scoped": "② 决定范围限于本对象。A 的回应只决定它本来就有权决定的事项，影响止于该范围。例如，每个展台可以选择自家展牌的署名，A 的回复只更新 A 的展牌。如果写在 A 名下的是全馆通行资格，仅凭记录以 A 为键不能选本项。",
+          "effect_verified": "③ 最终效果由独立规则核定。A 可以提供数据或触发操作，但协议落实 E 时，还要以独立于 A 自述的依据核定同一项权益。例如，A 确认预约后，展馆仍须在自己的账本上为同一访客、同一场次核销一个已付席位才发证，核销失败则整笔回滚。",
+          "concern": "④ 未获资格的地址决定了受保护效果。代码显示 E 需要某项特定资格或授权事实，实际接受条件却允许一个缺乏该资格的 A 单凭自己的回应促成 E。例如，展馆规定只有本场登记的签发台能确认发证，入口却接受申请人任选的终端 A，A 确认后即发证，该终端可以与登记台不同。",
+          "insufficient": "⑤ 现有材料无法区分。片段不足以定位 A、E 或区分上述模式。仅看见外部调用后有状态写入，或片段中没有明显的身份检查，都不足以判为④。例如，A 回复后，入口把发证决定交给一个未展示实现的函数，无法判断它是否核对签发台或核销预约。"
+        }
+      }
+    }
+  },
+  "7f5034814909716c7238dd3fe3863a4821a5ebd937905baaffdfe971f8f3974b": {
+    "model": "perplexity/pplx-decider-v1.3:free",
+    "state": {
+      "entry": "deposit",
+      "source_lines": [
+        "1611 function deposit(\n1612 uint256 visrDeposit,\n1613 address payable from,\n1614 address to\n1615 ) external returns (uint256 shares) {\n1616 require(visrDeposit > 0, \"deposits must be nonzero\");\n1617 require(to != address(0) && to != address(this), \"to\");\n1618 require(from != address(0) && from != address(this), \"from\");\n1620 shares = visrDeposit;\n1621 if (vvisr.totalSupply() != 0) {\n1622 uint256 visrBalance = visr.balanceOf(address(this));\n1623 shares = shares.mul(vvisr.totalSupply()).div(visrBalance);\n1624 }\n1626 if(isContract(from)) {\n1627 require(IVisor(from).owner() == msg.sender);\n1628 IVisor(from).delegatedTransferERC20(address(visr), address(this), visrDeposit);\n1629 }\n1630 else {\n1631 visr.safeTransferFrom(from, address(this), visrDeposit);\n1632 }\n1634 vvisr.mint(to, shares);\n1635 }"
+      ],
+      "observation": [
+        1628,
+        1634
+      ]
+    },
+    "questions": {
+      "route": {
+        "type": "choice",
+        "instructions": "结合入口 entry 和源码 source_lines，只判断 observation 标出的外部调用及其关联效果。A 是协议在这一步调用的外部地址，可以来自调用者、参数或它们导出的地址。E 是协议在该路径成功结束时实际产生的具体效果。\n\n本题关注的风险是，协议把 A 的回应（返回值或调用成功）当作产生 E 的依据，使不具备本次业务资格的地址也能促成 E。资格必须对应同一对象、操作和上下文。\n\nA 的回应与 E 的关系最符合哪个模式？只选一项。正常模式须解释完整的 E。若多个正常模式均适用，选择代码中直接决定 E 的那一项。缺少关键上下文时选⑤。以下展馆情景均为虚构，按本次源码中各方实际能决定的事项作答。",
+        "criteria": {
+          "qualified": "① 资格已有授权来源。可信记录把 A 绑定到这项职责，或有权为本对象选定经办方的主体指定了 A。例如，展馆核对 A 正是主办方为本场登记的签发台，然后依据 A 的确认发放本场通行证。",
+          "object_scoped": "② 决定范围限于本对象。A 的回应只决定它本来就有权决定的事项，影响止于该范围。例如，每个展台可以选择自家展牌的署名，A 的回复只更新 A 的展牌。如果写在 A 名下的是全馆通行资格，仅凭记录以 A 为键不能选本项。",
+          "effect_verified": "③ 最终效果由独立规则核定。A 可以提供数据或触发操作，但协议落实 E 时，还要以独立于 A 自述的依据核定同一项权益。例如，A 确认预约后，展馆仍须在自己的账本上为同一访客、同一场次核销一个已付席位才发证，核销失败则整笔回滚。",
+          "concern": "④ 未获资格的地址决定了受保护效果。代码显示 E 需要某项特定资格或授权事实，实际接受条件却允许一个缺乏该资格的 A 单凭自己的回应促成 E。例如，展馆规定只有本场登记的签发台能确认发证，入口却接受申请人任选的终端 A，A 确认后即发证，该终端可以与登记台不同。",
+          "insufficient": "⑤ 现有材料无法区分。片段不足以定位 A、E 或区分上述模式。仅看见外部调用后有状态写入，或片段中没有明显的身份检查，都不足以判为④。例如，A 回复后，入口把发证决定交给一个未展示实现的函数，无法判断它是否核对签发台或核销预约。"
+        }
+      }
+    }
+  },
+  "616eeca90a7e7f4dc46d3375cb841a432f806993cec065d4b2704f2e322a1098": {
+    "model": "perplexity/pplx-decider-v1.3:free",
+    "state": {
+      "entry": "flashLoan",
+      "source_lines": [
+        "1180 function flashLoan(\n1181 IERC3156FlashBorrowerUpgradeable receiver,\n1182 address token,\n1183 uint256 amount,\n1184 bytes memory data\n1185 )\n1186 public virtual override returns (bool)\n1187 {\n1188 uint256 fee = flashFee(token, amount);\n1189 _mint(address(receiver), amount);\n1190 require(receiver.onFlashLoan(msg.sender, token, amount, fee, data) == RETURN_VALUE, \"ERC20FlashMint: invalid return value\");\n1191 uint256 currentAllowance = allowance(address(receiver), address(this));\n1192 require(currentAllowance >= amount + fee, \"ERC20FlashMint: allowance does not allow refund\");\n1193 _approve(address(receiver), address(this), currentAllowance - amount - fee);\n1194 _burn(address(receiver), amount + fee);\n1195 return true;\n1196 }",
+        "1064 function _burn(address account, uint256 amount) internal virtual {\n1065 require(account != address(0), \"ERC20: burn from the zero address\");\n1067 _beforeTokenTransfer(account, address(0), amount);\n1069 uint256 accountBalance = _balances[account];\n1070 require(accountBalance >= amount, \"ERC20: burn amount exceeds balance\");\n1071 _balances[account] = accountBalance - amount;\n1072 _totalSupply -= amount;\n1074 emit Transfer(account, address(0), amount);\n1075 }"
+      ],
+      "observation": [
+        1190,
+        1194
+      ]
+    },
+    "questions": {
+      "route": {
+        "type": "choice",
+        "instructions": "结合入口 entry 和源码 source_lines，只判断 observation 标出的外部调用及其关联效果。A 是协议在这一步调用的外部地址，可以来自调用者、参数或它们导出的地址。E 是协议在该路径成功结束时实际产生的具体效果。\n\n本题关注的风险是，协议把 A 的回应（返回值或调用成功）当作产生 E 的依据，使不具备本次业务资格的地址也能促成 E。资格必须对应同一对象、操作和上下文。\n\nA 的回应与 E 的关系最符合哪个模式？只选一项。正常模式须解释完整的 E。若多个正常模式均适用，选择代码中直接决定 E 的那一项。缺少关键上下文时选⑤。以下展馆情景均为虚构，按本次源码中各方实际能决定的事项作答。",
+        "criteria": {
+          "qualified": "① 资格已有授权来源。可信记录把 A 绑定到这项职责，或有权为本对象选定经办方的主体指定了 A。例如，展馆核对 A 正是主办方为本场登记的签发台，然后依据 A 的确认发放本场通行证。",
+          "object_scoped": "② 决定范围限于本对象。A 的回应只决定它本来就有权决定的事项，影响止于该范围。例如，每个展台可以选择自家展牌的署名，A 的回复只更新 A 的展牌。如果写在 A 名下的是全馆通行资格，仅凭记录以 A 为键不能选本项。",
+          "effect_verified": "③ 最终效果由独立规则核定。A 可以提供数据或触发操作，但协议落实 E 时，还要以独立于 A 自述的依据核定同一项权益。例如，A 确认预约后，展馆仍须在自己的账本上为同一访客、同一场次核销一个已付席位才发证，核销失败则整笔回滚。",
+          "concern": "④ 未获资格的地址决定了受保护效果。代码显示 E 需要某项特定资格或授权事实，实际接受条件却允许一个缺乏该资格的 A 单凭自己的回应促成 E。例如，展馆规定只有本场登记的签发台能确认发证，入口却接受申请人任选的终端 A，A 确认后即发证，该终端可以与登记台不同。",
+          "insufficient": "⑤ 现有材料无法区分。片段不足以定位 A、E 或区分上述模式。仅看见外部调用后有状态写入，或片段中没有明显的身份检查，都不足以判为④。例如，A 回复后，入口把发证决定交给一个未展示实现的函数，无法判断它是否核对签发台或核销预约。"
+        }
+      }
+    }
+  },
+  "7ab0cfec58e7c42f6c02ef2cfa723cc4d516e3408e99685f4a0952a944b0a393": {
+    "model": "perplexity/pplx-decider-v1.3:free",
+    "state": {
+      "entry": "withdraw",
+      "source_lines": [
+        "3659 function withdraw(address _restakedTokenAddress, uint256 amount) public nonReentrant whenNotPaused {\n3660 address _stakedTokenAddress = IRestakedETH(_restakedTokenAddress).stakedTokenAddress();\n3661 StakedTokenMapping memory stakedTokenMapping = stakedTokens[_stakedTokenAddress];\n3663 require(stakedTokenMapping.whitelisted, \"AstridProtocol: Staked token not whitelisted\");\n3664 require(IERC20(_restakedTokenAddress).balanceOf(msg.sender) >= amount, \"AstridProtocol: Insufficient balance of restaked token\");\n3665 require(IERC20(_restakedTokenAddress).allowance(msg.sender, address(this)) >= amount, \"AstridProtocol: Insufficient allowance of restaked token\");\n3667 uint256 sharesBefore = IRestakedETH(_restakedTokenAddress).scaledBalanceOf(address(this));\n3670 bool amountSent = Utils.payMe(msg.sender, amount, _restakedTokenAddress);\n3671 require(amountSent, \"AstridProtocol: Failed to send restaked token\");\n3673 uint256 sharesAfter = IRestakedETH(_restakedTokenAddress).scaledBalanceOf(address(this));\n3674 uint256 shares = sharesAfter.sub(sharesBefore);\n3676 WithdrawalRequest memory request = WithdrawalRequest({\n3677 withdrawer: msg.sender,\n3678 restakedTokenAddress: _restakedTokenAddress,\n3679 amount: amount,\n3680 requestedRestakedTokenShares: shares,\n3681 claimableStakedTokenAmount: 0,\n3682 status: WithdrawalStatus.REQUESTED,\n3683 withdrawalStartBlock: uint32(block.number),\n3684 withdrawRequestedAt: block.timestamp,\n3685 withdrawProcessedAt: 0,\n3686 withdrawClaimedAt: 0,\n3687 withdrawalRequestsIndex: withdrawalRequests.length,\n3688 withdrawalRequestsByUserIndex: withdrawalRequestsByUser[msg.sender].length\n3689 });\n3691 totalWithdrawalRequests[_restakedTokenAddress] += shares;\n3692 withdrawalRequests.push(request);\n3693 withdrawalRequestsByUser[msg.sender].push(request);\n3695 emit WithdrawalRequested(msg.sender, _restakedTokenAddress, amount, shares);\n3697 if (processWithdrawalsOnWithdraw) {\n3698 _processWithdrawals();\n3699 }\n3700 }",
+        "2654 modifier nonReentrant() {\n2655 _nonReentrantBefore();\n2656 _;\n2657 _nonReentrantAfter();\n2658 }",
+        "1217 modifier whenNotPaused() {\n1218 _requireNotPaused();\n1219 _;\n1220 }"
+      ],
+      "observation": [
+        3667,
+        3691
+      ]
+    },
+    "questions": {
+      "route": {
+        "type": "choice",
+        "instructions": "结合入口 entry 和源码 source_lines，只判断 observation 标出的外部调用及其关联效果。A 是协议在这一步调用的外部地址，可以来自调用者、参数或它们导出的地址。E 是协议在该路径成功结束时实际产生的具体效果。\n\n本题关注的风险是，协议把 A 的回应（返回值或调用成功）当作产生 E 的依据，使不具备本次业务资格的地址也能促成 E。资格必须对应同一对象、操作和上下文。\n\nA 的回应与 E 的关系最符合哪个模式？只选一项。正常模式须解释完整的 E。若多个正常模式均适用，选择代码中直接决定 E 的那一项。缺少关键上下文时选⑤。以下展馆情景均为虚构，按本次源码中各方实际能决定的事项作答。",
+        "criteria": {
+          "qualified": "① 资格已有授权来源。可信记录把 A 绑定到这项职责，或有权为本对象选定经办方的主体指定了 A。例如，展馆核对 A 正是主办方为本场登记的签发台，然后依据 A 的确认发放本场通行证。",
+          "object_scoped": "② 决定范围限于本对象。A 的回应只决定它本来就有权决定的事项，影响止于该范围。例如，每个展台可以选择自家展牌的署名，A 的回复只更新 A 的展牌。如果写在 A 名下的是全馆通行资格，仅凭记录以 A 为键不能选本项。",
+          "effect_verified": "③ 最终效果由独立规则核定。A 可以提供数据或触发操作，但协议落实 E 时，还要以独立于 A 自述的依据核定同一项权益。例如，A 确认预约后，展馆仍须在自己的账本上为同一访客、同一场次核销一个已付席位才发证，核销失败则整笔回滚。",
+          "concern": "④ 未获资格的地址决定了受保护效果。代码显示 E 需要某项特定资格或授权事实，实际接受条件却允许一个缺乏该资格的 A 单凭自己的回应促成 E。例如，展馆规定只有本场登记的签发台能确认发证，入口却接受申请人任选的终端 A，A 确认后即发证，该终端可以与登记台不同。",
+          "insufficient": "⑤ 现有材料无法区分。片段不足以定位 A、E 或区分上述模式。仅看见外部调用后有状态写入，或片段中没有明显的身份检查，都不足以判为④。例如，A 回复后，入口把发证决定交给一个未展示实现的函数，无法判断它是否核对签发台或核销预约。"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,115 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "findings": [
+    {
+      "id": "H-01",
+      "description": "`LockManager.lockOnBehalf()` 允许调用者指定 `_onBehalfOf`，并把代币锁仓委托给 `_lock()`；下游对该接收者读取当前锁定时长，并将对应币种仓位的 `unlockTime` 每次重设为 `block.timestamp + lockDuration`。入口没有要求受益人授权，也未要求此次调用必须带入正数量代币；因此，若该币种已有受害者仓位、合约处于可调用状态且锁定时长有效，第三方可针对受害者重复触发该入口，延后其已有仓位解锁。第三方不因此取得资金所有权；具体持续锁定期限受配置的最短/最大时长及当前锁仓周期限制。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "代为存入/捐赠不应授权第三方更改受益人已有仓位的退出时间；当前受益人同意不是此入口的条件，协议授权边界需参考案例说明。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "statement": "持续影响的最长时间、重复调用限制及账户是否可通过其他提取路径解除，需结合解锁函数与周期状态完整分析。",
+          "affects": "impact",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/LockManager.sol",
+          "contract": "LockManager",
+          "function": "lockOnBehalf(address,uint256,address)",
+          "start_line": 2707,
+          "end_line": 2726,
+          "role": "entry_point"
+        },
+        {
+          "path": "buggy/LockManager.sol",
+          "contract": "LockManager",
+          "function": "_lock(address,uint256,address,address)",
+          "start_line": 2808,
+          "end_line": 2824,
+          "role": "root_cause"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/LockManager.sol",
+            "sha256": "8c9e777bd3fa9d8f80283e0d378c2a2d2a7a15e5ffbb54d74b2ace2178418e88"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/LockManager.sol",
+          "sha256": "8c9e777bd3fa9d8f80283e0d378c2a2d2a7a15e5ffbb54d74b2ace2178418e88",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2707,
+          "end_line": 2726,
+          "quote": "    function lockOnBehalf(\n        address _tokenContract,\n        uint256 _quantity,\n        address _onBehalfOf\n    )\n        external\n        payable\n        notPaused\n        onlyActiveToken(_tokenContract)\n        onlyConfiguredToken(_tokenContract)\n        nonReentrant\n    {\n        address tokenOwner = msg.sender;\n        address lockRecipient = msg.sender;\n        if (_onBehalfOf != address(0)) {\n            lockRecipient = _onBehalfOf;\n        }\n\n        _lock(_tokenContract, _quantity, tokenOwner, lockRecipient);\n    }",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/LockManager.sol",
+          "sha256": "8c9e777bd3fa9d8f80283e0d378c2a2d2a7a15e5ffbb54d74b2ace2178418e88",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2808,
+          "end_line": 2824,
+          "quote": "            token.transferFrom(_tokenOwner, address(this), _quantity);\n        }\n\n        lockedToken.remainder = remainder;\n        lockedToken.quantity += _quantity;\n        lockedToken.lastLockTime = uint32(block.timestamp);\n        lockedToken.unlockTime =\n            uint32(block.timestamp) +\n            uint32(_lockDuration);\n\n        // set their lock duration in playerSettings\n        playerSettings[_lockRecipient].lockDuration = _lockDuration;\n\n        emit Locked(\n            _lockRecipient,\n            _tokenOwner,\n            _tokenContract,",
+          "supports": [
+            "root_cause",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "4af0023a7dde95dbe31140b676f4730bc962e4d3b94d7f46acca05fd5e27cbe8",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "代为捐赠不应自动取得延长受益人既有资产锁定期限的权限。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_3",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "5414d65b146e51e67c0e3781d1bfdab348e92570dabecd85886213bf8ebf4617",
+        "note": "已核对受益人由调用者指定、零数量未被本入口拒绝，以及 _lock 对指定接收者设置 unlockTime。锁时长读取受益人 playerSettings，当前实际影响仍受完整提取逻辑与配置约束。"
+      }
+    }
+  ]
+}

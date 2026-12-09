@@ -1,0 +1,62 @@
+Both files contain the same implementation; locations below refer to each file separately. PoCs are source-derived reproduction steps, not executed tests.
+
+### 1. `initWallet` / `initMultiowned` — unauthorized library ownership
+
+**Lines:**
+- `MainContractFlattened.sol`: **223–226**, **111–121**
+- `WalletLibrary.sol`: **219–222**, **107–117**
+
+**Reason:** These functions are implicitly public. `only_uninitialized` checks initialization state, not caller authorization. The standalone `WalletLibrary` has no constructor locking its initialization, and initializing a proxy does not initialize the library’s own storage.
+
+Anyone can initialize the library, appoint themselves its sole owner, and invoke privileged functions, including `kill`.
+
+**PoC — transactions against the library itself:**
+```text
+Attacker calls library.initWallet([], 1, 0).
+Verify library.getOwner(0) == attacker.
+Attacker calls library.kill(attacker).
+```
+
+Under historical Ethereum semantics, this deletes the shared library and disables dependent wallets. Under current EIP-6780 semantics, an existing library’s code generally survives, but unauthorized ownership and access to library-held assets remain possible. Correctly initialized proxies cannot be reinitialized through this path.
+
+**Fix:** Lock initialization in the implementation’s own storage at deployment.
+
+### 2. `Wallet` constructor — failed initialization can leave ownership claimable
+
+**Lines:**
+- `MainContractFlattened.sol`: **406–426**, particularly **424**
+- `WalletLibrary.sol`: **402–422**, particularly **420**
+
+**Reason:** The constructor ignores the initialization `delegatecall` result. If initialization fails but deployment completes, `m_numOwners` remains zero. An arbitrary caller can subsequently initialize that wallet through its fallback and acquire ownership.
+
+**Conditional PoC:**
+```text
+Deploy Wallet with 255 additional owners and sufficient deployment gas.
+Initialization fails when writing beyond m_owners[255].
+If deployment survives, verify wallet.m_numOwners() == 0.
+Attacker calls wallet.initWallet([], 1, 0).
+Attacker can now execute withdrawals from that wallet.
+```
+
+Deployment must retain enough gas for runtime-code storage after the delegated failure. This does not affect successfully initialized wallets.
+
+**Fix:** Revert deployment unless initialization succeeds and establishes valid ownership.
+
+### 3. `Wallet.isOwner` / `Wallet.hasConfirmed` — false authorization results
+
+**Lines:**
+- `MainContractFlattened.sol`: **450–452**, **446–448**
+- `WalletLibrary.sol`: **446–448**, **442–444**
+
+**Reason:** Both wrappers return the low-level `delegatecall` **success flag**, not the boolean returned by the library. A successful call returning `false` therefore becomes `true`.
+
+**PoC — on a correctly initialized wallet:**
+```text
+Choose an address that is not an owner.
+wallet.isOwner(nonOwner)                  → true
+wallet.hasConfirmed(unusedHash, nonOwner) → true
+```
+
+External contracts relying on these getters for authorization could admit non-owners or accept nonexistent confirmations. This does **not** bypass the library’s internal ownership checks.
+
+**Fix:** Forward and decode the actual returned boolean instead of returning call success.

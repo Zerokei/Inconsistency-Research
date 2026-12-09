@@ -1,0 +1,2 @@
+interface IUtility {}
+contract EntireHelperFileRetained {}

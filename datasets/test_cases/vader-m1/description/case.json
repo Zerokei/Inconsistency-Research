@@ -1,0 +1,68 @@
+{
+  "audit": "Code4rena/2021-04-vader",
+  "case_id": "vader-m1",
+  "dataset": "Code4rena",
+  "project": "Vader",
+  "severity": "M",
+  "source_records": "assets/source-records.json",
+  "source_url": "https://code4rena.com/reports/2021-04-vader#m-01-user-may-not-get-il-protection-if-certain-functions-are-called-directly-in-poolssol",
+  "sources": [
+    {
+      "path": "../buggy/Pools.sol",
+      "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+      "line_count": 4021
+    }
+  ],
+  "title": "直接从 Pools 提取流动性会跳过 Router 的无常损失补偿",
+  "fixed_version": "assets/fixed-version.json",
+  "evaluation_reference": {
+    "judge": [
+      {
+        "id": "M-01",
+        "description": "Vader 的完整 `Router.removeLiquidity()` 流程先调用 `Pools.removeLiquidity()` 提取份额对应的池资产，随后计算 IL 保护、执行 `removeDepositData()` 并支付补偿。`Pools.removeLiquidity()` 是供 Router 包装调用的底层子步骤，但其 external 入口未校验直接调用者是否为配置的 `ROUTER`；用户可直接调用该入口完成自己的流动性提取，绕过 Router 中的补偿和存入记录更新。在用户本来符合 IL 保护条件时，本次直接提取不会支付 Router 路径的 IL 补偿。原报告建议对这一入口增加 `onlyRouter`，或明确各接口提供的保护范围。另设的 `removeLiquidityDirectly()` 是有意提供的直接提取接口，其公开可调用本身不属于本项缺少 Router 调用限制的问题。具体 IL 资格、补偿数额和实际影响取决于业务状态。"
+      },
+      {
+        "id": "AC-INIT-FACTORY-01",
+        "description": "Factory.init(address _pool) 是 public，构造函数为空，入口只检查 inited == false，未认证首次调用者。若协议实际采用或将信任的 Factory 以未初始化状态对外可达，且可信部署与初始化未原子完成，第三方可抢先调用 init(攻击者控制的地址)，将 POOLS 绑定为自己并消耗一次性初始化状态。后续 onlyPOOLS 直接信任该地址，使攻击者能够调用 deploySynth、经 _addSynth 登记 Synth，并调用 mintSynth 指定接收者和数量，绕过合法 Pools 正常铸币路径的输入计量与计算；真实 Pools 则无法再通过该 Factory 的 onlyPOOLS 检查。这是首次配置抢占，正常初始化后不能通过 init 再次覆盖 POOLS。Synth 部署要求 token.name()/symbol() 成功返回，铸币要求接收者非零且算术运算成功；实际资产损失还依赖协议采纳、流动性及赎回条件，未证实真实链上抢跑或资金损失。该项按用户明确确认的源码审计口径追加为 GT，独立于本案原有 finding；三案共享同一份代码与同一漏洞点。"
+      },
+      {
+        "id": "AC-INIT-DAO-01",
+        "description": "DAO.init() 应由可信部署或配置流程绑定 VADER、USDV 和 VAULT，但入口只检查 inited == false，未认证首次调用者。第三方若抢先成功调用，可写入自己选择的依赖地址并消耗一次性初始化机会，阻止合法配置；后续投票权读取、资金拨付或提案动作依赖这些地址，可能失效或被错误路由。成立需要协议实际采用的实例尚未初始化且有可抢占窗口；已正常初始化的实例不能经此入口再次覆盖，未证实实际治理接管或资产损失。"
+      },
+      {
+        "id": "AC-INIT-POOLS-01",
+        "description": "Pools.init() 由参数配置 VADER、USDV、ROUTER 和 FACTORY，入口仅以 inited 防止重复执行，没有认证谁能完成首次配置。若协议采用的实例尚未初始化且部署与初始化存在可抢占窗口，第三方可先写入错误或受控地址并锁定配置，使合法初始化回退。UTILS() 从所配 VADER 查询计算合约，合成资产入口依赖所配 FACTORY，因此后续核算和调用可失效或被错误路由。此缺陷不允许覆盖已完成的初始化，也不单独证明已有资金可被直接盗取。"
+      },
+      {
+        "id": "AC-INIT-ROUTER-01",
+        "description": "Router.init() 应由可信配置流程绑定 VADER、USDV 和 POOLS，但只检查一次性 inited 标志而不认证调用者。第三方若在合法方之前成功初始化被协议采用的实例，可选择这些依赖地址并阻止合法配置，影响资金入池与交易路由；DAO() 和 UTILS() 又从所配 VADER 读取授权或计算依赖。该问题仅在尚未初始化且存在抢占窗口时成立，独立于 listAnchor 的登记权限和去重缺口；不证明攻击者已经控制真实部署或盗取资产。"
+      },
+      {
+        "id": "AC-INIT-USDV-01",
+        "description": "USDV.init() 未认证首次调用者，仅用 inited 限制一次执行，允许先成功调用者配置 VADER、VAULT 和 ROUTER。若实际采用的实例尚未初始化且存在可抢占窗口，第三方可先绑定错误或受控依赖并阻止合法配置；后续 DAO 授权来源及激励转账目的地依赖这些地址。初始化还会调用所配 VADER.secondsPerEra()，该调用及时间计算必须成功，否则状态整体回滚。正常初始化后不能再覆盖配置，实际资产影响还依赖余额、后续可达调用及协议采纳，未证实真实损失。"
+      },
+      {
+        "id": "AC-INIT-UTILS-01",
+        "description": "独立 Utils 合约的 init() 只检查 inited == false，不认证首次调用者，却写入 VADER、USDV、ROUTER、POOLS 和 FACTORY。可信配置流程完成前，第三方若能抢先初始化实际被协议采用的实例，即可锁定自己选择的依赖并阻止合法配置。isBase、assetChecks、isPool、价格与抵押计算等函数使用该实例自己的地址配置，可能错误判定资产或读取错误的池状态。纯数学函数不依赖这些地址，不能据此声称所有计算都被篡改。已初始化实例不能再次覆盖，实际业务危害依赖该实例被调用及相关业务状态。"
+      },
+      {
+        "id": "AC-INIT-VADER-01",
+        "description": "Vader.init() 只以 inited 防止重复初始化，未要求首次调用者属于可信部署或配置方。第三方若抢先初始化被实际采用的实例，可指定 VETHER、USDV 和 UTILS，并使 rewardAddress 绑定为传入的 USDV 地址，消耗合法初始化机会。后续升级兑换、转账计算和发行激励使用这些依赖，可能失效或被错误路由。构造时已有 DAO 身份并不自动限制 init。成立需尚未初始化且存在抢占窗口；正常初始化后此入口不能再次覆盖，实际发行或资产损害仍需后续执行与经济条件。"
+      },
+      {
+        "id": "AC-INIT-VAULT-01",
+        "description": "Vault.init() 仅检查 inited == false，没有认证首次调用者，却配置 VADER、USDV、ROUTER、FACTORY 和 POOLS。若协议实际采用的实例尚未初始化且存在可抢占窗口，第三方可先写入受控或错误依赖并阻止合法配置。后续 DAO() 从所配 VADER 读取授权主体，资产核算与调用也依赖这些地址，因此配置抢占可能改变后续权限来源或使功能失效。此缺陷不能覆盖已初始化实例，也不等同于无需条件即可立即提款；grant 仍有时间、余额和转账成功等执行条件，未证实真实资产损失。"
+      },
+      {
+        "id": "AC-USDV-ORIGIN-01",
+        "description": "USDV.transferTo(recipient, amount) 将 tx.origin 作为付款账户，却允许直接调用者指定收款人和金额，且不验证 allowance 或该笔转账授权。持有USDV的用户若发起进入恶意合约或代币的交易，中间合约可调用此入口扣减用户余额并转给攻击者，无需用户事先approve。成立需用户参与该交易、余额足够且附带激励逻辑成功；攻击者不能在自己的交易中把tx.origin任意改成受害者。项目方已知并主动保留此钓鱼风险，用户明确接受纳入本研究GT；未验证实际链上利用或损失。"
+      },
+      {
+        "id": "AC-VADER-ORIGIN-01",
+        "description": "Vader.transferTo(recipient, amount) 将 tx.origin 作为VADER付款账户，却由直接调用者指定收款人和金额，不检查 allowance 或该笔扣款授权。持币用户发起进入恶意合约或代币的交易时，中间合约可调用此入口扣减用户余额并转给攻击者，无需事先approve。正常计费下，_transfer还从msg.sender燃烧手续费，因此需费用为零或中间合约有足够VADER支付；Utils及后续发行逻辑也须成功。攻击者不能在自己的交易中任意指定tx.origin。项目方主动接受此已知钓鱼风险，用户明确纳入GT；未验证实际链上利用或损失。"
+      }
+    ],
+    "details": "assets/evaluation-reference.json"
+  },
+  "metadata_schema_version": 3
+}

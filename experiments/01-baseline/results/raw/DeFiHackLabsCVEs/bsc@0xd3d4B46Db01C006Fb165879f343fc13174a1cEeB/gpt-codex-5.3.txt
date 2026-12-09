@@ -1,0 +1,37 @@
+I found **1 critical access-control-like issue** (present in both `DxBurnToken.sol` and the duplicated `MainContractFlattened.sol`).
+
+---
+
+1. **Function `burn(uint256)` (public) + internal `_burn(address,uint256)`**  
+   - **Location:** `DxBurnToken.sol`  
+     - `burn(uint256 _value)` (around the public burn section)  
+     - `_burn(address _addr, uint256 _value)` (around the internal transfer/burn helpers section)
+   - **Issue type:** Missing effective authorization/ownership-of-amount check before modifying global supply.
+   - **Why vulnerable:**
+     - Any caller can invoke `burn(_value)`.
+     - `_burn` validates `require(_value <= _rOwned[_addr])`.
+     - But `_rOwned` is in **reflected units**, while `_value` is treated as **token units** and also directly subtracted from `_tTotal`.
+     - This unit mismatch allows a holder with a very small balance to pass the check and burn a disproportionately large `_value`, including potentially almost/all total supply.
+     - So an unprivileged user can perform a globally destructive state change (`_tTotal` reduction) far beyond their real token balance.
+
+### Proof of Concept (PoC)
+
+```solidity
+// Assume attacker has acquired a tiny amount of tokens (e.g., 1 wei token)
+// and totalSupply is large (typical deployment).
+
+uint256 ts = token.totalSupply();
+
+// Attacker calls:
+token.burn(ts);
+
+// Expected in secure design: revert (attacker doesn't own ts tokens).
+// Actual here: can pass due to _rOwned check mismatch and reduce _tTotal drastically,
+// potentially to zero.
+```
+
+**Impact:** Any small holder can grief/destroy token economics by arbitrarily reducing total supply.
+
+---
+
+I did **not** find other clear public/external functions missing `onlyOwner` for admin parameters (fee setters, max tx, dev wallet management are owner-gated).

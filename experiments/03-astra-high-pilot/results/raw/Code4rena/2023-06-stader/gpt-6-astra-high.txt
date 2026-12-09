@@ -1,0 +1,60 @@
+*Line numbers below count each relevant `contract ...` declaration as line 1, excluding flattened dependencies. PoCs are Foundry-style snippets; they were not executed.*
+
+### 1. `StaderConfig.initialize` / `updateAdmin` — original administrator retains access
+
+**Lines:** `initialize`: 76–94; `updateAdmin`: 167–174.
+
+**Reason:** `initialize` grants `_admin` the administrator role but never initializes `accountsMap[ADMIN]`. Consequently, the first `updateAdmin` revokes the role from `address(0)`, rather than the original administrator. The original administrator retains all administrative privileges after the apparent transfer, including permission to replace vault implementations.
+
+**PoC:**
+```solidity
+// config is a freshly initialized proxy with alice as _admin.
+assertEq(config.getAdmin(), address(0));
+
+vm.prank(alice);
+config.updateAdmin(bob);
+
+assertEq(config.getAdmin(), bob);
+assertTrue(config.hasRole(bytes32(0), alice)); // Unexpected retained access
+
+vm.prank(alice);
+config.updateValidatorWithdrawalVaultImplementation(maliciousImplementation);
+// Succeeds despite the administrative transfer.
+```
+
+**Additional impact:** A `VaultProxy` initialized against this configuration before the first `updateAdmin` receives `owner = address(0)`. Its owner-only configuration and ownership updates become inaccessible. Updating the configuration’s administrator afterward does not repair that vault’s stored owner.
+
+**Fix:** Call `setAccount(ADMIN, _admin)` during initialization and keep administrator-account bookkeeping consistent with role management.
+
+### 2. `VaultProxy.initialise` — unauthorized first-call takeover, conditional on deployment
+
+**Lines:** 13–29, in both supplied copies of `VaultProxy`.
+
+**Reason:** The function checks only whether initialization has occurred. Any caller can initialize an exposed, uninitialized vault using an attacker-controlled configuration. That configuration determines both the owner and the implementation used by subsequent delegatecalls.
+
+**PoC:**
+```solidity
+contract AttackerConfig {
+    function getAdmin() external pure returns (address) {
+        return address(0xBEEF);
+    }
+}
+
+// victim has been deployed but not initialized.
+AttackerConfig evilConfig = new AttackerConfig();
+
+vm.prank(address(0xBEEF));
+victim.initialise(true, 1, 123, address(evilConfig));
+
+assertEq(victim.owner(), address(0xBEEF));
+assertEq(address(victim.staderConfig()), address(evilConfig));
+
+vm.prank(address(0xBEEF));
+victim.updateOwner(address(0xCAFE)); // Attacker controls owner-only operations.
+```
+
+**Deployment qualification:** This is exploitable only if an uninitialized vault is exposed between transactions. Atomic factory deployment and initialization prevents that opportunity; the factory implementation was not supplied. Similarly, `StaderConfig.initialize` must be invoked atomically when deploying its configuration proxy.
+
+**Fix:** Initialize atomically and, where appropriate, authenticate initialization against a trusted factory established independently of caller-supplied configuration.
+
+No additional caller-authorization defect is established in `ValidatorWithdrawalVault`: `settleFunds` authenticates the node registry, while `distributeRewards` explicitly permits public execution below the configured threshold.

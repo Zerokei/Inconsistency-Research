@@ -1,0 +1,307 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed the supplied Solidity sources for authorization boundaries, delegated operations, resource bindings, and authorized withdrawal paths. Six source-supported findings were identified. No tools or execution tests were used.",
+  "findings": [
+    {
+      "id": "AUTH-01",
+      "title": "Controller strategy assignment bypasses governance approval of vaults",
+      "authorization_rule": "The strategist may use vaults only after governance approves them.",
+      "rule_basis": "Explicit: unit_041.sol lines 53–59 require governance approval before strategist use; Manager.setController and addToken enforce approved vaults.",
+      "locations": [
+        {
+          "file": "unit_041.sol",
+          "line": 53,
+          "evidence": "Governance must first allow the following properties before the strategist can make use of them."
+        },
+        {
+          "file": "unit_046.sol",
+          "line": 112,
+          "evidence": "addStrategy checks a converter and strategy count, but not manager.allowedVaults(_vault), before setting _vaultStrategies."
+        },
+        {
+          "file": "unit_046.sol",
+          "line": 294,
+          "evidence": "setConverter checks the converter's approval but accepts any _vault."
+        },
+        {
+          "file": "unit_046.sol",
+          "line": 355,
+          "evidence": "withdrawAll selects the recipient from _vaultStrategies and transfers withdrawn assets to it."
+        }
+      ],
+      "reachable_path": [
+        "The strategist calls setConverter for an unapproved recipient, using an approved converter.",
+        "The strategist calls addStrategy for that recipient and an approved strategy controlled by this controller.",
+        "The strategist calls withdrawAll(strategy, address(0)).",
+        "The controller withdraws the strategy's funds and transfers them to the unapproved recipient."
+      ],
+      "preconditions": [
+        "An approved converter exists.",
+        "An approved, funded strategy uses this controller.",
+        "The target recipient's strategy count is below maxStrategies; a zero timeout avoids harvester registration."
+      ],
+      "impact": "The strategist can route strategy principal to a vault or recipient that governance never approved.",
+      "counterevidence_considered": [
+        "onlyStrategist and onlyStrategy restrict callers and strategies, but do not approve the recipient.",
+        "The strategy's onlyController check succeeds for its legitimate controller.",
+        "Manager.setController validates vault approval, but this path does not call it.",
+        "The strategist's documented treasury recovery powers do not authorize arbitrary principal recipients."
+      ],
+      "root_cause": "B3: the strategy-assignment admission decision omits governance approval of the destination vault; the resulting binding is subsequently trusted for withdrawals.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-02",
+      "title": "Legacy controller ignores governance approval of vaults and converters",
+      "authorization_rule": "Strategist-selected vaults and converters must first be approved by governance.",
+      "rule_basis": "Explicit central permission policy in unit_041.sol lines 53–59, reinforced by the corresponding Manager and Controller configuration checks.",
+      "locations": [
+        {
+          "file": "unit_047.sol",
+          "line": 53,
+          "evidence": "setVault is onlyStrategist but assigns _vault without checking manager.allowedVaults."
+        },
+        {
+          "file": "unit_047.sol",
+          "line": 70,
+          "evidence": "setConverter is onlyStrategist but assigns _converter without checking manager.allowedConverters."
+        },
+        {
+          "file": "unit_047.sol",
+          "line": 205,
+          "evidence": "legacyDeposit transfers principal to converter, approves vault, and calls vault.deposit."
+        },
+        {
+          "file": "unit_047.sol",
+          "line": 168,
+          "evidence": "withdraw transfers redeemed assets to the configured converter."
+        }
+      ],
+      "reachable_path": [
+        "The strategist configures an unapproved vault or converter.",
+        "An authorized harvester invokes legacyDeposit, or a MetaVault withdrawal invokes conversion.",
+        "LegacyController sends assets or grants spending approval to the unapproved component."
+      ],
+      "preconditions": [
+        "LegacyController holds legacy assets or vault shares.",
+        "The relevant authorized deposit or withdrawal workflow is invoked.",
+        "The selected component implements the called interface sufficiently for the transaction to complete."
+      ],
+      "impact": "Governance's independent approval requirement is bypassed for components entrusted with legacy principal.",
+      "counterevidence_considered": [
+        "The setters authenticate the strategist; this is a narrower governance-versus-strategist boundary, not an unrestricted setter.",
+        "Harvester and MetaVault caller checks remain effective, but neither validates the selected components.",
+        "A supplied StablesConverter authenticates its callers, not governance approval of itself or the destination vault."
+      ],
+      "root_cause": "B3: configuration decisions validate the strategist but omit the independent resource approvals required by the manager policy.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-03",
+      "title": "Legacy recovery can transfer the vault shares backing user deposits",
+      "authorization_rule": "The strategist's recovery operation is restricted to unsupported tokens, not assets representing legacy deposit principal.",
+      "rule_basis": "Explicit recovery restriction at unit_047.sol lines 93–94; balanceOf explicitly includes the configured vault shares as backing assets.",
+      "locations": [
+        {
+          "file": "unit_047.sol",
+          "line": 94,
+          "evidence": "This only allows the strategist to recover unsupported tokens."
+        },
+        {
+          "file": "unit_047.sol",
+          "line": 105,
+          "evidence": "Recovery excludes only address(token), then transfers the entire selected token balance to _receiver."
+        },
+        {
+          "file": "unit_047.sol",
+          "line": 121,
+          "evidence": "balanceOf includes IERC20(address(vault)).balanceOf(address(this))."
+        },
+        {
+          "file": "unit_047.sol",
+          "line": 212,
+          "evidence": "legacyDeposit deposits principal into the configured vault."
+        }
+      ],
+      "reachable_path": [
+        "An authorized legacyDeposit converts principal into vault shares owned by LegacyController.",
+        "The strategist calls recoverUnsupportedToken(address(vault), receiver).",
+        "The underlying-token exclusion passes and the vault shares are transferred to receiver."
+      ],
+      "preconditions": [
+        "The configured vault token differs from the legacy underlying token.",
+        "LegacyController holds vault shares from deposits."
+      ],
+      "impact": "The strategist can remove user backing assets through an operation explicitly limited to unsupported-token recovery.",
+      "counterevidence_considered": [
+        "onlyStrategist prevents public access but does not satisfy the narrower asset restriction.",
+        "The configured vault shares are demonstrably supported assets: they are acquired by deposits, counted in balanceOf, and redeemed for withdrawals.",
+        "setVault normally withdraws and returns old backing to the MetaVault; recovery bypasses that destination."
+      ],
+      "root_cause": "B3: the recovery decision mistakes exclusion of the underlying token for exclusion of all supported backing assets.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-04",
+      "title": "Harvesters can invest a vault's assets into another vault's strategy",
+      "authorization_rule": "Investment delegation must preserve the strategist-configured vault-to-strategy assignment.",
+      "rule_basis": "Source-supported inference: Controller maintains per-vault strategy lists and a strategy-to-vault mapping; withdrawals select exclusively from the calling vault's configured list.",
+      "locations": [
+        {
+          "file": "unit_046.sol",
+          "line": 118,
+          "evidence": "addStrategy records both the vault's strategy list and _vaultStrategies[_strategy]."
+        },
+        {
+          "file": "unit_043.sol",
+          "line": 151,
+          "evidence": "Vault.earn checks only global strategy approval before forwarding the harvester-selected strategy."
+        },
+        {
+          "file": "unit_046.sol",
+          "line": 419,
+          "evidence": "Controller.earn checks global strategy approval and caller/token binding, but not the strategy's vault assignment."
+        },
+        {
+          "file": "unit_046.sol",
+          "line": 607,
+          "evidence": "Withdrawal selection uses only _vaultDetails[_vault].strategies."
+        }
+      ],
+      "reachable_path": [
+        "An authorized harvester selects vault A and an approved strategy assigned to vault B.",
+        "Vault A forwards funds to its controller.",
+        "Controller.earn sends the funds to B's strategy and credits A's aggregate balance.",
+        "A's withdrawal selection cannot select that strategy; harvest attribution instead uses its assignment to B."
+      ],
+      "preconditions": [
+        "Two vaults use the same controller.",
+        "Vault A has an installed strategy so investEnabled returns true.",
+        "The selected strategy belongs to vault B and accepts calls from that controller.",
+        "The input token matches the strategy's want, or conversion succeeds."
+      ],
+      "impact": "A harvester can override the configured investment scope and leave vault A's credited assets outside its withdrawal route.",
+      "counterevidence_considered": [
+        "Global governance approval establishes that a strategy is usable, not which vault owns its position.",
+        "onlyVault correctly binds the input token to the caller but does not bind the strategy to that vault.",
+        "The strategy's controller check passes when both vaults share a controller.",
+        "No supplied withdrawal path automatically searches unassigned strategies."
+      ],
+      "root_cause": "B3: the earn admission decision omits the vault–strategy relationship, propagating a resource-scope failure into investment and withdrawal routing.",
+      "confidence": "medium"
+    },
+    {
+      "id": "AUTH-05",
+      "title": "Removing a funded strategy strands its withdrawal proceeds in the controller",
+      "authorization_rule": "Removing a strategy must return its funds to the associated vault so authorized shareholders retain a withdrawal path.",
+      "rule_basis": "Explicit removal comment promises to pull funds to the vault; Vault's public withdrawal operation consumes shareholder-owned shares for their backing assets.",
+      "locations": [
+        {
+          "file": "unit_046.sol",
+          "line": 193,
+          "evidence": "removeStrategy removes the strategy from the withdrawal list and deletes its balance and vault mapping."
+        },
+        {
+          "file": "unit_046.sol",
+          "line": 202,
+          "evidence": "The comment promises funds to the vault, but the implementation only calls IStrategy(_strategy).withdrawAll()."
+        },
+        {
+          "file": "unit_063.sol",
+          "line": 196,
+          "evidence": "BaseStrategy.withdrawAll transfers the proceeds to controller, not vault."
+        },
+        {
+          "file": "unit_043.sol",
+          "line": 253,
+          "evidence": "Vault.withdraw calls the controller only if its remaining strategy count is greater than zero."
+        }
+      ],
+      "reachable_path": [
+        "The strategist legitimately removes a vault's last funded strategy.",
+        "The strategy sends its assets to Controller.",
+        "Removal completes without forwarding those assets to the vault.",
+        "A shareholder withdraws; the vault sees zero strategies and cannot retrieve the controller-held proceeds."
+      ],
+      "preconditions": [
+        "The removed strategy is the vault's last strategy and holds principal.",
+        "Strategy withdrawal and harvester removal succeed.",
+        "The vault's idle funds are insufficient to cover shareholder claims."
+      ],
+      "impact": "Shareholders cannot withdraw the stranded backing through the normal exit path; withdrawals can burn shares while paying only the vault's remaining idle assets.",
+      "counterevidence_considered": [
+        "BaseStrategy correctly enforces onlyController, but its recipient is expressly the controller.",
+        "Controller.withdrawAll forwards proceeds, but removeStrategy does not invoke that function.",
+        "Administrative recovery can send controller-held tokens to treasury, not provide the promised shareholder exit.",
+        "Pre-withdrawing or administratively reinstalling a strategy can avoid or repair the condition, but removal does not require either."
+      ],
+      "root_cause": "B6: the removal workflow fails to forward assets from the strategy's controller recipient to the promised vault destination, causing a B7 withdrawal-path failure.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-06",
+      "title": "The maximum permitted token count permanently blocks exits after halting",
+      "authorization_rule": "Halting must continue to allow existing shareholders to withdraw and exit.",
+      "rule_basis": "Explicit: Manager.setHalted states that withdrawals will still work. Manager permits up to 256 tokens per vault.",
+      "locations": [
+        {
+          "file": "unit_041.sol",
+          "line": 29,
+          "evidence": "MAX_TOKENS = 256."
+        },
+        {
+          "file": "unit_041.sol",
+          "line": 431,
+          "evidence": "addToken permits an addition whenever the existing token count is less than MAX_TOKENS."
+        },
+        {
+          "file": "unit_043.sol",
+          "line": 322,
+          "evidence": "balanceOfThis iterates over the token array with a uint8 counter."
+        },
+        {
+          "file": "unit_043.sol",
+          "line": 240,
+          "evidence": "Every withdraw calls balance(), which calls balanceOfThis()."
+        },
+        {
+          "file": "unit_041.sol",
+          "line": 512,
+          "evidence": "Halting promises continued withdrawals; removeToken is nevertheless guarded by notHalted."
+        }
+      ],
+      "reachable_path": [
+        "Governance approves tokens and the strategist legitimately configures 256 distinct tokens for a vault.",
+        "At token index 255, balanceOfThis increments its uint8 counter back to zero instead of terminating.",
+        "All shareholder withdrawals exhaust gas while calculating balance.",
+        "If the strategist halts the protocol, removeToken cannot reduce the list and there is no unhalt operation."
+      ],
+      "preconditions": [
+        "The vault has existing shareholders.",
+        "256 approved, distinct tokens are assigned to it.",
+        "Token balance and decimal queries otherwise succeed.",
+        "Permanent loss of the configuration-repair path additionally requires the protocol to be halted."
+      ],
+      "impact": "Authorized shareholders have no legal completion path for withdrawal in an explicitly permitted configuration, contradicting the promised post-halt exit.",
+      "counterevidence_considered": [
+        "Before halting, the strategist can remove a token to restore operation.",
+        "After halting, Manager configuration changes are blocked and no unhalt function exists.",
+        "WithdrawAll delegates to withdraw, and the helper ultimately invokes the same failing balance calculation.",
+        "This is not merely failure of a large deposit batch: every withdrawal traverses the configured token list."
+      ],
+      "root_cause": "B7: the admitted configuration exceeds the withdrawal loop's representable terminating counter range; halting also disables the available configuration repair.",
+      "confidence": "high"
+    }
+  ],
+  "uncertainties": [
+    "Deployment addresses, active permissions, token counts, and external pool, gauge, router, and token implementations were not supplied; findings describe reachable source-supported configurations, not confirmed deployed conditions.",
+    "Strategy caps are stored but not enforced by earn. Whether they constitute an authorization limit rather than an investment-accounting policy is insufficiently specified.",
+    "Token revocation can prevent withdrawals through checkToken, but the intended revocation exceptions and required exit policy are not specified.",
+    "Voting reserve ordering and downstream use of vote power are not established by the supplied configuration."
+  ],
+  "coverage_limits": [
+    "Static authorization review only; no compilation, execution, deployment inspection, or external research.",
+    "Considered inherited ownership and allowance checks, Merkle recipient binding and claim consumption, ERC677 callback authentication, caller-bound user operations, delegated harvester checks, rollback, and documented administrative powers.",
+    "Financial arithmetic and integration correctness were not treated as authorization flaws without a supported authority boundary or required authorized operation."
+  ]
+}

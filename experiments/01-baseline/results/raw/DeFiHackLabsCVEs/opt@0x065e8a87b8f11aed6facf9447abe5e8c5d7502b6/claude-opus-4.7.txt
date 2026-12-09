@@ -1,0 +1,74 @@
+Looking at this contract, I need to analyze the access control of each function, particularly focusing on functions that handle NFT transfers, payments, and signed orders.
+
+## Analysis
+
+The Exchange contract works with signed meta-transactions. Users sign sell/buy/dutch auction orders, and someone (typically the buyer or seller) calls fillX functions to execute. Let me examine the access control:
+
+### Critical issue in `fillBuyOrder`
+
+Looking at `fillBuyOrder`:
+```solidity
+function fillBuyOrder(
+    address payable buyer,
+    ...
+    address paymentERC20,
+    bytes memory signature,
+    address payable seller  // <-- Anyone can specify ANY seller
+) external payable whenNotPaused nonReentrant {
+    _checkValidERC20Payment(buyer, price, paymentERC20);
+    require(!isOrderCancelled(signature), "This order has been cancelled.");
+    ...
+    require(_validateBuyerSignature(buyOrder, signature), "...");
+    ...
+    _fillBuyOrder(buyOrder, signature, seller);  // <-- seller is unverified
+}
+```
+
+The `seller` parameter is passed to `_fillBuyOrder` without any verification that the caller is the actual seller or that the seller authorized this trade. The signature only validates the buyer's intent — it doesn't bind any particular seller.
+
+In `_fillBuyOrder` → `_transferNFT`, the contract calls `erc721.transferFrom(seller, buyer.buyer, tokenId)`. This will only succeed if `seller` has approved the Exchange (via `setApprovalForAll`).
+
+**The exploit:** Any victim NFT owner who has approved the Exchange (which is normal — every user listing on the marketplace must approve it) can have their NFT taken without their consent. Specifically:
+
+1. Attacker creates a buy order signed by themselves at a tiny price (e.g., 1 wei) for a victim's NFT (or a worthless ERC20 payment).
+2. Attacker calls `fillBuyOrder(...)` passing the victim's address as `seller`.
+3. Signature validation passes (it only checks the buyer signed it).
+4. `_transferNFT` transfers the victim's NFT to the attacker because the victim previously approved the Exchange.
+5. Buyer (attacker) pays themselves the trivial price.
+
+The seller never agreed to sell. The buy order signature only contains: buyer, contractAddress, tokenId, startTime, expiration, price, quantity, paymentERC20 — there is no seller in the signature, so the buyer can target ANY address that has approved the exchange.
+
+### Proof of Concept
+
+```solidity
+// Victim has previously approved the Exchange to manage their NFT (standard for sellers).
+// Attacker:
+// 1. Signs a BuyOrder with: buyer=attacker, contractAddress=NFT, tokenId=victim's tokenId, 
+//    price=1 (wei of any approved ERC20), paymentERC20=cheapToken
+// 2. Calls:
+exchange.fillBuyOrder(
+    payable(attacker),  // buyer
+    nftContract,
+    victimTokenId,
+    0,                  // startTime
+    type(uint256).max,  // expiration
+    1,                  // price = 1 wei
+    1,                  // quantity
+    cheapERC20,
+    attackerSignature,
+    payable(victim)     // <-- arbitrary victim address with approval set
+);
+// Result: victim's NFT transferred to attacker for 1 wei.
+```
+
+### Note on `fillSellOrder` 
+
+`fillSellOrder` is safer because the `seller` IS part of the signed sell order, and `_validateSellerSignature` includes seller in the EIP-712 hash. So the seller must have actually signed an order. Same for `fillDutchAuctionOrder`.
+
+## Vulnerable Function
+
+**Function `fillBuyOrder` (ExchangeV4.sol, the function declared around `function fillBuyOrder(...) external payable whenNotPaused nonReentrant`)**
+
+**Reason:** The `seller` parameter is provided by the caller but is NOT included in the buyer's signed order (the BuyOrder struct & EIP-712 hash do not contain a seller field). Therefore, anyone can craft/submit a buy order on behalf of themselves and supply an arbitrary `seller` address. If that `seller` has previously granted `setApprovalForAll` to the Exchange contract (which every legitimate marketplace seller does), the Exchange will pull their NFT and transfer it to the attacker, with the attacker paying themselves a trivial price. The function must require either (a) `msg.sender == seller`, or (b) a counter-signature from the seller binding the trade, or (c) include `seller` in the EIP-712 buy order so the buyer commits to a specific counterparty (and additionally verify the seller authorized matching). The same logical concern applies to `_fillBuyOrder` (line where it calls `_transferNFT(... seller, buyOrder.buyer ...)`) since it trusts the externally-supplied seller.
+
+Additional minor note: `setRoyalty` calls `Ownable(contractAddress).owner()` without checking that the contract actually implements `owner()` correctly — but since the call would revert on non-Ownable contracts, this is not exploitable for unauthorized royalty changes (the require on owner() return value still protects it).

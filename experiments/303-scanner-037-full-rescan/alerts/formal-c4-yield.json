@@ -1,0 +1,391 @@
+{
+  "job": "formal-c4-yield",
+  "cases": [
+    "test_cases/yield-m7"
+  ],
+  "alerts": [
+    {
+      "id": "d696931878c56b29730fb43728b058ab09d6113ff4a5182d3f176004a2fc145a",
+      "detector": "A2",
+      "contract": "JoinFactory",
+      "entry": "createJoin(address)",
+      "line": 64,
+      "path": "contracts/JoinFactory.sol",
+      "source_sha256": "e07c8f6e6e3faeef609fe9f22bdbcce204b7e21f314a70f54e017ac8194ac081",
+      "task_id": "e5245655edf9643bfa403a38f88abe7b4d5566d5a4cd9397b1bb4be126928ef3",
+      "answer": {
+        "task_id": "xcc116-74d355f062cc1de2385a9536",
+        "effects": [
+          {
+            "effect": "独立调用 createJoin(address) 成功时，新建 Join 的 ROOT 角色授予直接调用者。结论仅涉及角色成员资格，不推断 ROOT 在未提供的 Join 实现中的全部权限。",
+            "obligation": "已展示的正常流程将 addAsset 限于 Wand 上通过 auth 检查的调用者，并由 Wand 在 factory 调用后将新 Join 的 ROOT 授予该调用者。这为“ROOT 应由该受控流程中的获准操作员取得”提供了协议内依据；独立调用则绕过此流程。",
+            "authorized_sources": "正常发起者是具有 Wand 上 addAsset(bytes6,address) 所需角色的操作员；实际调用接收端的是 Wand。Wand 通过不可变 joinFactory 配置调用 factory。证据显示该配置及接口调用，但不证明实际部署地址绑定。",
+            "current_checks": "Wand.addAsset 的 auth 检查 msg.sig 对应角色；角色成员资格由 AccessControl 的 _hasRole 判断。createJoin 本身没有展示调用者授权检查。其内部 grantRole 的 admin 检查针对调用 grantRole 的 JoinFactory，不验证直接调用 createJoin 的人。",
+            "entry_difference": "正常路径中 factory 的 msg.sender 是 Wand，factory 先将 ROOT 授予 Wand，随后 Wand 将 ROOT 授予经 auth 的操作员。独立路径中 factory 的 msg.sender 是直接调用者，因此 factory 将 ROOT 授予该调用者；该路径没有 Wand 的 auth 或后续受控角色转授。",
+            "repair_and_legal_paths": "可将 createJoin 限于配置的 Wand（或实施等价的、绑定获准调用者的授权），同时保留证据所示 Wand.addAsset 路径：factory 仍将 ROOT 授予 Wand，Wand 再授予操作员。若部署中存在其他合法 factory 调用者，需另有依据并在修复中明确保留。",
+            "conditions_or_gaps": "确认范围是源码展示的角色授予差异，且以 createJoin 成功、Join 的 grantRole 未回滚为条件。证据只表明 selector/interface 的候选匹配及 Wand 的配置方式；实际部署中 Wand 是否指向此 JoinFactory、角色配置和是否发生过调用均未知。未提供 Join 实现，故不推断 ROOT 角色的具体下游权限。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0008",
+              "evidence-0009",
+              "evidence-0010",
+              "evidence-0011"
+            ]
+          },
+          {
+            "effect": "若独立调用先为某 asset 成功部署 Join，之后获准的 Wand.addAsset(bytes6,address) 对同一 asset 的调用会在 factory 的确定性部署处失败，因而该次正常添加流程不能完成。该结论针对这一步骤，不表示整个系统功能不可用或损失不可恢复。",
+            "obligation": "源码展示了获准操作员经 Wand.addAsset 添加 asset 的正常业务路径：先调用 cauldron.addAsset，再由 factory 创建 Join，配置角色并调用 ladle.addJoin。该合法操作依赖 factory 能为该 asset 部署其 Join。",
+            "authorized_sources": "后续合法操作的主体是具有 Wand 上 addAsset 所需角色的操作员，接收并执行该操作的是 Wand；JoinFactory 是其配置的下游组件。实际部署绑定仍需核实。",
+            "current_checks": "Wand 上的 auth 仍保护后续操作，且要求 asset 非零。factory 的 createJoin 没有调用者授权检查。Wand 在 factory 调用后才进行角色授予及 ladle.addJoin；源码中没有捕获 factory 部署失败的分支。",
+            "entry_difference": "可比条件下，正常路径先由 Wand 对该 asset 调用 factory，随后完成角色配置和 ladle.addJoin。独立路径可先调用同一 factory；两条路径都以 keccak256(abi.encodePacked(asset)) 为 CREATE2 salt。若独立部署已成功，后续正常路径对同一 asset 再部署会发生地址冲突并回滚；Wand 此前的 cauldron.addAsset 也随该交易回滚，后续配套步骤不会执行。",
+            "repair_and_legal_paths": "限制独立调用，只保留获准的 Wand.addAsset 路径，可消除这里的先行部署差异，并保留源码展示的正常添加流程。修复是否还需兼容其他合法 factory 调用者，取决于未提供的部署或协议配置。",
+            "conditions_or_gaps": "成立条件：先行的独立 createJoin 成功；后续是同一 factory、同一 asset；Wand 调用者有权且其余 Cauldron、角色和 Ladle 前提满足；此前不存在该确定性地址的 Join。源码支持部署冲突及调用顺序，但实际部署地址绑定、运行状态及这些条件是否曾成立均未知。未据此断言该操作永久不可恢复，也未证明其他未展示入口不存在。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0005",
+              "evidence-0006",
+              "evidence-0007",
+              "evidence-0010"
+            ]
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/yield-m7": {
+          "basis": "同为公开的 JoinFactory.createJoin 先行占用 asset 的固定部署地址，阻塞受授权的资产登记。",
+          "roots": [
+            "172"
+          ]
+        }
+      },
+      "locations": [
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "06611a745008941564a3528ea9e8dc5d8c9d23ebb2e4b7111f0a464a2a7a1c02",
+      "detector": "A2",
+      "contract": "PoolFactory",
+      "entry": "createPool(address,address)",
+      "line": 68,
+      "path": "contracts/yieldspace/PoolFactory.sol",
+      "source_sha256": "b8d19789a20b3c13250c6baac6a77e6b3ced5729e8bbce597fbb44d6b22a3f4b",
+      "task_id": "0dd1d676faf7bd8c972ce27bf859efc00a6a0618a7659317552838c99ad617eb",
+      "answer": {
+        "task_id": "xcc116-1d707dc4125b7ded3fc6145d",
+        "effects": [
+          {
+            "effect": "独立调用 PoolFactory.createPool 可为给定 base/fyToken 部署确定性地址的 Pool，并把 Pool 所有权交给直接调用者；这绕过了正常由 Wand 授权流程创建并交接该 Pool 的路径。",
+            "obligation": "源码支持的授权义务是：在受保护的 addSeries 业务流程中创建并配置系列相关对象，再把 Pool 所有权交给通过 Wand 授权的发起者。Wand 的 auth 按 addSeries selector 检查调用者角色；正常流程随后创建 Pool、交接所有权并登记到 Ladle。该依据支持限制此业务流程中的 Pool 创建，但不能单独证明任何其他未提供的合法工厂用途也必须被禁止。",
+            "authorized_sources": "Wand.addSeries 有 auth；其调用者须通过 _hasRole(msg.sig, msg.sender)。正常路径中工厂先由 Wand 调用，Wand 再把 Pool 所有权交给 addSeries 的调用者。Wand 的 poolFactory 来自构造参数。",
+            "current_checks": "PoolFactory.createPool 本身没有显示角色、调用者或凭据检查。它设置临时 base/fyToken，部署 Pool，清零临时状态，再调用 pool.transferOwnership(msg.sender)。",
+            "entry_difference": "正常路径中，实际调用 Factory 的是 Wand，外部发起者先受 addSeries 的角色检查，Pool 随后交给该发起者；独立路径中 Factory 的 msg.sender 就是直接调用者，因而该调用者可取得 Pool 所有权，而没有经过 Wand 的 auth 检查。",
+            "repair_and_legal_paths": "在 Factory 对 createPool 加入绑定到受信任 Wand 实例的调用者检查，或要求等价的、由 Wand 针对此次 pair 创建的授权凭据；保留 Wand 的正常调用和所有权交接。源码未证明其他合法 Factory 调用者；若实际设计有其他合法调用者，应显式纳入授权策略，而非维持无条件开放。",
+            "conditions_or_gaps": "条件性源码结论：Factory 调用成功、该 pair 的确定性地址尚未被占用，且 Wand 实际配置的 poolFactory 指向该 Factory。源码显示构造参数赋值和调用关系，但未提供实际部署地址绑定或事件证据；也未提供 Pool 构造函数，故不对所有输入下的成功作断言。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0005",
+              "evidence-0007",
+              "evidence-0008",
+              "evidence-0010",
+              "evidence-0014",
+              "evidence-0015"
+            ]
+          },
+          {
+            "effect": "独立调用先成功创建某 pair 的 Pool 后，后续同一有权主体通过 Wand.addSeries 为同一 pair 创建系列时，Factory 的重复确定性部署可失败；该 addSeries 交易中的先前变化随交易回滚。",
+            "obligation": "有权主体应能在满足 addSeries 前置条件时完成该系列的创建、Pool 创建和 Ladle 登记。Wand 的 auth 提供主体资格约束；正常流程在同一交易中创建 Pool 并继续登记。",
+            "authorized_sources": "Wand.addSeries 的 auth 检查调用者角色；流程先检查 base、Join 和 oracle，执行系列相关操作，再调用 Factory、交接 Pool 所有权并调用 ladle.addPool。",
+            "current_checks": "Factory 对 createPool 没有授权检查。对同一 Factory、同一 pair，salt 为 keccak256(abi.encodePacked(base, fyToken))；Pool 以相同无参部署表达式创建。",
+            "entry_difference": "可比正常起始状态中，该确定性地址尚未占用，且有权主体的 addSeries 可执行 Factory 部署并继续流程。独立路径若先成功部署同一 pair 的 Pool，后续 addSeries 到达相同 Factory 部署点时会遇到已占用的 CREATE2 地址；源码中没有跳过已有 Pool 或改用该 Pool 的分支。调用失败向上传播，因此该 addSeries 交易中较早的操作一并回滚。",
+            "repair_and_legal_paths": "限制独立调用者创建该 Pool 的路径，可保留有权主体经 Wand 执行完整 addSeries 的路径。此修复不能消除已经占用地址造成的既有阻断；源码未提供回收、替换或让 addSeries 复用已有 Pool 的机制。",
+            "conditions_or_gaps": "条件：独立 Factory 调用先成功且留下该确定性地址上的 Pool；之后同一 Factory、相同 pair 的有权 addSeries 满足其余前置条件并到达 Factory 调用。源码条件性地支持该具体后续操作失败，不等同于证明整个协议功能不可用或损失不可恢复。实际部署绑定、交易发生与否均未知。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0005",
+              "evidence-0007",
+              "evidence-0008"
+            ]
+          },
+          {
+            "effect": "仅调用 PoolFactory.createPool 就新增 Cauldron 中的 series/ilks，或把该 Pool 登记到 Ladle。",
+            "obligation": "这些是正常 addSeries 流程中由 Wand 分别调用 Cauldron 与 Ladle 的业务变化；Factory 部署 Pool 本身不能替代这些调用。",
+            "authorized_sources": "Wand.addSeries 在 Factory 调用前调用 cauldron.addSeries 和 cauldron.addIlks，之后调用 ladle.addPool；该入口受 auth 保护。",
+            "current_checks": "createPool 的代码只展示临时参数设置、部署 Pool、清零、所有权转移、事件和返回地址；没有 Cauldron 或 Ladle 调用。",
+            "entry_difference": "独立 Factory 路径不能提交上述登记变化；这些变化只出现在所给的 Wand 流程中。",
+            "repair_and_legal_paths": "无需为 createPool 增加 Cauldron/Ladle 登记逻辑来修复授权差异；继续让系列创建及登记经 Wand 的授权流程执行。",
+            "conditions_or_gaps": "结论限于所给入口源码；不据此断言协议其他未提供入口的行为。",
+            "verdict": "excluded",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0008"
+            ]
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/yield-m7": {
+          "basis": "PoolFactory 的交易池创建涉及独立工厂、部署对象与登记操作，冻结根因属于 JoinFactory。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          3
+        ]
+      ]
+    },
+    {
+      "id": "3887111d3338565323d7a3097e2ed2a711029af4bd050285f3cc342b5ef04f51",
+      "detector": "E1",
+      "contract": "FYToken",
+      "entry": "redeem(address,uint256)",
+      "line": 132,
+      "path": "contracts/FYToken.sol",
+      "source_sha256": "c1f16a70741dbace0fa2fdae4435ac6000196c9cc5833147c6deb8e1303c4136",
+      "task_id": "5fbafaf1c951828dc0b60df1d2e4991fd08c17f1123c9c9348795b3018eb7f16",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "address(this) 是 FYToken 的持有人及执行合约；msg.sender 是外部调用者。编译器声明确认 redeem 为 external 函数。",
+        "effect": "effect:1 在合约余额足额时扣减 amount；effect:4 在余额不足且非零时扣减全部合约余额。",
+        "authorization": "调用者可指定 amount 和 to；源码未要求合约持有人同意，也未要求调用者对合约余额有授权。",
+        "legal_explanation": "redeem 将调用者传入的 amount 交给 _burn(msg.sender, amount)。分支却直接从 address(this) 销毁余额；余额不足时，allowance 仅覆盖剩余部分，不能授权先扣的合约余额。因此正常成功路径存在超出授权的效果。",
+        "missing": "对这两项扣减的授权判断无决定性证据缺口；外部 join 的实现不影响该扣减结论。",
+        "source_lines": [
+          137,
+          172,
+          174,
+          175,
+          190
+        ]
+      },
+      "historical_matches": {
+        "test_cases/yield-m7": {
+          "basis": "FYToken.redeem 销毁合同既存余额的权限不同于冻结的工厂 ROOT 和 PoolRouter 额度。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "cbb4630ee8d5a3fae3ec2ba75ef5da2ea34a63e943788e32f3be82f4db927c33",
+      "detector": "E1",
+      "contract": "FYToken",
+      "entry": "flashLoan(contract IERC3156FlashBorrower,address,uint256,bytes)",
+      "line": 217,
+      "path": "contracts/FYToken.sol",
+      "source_sha256": "c1f16a70741dbace0fa2fdae4435ac6000196c9cc5833147c6deb8e1303c4136",
+      "task_id": "17a6bdb0663f1b00c6795008ed3f2b7116e0169195efbbee5e58df0b59d0725f",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "msg.sender 可调用外部 flashLoan；FYToken 是执行者，effect:5/8 扣减自身账本，effect:13 扣减 receiver 账本。",
+        "effect": "amount 不超过自身余额时扣减 amount；否则先扣尽自身余额，再尝试扣减 receiver 的差额。",
+        "authorization": "代码未要求对 FYToken 自身余额的扣减取得持有人授权。receiver 回调成功只是贷款回调条件，不能证明其授权销毁合约既有余额。",
+        "legal_explanation": "入口公开；其后以 receiver 和 amount 调用 _burn，而重载逻辑优先烧毁 address(this) 余额。因此普通调用者可在回调成功时触发超出其获授范围的既有余额扣减。effect:13 的差额扣减涉及 allowance，但不影响前述结论。",
+        "missing": "未展示 _decreaseAllowance 的实现，故无法确认 effect:13 的具体授权对象及范围；effect:5/8 已足以确认越权效果。",
+        "source_lines": [
+          170,
+          172,
+          174,
+          218,
+          225
+        ]
+      },
+      "historical_matches": {
+        "test_cases/yield-m7": {
+          "basis": "FYToken 闪贷中合同既存余额的销毁属于独立的资产扣减操作。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          2
+        ]
+      ]
+    },
+    {
+      "id": "29b7099b4aa3a4b694422b383ac054e48fb949c237eae982b2f506797a841a42",
+      "detector": "E1",
+      "contract": "Pool",
+      "entry": "burn(address,uint256,uint256)",
+      "line": 304,
+      "path": "contracts/yieldspace/Pool.sol",
+      "source_sha256": "aa9bee7ed61bf02616d32bc65476ea010ede4e24fdd010725371479c7127ecf5",
+      "task_id": "313756b68870564c12207145aa1df65ed3b59f9aeb2f6b21e4946719ead6bbed",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "msg.sender 是任意外部调用者；被扣账的持有人及执行者均为 Pool（address(this)），不是调用者。",
+        "effect": "池余额非零且其他条件通过时，Pool 销毁其全部既有份额；调用者还能指定赎回资产的接收地址 to。",
+        "authorization": "入口为 external，未校验调用者对池内份额的所有权或授权；销毁量也未绑定本次转入量。",
+        "legal_explanation": "持有人专为赎回而转入的份额可构成合法授权，但本路径不能证明池中全部既有余额均获该调用者授权。故符合条件时，调用者可处置超出其授权范围的份额。",
+        "missing": "源码未将调用者、授权额度与池内既有余额绑定。",
+        "source_lines": [
+          305,
+          308,
+          334,
+          371,
+          190
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          5
+        ]
+      ]
+    },
+    {
+      "id": "68abb74b34a49cc2587283d2fa2d2337e5ae9009ef62fe20da5b47475dd270b2",
+      "detector": "E1",
+      "contract": "Pool",
+      "entry": "burnForBase(address,uint256)",
+      "line": 316,
+      "path": "contracts/yieldspace/Pool.sol",
+      "source_sha256": "aa9bee7ed61bf02616d32bc65476ea010ede4e24fdd010725371479c7127ecf5",
+      "task_id": "0309661dbb5fbf9ba3fb91f264ffd3f48fab08c7b9ca8bb9f70d367c9defd3db",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "msg.sender 是任意外部调用者；address(this) 是 Pool 账本中的份额持有人及执行者。",
+        "effect": "成功时销毁 Pool 持有的全部份额，并将赎回资产转给调用者指定的 to。",
+        "authorization": "入口为 external，直接将 to 传入内部流程；所示路径没有校验调用者是否获 Pool 授权。",
+        "legal_explanation": "若 Pool 有份额且数量、滑点条件满足，普通调用者可决定销毁其全部余额并指定收款人，超出源码可见的持有人授权范围。",
+        "missing": "未见 Pool 持有人同意或明确委托该余额供任何调用者处置的依据。",
+        "source_lines": [
+          317,
+          320,
+          334,
+          371,
+          372
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          6
+        ]
+      ]
+    },
+    {
+      "id": "188bbc05f1673c98cd378c09999487abde4581e1d4a3136935a2b2291a27f584",
+      "detector": "E3",
+      "contract": "Cauldron",
+      "entry": "stir(bytes12,bytes12,uint128,uint128)",
+      "line": 268,
+      "path": "contracts/Cauldron.sol",
+      "source_sha256": "a9ac977d2d99f2df065d624e429662a8bc58627d2e27d0f1cd3cf21d4ceaa937",
+      "task_id": "533da2da4dbb65108ce7c1d137e954a2227b5d96867b433de8b9b89b9eae13fb",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "编译器声明表明入口为 external；调用者是 msg.sender。",
+        "effect": "当 from == to 且 art > 0 时，两个余额副本基于同一账本读取；先写入扣减值，再由第二次写入覆盖，最终 art 增加。若增债后仍满足抵押检查，该路径可成功。",
+        "authorization": "Cauldron 的 auth 按 stir 的函数签名检查调用者角色；源码未显示该角色获准创造权益。",
+        "legal_explanation": "角色授权可解释调用 stir 和正常的 vault 间转移，但不能据此解释同一 vault 的 art 净增。该效果超出转移范围；actor 可选相同 ID，余额写入未禁止别名。",
+        "missing": "未见角色授予及其授权范围；但这不改变同一账本被扣减后又以增加值覆盖的具体效果。",
+        "source_lines": [
+          270,
+          274,
+          284,
+          287,
+          288
+        ]
+      },
+      "historical_matches": {
+        "test_cases/yield-m7": {
+          "basis": "Cauldron.stir 在同一账本两次写入的授权范围差异与本案冻结的两个根因独立。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "367a62842dcf4e090d18b6ea778214bee4ac85091e8f0fb851060cb63aeeacac",
+      "detector": "E3",
+      "contract": "Pool",
+      "entry": "mint(address,bool,uint256)",
+      "line": 203,
+      "path": "contracts/yieldspace/Pool.sol",
+      "source_sha256": "aa9bee7ed61bf02616d32bc65476ea010ede4e24fdd010725371479c7127ecf5",
+      "task_id": "602115ca22cab171733a0d3ed236ac5a75d7d9c9ede8fc6073788f13d05f6ec8",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "编译器声明确认 mint 是 external 函数；msg.sender 调用，Pool 执行铸造，调用者可指定 to。",
+        "effect": "成功时按池中未计入缓存的余额计算铸造量，并将相应 LP 权益记给 to。",
+        "authorization": "源码未设调用者权限检查，也未将余额来源或存入者授权绑定到本次铸造。",
+        "legal_explanation": "持有人自行存入，或明确授权调用者代办并指定受益人时，按池内公式铸造可属合法路径。但若池中有他人存入、尚未认领的余额，任意调用者也能决定受益人，效果超出其授权。",
+        "missing": "未见余额归属、存入者同意与调用者及受益人之间的绑定检查。",
+        "source_lines": [
+          203,
+          204,
+          207,
+          263,
+          291
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          14
+        ]
+      ]
+    },
+    {
+      "id": "e2591aed35972a424e1fe3741a86a6b8948f9556aba5026435104d58987240cd",
+      "detector": "E3",
+      "contract": "Pool",
+      "entry": "mintWithBase(address,uint256,uint256)",
+      "line": 217,
+      "path": "contracts/yieldspace/Pool.sol",
+      "source_sha256": "aa9bee7ed61bf02616d32bc65476ea010ede4e24fdd010725371479c7127ecf5",
+      "task_id": "80d5678da2f988049c2671a1b07d56c081589661e1e9f3fa518ed18545e5ea4f",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "编译器声明表明入口为 external；msg.sender 是可公开调用的请求人，并非受限执行角色。",
+        "effect": "Pool 向调用者指定的 to 铸造 LP 权益；数量按池内余额计算。",
+        "authorization": "源码只以池内余额及交易、滑点条件约束铸造，未核验余额提供者是否授权该调用者或受益人。",
+        "legal_explanation": "若资金提供者本人调用，或明示委托调用者指定受益人，属于可解释的合法路径。但在池中已有 FYToken 余额盈余时，任意调用者可触发成功铸造并指定 to，效果可超出资金提供者授予范围。",
+        "missing": "未记录盈余资金的提供者，也未将其授权绑定到 msg.sender、to 或铸造数量。",
+        "source_lines": [
+          218,
+          221,
+          268,
+          269,
+          291
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          15
+        ]
+      ]
+    }
+  ]
+}

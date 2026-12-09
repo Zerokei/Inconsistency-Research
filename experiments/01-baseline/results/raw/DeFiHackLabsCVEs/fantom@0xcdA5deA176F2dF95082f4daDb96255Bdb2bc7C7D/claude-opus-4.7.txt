@@ -1,0 +1,127 @@
+Analyzing the ReaperVaultV2 contract for access control issues:
+
+## Analysis
+
+The contract implements a role-based cascading access control with roles: STRATEGIST, GUARDIAN, ADMIN, DEFAULT_ADMIN_ROLE. The `_atLeastRole` function enforces role checks.
+
+Key functions analyzed:
+- `addStrategy`: protected by `_atLeastRole(DEFAULT_ADMIN_ROLE)` ✓
+- `updateStrategyAllocBPS`: protected by STRATEGIST ✓
+- `revokeStrategy`: protected by GUARDIAN unless caller is the strategy itself ✓
+- `setWithdrawalQueue`: protected by STRATEGIST ✓
+- `updateWithdrawMaxLoss`: protected by STRATEGIST ✓
+- `updateTvlCap`: protected by ADMIN ✓
+- `removeTvlCap`: protected by ADMIN ✓
+- `setEmergencyShutdown`: protected by GUARDIAN/ADMIN ✓
+- `inCaseTokensGetStuck`: protected by STRATEGIST ✓
+- `setLockedProfitDegradation`: protected by STRATEGIST ✓
+- `report`: only callable by active strategies (via `strategy.activation != 0` check) ✓
+- `availableCapital`: view function, uses msg.sender as strategy address ✓
+
+### Vulnerability Found:
+
+**`report` function (lines ~410-470 in MainContractFlattened.sol / ReaperVaultV2.sol)**
+
+The `report` function does have a check `require(strategy.activation != 0, "Only active strategies can report");`, which restricts it to registered strategies. However, looking deeper:
+
+The function performs `IERC20Metadata(asset).safeTransferFrom(stratAddr, address(this), freeWantInStrat - credit);` which requires allowance from the strategy. So this is also bounded.
+
+Let me re-look more carefully... Actually, the access control here looks consistent.
+
+### Real Issue: `revokeStrategy`
+
+```solidity
+function revokeStrategy(address strategy) external {
+    if (!(msg.sender == strategy)) {
+        _atLeastRole(GUARDIAN);
+    }
+    ...
+}
+```
+
+This is intentional - allows a strategy to self-revoke or guardian to revoke. This is fine.
+
+### Issue with `_atLeastRole` logic
+
+Looking at `_atLeastRole`:
+```solidity
+for (uint256 i = 0; i <= specifiedRoleIndex; i = _uncheckedInc(i)) {
+    if (hasRole(cascadingAccess[i], msg.sender)) {
+        break;
+    } else if (i == specifiedRoleIndex) {
+        revert();
+    }
+}
+```
+
+This logic is correct - iterates through all higher-or-equal-privilege roles.
+
+## Output
+
+After thorough analysis of the ReaperVaultV2 contract, **no significant access control issues** are found. The contract properly uses:
+
+1. The cascading role system via `_atLeastRole` for all privileged operations
+2. The `report` and `availableCapital` functions are restricted to registered strategies via the `activation` check (and economic constraints with safeTransferFrom requiring approval).
+3. `revokeStrategy` allows self-revocation by strategies, which is by design.
+4. `addStrategy` is properly gated by DEFAULT_ADMIN_ROLE.
+5. ERC4626 user-facing functions (`deposit`, `mint`, `withdraw`, `redeem`) correctly burn the owner's shares (using `_burn(owner, shares)`).
+
+### Potential Concern: `withdraw` and `redeem` functions
+
+Looking at `withdraw(uint256 assets, address receiver, address owner)` and `redeem(uint256 shares, address receiver, address owner)`:
+
+```solidity
+function withdraw(uint256 assets, address receiver, address owner) external nonReentrant returns (uint256 shares) {
+    require(assets != 0, "please provide amount");
+    shares = previewWithdraw(assets);
+    _withdraw(assets, shares, receiver, owner);
+    return shares;
+}
+
+function redeem(uint256 shares, address receiver, address owner) public nonReentrant returns (uint256 assets) {
+    require(shares != 0, "please provide amount");
+    assets = previewRedeem(shares);
+    return _withdraw(assets, shares, receiver, owner);
+}
+```
+
+And `_withdraw` calls `_burn(owner, shares)` directly **without checking if msg.sender is the owner or has allowance from the owner**.
+
+**This is a critical access control issue**: Per ERC4626 spec, when `msg.sender != owner`, the caller must have allowance from `owner`. The contract burns shares from arbitrary `owner` accounts without verifying caller permission.
+
+### Vulnerable Functions:
+
+1. **Function `withdraw` (ReaperVaultV2.sol, lines ~278-283)** has access control issues. Reason: The function accepts an arbitrary `owner` parameter and passes it to `_withdraw`, which calls `_burn(owner, shares)` without checking that `msg.sender == owner` or that `msg.sender` has sufficient allowance from `owner`. As a result, **any user can burn another user's vault shares and steal their underlying assets** by setting themselves as the `receiver`. The ERC4626 specification mandates allowance checking when caller is not the owner.
+
+2. **Function `redeem` (ReaperVaultV2.sol, lines ~363-367)** has the same access control issue. Reason: Same as above — it forwards to `_withdraw` which burns `owner`'s shares without any caller authorization check, allowing anyone to redeem any user's shares to themselves as receiver.
+
+### Proof of Concept:
+
+```solidity
+// Alice has deposited and holds 1000 vault shares (owner = Alice)
+// Bob (attacker) calls:
+vault.withdraw(amountAssets, bob, alice);
+// Or:
+vault.redeem(1000, bob, alice);
+
+// In _withdraw:
+// _burn(alice, shares);  -- burns Alice's shares
+// IERC20Metadata(asset).safeTransfer(bob, assets);  -- sends assets to Bob
+
+// Bob steals Alice's funds with no allowance/approval
+```
+
+### Fix:
+
+Add the standard ERC4626 allowance check, e.g.:
+```solidity
+if (msg.sender != owner) {
+    uint256 allowed = allowance(owner, msg.sender);
+    if (allowed != type(uint256).max) {
+        require(allowed >= shares, "Insufficient allowance");
+        _approve(owner, msg.sender, allowed - shares);
+    }
+}
+```
+
+This should be added at the start of `_withdraw` (or in `withdraw`/`redeem` before calling `_withdraw`).

@@ -1,0 +1,63 @@
+# Access Control Audit Report
+
+## Analysis
+
+I analyzed the `DxBurnToken` contract for access control issues. The contract uses `Ownable` pattern with `onlyOwner` modifier for sensitive operations like setting fees, dev wallet, and excluding accounts from fees.
+
+Looking at the public/external functions, most state-modifying admin functions correctly use `onlyOwner`. However, there is one notable issue:
+
+## Vulnerability Found
+
+### 1. Function `burn` (DxBurnToken.sol, lines ~556-558 / `function burn(uint256 _value) public`)
+
+```solidity
+function burn(uint256 _value) public {
+    _burn(msg.sender, _value);
+}
+```
+
+While `burn` itself burns the caller's own tokens (which is intended behavior), the underlying `_burn` function has a critical accounting flaw that any user can exploit:
+
+```solidity
+function _burn(address _addr, uint256 _value) private {
+    require(_value <= _rOwned[_addr]);
+    _rOwned[_addr] = _rOwned[_addr].sub(_value);
+    _tTotal = _tTotal.sub(_value);   // <-- decreases total supply directly
+    emit Transfer(_addr, dead, _value);
+}
+```
+
+**Reason:** The `burn` function is callable by anyone (no access control), and it subtracts `_value` directly from `_tTotal` (the total token supply). However, `_value` here is supplied by the user as a *token amount* but is being subtracted from `_rOwned` (which is in *reflection units*, where `_rOwned ≈ _tOwned * rate`, with `rate` being a very large number ≈ `MAX/_tTotal`).
+
+This means a user holding a tiny amount of tokens can call `burn` with a value far exceeding `_tTotal` (since `_rOwned` of any holder is enormous in reflection units). The function will then underflow/revert on `_tTotal.sub(_value)`, OR — more critically — a malicious caller can pass a value <= `_rOwned[caller]` and cause `_tTotal` to underflow (revert) or, if chosen carefully (≤ `_tTotal`), drastically reduce the total supply, inflating every other holder's reflected balance and breaking the token's economic invariants. Anyone can essentially destroy the total supply accounting for the entire token.
+
+### 2. Function `_burn` (called from `_transferStandard`, `_transferToExcluded`, `_transferFromExcluded`, `_transferBothExcluded`)
+
+The same `_burn` flaw is invoked during normal transfers using `tBurn` (a token amount) being treated as both an `_rOwned` decrement and a `_tTotal` decrement. While not directly an access-control bug, it is exposed by every transfer—any user calling `transfer` triggers this path.
+
+## Summary
+
+| # | Function | Line | Issue |
+|---|----------|------|-------|
+| 1 | `burn(uint256)` | `function burn(uint256 _value) public { _burn(msg.sender, _value); }` | No access control + value-unit confusion in `_burn` allows any caller to arbitrarily reduce `_tTotal` (total supply), corrupting reflection accounting and inflating other holders' balances. Should restrict the value to be in token units and properly convert reflection<->token, or restrict to `onlyOwner`. |
+
+### Proof of Concept
+
+```solidity
+// Attacker holds even 1 token
+// _rOwned[attacker] ≈ 1 * (MAX / _tTotal)  -> enormous number
+// Attacker calls:
+token.burn(_tTotal - 1);
+// require(_value <= _rOwned[attacker]) passes (since _rOwned is huge)
+// _rOwned[attacker] -= (_tTotal - 1)  -> still positive
+// _tTotal -= (_tTotal - 1)            -> _tTotal becomes 1
+// Now totalSupply() == 1, but every other holder still has huge _rOwned,
+// so balanceOf(other) (which divides _rOwned by rate) explodes,
+// since rate = rSupply / tSupply and tSupply collapsed to 1.
+```
+
+After this call, `totalSupply()` returns 1 while reflection-based `balanceOf` for other holders inflates astronomically — completely breaking the token economics. The `burn` entry point lacks any access control or unit conversion safeguards needed to prevent this.
+
+### Recommendation
+
+- Either restrict `burn` to `onlyOwner`, **or** (preferably) re-implement `_burn` to take a token amount, properly translate to reflection units via `_getRate()`, update `_rOwned`/`_tOwned` accordingly, and only decrement `_tTotal` by the token amount (not a reflection amount).

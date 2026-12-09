@@ -1,0 +1,1 @@
+../../graphs/compact_graph_objects.py

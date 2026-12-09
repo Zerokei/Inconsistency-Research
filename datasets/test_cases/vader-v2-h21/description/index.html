@@ -1,0 +1,293 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{max-width:1100px;margin:2rem auto;padding:0 1.2rem;font:16px/1.65 system-ui,sans-serif;color:#20242a}h1,h2,h3{line-height:1.25}section{margin:2rem 0;padding:1rem;border:1px solid #d8dee7;border-radius:8px}code,pre{font-family:ui-monospace,SFMono-Regular,monospace}code{background:#f0f2f5;padding:.1em .25em;border-radius:3px}pre{overflow:auto;background:#f6f8fa;padding:1rem;border-radius:6px;max-width:100%}.source-line{display:block;white-space:pre;min-width:max-content}.line-no{display:inline-block;width:4.5em;color:#778196;text-align:right;margin-right:1em;user-select:none}table{border-collapse:collapse;width:100%;display:block;overflow-x:auto}th,td{border:1px solid #ccd3dd;padding:.55rem;vertical-align:top}th{background:#f3f5f8}aside{margin:.5rem 0 1rem 1rem;padding:.5rem .8rem;border-left:3px solid #8aa4c7;background:#f8faff}dl{display:grid;grid-template-columns:minmax(8rem,20%) 1fr;gap:.3rem 1rem}dt{font-weight:700}dd{margin:0}details{margin:.5rem 0}a{overflow-wrap:anywhere}</style>
+<title>借用用户授权扣款，把铸造权益发给攻击者</title><body>
+<article id="case" data-record-type="case" data-case-id="vader-v2-h21" data-status="classified" data-legacy-id="vader-v2-h21">
+<h1>借用用户授权扣款，把铸造权益发给攻击者</h1>
+<p data-field="shortDescription" data-legacy-json="&quot;在 Vader V2 H-21 中，`VaderPoolV2.mintFungible()` 和 `mintSynth()` 允许任意调用者指定付款账户 `from` 与权益接收者 `to`，并以池合约身份从 `from` 执行 `transferFrom()`，却未验证调用者是否有权发起这笔资产操作。因此，在用户对池的 allowance、余额及相关业务条件满足时，第三方可以消耗用户已有授权，将其代币投入池中，并把对应的 LP 或合成资产铸给自己，使付款用户失去资产而未获得对应权益，形成 Unauthorized Asset Disposition：无权第三方决定他人资产的投入及新权益归属。&quot;">在 Vader V2 H-21 中，<code>VaderPoolV2.mintFungible()</code> 和 <code>mintSynth()</code> 允许任意调用者指定付款账户 <code>from</code> 与权益接收者 <code>to</code>，并以池合约身份从 <code>from</code> 执行 <code>transferFrom()</code>，却未验证调用者是否有权发起这笔资产操作。因此，在用户对池的 allowance、余额及相关业务条件满足时，第三方可以消耗用户已有授权，将其代币投入池中，并把对应的 LP 或合成资产铸给自己，使付款用户失去资产而未获得对应权益，形成 Unauthorized Asset Disposition：无权第三方决定他人资产的投入及新权益归属。</p>
+<section data-record-type="background" data-field="background"><h2>背景</h2><div data-field="background" data-legacy-json="[&quot;Vader V2 的池合约支持双边存款铸造可转让 LP，也支持存入 nativeAsset 铸造合成资产。用户的代币先通过 transferFrom 进入池中，池再把对应权益铸给接收者。&quot;,&quot;from 是付款账户，to 是新权益接收者。池允许可信 Router 代用户传递这些参数，因此必须限制能这样代操作的调用者。ERC-20 allowance 只表示用户允许池扣款，不表示任意第三方都能决定资金用途和权益归属。&quot;]"><ul><li><span data-field="background" data-legacy-json="&quot;Vader V2 的池合约支持双边存款铸造可转让 LP，也支持存入 nativeAsset 铸造合成资产。用户的代币先通过 transferFrom 进入池中，池再把对应权益铸给接收者。&quot;">Vader V2 的池合约支持双边存款铸造可转让 LP，也支持存入 nativeAsset 铸造合成资产。用户的代币先通过 transferFrom 进入池中，池再把对应权益铸给接收者。</span></li><li><span data-field="background" data-legacy-json="&quot;from 是付款账户，to 是新权益接收者。池允许可信 Router 代用户传递这些参数，因此必须限制能这样代操作的调用者。ERC-20 allowance 只表示用户允许池扣款，不表示任意第三方都能决定资金用途和权益归属。&quot;">from 是付款账户，to 是新权益接收者。池允许可信 Router 代用户传递这些参数，因此必须限制能这样代操作的调用者。ERC-20 allowance 只表示用户允许池扣款，不表示任意第三方都能决定资金用途和权益归属。</span></li></ul></div></section>
+<section data-record-type="roles" data-field="roles"><h2>角色</h2><div data-field="roles" data-legacy-json="[{&quot;actor&quot;:&quot;付款用户&quot;,&quot;role&quot;:&quot;持有 nativeAsset/foreignAsset，并已向 VaderPoolV2 提供足够 allowance。&quot;},{&quot;actor&quot;:&quot;Router&quot;,&quot;role&quot;:&quot;预期的业务转调入口，其他池操作使用 onlyRouter 限制这一身份。&quot;},{&quot;actor&quot;:&quot;攻击者&quot;,&quot;role&quot;:&quot;直接调用池的公开铸造入口，把 from 设为受害者、to 设为自己。&quot;}]"><ul><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;付款用户&quot;,&quot;role&quot;:&quot;持有 nativeAsset/foreignAsset，并已向 VaderPoolV2 提供足够 allowance。&quot;}"><dt>付款用户</dt><dd>持有 nativeAsset/foreignAsset，并已向 VaderPoolV2 提供足够 allowance。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;Router&quot;,&quot;role&quot;:&quot;预期的业务转调入口，其他池操作使用 onlyRouter 限制这一身份。&quot;}"><dt>Router</dt><dd>预期的业务转调入口，其他池操作使用 onlyRouter 限制这一身份。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;攻击者&quot;,&quot;role&quot;:&quot;直接调用池的公开铸造入口，把 from 设为受害者、to 设为自己。&quot;}"><dt>攻击者</dt><dd>直接调用池的公开铸造入口，把 from 设为受害者、to 设为自己。</dd></dl></li></ul></div></section>
+<section data-record-type="description" data-field="description"><h2>问题说明</h2><div data-field="description" data-legacy-json="[&quot;mintFungible() 允许任意调用者提供 from 和 to，直接从 from 扣取 nativeDeposit 与 foreignDeposit，最后调用 lp.mint(to, liquidity)。它检查 LP 包装器存在及铸造量大于零，却不检查调用者是否有权处置 from 的资产。&quot;,&quot;mintSynth() 存在相同缺口：支持币种与 nonReentrant 检查不能约束付款主体，nativeAsset 仍从任意 from 扣取，合成资产却铸给任意 to。攻击者无需控制 Router，也不需要获得受害者对自己的 allowance。&quot;,&quot;利用前提是受害者对池的 allowance、余额以及所选池的业务条件足以完成交易。成功后受害者钱包代币进入池，攻击者取得新 LP 或合成资产的所有权；这与仅替用户存款且权益仍归用户的情形不同。&quot;,&quot;本例归入 Unauthorized Asset Disposition：调用者未经资产持有人授权，即可决定其资金投入及新权益接收者。即使价格、储备和铸造数量的计算均正确，该授权缺口仍可使用户出资而权益归第三方，分类不以经济计算依据被污染为前提。&quot;]"><ul><li><span data-field="description" data-legacy-json="&quot;mintFungible() 允许任意调用者提供 from 和 to，直接从 from 扣取 nativeDeposit 与 foreignDeposit，最后调用 lp.mint(to, liquidity)。它检查 LP 包装器存在及铸造量大于零，却不检查调用者是否有权处置 from 的资产。&quot;">mintFungible() 允许任意调用者提供 from 和 to，直接从 from 扣取 nativeDeposit 与 foreignDeposit，最后调用 lp.mint(to, liquidity)。它检查 LP 包装器存在及铸造量大于零，却不检查调用者是否有权处置 from 的资产。</span></li><li><span data-field="description" data-legacy-json="&quot;mintSynth() 存在相同缺口：支持币种与 nonReentrant 检查不能约束付款主体，nativeAsset 仍从任意 from 扣取，合成资产却铸给任意 to。攻击者无需控制 Router，也不需要获得受害者对自己的 allowance。&quot;">mintSynth() 存在相同缺口：支持币种与 nonReentrant 检查不能约束付款主体，nativeAsset 仍从任意 from 扣取，合成资产却铸给任意 to。攻击者无需控制 Router，也不需要获得受害者对自己的 allowance。</span></li><li><span data-field="description" data-legacy-json="&quot;利用前提是受害者对池的 allowance、余额以及所选池的业务条件足以完成交易。成功后受害者钱包代币进入池，攻击者取得新 LP 或合成资产的所有权；这与仅替用户存款且权益仍归用户的情形不同。&quot;">利用前提是受害者对池的 allowance、余额以及所选池的业务条件足以完成交易。成功后受害者钱包代币进入池，攻击者取得新 LP 或合成资产的所有权；这与仅替用户存款且权益仍归用户的情形不同。</span></li><li><span data-field="description" data-legacy-json="&quot;本例归入 Unauthorized Asset Disposition：调用者未经资产持有人授权，即可决定其资金投入及新权益接收者。即使价格、储备和铸造数量的计算均正确，该授权缺口仍可使用户出资而权益归第三方，分类不以经济计算依据被污染为前提。&quot;">本例归入 Unauthorized Asset Disposition：调用者未经资产持有人授权，即可决定其资金投入及新权益接收者。即使价格、储备和铸造数量的计算均正确，该授权缺口仍可使用户出资而权益归第三方，分类不以经济计算依据被污染为前提。</span></li></ul></div></section>
+<section data-record-type="steps" data-field="steps"><h2>触发步骤</h2><div data-field="steps" data-legacy-json="[&quot;受害者曾授权 VaderPoolV2 使用代币，当前仍有足够余额和可用 allowance。&quot;,&quot;攻击者选择支持的资产与可成功执行的金额，直接调用 mintFungible(..., victim, attacker) 或 mintSynth(..., victim, attacker)。&quot;,&quot;池以自己这个已授权 spender 的身份从 victim 执行 transferFrom。&quot;,&quot;LP 或 synth 被铸到 attacker，受害者失去代币而没有取得本应属于自己的对应权益。&quot;]"><ol><li><span data-field="steps" data-legacy-json="&quot;受害者曾授权 VaderPoolV2 使用代币，当前仍有足够余额和可用 allowance。&quot;">受害者曾授权 VaderPoolV2 使用代币，当前仍有足够余额和可用 allowance。</span></li><li><span data-field="steps" data-legacy-json="&quot;攻击者选择支持的资产与可成功执行的金额，直接调用 mintFungible(..., victim, attacker) 或 mintSynth(..., victim, attacker)。&quot;">攻击者选择支持的资产与可成功执行的金额，直接调用 mintFungible(..., victim, attacker) 或 mintSynth(..., victim, attacker)。</span></li><li><span data-field="steps" data-legacy-json="&quot;池以自己这个已授权 spender 的身份从 victim 执行 transferFrom。&quot;">池以自己这个已授权 spender 的身份从 victim 执行 transferFrom。</span></li><li><span data-field="steps" data-legacy-json="&quot;LP 或 synth 被铸到 attacker，受害者失去代币而没有取得本应属于自己的对应权益。&quot;">LP 或 synth 被铸到 attacker，受害者失去代币而没有取得本应属于自己的对应权益。</span></li></ol></div></section>
+<section data-record-type="fix" data-field="fix"><h2>修复与边界</h2><div data-field="fix" data-legacy-json="[&quot;沿项目方在同类铸造问题讨论中确认的修复方向，为 mintFungible() 和 mintSynth() 增加 onlyRouter，使这些代用户指定 from 的能力只对预期 Router 开放。&quot;,&quot;可信 Router 的对外入口还应把付款账户与真实调用者或经验证的代操作授权绑定；仅有用户向池提供的 ERC-20 allowance，不能替代对本次资产处置的授权。&quot;]"><ul><li><span data-field="fix" data-legacy-json="&quot;沿项目方在同类铸造问题讨论中确认的修复方向，为 mintFungible() 和 mintSynth() 增加 onlyRouter，使这些代用户指定 from 的能力只对预期 Router 开放。&quot;">沿项目方在同类铸造问题讨论中确认的修复方向，为 mintFungible() 和 mintSynth() 增加 onlyRouter，使这些代用户指定 from 的能力只对预期 Router 开放。</span></li><li><span data-field="fix" data-legacy-json="&quot;可信 Router 的对外入口还应把付款账户与真实调用者或经验证的代操作授权绑定；仅有用户向池提供的 ERC-20 allowance，不能替代对本次资产处置的授权。&quot;">可信 Router 的对外入口还应把付款账户与真实调用者或经验证的代操作授权绑定；仅有用户向池提供的 ERC-20 allowance，不能替代对本次资产处置的授权。</span></li></ul></div></section>
+<section data-record-type="classification" data-status="classified" data-pattern-ids="unauthorized-asset-disposition">
+<h2>分类与排除理由</h2>
+<div data-field="summary" data-legacy-json="&quot;在 Vader V2 H-21 中，`VaderPoolV2.mintFungible()` 和 `mintSynth()` 允许任意调用者指定付款账户 `from` 与权益接收者 `to`，并以池合约身份从 `from` 执行 `transferFrom()`，却未验证调用者是否有权发起这笔资产操作。因此，在用户对池的 allowance、余额及相关业务条件满足时，第三方可以消耗用户已有授权，将其代币投入池中，并把对应的 LP 或合成资产铸给自己，使付款用户失去资产而未获得对应权益，形成 Unauthorized Asset Disposition：无权第三方决定他人资产的投入及新权益归属。&quot;"><h3>案例总结</h3><p>在 Vader V2 H-21 中，<code>VaderPoolV2.mintFungible()</code> 和 <code>mintSynth()</code> 允许任意调用者指定付款账户 <code>from</code> 与权益接收者 <code>to</code>，并以池合约身份从 <code>from</code> 执行 <code>transferFrom()</code>，却未验证调用者是否有权发起这笔资产操作。因此，在用户对池的 allowance、余额及相关业务条件满足时，第三方可以消耗用户已有授权，将其代币投入池中，并把对应的 LP 或合成资产铸给自己，使付款用户失去资产而未获得对应权益，形成 Unauthorized Asset Disposition：无权第三方决定他人资产的投入及新权益归属。</p></div>
+<div data-field="reason" data-legacy-json="&quot;公开铸造入口未验证调用者对付款账户资产的处置权限；第三方可借用用户给池的 allowance，将用户资金转换为自己持有的 LP 或合成资产。&quot;"><h3>纳入或排除理由</h3><p>公开铸造入口未验证调用者对付款账户资产的处置权限；第三方可借用用户给池的 allowance，将用户资金转换为自己持有的 LP 或合成资产。</p></div>
+<div data-record-type="pattern-summary" data-pattern-id="unauthorized-asset-disposition" data-legacy-json="&quot;在 Vader V2 H-21 中，`VaderPoolV2.mintFungible()` 和 `mintSynth()` 允许任意调用者指定付款账户 `from` 与权益接收者 `to`，并以池合约身份从 `from` 执行 `transferFrom()`，却未验证调用者是否有权发起这笔资产操作。因此，在用户对池的 allowance、余额及相关业务条件满足时，第三方可以消耗用户已有授权，将其代币投入池中，并把对应的 LP 或合成资产铸给自己，使付款用户失去资产而未获得对应权益，形成 Unauthorized Asset Disposition：无权第三方决定他人资产的投入及新权益归属。&quot;"><h3>Unauthorized Asset Disposition</h3><p>在 Vader V2 H-21 中，`VaderPoolV2.mintFungible()` 和 `mintSynth()` 允许任意调用者指定付款账户 `from` 与权益接收者 `to`，并以池合约身份从 `from` 执行 `transferFrom()`，却未验证调用者是否有权发起这笔资产操作。因此，在用户对池的 allowance、余额及相关业务条件满足时，第三方可以消耗用户已有授权，将其代币投入池中，并把对应的 LP 或合成资产铸给自己，使付款用户失去资产而未获得对应权益，形成 Unauthorized Asset Disposition：无权第三方决定他人资产的投入及新权益归属。</p></div>
+</section>
+<details data-record-type="confirmation" data-legacy-json="{&quot;date&quot;:&quot;2026-10-15&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;用户确认将 Vader V2 H-21 归入 Unauthorized Asset Disposition；mintFungible 与 mintSynth 两条冻结候选对应同一 Finding，合并为一个独立案例。&quot;}"><summary>确认记录</summary><div data-field="confirmation" data-legacy-json="{&quot;date&quot;:&quot;2026-10-15&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;用户确认将 Vader V2 H-21 归入 Unauthorized Asset Disposition；mintFungible 与 mintSynth 两条冻结候选对应同一 Finding，合并为一个独立案例。&quot;}"><div data-key="date"><strong>date</strong><span data-field="confirmation" data-legacy-json="&quot;2026-10-15&quot;">2026-10-15</span></div><div data-key="basis"><strong>basis</strong><span data-field="confirmation" data-legacy-json="&quot;user-decision&quot;">user-decision</span></div><div data-key="classification"><strong>classification</strong><span data-field="confirmation" data-legacy-json="&quot;用户确认将 Vader V2 H-21 归入 Unauthorized Asset Disposition；mintFungible 与 mintSynth 两条冻结候选对应同一 Finding，合并为一个独立案例。&quot;">用户确认将 Vader V2 H-21 归入 Unauthorized Asset Disposition；mintFungible 与 mintSynth 两条冻结候选对应同一 Finding，合并为一个独立案例。</span></div></div></details>
+<section data-record-type="primary-sources" data-legacy-json="[{&quot;label&quot;:&quot;Code4rena · Vader H-21&quot;,&quot;url&quot;:&quot;https://code4rena.com/reports/2021-11-vader#h-21-lack-of-access-control-allow-attacker-to-mintfungible-and-mintsynth-with-other-users-wallet-balance&quot;,&quot;detail&quot;:&quot;同一 Finding 同时涵盖两个入口，原报告评级 High。&quot;},{&quot;label&quot;:&quot;原始 Finding #204&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-11-vader-findings/issues/204&quot;,&quot;detail&quot;:&quot;指出 from 与 to 均由调用者控制，允许借用用户 allowance 窃取铸造权益。&quot;},{&quot;label&quot;:&quot;项目方确认的同类修复方向&quot;,&quot;url&quot;:&quot;https://code4rena.com/reports/2021-11-vader#h-26-all-user-assets-which-are-approved-to-vaderpoolv2-may-be-stolen&quot;,&quot;detail&quot;:&quot;项目方确认 synth 与 wrapped-token 铸造函数应带 onlyRouter；该来源用于修复依据，不合并 Finding 身份。&quot;},{&quot;label&quot;:&quot;VaderPoolV2.sol · 固定审计版本&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-11-vader/blob/429970427b4dc65e37808d7116b9de27e395ce0c/contracts/dex-v2/pool/VaderPoolV2.sol&quot;,&quot;detail&quot;:&quot;mintSynth 原始行 126–167，mintFungible 原始行 284–335；网页片段使用冻结打平副本的对应真实行号。&quot;}]"><h2>主要来源</h2><ul><li data-legacy-json="{&quot;label&quot;:&quot;Code4rena · Vader H-21&quot;,&quot;url&quot;:&quot;https://code4rena.com/reports/2021-11-vader#h-21-lack-of-access-control-allow-attacker-to-mintfungible-and-mintsynth-with-other-users-wallet-balance&quot;,&quot;detail&quot;:&quot;同一 Finding 同时涵盖两个入口，原报告评级 High。&quot;}"><a href="https://code4rena.com/reports/2021-11-vader#h-21-lack-of-access-control-allow-attacker-to-mintfungible-and-mintsynth-with-other-users-wallet-balance">Code4rena · Vader H-21</a><p>同一 Finding 同时涵盖两个入口，原报告评级 High。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;原始 Finding #204&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-11-vader-findings/issues/204&quot;,&quot;detail&quot;:&quot;指出 from 与 to 均由调用者控制，允许借用用户 allowance 窃取铸造权益。&quot;}"><a href="https://github.com/code-423n4/2021-11-vader-findings/issues/204">原始 Finding #204</a><p>指出 from 与 to 均由调用者控制，允许借用用户 allowance 窃取铸造权益。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;项目方确认的同类修复方向&quot;,&quot;url&quot;:&quot;https://code4rena.com/reports/2021-11-vader#h-26-all-user-assets-which-are-approved-to-vaderpoolv2-may-be-stolen&quot;,&quot;detail&quot;:&quot;项目方确认 synth 与 wrapped-token 铸造函数应带 onlyRouter；该来源用于修复依据，不合并 Finding 身份。&quot;}"><a href="https://code4rena.com/reports/2021-11-vader#h-26-all-user-assets-which-are-approved-to-vaderpoolv2-may-be-stolen">项目方确认的同类修复方向</a><p>项目方确认 synth 与 wrapped-token 铸造函数应带 onlyRouter；该来源用于修复依据，不合并 Finding 身份。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;VaderPoolV2.sol · 固定审计版本&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-11-vader/blob/429970427b4dc65e37808d7116b9de27e395ce0c/contracts/dex-v2/pool/VaderPoolV2.sol&quot;,&quot;detail&quot;:&quot;mintSynth 原始行 126–167，mintFungible 原始行 284–335；网页片段使用冻结打平副本的对应真实行号。&quot;}"><a href="https://github.com/code-423n4/2021-11-vader/blob/429970427b4dc65e37808d7116b9de27e395ce0c/contracts/dex-v2/pool/VaderPoolV2.sol">VaderPoolV2.sol · 固定审计版本</a><p>mintSynth 原始行 126–167，mintFungible 原始行 284–335；网页片段使用冻结打平副本的对应真实行号。</p></li></ul></section>
+<section data-record-type="source-snippets"><h2>登记源码片段与逐行注释</h2>
+<article id="snippet-0" data-record-type="snippet" data-snippet-index="0" data-source-file="VaderPoolV2.sol" data-start="5964" data-end="6005" data-legacy-json="{&quot;file&quot;:&quot;VaderPoolV2.sol&quot;,&quot;contract&quot;:&quot;VaderPoolV2&quot;,&quot;start&quot;:5964,&quot;end&quot;:6005,&quot;notes&quot;:[{&quot;title&quot;:&quot;付款账户由调用者指定&quot;,&quot;text&quot;:&quot;没有将 from 绑定真实调用者，也未要求调用来自可信 Router。&quot;,&quot;contains&quot;:&quot;address from&quot;,&quot;from&quot;:5967},{&quot;title&quot;:&quot;消耗被指定账户的 allowance&quot;,&quot;text&quot;:&quot;代币合约看到 spender 是池；调用者可以借用用户早先给池的授权。&quot;,&quot;contains&quot;:&quot;nativeAsset.safeTransferFrom(from, address(this), nativeDeposit)&quot;,&quot;from&quot;:5976},{&quot;title&quot;:&quot;新权益发给任意接收者&quot;,&quot;text&quot;:&quot;from 与 to 没有授权关联，攻击者可以用他人资金给自己铸造 synth。&quot;,&quot;contains&quot;:&quot;synth.mint(to, amountSynth)&quot;,&quot;from&quot;:6004}]}"><h3>VaderPoolV2.sol:5964–6005</h3>
+<a href="../buggy/VaderPoolV2.sol#L5964">打开登记源码行 5964–6005</a>
+<span class="source-line" id="snippet-0-L5964"><span class="line-no">5964</span>    function mintSynth(</span>
+<span class="source-line" id="snippet-0-L5965"><span class="line-no">5965</span>        IERC20 foreignAsset,</span>
+<span class="source-line" id="snippet-0-L5966"><span class="line-no">5966</span>        uint256 nativeDeposit,</span>
+<span class="source-line" id="snippet-0-L5967"><span class="line-no">5967</span>        address from,</span>
+<span class="source-line" id="snippet-0-L5968"><span class="line-no">5968</span>        address to</span>
+<span class="source-line" id="snippet-0-L5969"><span class="line-no">5969</span>    )</span>
+<span class="source-line" id="snippet-0-L5970"><span class="line-no">5970</span>        external</span>
+<span class="source-line" id="snippet-0-L5971"><span class="line-no">5971</span>        override</span>
+<span class="source-line" id="snippet-0-L5972"><span class="line-no">5972</span>        nonReentrant</span>
+<span class="source-line" id="snippet-0-L5973"><span class="line-no">5973</span>        supportedToken(foreignAsset)</span>
+<span class="source-line" id="snippet-0-L5974"><span class="line-no">5974</span>        returns (uint256 amountSynth)</span>
+<span class="source-line" id="snippet-0-L5975"><span class="line-no">5975</span>    {</span>
+<span class="source-line" id="snippet-0-L5976"><span class="line-no">5976</span>        nativeAsset.safeTransferFrom(from, address(this), nativeDeposit);</span>
+<span class="source-line" id="snippet-0-L5977"><span class="line-no">5977</span></span>
+<span class="source-line" id="snippet-0-L5978"><span class="line-no">5978</span>        ISynth synth = synthFactory.synths(foreignAsset);</span>
+<span class="source-line" id="snippet-0-L5979"><span class="line-no">5979</span></span>
+<span class="source-line" id="snippet-0-L5980"><span class="line-no">5980</span>        if (synth == ISynth(_ZERO_ADDRESS))</span>
+<span class="source-line" id="snippet-0-L5981"><span class="line-no">5981</span>            synth = synthFactory.createSynth(</span>
+<span class="source-line" id="snippet-0-L5982"><span class="line-no">5982</span>                IERC20Extended(address(foreignAsset))</span>
+<span class="source-line" id="snippet-0-L5983"><span class="line-no">5983</span>            );</span>
+<span class="source-line" id="snippet-0-L5984"><span class="line-no">5984</span></span>
+<span class="source-line" id="snippet-0-L5985"><span class="line-no">5985</span>        (uint112 reserveNative, uint112 reserveForeign, ) = getReserves(</span>
+<span class="source-line" id="snippet-0-L5986"><span class="line-no">5986</span>            foreignAsset</span>
+<span class="source-line" id="snippet-0-L5987"><span class="line-no">5987</span>        ); // gas savings</span>
+<span class="source-line" id="snippet-0-L5988"><span class="line-no">5988</span></span>
+<span class="source-line" id="snippet-0-L5989"><span class="line-no">5989</span>        amountSynth = VaderMath.calculateSwap(</span>
+<span class="source-line" id="snippet-0-L5990"><span class="line-no">5990</span>            nativeDeposit,</span>
+<span class="source-line" id="snippet-0-L5991"><span class="line-no">5991</span>            reserveNative,</span>
+<span class="source-line" id="snippet-0-L5992"><span class="line-no">5992</span>            reserveForeign</span>
+<span class="source-line" id="snippet-0-L5993"><span class="line-no">5993</span>        );</span>
+<span class="source-line" id="snippet-0-L5994"><span class="line-no">5994</span></span>
+<span class="source-line" id="snippet-0-L5995"><span class="line-no">5995</span>        // TODO: Clarify</span>
+<span class="source-line" id="snippet-0-L5996"><span class="line-no">5996</span>        _update(</span>
+<span class="source-line" id="snippet-0-L5997"><span class="line-no">5997</span>            foreignAsset,</span>
+<span class="source-line" id="snippet-0-L5998"><span class="line-no">5998</span>            reserveNative + nativeDeposit,</span>
+<span class="source-line" id="snippet-0-L5999"><span class="line-no">5999</span>            reserveForeign,</span>
+<span class="source-line" id="snippet-0-L6000"><span class="line-no">6000</span>            reserveNative,</span>
+<span class="source-line" id="snippet-0-L6001"><span class="line-no">6001</span>            reserveForeign</span>
+<span class="source-line" id="snippet-0-L6002"><span class="line-no">6002</span>        );</span>
+<span class="source-line" id="snippet-0-L6003"><span class="line-no">6003</span></span>
+<span class="source-line" id="snippet-0-L6004"><span class="line-no">6004</span>        synth.mint(to, amountSynth);</span>
+<span class="source-line" id="snippet-0-L6005"><span class="line-no">6005</span>    }</span>
+<aside data-record-type="snippet-note" data-from="5967" data-to="None" data-contains="address from" data-legacy-json="{&quot;title&quot;:&quot;付款账户由调用者指定&quot;,&quot;text&quot;:&quot;没有将 from 绑定真实调用者，也未要求调用来自可信 Router。&quot;,&quot;contains&quot;:&quot;address from&quot;,&quot;from&quot;:5967}"><a href="#snippet-0-L5967">行 5967–5967</a> <strong>付款账户由调用者指定</strong><p>没有将 from 绑定真实调用者，也未要求调用来自可信 Router。</p></aside>
+<aside data-record-type="snippet-note" data-from="5976" data-to="None" data-contains="nativeAsset.safeTransferFrom(from, address(this), nativeDeposit)" data-legacy-json="{&quot;title&quot;:&quot;消耗被指定账户的 allowance&quot;,&quot;text&quot;:&quot;代币合约看到 spender 是池；调用者可以借用用户早先给池的授权。&quot;,&quot;contains&quot;:&quot;nativeAsset.safeTransferFrom(from, address(this), nativeDeposit)&quot;,&quot;from&quot;:5976}"><a href="#snippet-0-L5976">行 5976–5976</a> <strong>消耗被指定账户的 allowance</strong><p>代币合约看到 spender 是池；调用者可以借用用户早先给池的授权。</p></aside>
+<aside data-record-type="snippet-note" data-from="6004" data-to="None" data-contains="synth.mint(to, amountSynth)" data-legacy-json="{&quot;title&quot;:&quot;新权益发给任意接收者&quot;,&quot;text&quot;:&quot;from 与 to 没有授权关联，攻击者可以用他人资金给自己铸造 synth。&quot;,&quot;contains&quot;:&quot;synth.mint(to, amountSynth)&quot;,&quot;from&quot;:6004}"><a href="#snippet-0-L6004">行 6004–6004</a> <strong>新权益发给任意接收者</strong><p>from 与 to 没有授权关联，攻击者可以用他人资金给自己铸造 synth。</p></aside>
+<!-- fixed-version:start -->
+<section id="fixed-version" data-record-type="detail-field" data-field="fixedVersion">
+<h2>修复代码来源</h2>
+<p>候选待核验</p>
+</section><!-- fixed-version:end -->
+<!-- evaluation-reference:start -->
+<section id="evaluation-reference" data-record-type="evaluation-reference"><h2>Judge 漏洞参考</h2>
+<p>格式 v1 · 内容修订 2；agent 核验与人工复核分别记录。</p>
+<h3>H-21</h3>
+<p>`VaderPoolV2.mintFungible()` 接受调用者指定的付款账户 `from` 与 LP 接收者 `to`，并以池合约身份从 `from` 执行两种代币的 `transferFrom` 后铸造 LP；`mintSynth()` 也允许指定 `from`/`to`，从该账户转入 nativeAsset 并铸造合成代币。两入口未限制必须由 Router 或资产主体调用，因此在受害者对池已有 allowance、余额充足且业务检查可通过时，第三方可以令受害者出资而把 LP/synth 发给自己。Allowance 只授权池作为 spender，不证明当前外部调用者有权决定资金用途和权益受益人。</p>
+<p>核验状态：source_checked；核验者：Codex/reference_batch_3。</p>
+<p>inference / validity：代表用户投入资金的铸造应由可信 Router 或资产主体授权，且投入对应权益应归付款用户；其他池操作的 onlyRouter 约束支持此区别。</p>
+<p>unknown / exploitability：受害者 token allowance 与余额、池支持状态和成功铸造量依赖链上状态，源码不证明实际损失。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/VaderPoolV2.sol#L5964">buggy/VaderPoolV2.sol:5964–6005</a> mintSynth(IERC20,uint256,address,address)</p>
+<p>root_cause：<a href="../buggy/VaderPoolV2.sol#L6122">buggy/VaderPoolV2.sol:6122–6173</a> mintFungible(IERC20,uint256,uint256,address,address)</p>
+<p>context：<a href="../buggy/VaderPoolV2.sol#L5702">buggy/VaderPoolV2.sol:5702–5718</a> onlyRouter()</p>
+<p>E-code-1 · source：<a href="../buggy/VaderPoolV2.sol">冻结材料 5964–6005</a></p><pre><code>    function mintSynth(
+        IERC20 foreignAsset,
+        uint256 nativeDeposit,
+        address from,
+        address to
+    )
+        external
+        override
+        nonReentrant
+        supportedToken(foreignAsset)
+        returns (uint256 amountSynth)
+    {
+        nativeAsset.safeTransferFrom(from, address(this), nativeDeposit);
+
+        ISynth synth = synthFactory.synths(foreignAsset);
+
+        if (synth == ISynth(_ZERO_ADDRESS))
+            synth = synthFactory.createSynth(
+                IERC20Extended(address(foreignAsset))
+            );
+
+        (uint112 reserveNative, uint112 reserveForeign, ) = getReserves(
+            foreignAsset
+        ); // gas savings
+
+        amountSynth = VaderMath.calculateSwap(
+            nativeDeposit,
+            reserveNative,
+            reserveForeign
+        );
+
+        // TODO: Clarify
+        _update(
+            foreignAsset,
+            reserveNative + nativeDeposit,
+            reserveForeign,
+            reserveNative,
+            reserveForeign
+        );
+
+        synth.mint(to, amountSynth);
+    }</code></pre>
+<p>E-code-2 · source：<a href="../buggy/VaderPoolV2.sol">冻结材料 6122–6173</a></p><pre><code>    function mintFungible(
+        IERC20 foreignAsset,
+        uint256 nativeDeposit,
+        uint256 foreignDeposit,
+        address from,
+        address to
+    ) external override nonReentrant returns (uint256 liquidity) {
+        IERC20Extended lp = wrapper.tokens(foreignAsset);
+
+        require(
+            lp != IERC20Extended(_ZERO_ADDRESS),
+            &quot;VaderPoolV2::mintFungible: Unsupported Token&quot;
+        );
+
+        (uint112 reserveNative, uint112 reserveForeign, ) = getReserves(
+            foreignAsset
+        ); // gas savings
+
+        nativeAsset.safeTransferFrom(from, address(this), nativeDeposit);
+        foreignAsset.safeTransferFrom(from, address(this), foreignDeposit);
+
+        PairInfo storage pair = pairInfo[foreignAsset];
+        uint256 totalLiquidityUnits = pair.totalSupply;
+        if (totalLiquidityUnits == 0) liquidity = nativeDeposit;
+        else
+            liquidity = VaderMath.calculateLiquidityUnits(
+                nativeDeposit,
+                reserveNative,
+                foreignDeposit,
+                reserveForeign,
+                totalLiquidityUnits
+            );
+
+        require(
+            liquidity &gt; 0,
+            &quot;VaderPoolV2::mintFungible: Insufficient Liquidity Provided&quot;
+        );
+
+        pair.totalSupply = totalLiquidityUnits + liquidity;
+
+        _update(
+            foreignAsset,
+            reserveNative + nativeDeposit,
+            reserveForeign + foreignDeposit,
+            reserveNative,
+            reserveForeign
+        );
+
+        lp.mint(to, liquidity);
+
+        emit Mint(from, to, nativeDeposit, foreignDeposit);
+    }</code></pre>
+<p>E-code-3 · source：<a href="../buggy/VaderPoolV2.sol">冻结材料 5702–5718</a></p><pre><code>    function _onlyRouter() private view {
+        require(
+            msg.sender == router,
+            &quot;BasePoolV2::_onlyRouter: Only Router is allowed to call&quot;
+        );
+    }
+
+    /* ========== MODIFIERS ========== */
+
+    /*
+     * @dev Modifier that only allows continuation of execution
+     * if {msg.sender} is Router.
+     **/
+    modifier onlyRouter() {
+        _onlyRouter();
+        _;
+    }</code></pre>
+<p>E-analysis · secondary：<a href="../description/assets/evaluation-reference/r1/analysis-1.txt">冻结材料 5–5</a></p><pre><code>ERC-20 allowance 只表示用户允许池扣款，不表示任意第三方都能决定资金用途和权益归属。</code></pre>
+</details>
+</section>
+<!-- evaluation-reference:end -->
+</article>
+<article id="snippet-1" data-record-type="snippet" data-snippet-index="1" data-source-file="VaderPoolV2.sol" data-start="6122" data-end="6173" data-legacy-json="{&quot;file&quot;:&quot;VaderPoolV2.sol&quot;,&quot;contract&quot;:&quot;VaderPoolV2&quot;,&quot;start&quot;:6122,&quot;end&quot;:6173,&quot;notes&quot;:[{&quot;title&quot;:&quot;付款人与收款人独立指定&quot;,&quot;text&quot;:&quot;公开入口没有 onlyRouter，也没有对 from 的代操作授权检查。&quot;,&quot;contains&quot;:&quot;address from&quot;,&quot;from&quot;:6126},{&quot;title&quot;:&quot;扣取受害者的两种资产&quot;,&quot;text&quot;:&quot;受害者余额和 allowance 充足且池的业务条件满足时，池会按第三方指定的参数发起扣款。&quot;,&quot;contains&quot;:&quot;safeTransferFrom(from, address(this), nativeDeposit)&quot;,&quot;from&quot;:6140,&quot;to&quot;:6141},{&quot;title&quot;:&quot;LP 权益归攻击者指定的地址&quot;,&quot;text&quot;:&quot;被扣款的用户并不一定获得 LP。&quot;,&quot;contains&quot;:&quot;lp.mint(to, liquidity)&quot;,&quot;from&quot;:6170}]}"><h3>VaderPoolV2.sol:6122–6173</h3>
+<a href="../buggy/VaderPoolV2.sol#L6122">打开登记源码行 6122–6173</a>
+<span class="source-line" id="snippet-1-L6122"><span class="line-no">6122</span>    function mintFungible(</span>
+<span class="source-line" id="snippet-1-L6123"><span class="line-no">6123</span>        IERC20 foreignAsset,</span>
+<span class="source-line" id="snippet-1-L6124"><span class="line-no">6124</span>        uint256 nativeDeposit,</span>
+<span class="source-line" id="snippet-1-L6125"><span class="line-no">6125</span>        uint256 foreignDeposit,</span>
+<span class="source-line" id="snippet-1-L6126"><span class="line-no">6126</span>        address from,</span>
+<span class="source-line" id="snippet-1-L6127"><span class="line-no">6127</span>        address to</span>
+<span class="source-line" id="snippet-1-L6128"><span class="line-no">6128</span>    ) external override nonReentrant returns (uint256 liquidity) {</span>
+<span class="source-line" id="snippet-1-L6129"><span class="line-no">6129</span>        IERC20Extended lp = wrapper.tokens(foreignAsset);</span>
+<span class="source-line" id="snippet-1-L6130"><span class="line-no">6130</span></span>
+<span class="source-line" id="snippet-1-L6131"><span class="line-no">6131</span>        require(</span>
+<span class="source-line" id="snippet-1-L6132"><span class="line-no">6132</span>            lp != IERC20Extended(_ZERO_ADDRESS),</span>
+<span class="source-line" id="snippet-1-L6133"><span class="line-no">6133</span>            &quot;VaderPoolV2::mintFungible: Unsupported Token&quot;</span>
+<span class="source-line" id="snippet-1-L6134"><span class="line-no">6134</span>        );</span>
+<span class="source-line" id="snippet-1-L6135"><span class="line-no">6135</span></span>
+<span class="source-line" id="snippet-1-L6136"><span class="line-no">6136</span>        (uint112 reserveNative, uint112 reserveForeign, ) = getReserves(</span>
+<span class="source-line" id="snippet-1-L6137"><span class="line-no">6137</span>            foreignAsset</span>
+<span class="source-line" id="snippet-1-L6138"><span class="line-no">6138</span>        ); // gas savings</span>
+<span class="source-line" id="snippet-1-L6139"><span class="line-no">6139</span></span>
+<span class="source-line" id="snippet-1-L6140"><span class="line-no">6140</span>        nativeAsset.safeTransferFrom(from, address(this), nativeDeposit);</span>
+<span class="source-line" id="snippet-1-L6141"><span class="line-no">6141</span>        foreignAsset.safeTransferFrom(from, address(this), foreignDeposit);</span>
+<span class="source-line" id="snippet-1-L6142"><span class="line-no">6142</span></span>
+<span class="source-line" id="snippet-1-L6143"><span class="line-no">6143</span>        PairInfo storage pair = pairInfo[foreignAsset];</span>
+<span class="source-line" id="snippet-1-L6144"><span class="line-no">6144</span>        uint256 totalLiquidityUnits = pair.totalSupply;</span>
+<span class="source-line" id="snippet-1-L6145"><span class="line-no">6145</span>        if (totalLiquidityUnits == 0) liquidity = nativeDeposit;</span>
+<span class="source-line" id="snippet-1-L6146"><span class="line-no">6146</span>        else</span>
+<span class="source-line" id="snippet-1-L6147"><span class="line-no">6147</span>            liquidity = VaderMath.calculateLiquidityUnits(</span>
+<span class="source-line" id="snippet-1-L6148"><span class="line-no">6148</span>                nativeDeposit,</span>
+<span class="source-line" id="snippet-1-L6149"><span class="line-no">6149</span>                reserveNative,</span>
+<span class="source-line" id="snippet-1-L6150"><span class="line-no">6150</span>                foreignDeposit,</span>
+<span class="source-line" id="snippet-1-L6151"><span class="line-no">6151</span>                reserveForeign,</span>
+<span class="source-line" id="snippet-1-L6152"><span class="line-no">6152</span>                totalLiquidityUnits</span>
+<span class="source-line" id="snippet-1-L6153"><span class="line-no">6153</span>            );</span>
+<span class="source-line" id="snippet-1-L6154"><span class="line-no">6154</span></span>
+<span class="source-line" id="snippet-1-L6155"><span class="line-no">6155</span>        require(</span>
+<span class="source-line" id="snippet-1-L6156"><span class="line-no">6156</span>            liquidity &gt; 0,</span>
+<span class="source-line" id="snippet-1-L6157"><span class="line-no">6157</span>            &quot;VaderPoolV2::mintFungible: Insufficient Liquidity Provided&quot;</span>
+<span class="source-line" id="snippet-1-L6158"><span class="line-no">6158</span>        );</span>
+<span class="source-line" id="snippet-1-L6159"><span class="line-no">6159</span></span>
+<span class="source-line" id="snippet-1-L6160"><span class="line-no">6160</span>        pair.totalSupply = totalLiquidityUnits + liquidity;</span>
+<span class="source-line" id="snippet-1-L6161"><span class="line-no">6161</span></span>
+<span class="source-line" id="snippet-1-L6162"><span class="line-no">6162</span>        _update(</span>
+<span class="source-line" id="snippet-1-L6163"><span class="line-no">6163</span>            foreignAsset,</span>
+<span class="source-line" id="snippet-1-L6164"><span class="line-no">6164</span>            reserveNative + nativeDeposit,</span>
+<span class="source-line" id="snippet-1-L6165"><span class="line-no">6165</span>            reserveForeign + foreignDeposit,</span>
+<span class="source-line" id="snippet-1-L6166"><span class="line-no">6166</span>            reserveNative,</span>
+<span class="source-line" id="snippet-1-L6167"><span class="line-no">6167</span>            reserveForeign</span>
+<span class="source-line" id="snippet-1-L6168"><span class="line-no">6168</span>        );</span>
+<span class="source-line" id="snippet-1-L6169"><span class="line-no">6169</span></span>
+<span class="source-line" id="snippet-1-L6170"><span class="line-no">6170</span>        lp.mint(to, liquidity);</span>
+<span class="source-line" id="snippet-1-L6171"><span class="line-no">6171</span></span>
+<span class="source-line" id="snippet-1-L6172"><span class="line-no">6172</span>        emit Mint(from, to, nativeDeposit, foreignDeposit);</span>
+<span class="source-line" id="snippet-1-L6173"><span class="line-no">6173</span>    }</span>
+<aside data-record-type="snippet-note" data-from="6126" data-to="None" data-contains="address from" data-legacy-json="{&quot;title&quot;:&quot;付款人与收款人独立指定&quot;,&quot;text&quot;:&quot;公开入口没有 onlyRouter，也没有对 from 的代操作授权检查。&quot;,&quot;contains&quot;:&quot;address from&quot;,&quot;from&quot;:6126}"><a href="#snippet-1-L6126">行 6126–6126</a> <strong>付款人与收款人独立指定</strong><p>公开入口没有 onlyRouter，也没有对 from 的代操作授权检查。</p></aside>
+<aside data-record-type="snippet-note" data-from="6140" data-to="6141" data-contains="safeTransferFrom(from, address(this), nativeDeposit)" data-legacy-json="{&quot;title&quot;:&quot;扣取受害者的两种资产&quot;,&quot;text&quot;:&quot;受害者余额和 allowance 充足且池的业务条件满足时，池会按第三方指定的参数发起扣款。&quot;,&quot;contains&quot;:&quot;safeTransferFrom(from, address(this), nativeDeposit)&quot;,&quot;from&quot;:6140,&quot;to&quot;:6141}"><a href="#snippet-1-L6140">行 6140–6141</a> <strong>扣取受害者的两种资产</strong><p>受害者余额和 allowance 充足且池的业务条件满足时，池会按第三方指定的参数发起扣款。</p></aside>
+<aside data-record-type="snippet-note" data-from="6170" data-to="None" data-contains="lp.mint(to, liquidity)" data-legacy-json="{&quot;title&quot;:&quot;LP 权益归攻击者指定的地址&quot;,&quot;text&quot;:&quot;被扣款的用户并不一定获得 LP。&quot;,&quot;contains&quot;:&quot;lp.mint(to, liquidity)&quot;,&quot;from&quot;:6170}"><a href="#snippet-1-L6170">行 6170–6170</a> <strong>LP 权益归攻击者指定的地址</strong><p>被扣款的用户并不一定获得 LP。</p></aside>
+</article>
+<article id="snippet-2" data-record-type="snippet" data-snippet-index="2" data-source-file="VaderPoolV2.sol" data-start="5702" data-end="5718" data-legacy-json="{&quot;file&quot;:&quot;VaderPoolV2.sol&quot;,&quot;contract&quot;:&quot;BasePoolV2&quot;,&quot;start&quot;:5702,&quot;end&quot;:5718,&quot;notes&quot;:[{&quot;title&quot;:&quot;已有的可信调用者约束&quot;,&quot;text&quot;:&quot;onlyRouter 验证实际 msg.sender，可阻止第三方直接使用池的代扣能力。&quot;,&quot;contains&quot;:&quot;msg.sender == router&quot;,&quot;from&quot;:5704},{&quot;title&quot;:&quot;修复所需的既有修饰器&quot;,&quot;text&quot;:&quot;项目方确认相关铸造函数遗漏了这个限制。&quot;,&quot;contains&quot;:&quot;modifier onlyRouter()&quot;,&quot;from&quot;:5715}]}"><h3>VaderPoolV2.sol:5702–5718</h3>
+<a href="../buggy/VaderPoolV2.sol#L5702">打开登记源码行 5702–5718</a>
+<span class="source-line" id="snippet-2-L5702"><span class="line-no">5702</span>    function _onlyRouter() private view {</span>
+<span class="source-line" id="snippet-2-L5703"><span class="line-no">5703</span>        require(</span>
+<span class="source-line" id="snippet-2-L5704"><span class="line-no">5704</span>            msg.sender == router,</span>
+<span class="source-line" id="snippet-2-L5705"><span class="line-no">5705</span>            &quot;BasePoolV2::_onlyRouter: Only Router is allowed to call&quot;</span>
+<span class="source-line" id="snippet-2-L5706"><span class="line-no">5706</span>        );</span>
+<span class="source-line" id="snippet-2-L5707"><span class="line-no">5707</span>    }</span>
+<span class="source-line" id="snippet-2-L5708"><span class="line-no">5708</span></span>
+<span class="source-line" id="snippet-2-L5709"><span class="line-no">5709</span>    /* ========== MODIFIERS ========== */</span>
+<span class="source-line" id="snippet-2-L5710"><span class="line-no">5710</span></span>
+<span class="source-line" id="snippet-2-L5711"><span class="line-no">5711</span>    /*</span>
+<span class="source-line" id="snippet-2-L5712"><span class="line-no">5712</span>     * @dev Modifier that only allows continuation of execution</span>
+<span class="source-line" id="snippet-2-L5713"><span class="line-no">5713</span>     * if {msg.sender} is Router.</span>
+<span class="source-line" id="snippet-2-L5714"><span class="line-no">5714</span>     **/</span>
+<span class="source-line" id="snippet-2-L5715"><span class="line-no">5715</span>    modifier onlyRouter() {</span>
+<span class="source-line" id="snippet-2-L5716"><span class="line-no">5716</span>        _onlyRouter();</span>
+<span class="source-line" id="snippet-2-L5717"><span class="line-no">5717</span>        _;</span>
+<span class="source-line" id="snippet-2-L5718"><span class="line-no">5718</span>    }</span>
+<aside data-record-type="snippet-note" data-from="5704" data-to="None" data-contains="msg.sender == router" data-legacy-json="{&quot;title&quot;:&quot;已有的可信调用者约束&quot;,&quot;text&quot;:&quot;onlyRouter 验证实际 msg.sender，可阻止第三方直接使用池的代扣能力。&quot;,&quot;contains&quot;:&quot;msg.sender == router&quot;,&quot;from&quot;:5704}"><a href="#snippet-2-L5704">行 5704–5704</a> <strong>已有的可信调用者约束</strong><p>onlyRouter 验证实际 msg.sender，可阻止第三方直接使用池的代扣能力。</p></aside>
+<aside data-record-type="snippet-note" data-from="5715" data-to="None" data-contains="modifier onlyRouter()" data-legacy-json="{&quot;title&quot;:&quot;修复所需的既有修饰器&quot;,&quot;text&quot;:&quot;项目方确认相关铸造函数遗漏了这个限制。&quot;,&quot;contains&quot;:&quot;modifier onlyRouter()&quot;,&quot;from&quot;:5715}"><a href="#snippet-2-L5715">行 5715–5715</a> <strong>修复所需的既有修饰器</strong><p>项目方确认相关铸造函数遗漏了这个限制。</p></aside>
+</article>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;vader-v2-h21&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/Code4rena/2021-11-vader/source_code/VaderPoolV2.sol&quot;,&quot;sha256&quot;:&quot;3d1b89a4481fa3d97709ffde3f3676931a02d1d15aa9b6a01bbe668ebede5e88&quot;,&quot;start&quot;:5964,&quot;end&quot;:6005,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/4c79b19ce7e70258.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;vader-v2-h21&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/Code4rena/2021-11-vader/source_code/VaderPoolV2.sol&quot;,&quot;sha256&quot;:&quot;3d1b89a4481fa3d97709ffde3f3676931a02d1d15aa9b6a01bbe668ebede5e88&quot;,&quot;start&quot;:6122,&quot;end&quot;:6173,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/4c79b19ce7e70258.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;vader-v2-h21&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/Code4rena/2021-11-vader/source_code/VaderPoolV2.sol&quot;,&quot;sha256&quot;:&quot;3d1b89a4481fa3d97709ffde3f3676931a02d1d15aa9b6a01bbe668ebede5e88&quot;,&quot;start&quot;:5702,&quot;end&quot;:5718,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/4c79b19ce7e70258.sol&quot;}"></div>
+</section>
+<section data-record-type="review-history"><h2>复核记录</h2>
+</section>
+<section data-record-type="attachments"><h2>研究附件</h2>
+</section><!-- metadata-details:start -->
+<section id="metadata-details" data-record-type="metadata-details"><h2>结构化详情附件</h2><ul><li><a href="assets/source-records.json">来源与导入记录</a></li><li><a href="assets/fixed-version.json">修复版本调研详情</a></li><li><a href="assets/evaluation-reference.json">Judge 证据与审核详情</a></li></ul></section>
+<!-- metadata-details:end -->
+<section data-record-type="source-scope-pruning"><h2>检测源码范围清理</h2><p>按用户确认排除 Vader 攻击测试辅助、测试代币与明确 Mock；保留生产源码及既有 GT 裁决。删除 9 个明确的测试辅助或 Mock 源码段；保留源码字节、GT 身份、漏洞事实与既有人工裁决，仅更新证据行号及源码哈希。</p></section>
+</article></body></html>

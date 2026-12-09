@@ -1,0 +1,141 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "findings": [
+    {
+      "id": "M-06",
+      "description": "正常部署由 `MIMOProxyRegistry.deployFor(owner)` 检查该 owner 是否已有代理，调用 factory 创建代理后再写入 `_currentProxies[owner]`。但 `MIMOProxyFactory.deploy()` 和公开 `deployFor(owner)` 可被直接调用；工厂只创建、初始化、转移 owner 并标记 `_proxies`，不会更新 Registry 的 currentProxy 映射。直接创建的代理因而脱离完整检查与登记流程。依赖 Registry 查找当前代理的杠杆、清空等功能可能无法识别该实例；这说明业务可用性/登记工作流不完整，不证明第三方能夺取该 owner 的代理或资产。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "工厂创建必须与 Registry 的既有代理检查和 currentProxy 登记组成正常流程；直接工厂部署的代理不会被该映射识别。",
+          "affects": "impact",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "statement": "哪些具体金库操作无法识别该实例取决于未纳入当前片段的各 action 调用路径；不据此推断资金损失或未经授权控制他人代理。",
+          "affects": "impact",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/MIMOProxyFactory.sol",
+          "contract": "MIMOProxyFactory",
+          "function": "deploy()",
+          "start_line": 861,
+          "end_line": 863,
+          "role": "entry_point"
+        },
+        {
+          "path": "buggy/MIMOProxyFactory.sol",
+          "contract": "MIMOProxyFactory",
+          "function": "deployFor(address)",
+          "start_line": 866,
+          "end_line": 878,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MIMOProxyRegistry.eb1a5016.sol",
+          "contract": "MIMOProxyRegistry",
+          "function": "deployFor(address)",
+          "start_line": 45,
+          "end_line": 58,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MIMOProxyFactory.sol",
+            "sha256": "114ed4ee8f801a68c4bf0abc5e56f084bba294dfba79b491814075f8c62ede94"
+          },
+          {
+            "path": "buggy/MIMOProxyRegistry.eb1a5016.sol",
+            "sha256": "9f9b51f857d86b7509055794ab881b720a04307a0a067d4917034258fd2a4d47"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/MIMOProxyFactory.sol",
+          "sha256": "114ed4ee8f801a68c4bf0abc5e56f084bba294dfba79b491814075f8c62ede94",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 861,
+          "end_line": 863,
+          "quote": "  function deploy() external override returns (IMIMOProxy proxy) {\n    proxy = deployFor(msg.sender);\n  }",
+          "supports": [
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/MIMOProxyFactory.sol",
+          "sha256": "114ed4ee8f801a68c4bf0abc5e56f084bba294dfba79b491814075f8c62ede94",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 866,
+          "end_line": 878,
+          "quote": "  function deployFor(address owner) public override returns (IMIMOProxy proxy) {\n    proxy = IMIMOProxy(mimoProxyBase.clone());\n    proxy.initialize();\n\n    // Transfer the ownership from this factory contract to the specified owner.\n    proxy.transferOwnership(owner);\n\n    // Mark the proxy as deployed.\n    _proxies[address(proxy)] = true;\n\n    // Log the proxy via en event.\n    emit DeployProxy(msg.sender, owner, address(proxy));\n  }",
+          "supports": [
+            "root_cause",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/MIMOProxyRegistry.eb1a5016.sol",
+          "sha256": "9f9b51f857d86b7509055794ab881b720a04307a0a067d4917034258fd2a4d47",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 45,
+          "end_line": 58,
+          "quote": "  function deployFor(address owner) public override returns (IMIMOProxy proxy) {\n    IMIMOProxy currentProxy = _currentProxies[owner];\n\n    // Do not deploy if the proxy already exists and the owner is the same.\n    if (address(currentProxy) != address(0) && currentProxy.owner() == owner) {\n      revert CustomErrors.PROXY_ALREADY_EXISTS(owner);\n    }\n\n    // Deploy the proxy via the factory.\n    proxy = factory.deployFor(owner);\n\n    // Set or override the current proxy for the owner.\n    _currentProxies[owner] = IMIMOProxy(proxy);\n  }",
+          "supports": [
+            "authorization_boundary",
+            "path"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "832c01f6f70a6f1a4b2aa04e2be3ca5d2e53b7723b73b5a54e5ef93a489f423c",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "工厂的 isProxy 只表示实例由该工厂创建，不等于已写入 Registry。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_3",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "207e9af8086d9ecfb6cc6cd3c017f6b81e738ede1c7e1bff8eb96ff84aeb96c4",
+        "note": "已核对 Factory 两个公开部署入口与 Registry.deployFor 的检查、工厂调用、映射写入完整差异。Registry 源码是已注册的第二个源码文件；引文锚点由本地原文件逐行检查。"
+      }
+    }
+  ]
+}

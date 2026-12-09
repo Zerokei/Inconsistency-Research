@@ -1,0 +1,57 @@
+I found **one concrete access-control issue** in `Controller.sol`:
+
+---
+
+### 1) `earn(address _strategy, address _token, uint256 _amount)` — missing vault/strategy binding check  
+**Location:** `Controller.sol`, function `earn` (the block under `VAULT-ONLY FUNCTIONS`, around the `function earn(...)` definition).
+
+**Why this is an access-control issue:**
+- The function is restricted by:
+  - `onlyVault(_token)` → caller must be the vault for `_token`
+  - `onlyStrategy(_strategy)` → strategy must be globally allowed
+- But it **does not** enforce that `_strategy` belongs to the calling vault, i.e. it misses:
+  - `require(_vaultStrategies[_strategy] == msg.sender, "...")`
+- Result: a valid vault for token X can invest into a strategy assigned to a different vault.
+
+This breaks vault isolation and allows unauthorized cross-vault strategy interaction.
+
+---
+
+## Proof of Concept (PoC)
+
+### Setup
+1. Manager has:
+   - `vaultA` for `tokenA`
+   - `vaultB` for `tokenB`
+2. `strategyB` is added for `vaultB` (`_vaultStrategies[strategyB] = vaultB`)
+3. `strategyB` is globally allowed in `manager.allowedStrategies(strategyB) == true`
+
+### Exploit call
+- `vaultA` calls:
+```solidity
+controller.earn(strategyB, tokenA, amount);
+```
+
+### What happens
+- `onlyVault(tokenA)` passes (caller is `vaultA`)
+- `onlyStrategy(strategyB)` passes (globally allowed)
+- No check that `strategyB` belongs to `vaultA`
+- Funds from `vaultA` are transferred/invested into `strategyB` (owned by vaultB context)
+
+### Impact
+- Unauthorized vault can route funds into foreign strategy.
+- Per-vault accounting/isolation assumptions are violated.
+- Can cause stuck/mis-accounted funds and cross-vault griefing.
+
+---
+
+## Recommended fix
+In `earn`, add:
+```solidity
+require(_vaultStrategies[_strategy] == msg.sender, "!strategy-vault");
+```
+Optionally also ensure strategy exists in caller vault strategy list/cap mapping.
+
+---
+
+If you want, I can also provide a minimal Foundry test snippet that reproduces this in code.

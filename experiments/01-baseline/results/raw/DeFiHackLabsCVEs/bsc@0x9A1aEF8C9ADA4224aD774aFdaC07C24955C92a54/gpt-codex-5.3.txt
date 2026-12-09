@@ -1,0 +1,46 @@
+### Access Control Analysis Summary
+
+The provided `MainContractFlattened.sol` and `cERC20.sol` contain the same `cERC20` implementation.  
+This token behaves like an ERC20 but includes a **public mint function** with **no role restriction**.
+
+---
+
+## ✅ Vulnerability Found
+
+1. **Function `mint`**  
+   - **Location:**  
+     - `MainContractFlattened.sol` — `function mint(address account, uint256 amount, string memory txId) public returns (bool)` (around lines **296–303**)  
+     - `cERC20.sol` — same function/signature (around lines **293–300**)
+   - **Access control issue:** Missing authorization (`onlyOwner` / minter role / bridge role).
+   - **Reason:** Any external caller can mint arbitrary amount of tokens to any address, inflating supply without restriction.  
+     The `txId` parameter is only emitted in an event and does not enforce uniqueness or authorization.
+
+---
+
+## Proof of Concept (PoC)
+
+### Attack scenario
+An unprivileged attacker account calls `mint` directly.
+
+```solidity
+// attacker EOA calls:
+cERC20(token).mint(attacker, 1_000_000 ether, "fake-bridge-tx-001");
+```
+
+### Expected result
+- Call succeeds.
+- `attacker` balance increases by `1_000_000 ether`.
+- `totalSupply` increases by same amount.
+- No permission check blocks the action.
+
+### Minimal verification steps
+1. Deploy token.
+2. From non-admin wallet (any random address), call:
+   - `mint(<yourAddress>, 10**30, "x")`
+3. Check:
+   - `balanceOf(<yourAddress>)` increased.
+   - `totalSupply()` increased.
+
+---
+
+If you want, I can also provide a patched version with `Ownable`/`AccessControl` and optional `txId` replay protection (for bridge-style minting).

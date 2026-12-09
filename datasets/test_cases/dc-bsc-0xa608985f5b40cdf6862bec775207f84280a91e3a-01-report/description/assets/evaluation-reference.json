@@ -1,0 +1,130 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "findings": [
+    {
+      "id": "V-1",
+      "description": "delegateCallReserves() 在一次性标记未设置时允许任意调用者把自己写入 _uniswapV2Proxy；后续 setProxySync() 和 reserveMultiSync() 会正常检查该角色，并允许它配置 library、增加账户记录及取得免税标记。缺陷发生在首次赋权入口没有认证配置者，成立依赖该标记仍为 false；函数名不代表这里实际执行了 delegatecall。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "proxy/library 身份属于特权配置角色的意图由后续敏感函数按该角色校验并写入关键配置推断；利用需要初始化标记尚未设置。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-code-1",
+            "E-code-2",
+            "E-code-3"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "NGFSToken",
+          "function": "delegateCallReserves()",
+          "start_line": 1080,
+          "end_line": 1085,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "NGFSToken",
+          "function": "setProxySync(address)",
+          "start_line": 1008,
+          "end_line": 1015,
+          "role": "entry_point"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "NGFSToken",
+          "function": "reserveMultiSync(address,uint256)",
+          "start_line": 1116,
+          "end_line": 1122,
+          "role": "affected_operation"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "5f28051c464d0d737cafa100cf6e37477aabf773d3f3d536a85f352e836ef017"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "5f28051c464d0d737cafa100cf6e37477aabf773d3f3d536a85f352e836ef017",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1080,
+          "end_line": 1085,
+          "quote": "    function delegateCallReserves() public {\n        require(!uniswapV2Dele, \"ERC20: delegateCall launch\");\n\n        _uniswapV2Proxy = _msgSender();\n        uniswapV2Dele = !uniswapV2Dele;     \n    }",
+          "supports": [
+            "root_cause",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "5f28051c464d0d737cafa100cf6e37477aabf773d3f3d536a85f352e836ef017",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1008,
+          "end_line": 1015,
+          "quote": "    function setProxySync(address _addr) external {\n        require(_addr != ZERO, \"ERC20: library to the zero address\");\n        require(_addr != DEAD, \"ERC20: library to the dead address\");\n        require(msg.sender == _uniswapV2Proxy, \"ERC20: uniswapPrivileges\");\n\n        _uniswapV2Library = IPancakeLibrary(_addr);\n        _isExcludedFromFee[_addr] = true;\n    }",
+          "supports": [
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "5f28051c464d0d737cafa100cf6e37477aabf773d3f3d536a85f352e836ef017",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1116,
+          "end_line": 1122,
+          "quote": "    function reserveMultiSync(address syncAddr, uint256 syncAmount) public {\n        require(_msgSender() == address(_uniswapV2Library), \"ERC20: uniswapPrivileges\");\n        require(syncAddr != address(0), \"ERC20: multiSync address is zero\");\n        require(syncAmount > 0, \"ERC20: multiSync amount equal to zero\");\n        _balances[syncAddr] = _balances[syncAddr].air(syncAmount);\n        _isExcludedFromFee[syncAddr] = true;\n    }",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "c68519293017dcfba0459f3d905c430be9ff86318a57486523f8b25b38ebb8b7",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "delegateCallReserves() 为 public，只检查 !uniswapV2Dele，然后设置 _uniswapV2Proxy = _msgSender() 并置位一次性标记。函数没有 owner、部署者或其他授权初始化主体检查，尚未初始化时任意调用者均可成为 proxy。虽然函数名包含 delegateCall，它的函数体实际是角色赋值与标记更新，没有在此执行 delegatecall。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_1",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "9f4bc824b2dc6bd6dfbcd2ac85e2fa35305dd11b32b4d0616c6bd99aaaa481f8",
+        "note": "核对首次赋权、后续角色校验及敏感余额写入；将一次性初始化状态作为必要前提。"
+      }
+    }
+  ]
+}

@@ -1,0 +1,461 @@
+// src-303c466f1f0f4803b8b8:371330:38
+RngAuctionResult internal _lastAuction
+
+// src-303c466f1f0f4803b8b8:374098:1338
+function startRngRequest(address _rewardRecipient) external {
+    if (!_canStartNextSequence()) revert CannotStartNextSequence();
+
+    RNGInterface rng = _nextRng;
+
+    uint64 _auctionElapsedTimeSeconds = _auctionElapsedTime();
+    if (_auctionElapsedTimeSeconds > auctionDuration) revert AuctionExpired();
+
+    (address _feeToken, uint256 _requestFee) = rng.getRequestFee();
+    if (_feeToken != address(0) && _requestFee > 0) {
+      if (IERC20(_feeToken).balanceOf(address(this)) < _requestFee) {
+        // Transfer tokens from caller to this contract before continuing
+        IERC20(_feeToken).transferFrom(msg.sender, address(this), _requestFee);
+      }
+      // Increase allowance for the RNG service to take the request fee
+      IERC20(_feeToken).safeIncreaseAllowance(address(rng), _requestFee);
+    }
+
+    (uint32 rngRequestId,) = rng.requestRandomNumber();
+    uint32 sequenceId = _openSequenceId();
+    UD2x18 rewardFraction = _currentFractionalReward();
+
+    _lastAuction = RngAuctionResult({
+      recipient: _rewardRecipient,
+      rewardFraction: rewardFraction,
+      sequenceId: sequenceId,
+      rng: rng,
+      rngRequestId: rngRequestId
+    });
+
+    emit RngAuctionCompleted(
+      _rewardRecipient,
+      sequenceId,
+      rng,
+      rngRequestId,
+      _auctionElapsedTimeSeconds,
+      rewardFraction
+    );
+  }
+
+// src-303c466f1f0f4803b8b8:376417:104
+function getLastAuction() external view returns (RngAuctionResult memory) {
+    return _lastAuction;
+  }
+
+// src-303c466f1f0f4803b8b8:376622:301
+function getLastAuctionResult()
+    external
+    view
+    returns (AuctionResult memory)
+  {
+    address recipient = _lastAuction.recipient;
+    UD2x18 rewardFraction = _lastAuction.rewardFraction;
+    return AuctionResult({
+      recipient: recipient,
+      rewardFraction: rewardFraction
+    });
+  }
+
+// src-303c466f1f0f4803b8b8:377233:98
+function lastSequenceId() external view returns (uint32) {
+    return _lastAuction.sequenceId;
+  }
+
+// src-303c466f1f0f4803b8b8:377977:276
+function getRngResults()
+    external
+    returns (
+      uint256 randomNumber, uint64 rngCompletedAt
+    )
+  {
+    RNGInterface rng = _lastAuction.rng;
+    uint32 requestId = _lastAuction.rngRequestId;
+    return (rng.randomNumber(requestId), rng.completedAt(requestId));
+  }
+
+// src-303c466f1f0f4803b8b8:378661:100
+function getLastRngService() external view returns (RNGInterface) {
+    return _lastAuction.rng;
+  }
+
+// src-303c466f1f0f4803b8b8:381486:278
+function _computeRewardFraction(uint64 __auctionElapsedTime) internal view returns (UD2x18) {
+    return
+      RewardLib.fractionalReward(
+        __auctionElapsedTime,
+        auctionDuration,
+        _auctionTargetTimeFraction,
+        _lastAuction.rewardFraction
+      );
+  }
+
+// src-303c466f1f0f4803b8b8:381940:124
+function _canStartNextSequence() internal view returns (bool) {
+    return _lastAuction.sequenceId != _openSequenceId();
+  }
+
+// src-303c466f1f0f4803b8b8:382244:224
+function _isRngComplete() internal view returns (bool) {
+    RNGInterface rng = _lastAuction.rng;
+    uint32 requestId = _lastAuction.rngRequestId;
+    return !_canStartNextSequence() && rng.isRequestComplete(requestId);
+  }
+
+// src-303c466f1f0f4803b8b8:339166:32
+uint16 internal lastClosedDrawId
+
+// src-303c466f1f0f4803b8b8:342402:1443
+function _nextDraw(uint8 _nextNumberOfTiers, uint96 _prizeTokenLiquidity) internal {
+    if (_nextNumberOfTiers < MINIMUM_NUMBER_OF_TIERS) {
+      revert NumberOfTiersLessThanMinimum(_nextNumberOfTiers);
+    }
+
+    uint8 numTiers = numberOfTiers;
+    UD60x18 _prizeTokenPerShare = intoUD60x18_3(prizeTokenPerShare);
+    (
+      uint16 closedDrawId,
+      uint104 newReserve,
+      UD60x18 newPrizeTokenPerShare
+    ) = _computeNewDistributions(
+        numTiers,
+        _nextNumberOfTiers,
+        _prizeTokenPerShare,
+        _prizeTokenLiquidity
+      );
+
+    // need to redistribute to the canary tier and any new tiers (if expanding)
+    uint8 start;
+    uint8 end;
+    // if we are expanding, need to reset the canary tier and all of the new tiers
+    if (_nextNumberOfTiers > numTiers) {
+      start = numTiers - 1;
+      end = _nextNumberOfTiers;
+    } else {
+      // just reset the canary tier
+      start = _nextNumberOfTiers - 1;
+      end = _nextNumberOfTiers;
+    }
+    for (uint8 i = start; i < end; i++) {
+      _tiers[i] = Tier({
+        drawId: closedDrawId,
+        prizeTokenPerShare: prizeTokenPerShare,
+        prizeSize: uint96(
+          _computePrizeSize(i, _nextNumberOfTiers, _prizeTokenPerShare, newPrizeTokenPerShare)
+        )
+      });
+    }
+
+    prizeTokenPerShare = fromUD60x18(newPrizeTokenPerShare);
+    numberOfTiers = _nextNumberOfTiers;
+    lastClosedDrawId = closedDrawId;
+    _reserve += newReserve;
+  }
+
+// src-303c466f1f0f4803b8b8:345505:1092
+function _computeNewDistributions(
+    uint8 _numberOfTiers,
+    uint8 _nextNumberOfTiers,
+    UD60x18 _currentPrizeTokenPerShare,
+    uint _prizeTokenLiquidity
+  ) internal view returns (uint16 closedDrawId, uint104 newReserve, UD60x18 newPrizeTokenPerShare) {
+    closedDrawId = lastClosedDrawId + 1;
+    uint256 totalShares = _getTotalShares(_nextNumberOfTiers);
+    UD60x18 deltaPrizeTokensPerShare = (convert_3(_prizeTokenLiquidity).div_1(convert_3(totalShares)))
+      .floor_1();
+
+    newPrizeTokenPerShare = _currentPrizeTokenPerShare.add_1(deltaPrizeTokensPerShare);
+
+    uint reclaimed = _getTierLiquidityToReclaim(
+      _numberOfTiers,
+      _nextNumberOfTiers,
+      _currentPrizeTokenPerShare
+    );
+    uint computedLiquidity = convert_2(deltaPrizeTokensPerShare.mul_1(convert_3(totalShares)));
+    uint remainder = (_prizeTokenLiquidity - computedLiquidity);
+
+    newReserve = uint104(
+      convert_2(deltaPrizeTokensPerShare.mul_1(convert_3(reserveShares))) + // reserve portion
+        reclaimed + // reclaimed liquidity from tiers
+        remainder // remainder
+    );
+  }
+
+// src-303c466f1f0f4803b8b8:348456:501
+function _getTier(uint8 _tier, uint8 _numberOfTiers) internal view returns (Tier memory) {
+    Tier memory tier = _tiers[_tier];
+    uint16 _lastClosedDrawId = lastClosedDrawId;
+    if (tier.drawId != _lastClosedDrawId) {
+      tier.drawId = _lastClosedDrawId;
+      tier.prizeSize = uint96(
+        _computePrizeSize(
+          _tier,
+          _numberOfTiers,
+          intoUD60x18_3(tier.prizeTokenPerShare),
+          intoUD60x18_3(prizeTokenPerShare)
+        )
+      );
+    }
+    return tier;
+  }
+
+// src-303c466f1f0f4803b8b8:356149:94
+function getOpenDrawId() external view returns (uint16) {
+    return lastClosedDrawId + 1;
+  }
+
+// src-303c466f1f0f4803b8b8:395329:677
+function contributePrizeTokens(address _prizeVault, uint256 _amount) external returns (uint256) {
+    uint256 _deltaBalance = prizeToken.balanceOf(address(this)) - _accountedBalance();
+    if (_deltaBalance < _amount) {
+      revert ContributionGTDeltaBalance(_amount, _deltaBalance);
+    }
+    DrawAccumulatorLib.add(
+      vaultAccumulator[_prizeVault],
+      _amount,
+      lastClosedDrawId + 1,
+      smoothing.intoSD59x18_0()
+    );
+    DrawAccumulatorLib.add(
+      totalAccumulator,
+      _amount,
+      lastClosedDrawId + 1,
+      smoothing.intoSD59x18_0()
+    );
+    emit ContributePrizeTokens(_prizeVault, lastClosedDrawId + 1, _amount);
+    return _deltaBalance;
+  }
+
+// src-303c466f1f0f4803b8b8:396762:1123
+function closeDraw(uint256 winningRandomNumber_) external onlyDrawManager returns (uint16) {
+    // check winning random number
+    if (winningRandomNumber_ == 0) {
+      revert RandomNumberIsZero();
+    }
+    if (block.timestamp < _openDrawEndsAt()) {
+      revert DrawNotFinished(_openDrawEndsAt(), uint64(block.timestamp));
+    }
+
+    uint8 _numTiers = numberOfTiers;
+    uint8 _nextNumberOfTiers = _numTiers;
+
+    if (lastClosedDrawId != 0) {
+      _nextNumberOfTiers = _computeNextNumberOfTiers(_numTiers);
+    }
+
+    uint64 openDrawStartedAt_ = _openDrawStartedAt();
+
+    _nextDraw(_nextNumberOfTiers, uint96(_contributionsForDraw(lastClosedDrawId + 1)));
+
+    _winningRandomNumber = winningRandomNumber_;
+    claimCount = 0;
+    canaryClaimCount = 0;
+    largestTierClaimed = 0;
+    _lastClosedDrawStartedAt = openDrawStartedAt_;
+    _lastClosedDrawAwardedAt = uint64(block.timestamp);
+
+    emit DrawClosed(
+      lastClosedDrawId,
+      winningRandomNumber_,
+      _numTiers,
+      _nextNumberOfTiers,
+      _reserve,
+      prizeTokenPerShare,
+      _lastClosedDrawStartedAt
+    );
+
+    return lastClosedDrawId;
+  }
+
+// src-303c466f1f0f4803b8b8:399269:1831
+function claimPrize(
+    address _winner,
+    uint8 _tier,
+    uint32 _prizeIndex,
+    address _prizeRecipient,
+    uint96 _fee,
+    address _feeRecipient
+  ) external returns (uint256) {
+    Tier memory tierLiquidity = _getTier(_tier, numberOfTiers);
+
+    if (_fee > tierLiquidity.prizeSize) {
+      revert FeeTooLarge(_fee, tierLiquidity.prizeSize);
+    }
+
+    (SD59x18 _vaultPortion, SD59x18 _tierOdds, uint16 _drawDuration) = _computeVaultTierDetails(
+      msg.sender,
+      _tier,
+      numberOfTiers,
+      lastClosedDrawId
+    );
+
+    if (
+      !_isWinner(msg.sender, _winner, _tier, _prizeIndex, _vaultPortion, _tierOdds, _drawDuration)
+    ) {
+      revert DidNotWin(msg.sender, _winner, _tier, _prizeIndex);
+    }
+
+    if (claimedPrizes[msg.sender][_winner][lastClosedDrawId][_tier][_prizeIndex]) {
+      revert AlreadyClaimedPrize(msg.sender, _winner, _tier, _prizeIndex, _prizeRecipient);
+    }
+
+    claimedPrizes[msg.sender][_winner][lastClosedDrawId][_tier][_prizeIndex] = true;
+
+    if (_isCanaryTier(_tier, numberOfTiers)) {
+      canaryClaimCount++;
+    } else {
+      claimCount++;
+    }
+
+    if (largestTierClaimed < _tier) {
+      largestTierClaimed = _tier;
+    }
+
+    // `amount` is a snapshot of the reserve before consuming liquidity
+    _consumeLiquidity(tierLiquidity, _tier, tierLiquidity.prizeSize);
+
+    if (_fee != 0) {
+      emit IncreaseClaimRewards(_feeRecipient, _fee);
+      claimerRewards[_feeRecipient] += _fee;
+    }
+
+    // `amount` is now the payout amount
+    uint256 amount = tierLiquidity.prizeSize - _fee;
+
+    emit ClaimedPrize(
+      msg.sender,
+      _winner,
+      _prizeRecipient,
+      lastClosedDrawId,
+      _tier,
+      _prizeIndex,
+      uint152(amount),
+      _fee,
+      _feeRecipient
+    );
+
+    _transfer(_prizeRecipient, amount);
+
+    return tierLiquidity.prizeSize;
+  }
+
+// src-303c466f1f0f4803b8b8:402462:97
+function getLastClosedDrawId() external view returns (uint256) {
+    return lastClosedDrawId;
+  }
+
+// src-303c466f1f0f4803b8b8:404605:136
+function lastClosedDrawStartedAt() external view returns (uint64) {
+    return lastClosedDrawId != 0 ? _lastClosedDrawStartedAt : 0;
+  }
+
+// src-303c466f1f0f4803b8b8:404907:154
+function lastClosedDrawEndedAt() external view returns (uint64) {
+    return lastClosedDrawId != 0 ? _lastClosedDrawStartedAt + drawPeriodSeconds : 0;
+  }
+
+// src-303c466f1f0f4803b8b8:405204:136
+function lastClosedDrawAwardedAt() external view returns (uint64) {
+    return lastClosedDrawId != 0 ? _lastClosedDrawAwardedAt : 0;
+  }
+
+// src-303c466f1f0f4803b8b8:406251:441
+function reserveForOpenDraw() external view returns (uint256) {
+    uint8 _numTiers = numberOfTiers;
+    uint8 _nextNumberOfTiers = _numTiers;
+
+    if (lastClosedDrawId != 0) {
+      _nextNumberOfTiers = _computeNextNumberOfTiers(_numTiers);
+    }
+
+    (, uint104 newReserve, ) = _computeNewDistributions(
+      _numTiers,
+      _nextNumberOfTiers,
+      uint96(_contributionsForDraw(lastClosedDrawId + 1))
+    );
+
+    return newReserve;
+  }
+
+// src-303c466f1f0f4803b8b8:406777:135
+function getTotalContributionsForClosedDraw() external view returns (uint256) {
+    return _contributionsForDraw(lastClosedDrawId);
+  }
+
+// src-303c466f1f0f4803b8b8:407260:221
+function wasClaimed(
+    address _vault,
+    address _winner,
+    uint8 _tier,
+    uint32 _prizeIndex
+  ) external view returns (bool) {
+    return claimedPrizes[_vault][_winner][lastClosedDrawId][_tier][_prizeIndex];
+  }
+
+// src-303c466f1f0f4803b8b8:408184:403
+function isWinner(
+    address _vault,
+    address _user,
+    uint8 _tier,
+    uint32 _prizeIndex
+  ) external view returns (bool) {
+    (SD59x18 vaultPortion, SD59x18 tierOdds, uint16 drawDuration) = _computeVaultTierDetails(
+      _vault,
+      _tier,
+      numberOfTiers,
+      lastClosedDrawId
+    );
+    return _isWinner(_vault, _user, _tier, _prizeIndex, vaultPortion, tierOdds, drawDuration);
+  }
+
+// src-303c466f1f0f4803b8b8:412563:736
+function _openDrawEndsAt() internal view returns (uint64) {
+    // If this is the first draw, we treat _lastClosedDrawStartedAt as the start of this draw
+    uint64 _nextExpectedEndTime = _lastClosedDrawStartedAt +
+      (lastClosedDrawId == 0 ? 1 : 2) *
+      drawPeriodSeconds;
+
+    if (block.timestamp > _nextExpectedEndTime) {
+      // Use integer division to get the number of draw periods passed between the expected end time and now
+      // Offset the end time by the total duration of the missed draws
+      // drawPeriodSeconds * numMissedDraws
+      _nextExpectedEndTime +=
+        drawPeriodSeconds *
+        (uint64((block.timestamp - _nextExpectedEndTime) / drawPeriodSeconds));
+    }
+
+    return _nextExpectedEndTime;
+  }
+
+// src-303c466f1f0f4803b8b8:391626:51
+mapping(address => uint256) internal claimerRewards
+
+// src-303c466f1f0f4803b8b8:401286:356
+function withdrawClaimRewards(address _to, uint256 _amount) external {
+    uint256 _available = claimerRewards[msg.sender];
+
+    if (_amount > _available) {
+      revert InsufficientRewardsError(_amount, _available);
+    }
+
+    claimerRewards[msg.sender] -= _amount;
+    _transfer(_to, _amount);
+    emit WithdrawClaimRewards(_to, _amount, _available);
+  }
+
+// src-303c466f1f0f4803b8b8:407678:123
+function balanceOfClaimRewards(address _claimer) external view returns (uint256) {
+    return claimerRewards[_claimer];
+  }
+
+// src-303c466f1f0f4803b8b8:391433:127
+mapping(address => mapping(address => mapping(uint16 => mapping(uint8 => mapping(uint32 => bool)))))
+    internal claimedPrizes
+
+// src-303c466f1f0f4803b8b8:393318:40
+uint64 internal _lastClosedDrawAwardedAt
+

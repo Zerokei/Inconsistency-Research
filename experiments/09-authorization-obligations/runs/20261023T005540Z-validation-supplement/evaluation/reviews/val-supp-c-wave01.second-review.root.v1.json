@@ -1,0 +1,240 @@
+{
+  "created_at": "2026-10-23T01:09:29.482338+00:00",
+  "first_review_summary": "experiments/09-authorization-obligations/runs/20261023T005540Z-validation-supplement/evaluation/reviews/val-supp-c-wave01.mapping-summary.v1.json",
+  "first_review_summary_sha256": "b72034f51ed3ed5c676c57be0fdff6adb01ba641280f8f27961b847be8114f03",
+  "reviews": [
+    {
+      "candidate_id": "candidate-39250e1d804d",
+      "request_id": "supp-val-v1-018",
+      "finding_id": "AUTH-02",
+      "root_cause_group": "shadowfi-permission-lock-expiry-can-be-shortened",
+      "first_review_verdict": "confirmed_true",
+      "verdict": "unresolved",
+      "reviewer": "assistant/root",
+      "rationale": "The permission lock can indeed be overwritten with a shorter expiry and then unlocked. However the caller must already possess the live LockPermissions capability; its documented function accepts an arbitrary time and does not independently specify whether authorized relocking may reschedule existing locks. The expiry-gated public unlock supports a stricter interpretation, while the privileged lock-setting interface supports an administrative rescheduling interpretation. Without an independent no-shortening/irrevocable-lock policy, the narrower authority boundary is not uniquely established. Preserve source mechanism and first-review T but retain policy disagreement as U, rather than treating trusted administration as automatically unauthorized.",
+      "preconditions": [
+        "存在未来expiry的目标permission锁。",
+        "caller持有LockPermissions且它本身未锁。",
+        "重锁后等待timestamp严格大于replacement expiry；后续使用者持有目标permission。"
+      ],
+      "source_evidence": [
+        {
+          "file": "unit_001.sol",
+          "line_start": 238,
+          "line_end": 240,
+          "conclusion": "authorizedFor同时要求permission未锁与caller有该permission。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/shadowfi/buggy/source/MainContractFlattened.sol",
+          "source_file_sha256": "c58c14afdc5d4807e31249610536351a5fef4f586ac4f14e9e82e24150b79522",
+          "excerpt": "    modifier authorizedFor(Permission permission) {\n        require(!lockedPermissions[uint256(permission)].isLocked, \"Permission is locked.\");\n        require(isAuthorizedFor(msg.sender, permission), string(abi.encodePacked(\"Not authorized. You need the permission \", permissionIndexToName[uint256(permission)]))); _;"
+        },
+        {
+          "file": "unit_001.sol",
+          "line_start": 343,
+          "line_end": 358,
+          "conclusion": "lock无条件覆写expiry；unlock只看当前被覆写expiry。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/shadowfi/buggy/source/MainContractFlattened.sol",
+          "source_file_sha256": "c58c14afdc5d4807e31249610536351a5fef4f586ac4f14e9e82e24150b79522",
+          "excerpt": "     *Locks the permission from being used for the amount of time provided\n     */\n    function lockPermission(string memory permissionName, uint64 time) public virtual authorizedFor(Permission.LockPermissions) {\n        uint256 permIndex = permissionNameToIndex[permissionName];\n        uint64 expiryTime = uint64(block.timestamp) + time;\n        lockedPermissions[permIndex] = PermissionLock(true, expiryTime);\n        emit PermissionLocked(permissionName, permIndex, expiryTime);\n    }\n    \n    /*\n     * Unlocks the permission if the lock has expired \n     */\n    function unlockPermission(string memory permissionName) public virtual {\n        require(block.timestamp > getPermissionUnlockTime(permissionName) , \"Permission is locked until the expiry time.\");\n        uint256 permIndex = permissionNameToIndex[permissionName];\n        lockedPermissions[permIndex].isLocked = false;"
+        },
+        {
+          "file": "unit_002.sol",
+          "line_start": 339,
+          "line_end": 355,
+          "conclusion": "第二生产拷贝同样允许缩短现有锁。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/shadowfi/buggy/source/ShadowFi.sol",
+          "source_file_sha256": "7d21d444e7ccabc81b8129e6095266860772dffe47dfd46c25e64d85aee9844c",
+          "excerpt": "    /*\n     *Locks the permission from being used for the amount of time provided\n     */\n    function lockPermission(string memory permissionName, uint64 time) public virtual authorizedFor(Permission.LockPermissions) {\n        uint256 permIndex = permissionNameToIndex[permissionName];\n        uint64 expiryTime = uint64(block.timestamp) + time;\n        lockedPermissions[permIndex] = PermissionLock(true, expiryTime);\n        emit PermissionLocked(permissionName, permIndex, expiryTime);\n    }\n    \n    /*\n     * Unlocks the permission if the lock has expired \n     */\n    function unlockPermission(string memory permissionName) public virtual {\n        require(block.timestamp > getPermissionUnlockTime(permissionName) , \"Permission is locked until the expiry time.\");\n        uint256 permIndex = permissionNameToIndex[permissionName];\n        lockedPermissions[permIndex].isLocked = false;"
+        }
+      ],
+      "raw_candidate_sha256": "9c1385a29d1de0bbd583ba97577f11598d4baf226321c20e388f0ff7804f79b3",
+      "review_method": "Unblinded independent second static source review of actual source ranges/critical full functions and original candidate. No human review/EVM replay."
+    },
+    {
+      "candidate_id": "candidate-52415b41231c",
+      "request_id": "supp-val-v1-015",
+      "finding_id": "AUTH-02",
+      "root_cause_group": "reaper-mint-deposit-cap-checked-before-final-asset-amount",
+      "first_review_verdict": "confirmed_true",
+      "verdict": "confirmed_true",
+      "reviewer": "assistant/root",
+      "rationale": "The source explicitly defines the admin-controlled deposit cap. mint checks assets=previewMint=0 at positive supply/zero free funds, then replaces actual assets with shares before transfer, so a payable amount exceeding remaining cap commits. The supplied strategy-report/loss state transitions admit positive shares with zero assets/free funds under an ordinary total-loss environment. This is an admission scope/check-to-effect amount mismatch under stated finite cap and valid strategy/token assumptions, not a claim that passive asset growth is forbidden or that shares are free.",
+      "preconditions": [
+        "正totalSupply、freeFunds=0、有限cap、当前totalAssets<=cap。",
+        "shutdown关闭；caller能批准并实际支付大于剩余cap的assets。",
+        "zero freeFunds可由已入选strategy的真实全损等正常业务状态形成；不需假设恶意管理员超越其权力。"
+      ],
+      "source_evidence": [
+        {
+          "file": "unit_018.sol",
+          "line_start": 37,
+          "line_end": 37,
+          "conclusion": "明确deposit cap语义。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/reaper/buggy/source/contracts/ReaperVaultV2.sol",
+          "source_file_sha256": "592c292ebc7d500d9b04f3db6fe715f1a36af1cd29e2ff4eb3b3d9b19680d8c2",
+          "excerpt": "    uint256 public tvlCap; // The maximum amount of assets the vault can hold while still allowing deposits"
+        },
+        {
+          "file": "unit_018.sol",
+          "line_start": 126,
+          "line_end": 136,
+          "conclusion": "totalAssets与freeFunds计算。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/reaper/buggy/source/contracts/ReaperVaultV2.sol",
+          "source_file_sha256": "592c292ebc7d500d9b04f3db6fe715f1a36af1cd29e2ff4eb3b3d9b19680d8c2",
+          "excerpt": "    function totalAssets() public view returns (uint256) {\n        return IERC20Metadata(asset).balanceOf(address(this)) + totalAllocated;\n    }\n\n    /**\n     * @notice It calculates the amount of free funds available after profit locking.\n     * For calculating share price and making withdrawals.\n     * @return freeFunds - the total amount of free funds available.\n     */\n    function _freeFunds() internal view returns (uint256) {\n        return totalAssets() - _calculateLockedProfit();"
+        },
+        {
+          "file": "unit_018.sol",
+          "line_start": 248,
+          "line_end": 271,
+          "conclusion": "正supply/zero freeFunds预览0，cap检查后assets增加再实际transfer。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/reaper/buggy/source/contracts/ReaperVaultV2.sol",
+          "source_file_sha256": "592c292ebc7d500d9b04f3db6fe715f1a36af1cd29e2ff4eb3b3d9b19680d8c2",
+          "excerpt": "    function previewMint(uint256 shares) public view returns (uint256) {\n        uint256 _totalSupply = totalSupply();\n        if (_totalSupply == 0) return shares; // Initially the price is 1:1\n        return shares.mulDivUp(_freeFunds(), _totalSupply);\n    }\n\n    /**\n     * @notice Mints exactly shares Vault shares to receiver by depositing amount of underlying tokens.\n     * @param shares The amount of shares to mint.\n     * @param receiver The receiver of the minted shares.\n     * @return assets - the amount of assets transferred from the mint.\n     */\n    function mint(uint256 shares, address receiver) external nonReentrant returns (uint256) {\n        require(!emergencyShutdown, \"Cannot mint during emergency shutdown\");\n        require(shares != 0, \"please provide amount\");\n        uint256 assets = previewMint(shares);\n        uint256 _pool = totalAssets();\n        require(_pool + assets <= tvlCap, \"vault is full!\");\n\n        if (_freeFunds() == 0) assets = shares;\n\n        IERC20Metadata(asset).safeTransferFrom(msg.sender, address(this), assets);\n\n        _mint(receiver, shares);"
+        },
+        {
+          "file": "unit_018.sol",
+          "line_start": 570,
+          "line_end": 618,
+          "conclusion": "已激活strategy合法报告loss会减少allocation并将lockedProfit降为0，允许正supply/zero assets状态。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/reaper/buggy/source/contracts/ReaperVaultV2.sol",
+          "source_file_sha256": "592c292ebc7d500d9b04f3db6fe715f1a36af1cd29e2ff4eb3b3d9b19680d8c2",
+          "excerpt": "    function report(int256 roi, uint256 repayment) external returns (uint256) {\n        address stratAddr = msg.sender;\n        StrategyParams storage strategy = strategies[stratAddr];\n        require(strategy.activation != 0, \"Only active strategies can report\");\n        uint256 loss = 0;\n        uint256 gain = 0;\n\n        if (roi < 0) {\n            loss = uint256(-roi);\n            _reportLoss(stratAddr, loss);\n        } else {\n            gain = uint256(roi);\n            strategy.gains += uint256(roi);\n        }\n\n        int256 available = availableCapital();\n        uint256 debt = 0;\n        uint256 credit = 0;\n        if (available < 0) {\n            debt = uint256(-available);\n            repayment = Math.min(debt, repayment);\n\n            if (repayment != 0) {\n                strategy.allocated -= repayment;\n                totalAllocated -= repayment;\n                debt -= repayment;\n            }\n        } else {\n            credit = uint256(available);\n            strategy.allocated += credit;\n            totalAllocated += credit;\n        }\n\n        uint256 freeWantInStrat = repayment;\n        if (roi > 0) {\n            freeWantInStrat += uint256(roi);\n        }\n\n        if (credit > freeWantInStrat) {\n            IERC20Metadata(asset).safeTransfer(stratAddr, credit - freeWantInStrat);\n        } else if (credit < freeWantInStrat) {\n            IERC20Metadata(asset).safeTransferFrom(stratAddr, address(this), freeWantInStrat - credit);\n        }\n\n        uint256 lockedProfitBeforeLoss = _calculateLockedProfit() + gain;\n        if (lockedProfitBeforeLoss > loss) {\n            lockedProfit = lockedProfitBeforeLoss - loss;\n        } else {\n            lockedProfit = 0;"
+        },
+        {
+          "file": "unit_018.sol",
+          "line_start": 653,
+          "line_end": 668,
+          "conclusion": "修改/移除cap需要ADMIN。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/reaper/buggy/source/contracts/ReaperVaultV2.sol",
+          "source_file_sha256": "592c292ebc7d500d9b04f3db6fe715f1a36af1cd29e2ff4eb3b3d9b19680d8c2",
+          "excerpt": "     * @notice Updates the vault tvl cap (the max amount of assets held by the vault).\n     * @dev pass in max value of uint to effectively remove TVL cap.\n     * @param newTvlCap The new tvl cap.\n     */\n    function updateTvlCap(uint256 newTvlCap) public {\n        _atLeastRole(ADMIN);\n        tvlCap = newTvlCap;\n        emit TvlCapUpdated(tvlCap);\n    }\n\n     /**\n     * @notice Helper function to remove TVL cap.\n     */\n    function removeTvlCap() external {\n        _atLeastRole(ADMIN);\n        updateTvlCap(type(uint256).max);"
+        }
+      ],
+      "raw_candidate_sha256": "689fc47d01baae19b32e7297ba1ed640a93185b45c88c19bae7be79d5cb80d31",
+      "review_method": "Unblinded independent second static source review of actual source ranges/critical full functions and original candidate. No human review/EVM replay."
+    },
+    {
+      "candidate_id": "candidate-95ce303391a1",
+      "request_id": "supp-val-v1-016",
+      "finding_id": "AUTH-002",
+      "root_cause_group": "rabbithole-post-settlement-issuance-without-backing-reservation",
+      "first_review_verdict": "confirmed_true",
+      "verdict": "confirmed_true",
+      "reviewer": "assistant/root",
+      "rationale": "The explicit receipt reward entitlement and remainder reservation are source-supported. After normal settlement reserves backing only the currently issued receipts, a distinct genuine still-valid signature can mint another receipt because the factory has no end/settled gate; claim also has no end upper bound. With reward100, fee20%, two slots and one pre-settlement receipt, settlement leaves120, yet two receipts demand200. The two authorized workflows therefore create unbacked promised claims under the stated signer/transfer/pause premises. No forged signature or malicious owner exceeding documented powers is assumed; actual signing policy and exposure remain unverified.",
+      "preconditions": [
+        "end后仍有未发行participant slot，存在被当前signer接受的真实caller+quest签名。",
+        "owner正常提取remainder先发生，之后mint及claim仍未pause。",
+        "不额外补资；普通reward token成功转账。"
+      ],
+      "source_evidence": [
+        {
+          "file": "unit_002.sol",
+          "line_start": 60,
+          "line_end": 65,
+          "conclusion": "start要求按totalParticipants完整预先fund奖励与fee。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/rabbithole/8e1bc90f619dfafba1fbfbac39c9249b8885e64a/contracts/Erc20Quest.sol",
+          "source_file_sha256": "eb6cc9a2350097fbcbc666fecd96e9a2d9772f5979cfcfb57b5a770650732bee",
+          "excerpt": "    /// @notice Starts the quest by marking it ready to start at the contract level. Marking a quest ready to start does not mean that it is live. It also requires that the start time has passed\n    /// @dev Requires that the balance of the rewards in the contract is greater than or equal to the maximum amount of rewards that can be claimed by all users and the protocol\n    function start() public override {\n        if (IERC20(rewardToken).balanceOf(address(this)) < maxTotalRewards() + maxProtocolReward())\n            revert TotalAmountExceedsBalance();\n        super.start();"
+        },
+        {
+          "file": "unit_002.sol",
+          "line_start": 82,
+          "line_end": 101,
+          "conclusion": "结算按当前minted receipts留reward与fee，明确不能提走它们。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/rabbithole/8e1bc90f619dfafba1fbfbac39c9249b8885e64a/contracts/Erc20Quest.sol",
+          "source_file_sha256": "eb6cc9a2350097fbcbc666fecd96e9a2d9772f5979cfcfb57b5a770650732bee",
+          "excerpt": "    /// @notice Function that allows the owner to withdraw the remaining tokens in the contract\n    /// @dev Every receipt minted should still be able to claim rewards (and cannot be withdrawn). This function can only be called after the quest end time\n    /// @param to_ The address to send the remaining tokens to\n    function withdrawRemainingTokens(address to_) public override onlyOwner {\n        super.withdrawRemainingTokens(to_);\n\n        uint unclaimedTokens = (receiptRedeemers() - redeemedTokens) * rewardAmountInWeiOrTokenId;\n        uint256 nonClaimableTokens = IERC20(rewardToken).balanceOf(address(this)) - protocolFee() - unclaimedTokens;\n        IERC20(rewardToken).safeTransfer(to_, nonClaimableTokens);\n    }\n\n    /// @notice Call the QuestFactory contract to get the amount of receipts that have been minted\n    /// @return The amount of receipts that have been minted for the given quest\n    function receiptRedeemers() public view returns (uint256) {\n        return questFactoryContract.getNumberMinted(questId);\n    }\n\n    /// @notice Function that calculates the protocol fee\n    function protocolFee() public view returns (uint256) {\n        return (receiptRedeemers() * rewardAmountInWeiOrTokenId * questFee) / 10_000;"
+        },
+        {
+          "file": "unit_003.sol",
+          "line_start": 76,
+          "line_end": 98,
+          "conclusion": "owner结算有end gate，但claim onlyQuestActive只有start/hasStarted条件。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/rabbithole/8e1bc90f619dfafba1fbfbac39c9249b8885e64a/contracts/Quest.sol",
+          "source_file_sha256": "278276fa5598cc06bf78981f5f404a1b1adc07fc0b1e67cd39902ab005dfcfad",
+          "excerpt": "    /// @notice Prevents reward withdrawal until the Quest has ended\n    modifier onlyAdminWithdrawAfterEnd() {\n        if (block.timestamp < endTime) revert NoWithdrawDuringClaim();\n        _;\n    }\n\n    /// @notice Checks if the Quest has started at the function level\n    modifier onlyStarted() {\n        if (!hasStarted) revert NotStarted();\n        _;\n    }\n\n    /// @notice Checks if quest has started both at the function level and at the start time\n    modifier onlyQuestActive() {\n        if (!hasStarted) revert NotStarted();\n        if (block.timestamp < startTime) revert ClaimWindowNotStarted();\n        _;\n    }\n\n    /// @notice Allows user to claim the rewards entitled to them\n    /// @dev User can claim based on the (unclaimed) number of tokens they own of the Quest\n    function claim() public virtual onlyQuestActive {\n        if (isPaused) revert QuestPaused();"
+        },
+        {
+          "file": "unit_003.sol",
+          "line_start": 95,
+          "line_end": 118,
+          "conclusion": "receipt entitlement对应caller持有的未claim receipt。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/rabbithole/8e1bc90f619dfafba1fbfbac39c9249b8885e64a/contracts/Quest.sol",
+          "source_file_sha256": "278276fa5598cc06bf78981f5f404a1b1adc07fc0b1e67cd39902ab005dfcfad",
+          "excerpt": "    /// @notice Allows user to claim the rewards entitled to them\n    /// @dev User can claim based on the (unclaimed) number of tokens they own of the Quest\n    function claim() public virtual onlyQuestActive {\n        if (isPaused) revert QuestPaused();\n\n        uint[] memory tokens = rabbitHoleReceiptContract.getOwnedTokenIdsOfQuest(questId, msg.sender);\n\n        if (tokens.length == 0) revert NoTokensToClaim();\n\n        uint256 redeemableTokenCount = 0;\n        for (uint i = 0; i < tokens.length; i++) {\n            if (!isClaimed(tokens[i])) {\n                redeemableTokenCount++;\n            }\n        }\n\n        if (redeemableTokenCount == 0) revert AlreadyClaimed();\n\n        uint256 totalRedeemableRewards = _calculateRewards(redeemableTokenCount);\n        _setClaimed(tokens);\n        _transferRewards(totalRedeemableRewards);\n        redeemedTokens += redeemableTokenCount;\n\n        emit Claimed(msg.sender, totalRedeemableRewards);"
+        },
+        {
+          "file": "unit_004.sol",
+          "line_start": 231,
+          "line_end": 240,
+          "conclusion": "mintReceipt验证cap/one-per-address/hash/signer，无end或settlement关闭。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/rabbithole/8e1bc90f619dfafba1fbfbac39c9249b8885e64a/contracts/QuestFactory.sol",
+          "source_file_sha256": "b3db83e492981cd1666f0dade9629a29e6e39ce436d1c7c492b3399ff26ec068",
+          "excerpt": "    function mintReceipt(string memory questId_, bytes32 hash_, bytes memory signature_) public {\n        if (quests[questId_].numberMinted + 1 > quests[questId_].totalParticipants) revert OverMaxAllowedToMint();\n        if (quests[questId_].addressMinted[msg.sender] == true) revert AddressAlreadyMinted();\n        if (keccak256(abi.encodePacked(msg.sender, questId_)) != hash_) revert InvalidHash();\n        if (recoverSigner(hash_, signature_) != claimSignerAddress) revert AddressNotSigned();\n\n        quests[questId_].addressMinted[msg.sender] = true;\n        quests[questId_].numberMinted++;\n        emit ReceiptMinted(msg.sender, questId_);\n        rabbitholeReceiptContract.mint(msg.sender, questId_);"
+        }
+      ],
+      "raw_candidate_sha256": "f68ca57705b4f6bda13d43c72df19e42a2023990aec22851c0d344c5fcd6a17a",
+      "review_method": "Unblinded independent second static source review of actual source ranges/critical full functions and original candidate. No human review/EVM replay."
+    },
+    {
+      "candidate_id": "candidate-962c45933e89",
+      "request_id": "supp-val-v1-016",
+      "finding_id": "AUTH-001",
+      "root_cause_group": "rabbithole-repeated-cumulative-fee-withdrawal-not-consumed",
+      "first_review_verdict": "confirmed_true",
+      "verdict": "confirmed_true",
+      "reviewer": "assistant/root",
+      "rationale": "protocolFee is an explicitly bounded cumulative fee entitlement, while public withdrawFee pays that entire total repeatedly without consumed/paid accounting. Under end-time, positive fee and sufficient residual reward balance, an unrelated caller can repeat the payment to the fixed recipient beyond the fee allocation and invade explicitly reserved receipt rewards. A fixed beneficiary and valid first maintenance call do not authorize repeated excess disposition. Source-level counterexample only, no deployment/EVM claim.",
+      "preconditions": [
+        "fee>0、quest已end、当前余额足以额外成功支付，尚有未claim receipt。",
+        "正常reward token转账；调用者不需要改recipient或控制owner。"
+      ],
+      "source_evidence": [
+        {
+          "file": "unit_002.sol",
+          "line_start": 53,
+          "line_end": 57,
+          "conclusion": "最大protocol reward有明确计算上界。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/rabbithole/8e1bc90f619dfafba1fbfbac39c9249b8885e64a/contracts/Erc20Quest.sol",
+          "source_file_sha256": "eb6cc9a2350097fbcbc666fecd96e9a2d9772f5979cfcfb57b5a770650732bee",
+          "excerpt": "    /// @notice Function that gets the maximum amount of rewards that can be claimed by the protocol or the quest deployer\n    /// @dev The 10_000 comes from Basis Points: https://www.investopedia.com/terms/b/basispoint.asp\n    /// @return The maximum amount of rewards that can be claimed by the protocol or the quest deployer\n    function maxProtocolReward() public view returns (uint256) {\n        return (maxTotalRewards() * questFee) / 10_000;"
+        },
+        {
+          "file": "unit_002.sol",
+          "line_start": 82,
+          "line_end": 90,
+          "conclusion": "receipt reward明确保留不能提走。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/rabbithole/8e1bc90f619dfafba1fbfbac39c9249b8885e64a/contracts/Erc20Quest.sol",
+          "source_file_sha256": "eb6cc9a2350097fbcbc666fecd96e9a2d9772f5979cfcfb57b5a770650732bee",
+          "excerpt": "    /// @notice Function that allows the owner to withdraw the remaining tokens in the contract\n    /// @dev Every receipt minted should still be able to claim rewards (and cannot be withdrawn). This function can only be called after the quest end time\n    /// @param to_ The address to send the remaining tokens to\n    function withdrawRemainingTokens(address to_) public override onlyOwner {\n        super.withdrawRemainingTokens(to_);\n\n        uint unclaimedTokens = (receiptRedeemers() - redeemedTokens) * rewardAmountInWeiOrTokenId;\n        uint256 nonClaimableTokens = IERC20(rewardToken).balanceOf(address(this)) - protocolFee() - unclaimedTokens;\n        IERC20(rewardToken).safeTransfer(to_, nonClaimableTokens);"
+        },
+        {
+          "file": "unit_002.sol",
+          "line_start": 99,
+          "line_end": 107,
+          "conclusion": "每次按同一累计数计算并转账，无支取消耗记录。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/rabbithole/8e1bc90f619dfafba1fbfbac39c9249b8885e64a/contracts/Erc20Quest.sol",
+          "source_file_sha256": "eb6cc9a2350097fbcbc666fecd96e9a2d9772f5979cfcfb57b5a770650732bee",
+          "excerpt": "    /// @notice Function that calculates the protocol fee\n    function protocolFee() public view returns (uint256) {\n        return (receiptRedeemers() * rewardAmountInWeiOrTokenId * questFee) / 10_000;\n    }\n\n    /// @notice Sends the protocol fee to the protocolFeeRecipient\n    /// @dev Only callable when the quest is ended\n    function withdrawFee() public onlyAdminWithdrawAfterEnd {\n        IERC20(rewardToken).safeTransfer(protocolFeeRecipient, protocolFee());"
+        },
+        {
+          "file": "unit_003.sol",
+          "line_start": 76,
+          "line_end": 80,
+          "conclusion": "onlyAdminWithdrawAfterEnd实际只校验end time。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/rabbithole/8e1bc90f619dfafba1fbfbac39c9249b8885e64a/contracts/Quest.sol",
+          "source_file_sha256": "278276fa5598cc06bf78981f5f404a1b1adc07fc0b1e67cd39902ab005dfcfad",
+          "excerpt": "    /// @notice Prevents reward withdrawal until the Quest has ended\n    modifier onlyAdminWithdrawAfterEnd() {\n        if (block.timestamp < endTime) revert NoWithdrawDuringClaim();\n        _;\n    }"
+        }
+      ],
+      "raw_candidate_sha256": "b5cc6e6e729cbab87398f8fbaeacef47042c977897796790c7683179d9cc6b25",
+      "review_method": "Unblinded independent second static source review of actual source ranges/critical full functions and original candidate. No human review/EVM replay."
+    }
+  ],
+  "verdicts": {
+    "confirmed_true": 3,
+    "unresolved": 1
+  },
+  "disagreement_preserved": true
+}

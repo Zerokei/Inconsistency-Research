@@ -1,0 +1,262 @@
+{
+  "caseId": "dc-eth-0x4b89f8996892d137c3de1312d1dd4e4f4ffca171-01-report",
+  "status": "classified",
+  "patternIds": [
+    "unauthorized-asset-disposition"
+  ],
+  "summary": "第三方可指定协议手续费资产的卖出金额与触发时机，在预先扭曲 AMM 池价后强制金库兑换，再反向交易间接获利；TokenSeller 的 1% 检查仅限制基于当前池价的交易冲击，不能验证成交价格是否合理。",
+  "reason": "用户确认归入 Unauthorized Asset Disposition。sellTokenForLRC(token, amount)（Vault L877–902）无调用者授权检查，使第三方能决定协议资产转入卖出的种类、金额和触发时机；原始 BlockSec 披露明确指出攻击者不应调用该入口，并展示其在拉高 LRC 池价后触发金库买入、再反向交易获利的路径。seller 与 LRC 接收路径由既有配置确定，攻击者无需把收款地址改为自己，仍可越权决定协议资金的兑换行为并间接取得价值。实际 UniswapTokenSeller 的 1% getSlippage 检查（L320、L372–375、L462–473）比较同一当前池的不同交易量报价，只限制交易冲击，不能识别预先扭曲的池价；实际 ETH→LRC 交易的 min_tokens_bought=1（L377–381）。根因按协议资产处置权限缺失归类，价格操纵是利用条件；没有以重复计入、虚假收入或历史遗漏为依据增加 Economic Input Manipulation 标签。公开函数本身不自动等于越权，权限判断结合原始披露；未把修复上线报道当成已核验的具体补丁。",
+  "record": {
+    "title": "第三方可控制协议资金兑换金额与时机，在操纵价格下强制成交",
+    "snippets": [
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "ProtocolFeeVault",
+        "start": 877,
+        "end": 902,
+        "notes": [
+          {
+            "from": 881,
+            "contains": "external",
+            "title": "第三方可触发协议资金交易",
+            "text": "没有 onlyOwner 或 keeper 限制。"
+          },
+          {
+            "from": 887,
+            "contains": "address recipient =",
+            "title": "接收者由配置固定",
+            "text": "不是任意 recipient 盗转。"
+          },
+          {
+            "from": 897,
+            "contains": "ITokenSeller(tokenSellerAddress).sellToken",
+            "title": "只要求兑换调用成功",
+            "text": "这里没有对最终取得 LRC 数量设置独立下限。"
+          }
+        ]
+      },
+      {
+        "file": "UniswapTokenSeller.sol",
+        "contract": "UniswapTokenSeller · 配置的卖出合约 dd5102f9…",
+        "origin": "site",
+        "path": "content/supplemental-source/loopring-token-seller/dd5102f9/UniswapTokenSeller.sol",
+        "provenance": "verified-contract",
+        "sourceUrl": "https://etherscan.io/address/0xdd5102f902b0892D1bbf2D2d0fCBE11ccEA1D537#code",
+        "start": 319,
+        "end": 344,
+        "notes": [
+          {
+            "from": 319,
+            "to": 320,
+            "title": "1% 阈值确实存在",
+            "text": "MAX_SLIPPAGE_BIPS 为 100，即 1%；不能把本案描述为完全没有滑点检查。这个阈值的输入来自后面的同一即时池报价。",
+            "contains": "MAX_SLIPPAGE_BIPS = 100"
+          },
+          {
+            "from": 335,
+            "to": 344,
+            "title": "输出接收方由部署配置决定",
+            "text": "recipient 在构造器设置，不由外部触发 Vault.sellTokenForLRC() 的调用者选择；为零时 sellToken() 再使用其直接调用者作为接收者。",
+            "contains": "recipient = _recipient;"
+          }
+        ]
+      },
+      {
+        "file": "UniswapTokenSeller.sol",
+        "contract": "UniswapTokenSeller · 配置的卖出合约 dd5102f9…",
+        "origin": "site",
+        "path": "content/supplemental-source/loopring-token-seller/dd5102f9/UniswapTokenSeller.sol",
+        "provenance": "verified-contract",
+        "sourceUrl": "https://etherscan.io/address/0xdd5102f902b0892D1bbf2D2d0fCBE11ccEA1D537#code",
+        "start": 348,
+        "end": 381,
+        "notes": [
+          {
+            "from": 348,
+            "to": 360,
+            "title": "Vault 进入预设 Seller",
+            "text": "买入资产和卖出资产由 Vault 传入；Seller 使用预设 recipient，或在其为零时回退到直接调用者（此路径为 Vault），外层触发者不能传入自选收款地址。",
+            "contains": "recipient == address(0) ? msg.sender : recipient"
+          },
+          {
+            "from": 366,
+            "to": 375,
+            "title": "从已被操纵的同一池取得两份报价",
+            "text": "ETH→LRC 分支用 Seller 全部 ETH 余额 amountS，以及 2×amountS 的即时池报价计算冲击；两份报价都可能建立在攻击者预先推偏的储备之上。金库参数 amount 决定本次转入 Seller 的金额，Seller 的最终 amountS 则取自身全部 ETH 余额。",
+            "contains": "exchange.getEthToTokenInputPrice(amountS.mul(2))"
+          },
+          {
+            "from": 377,
+            "to": 381,
+            "title": "实际最低输出仅为 1 个最小单位",
+            "text": "ethToTokenTransferInput 的 min_tokens_bought 设为 1；即使前面的 1% 冲击检查通过，仍没有基于独立参考价格的最低 LRC 输出约束。",
+            "contains": "1,  // min_tokens_bought"
+          }
+        ]
+      },
+      {
+        "file": "UniswapTokenSeller.sol",
+        "contract": "UniswapTokenSeller · 配置的卖出合约 dd5102f9…",
+        "origin": "site",
+        "path": "content/supplemental-source/loopring-token-seller/dd5102f9/UniswapTokenSeller.sol",
+        "provenance": "verified-contract",
+        "sourceUrl": "https://etherscan.io/address/0xdd5102f902b0892D1bbf2D2d0fCBE11ccEA1D537#code",
+        "start": 462,
+        "end": 473,
+        "notes": [
+          {
+            "from": 462,
+            "to": 473,
+            "title": "检查交易冲击，无法认证公允价格",
+            "text": "getSlippage() 比较同一池的两份交易量报价，要求 (2×amountB−amountB2)×10000/amountB 不超过 100。攻击者先整体抬高 LRC 价格后，小额金库兑换仍可能满足该约束；它不比较独立公允价格。",
+            "contains": "require(slippageBips <= MAX_SLIPPAGE_BIPS, \"SLIPPAGE_TOO_LARGE\");"
+          }
+        ]
+      }
+    ],
+    "evidenceFiles": [
+      {
+        "file": "seller-provenance.json",
+        "label": "TokenSeller 源码来源与保存记录",
+        "detail": "Etherscan 验证源码原始字节及哈希、对应 Seller 地址和核验限制；未执行本地重编译或 fork 重放。"
+      }
+    ],
+    "detail": {
+      "background": [
+        "ProtocolFeeVault 持有 Loopring 协议手续费，非 LRC 资产或 ETH 可通过 sellTokenForLRC(token, amount) 交给配置的 TokenSeller 换为 LRC。兑换支出来自协议金库，不来自外部触发调用者。",
+        "金库的 updateSettings() 使用 onlyOwner 保护 Seller 等配置；sellTokenForLRC() 则只使用 nonReentrant，允许外部调用者选择转入卖出的资产和金额，并自行决定触发时机。调用者不能在这个函数中指定自选 Seller 或收款地址。",
+        "本案的权限依据结合 BlockSec 原始披露：披露明确指出攻击者不应调用该兑换入口，并展示真实历史交易。不能仅因函数为 public/external 或其他函数有权限检查，就推断一切公开手续费操作都应加 onlyOwner；本页聚焦第三方对协议资金兑换决策权的利用。"
+      ],
+      "roles": [
+        {
+          "actor": "ProtocolFeeVault / 协议资金主体",
+          "role": "持有手续费并承担兑换成本；本案中以金库 ETH 购买 LRC，输出按既有 Seller 路径返回金库。"
+        },
+        {
+          "actor": "UniswapTokenSeller",
+          "role": "由金库预设，执行 AMM 兑换；1% 检查采用同一当前池报价，输出接收方由部署配置或直接调用者确定。"
+        },
+        {
+          "actor": "外部攻击者",
+          "role": "可选择金库转入卖出的金额及调用时机，先操纵 AMM 价格再触发协议交易，通过反向兑换间接取得收益。"
+        }
+      ],
+      "description": [
+        "sellTokenForLRC(token, amount) 对外开放，入口仅检查 amount > 0 和 token != lrcAddress。它从金库转出指定 amount 的 ETH 或 token 到 tokenSellerAddress；未配置 Seller 时转给 owner。配置了 Seller 后，再调用 sellToken(token, lrcAddress)。这些参数控制的是协议资产的处置，调用者无需提供对应本金。",
+        "攻击者先用大额资金在 Uniswap V1 买入 LRC，整体推高 LRC/ETH 价格；随后选择时点和金额调用金库兑换，使金库在已被推偏的价格下用自己的 ETH 买入少量 LRC；最后攻击者反向卖出先前买入的 LRC 并归还融资，从金库造成的额外买盘中获利。兑换所得 LRC 仍按配置进入金库，攻击收益来自外部反向交易，而非将金库收款地址改为攻击者。",
+        "TokenSeller 不是完全没有滑点检查。MAX_SLIPPAGE_BIPS=100 表示 1%；在 ETH→LRC 分支，它读取同一个当前 Uniswap 池对 amountS 与 2×amountS 的报价，再由 getSlippage() 计算交易冲击并检查是否超过阈值。攻击者预先扭曲整个池价后，两份报价仍共同建立在该状态上，因此金额较小的金库兑换仍可通过；这项检查不验证价格相对独立公允基准的偏离。",
+        "实际 ethToTokenTransferInput() 的 min_tokens_bought 仅为 1 个代币最小单位，不能补足独立价格保护。另需区分：Vault 参数 amount 决定金库这次转入 Seller 的金额；Seller 的 amountS 读取自身全部 ETH 余额，若已有余额，最终卖出量不一定严格等于这次转入金额。nonReentrant 只限制重入，不阻止外部市场在调用前被操纵。",
+        "归入 Unauthorized Asset Disposition 的依据是第三方能够未经有效授权决定协议资金的兑换金额与时机，并迫使该资金在不利价格下成交。接收路径固定仍可能发生越权处置；本次不以 AMM 价格被操纵或攻击者间接获利本身作为 Economic Input Manipulation 的分类依据，也未发现重复计入、虚假结算收入或历史状态遗漏等对应机制。",
+        "原始披露分析的代表交易为 0x00b2c1b720144368c9d116058d9af7142ac906848cbcfbbc33f236371e6ac844（2020-10-13）；披露称 2020-12-03 漏洞确认、修复上线，但没有给出具体补丁。本次结合冻结金库源码、补充的 Seller 验证源码与公开事件资料阅读核验，未重新执行 fork 测试，也不把下述修复建议标为已验证的项目方补丁。"
+      ],
+      "steps": [
+        "攻击者获得大额临时资金，在用于兑换的 Uniswap V1 池中先买入 LRC，推高其对 ETH 的即时价格。",
+        "攻击者选择金库要转入卖出的 ETH 金额和调用时机，调用 sellTokenForLRC(address(0), amount)；金库将自己的 ETH 转给固定 Seller。",
+        "Seller 基于已经被推偏的同一池对 amountS 和 2×amountS 的报价计算交易冲击；金库交易较小时仍可满足 1% 阈值。",
+        "Seller 以 min_tokens_bought=1 发起 ETH→LRC 兑换，金库在不利价格下买入少量 LRC；接收方按已有配置确定。",
+        "攻击者再把先前买入的 LRC 卖回，归还临时资金并保留额外 ETH，间接取得协议资金不利成交所损失的价值。"
+      ],
+      "operationComparison": {
+        "title": "金库兑换决策与 Seller 价格检查对照",
+        "context": "外部触发者控制金库转入卖出的资产、金额与时点；Seller 的 1% 检查限制当前池状态下的交易冲击，不能保证该状态代表合理市场价格。",
+        "columns": [
+          "位置",
+          "允许或检查的内容",
+          "实际边界",
+          "源码依据"
+        ],
+        "rows": [
+          {
+            "values": [
+              "Vault.sellTokenForLRC(token, amount)",
+              "金额非零、token 非 LRC、nonReentrant",
+              "未认证谁有权决定协议资金的兑换金额和时机"
+            ],
+            "evidence": [
+              {
+                "label": "Vault L877–885",
+                "snippet": 0,
+                "line": 877
+              }
+            ]
+          },
+          {
+            "values": [
+              "Vault 转账与 Seller 调用",
+              "接收者为已配置 Seller 或 owner；买入资产为 LRC",
+              "调用者不能通过该入口任意指定收款人；价值通过后续套利被间接提取"
+            ],
+            "evidence": [
+              {
+                "label": "Vault L887–897",
+                "snippet": 0,
+                "line": 887
+              }
+            ]
+          },
+          {
+            "values": [
+              "Seller.getSlippage()",
+              "用同一当前池的 amountS、2×amountS 报价计算冲击，阈值 1%",
+              "预先扭曲的池价同时进入两份报价，小额交易仍可通过"
+            ],
+            "evidence": [
+              {
+                "label": "报价 L372–375",
+                "snippet": 2,
+                "line": 372
+              },
+              {
+                "label": "阈值检查 L470–472",
+                "snippet": 3,
+                "line": 470
+              }
+            ]
+          },
+          {
+            "values": [
+              "Seller.ethToTokenTransferInput()",
+              "实际最低输出 min_tokens_bought=1",
+              "没有基于独立参考价格设置的最低 LRC 输出保护"
+            ],
+            "evidence": [
+              {
+                "label": "实际兑换 L377–381",
+                "snippet": 2,
+                "line": 377
+              }
+            ]
+          }
+        ]
+      },
+      "fix": [
+        "约束协议资金兑换的决策权：按协议的执行者设计认证触发主体，或验证由授权主体确认的资产、数量和成交条件，避免第三方任意选择协议资金的卖出金额与时机。仅有 nonReentrant 或固定 Seller 地址不能替代这项约束。",
+        "为实际兑换结果设置可验证的最低输出，价格依据应独立于同一交易中可被大额交易推偏的即时池状态。现有 1% 交易冲击检查可作为额外约束，但不能单独承担公允价格校验；最低输出也不能继续固定为 1。",
+        "若协议选择保留公开触发，应由合约完整约束可执行的交易范围和成交条件，使外部调用者无法强制不利处置协议资金。限制调用者能阻断本案任意触发的原子套利路径，但授权执行者的交易仍需要价格保护。",
+        "以上为基于漏洞路径的修复建议。原始披露确认修复曾上线，未提供可核对的具体补丁；本页不声称项目方采用了某一段建议代码，也未重新执行原攻击交易。"
+      ],
+      "primarySources": [
+        {
+          "label": "CVE 原始记录 · CVE-2020-35962",
+          "url": "https://www.cve.org/CVERecord?id=CVE-2020-35962",
+          "detail": "CVE CNA 描述及其引用来源；不将候选登记日期等同于实际攻击日期。"
+        },
+        {
+          "label": "BlockSec · 原始事件分析",
+          "url": "https://blocksecteam.medium.com/loopring-lrc-protocol-incident-66e9470bd51f",
+          "detail": "公开兑换与价格操纵组合；披露时间为 2020 年 12 月，CVE 分配于 2021 年。"
+        },
+        {
+          "label": "UniswapTokenSeller · 对应卖出合约验证源码",
+          "url": "https://etherscan.io/address/0xdd5102f902b0892D1bbf2D2d0fCBE11ccEA1D537#code",
+          "detail": "Seller 0xdd5102f9…：1% 即时池交易冲击检查、固定接收路径与最低输出 1。"
+        },
+        {
+          "label": "原始分析所列历史攻击交易",
+          "url": "https://etherscan.io/tx/0x00b2c1b720144368c9d116058d9af7142ac906848cbcfbbc33f236371e6ac844",
+          "detail": "2020-10-13 的代表交易；金库 ETH→Seller→Uniswap→LRC 返回金库，攻击者反向交易取利。"
+        }
+      ]
+    }
+  }
+}

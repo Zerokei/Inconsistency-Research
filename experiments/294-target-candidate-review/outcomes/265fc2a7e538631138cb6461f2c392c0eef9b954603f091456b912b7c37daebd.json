@@ -1,0 +1,123 @@
+{
+  "detector": "A2",
+  "status": "confirmed",
+  "stages": [
+    {
+      "stage": "decider",
+      "model": "perplexity/pplx-decider-v1.3:free",
+      "request_sha256": "2bfbf85702283443e2847381328c80882b27550697c99aaf9ccc62aecbd61ab7",
+      "cache_key": "ec58845ceec64faa73a6c67174e630a5b8820eddac9421fb5dcc5bc2ac952113",
+      "transport": "curl",
+      "transport_attempts": [
+        {
+          "curl_exit": 0,
+          "http": 200,
+          "uploaded": 28021,
+          "tls": 0.313907
+        }
+      ],
+      "source": "live",
+      "choice": "concern",
+      "gate": {
+        "action": "review",
+        "requires_complete_context": true,
+        "context_incomplete": false,
+        "context_truncated": false
+      }
+    },
+    {
+      "stage": "taint",
+      "model": "gpt-6-luna",
+      "request_sha256": "e07e5daa0544c8819c48f1d274a978ad07eb6a9abfc00e6f3f4ad9fafdd645a5",
+      "cache_key": "eb7324e74d095205d09f152fc4f14aff8fd7a2683ff86e035b893d3c0a77587e",
+      "transport": "curl",
+      "max_output_tokens": 20000,
+      "reasoning": {
+        "effort": "high"
+      },
+      "transport_attempts": [
+        {
+          "curl_exit": 0,
+          "http": 200,
+          "uploaded": 88740,
+          "tls": 0.099921
+        }
+      ],
+      "source": "live"
+    }
+  ],
+  "answer": {
+    "task_id": "xcc116-481d7a13a254db8c5e9349eb",
+    "effects": [
+      {
+        "effect": "未经授权创建受益人的存款记录和余额记账（包括存款数量、美元价值、锁定总量及存款 ID），从而建立并非由正常业务款项支持的存款头寸。",
+        "obligation": "将他人名下的存款头寸归因于有依据的业务操作：正常路径只把用户已累积的奖励作为存入金额，并把该用户作为受益人；与用户自行存款不同，接收端不能仅凭调用者填写的受益人和金额建立头寸。",
+        "authorized_sources": "生产路径中，GymVaultsBank 按用户 shares 计算 pending，要求 pending > 0，以该用户的 msg.sender 作为受益人，并在调用接收端前转出相应奖励；Bank 的 singlePoolAddress 由 onlyOwner 设置。接收端普通存款实现则从 msg.sender 转入资金。两条业务路径共同支持「他人存款须有奖励依据及对应资金」这一义务，不只是依据单一调用点推断排他政策。",
+        "current_checks": "接收入口只要求 isPoolActive；未检查 msg.sender、_from、金额是否对应用户奖励，也未要求接收端收到资金。_autoDeposit 对接收端自己的 token 执行 approve 后直接增加用户和池的存款记账，并追加存款记录。普通 _deposit 则对 msg.sender 执行 burn/transferFrom。适用前提是池已启用、_periodId 有效且价格查询等外部调用成功。",
+        "entry_difference": "正常路径先验证用户有正的 pending，并先向 singlePoolAddress 转入奖励，再以该用户地址调用接收入口；独立调用可以跳过这些步骤，任意指定 _from 和金额。若接收端后续失败，正常路径整笔交易（包括上游转账和 user.rewardDebt 更新）回滚；独立调用不受该上游原子流程约束。接口 selector 与 typed 调用相容，但实际部署地址绑定、接收端代码及 token 配置仍未知。",
+        "repair_and_legal_paths": "在接收端仅允许明确配置的授权分发合约调用，或校验与本次操作绑定的奖励/受益人凭据及资金到账；保留用户通过普通存款路径自行存款。若采用 sender allowlist，只有在实际配置的 GymVaultsBank 确实是该接收端合法调用者时，才可确认它保留现有生产路径；如还有其他合法分发者，应纳入同等授权机制。",
+        "conditions_or_gaps": "源码支持条件性可提交结论：池启用、有效 period、金额非零、价格及 token 外部调用成功时，独立调用可写入该记录。实际部署的 singlePoolAddress、接收端绑定、池启用状态，以及 Bank 的 rewardPoolInfo.rewardToken 是否等于接收端 tokenAddress 均未给出；因此不能断言现实中存在该部署或已发生调用。若金额有其他有效授权或等价资金凭据，则不属于所述无权效果。",
+        "verdict": "confirmed",
+        "evidence_ids": [
+          "evidence-0001",
+          "evidence-0002",
+          "evidence-0004",
+          "evidence-0006",
+          "evidence-0010",
+          "evidence-0031",
+          "evidence-0032"
+        ]
+      },
+      {
+        "effect": "以无奖励依据的锁定存款记账抬高奖励分母，降低既有合法锁定存款在后续 pendingReward 计算中对应的奖励。",
+        "obligation": "奖励计算所用的锁定份额应反映有依据的存款。普通存款路径从用户转入资金；上游奖励路径仅将用户已累积的奖励转入后存入。把无依据金额加入锁定份额会改变其他存款人的奖励计算。",
+        "authorized_sources": "正常生产调用的 pending 检查、资金转移及受益人传递见上游流程；普通存款的转账与锁定记账见接收端实现。它们为真实份额参与池奖励计算提供依据。只有在无依据金额被记为锁定份额时，才构成本项所述差异。",
+        "current_checks": "在独立调用者选用 isUnlocked=false、有效 period 和非零金额时，_autoDeposit 增加 totalGymnetLocked，却不转入代币。updatePool 以 totalGymnetLocked-totalGymnetUnlocked 作为 sharesTotal；pendingReward 也以同一差额计算累积奖励。入口没有把金额与上游 pending 或到账款项绑定。若 isUnlocked=true，该新增金额同时进入 totalGymnetUnlocked，不产生这里所述的同类分母增加。",
+        "entry_difference": "正常路径的锁定增加对应 Bank 先转入的用户奖励；独立路径可以在没有该奖励授权或转款时增加任意锁定份额。对于相同起始状态，独立调用可改变全池的奖励计算状态。若其金额本身有合法凭据且已足额到账，则该份额增加是正常业务效果，而非此项无权效果。",
+        "repair_and_legal_paths": "对接收入口增加授权调用者校验，或验证绑定到本次受益人和金额的奖励凭据及资金到账，可阻止无依据份额增加；保留正常 Bank 路径及用户自行转入的普通存款路径。仅修复奖励计算公式而不约束无依据记账，不会消除无权增加分母的差异。",
+        "conditions_or_gaps": "须存在既有锁定存款、有效且成功的调用，并选择 isUnlocked=false；实际奖励差异还依赖后续奖励计算所处的区块和配置。源码表明计算分母及 pending 公式会受影响，但不证明实际部署状态、实际用户损失金额或已发生的调用。",
+        "verdict": "confirmed",
+        "evidence_ids": [
+          "evidence-0001",
+          "evidence-0002",
+          "evidence-0031",
+          "evidence-0032",
+          "evidence-0036",
+          "evidence-0037"
+        ]
+      },
+      {
+        "effect": "受益人尝试提取独立调用所记入的存款时，可能因接收端没有对应代币而失败；正常上游路径转入资金，因此在同等其他条件下可避免这一特定资金缺口。",
+        "obligation": "若合法受益人要使用一笔存款记录，记录对应的代币应可供该存款的提取操作使用。正常路径先向池转入奖励；独立路径只写入记录而不转入代币。",
+        "authorized_sources": "对同一受益人和用途，正常上游将奖励转入池后建立记录；接收端 _withdraw 对该受益人的存款记录执行 token.safeTransferFrom(address(this), msg.sender, depositTokens)。由此可比较资金状态和提取所需余额。提取时间限制及迁移例外也见该实现。",
+        "current_checks": "_autoDeposit 会建立记录并给接收端自身设置 token allowance，但不转入 token；_withdraw 的转账仍要求池有足够余额。若普通路径转入的资产与接收端 tokenAddress 相同，且该转入成功，则正常路径的池余额会相应增加。所给材料只提供 private _withdraw 实现，未提供可由用户调用它的公开入口或其调用者校验。",
+        "entry_difference": "可比正常路径先增加池余额再记账；独立路径只记账。若独立记录的受益人尝试提取、提取时间条件已满足、交易可到达 _withdraw，且池可用余额小于该笔存款量，则 transferFrom 会失败；相同条件下，若正常路径到账的金额足够，该转账可成功。提取失败的交易自身回滚，不会删除先前已提交的存款记录。",
+        "repair_and_legal_paths": "接收入口的授权及资金到账校验可避免建立无资金支持的存款记录。要确认受益人实际能执行该后续操作，还需核对公开提取入口、其主体资格及所有可通过分支；如存在其他合法补款或分阶段流程，也可能改变失败结论。",
+        "conditions_or_gaps": "该项按要求单独判断具体后续操作失败；目前为 unresolved，因为材料没有展示调用 private _withdraw 的公开入口、调用者授权条件或其完整调用路径。最少还需提供该入口及调用链源码，并确认相同 token 配置、余额不足条件和提取时限条件。不能据此认定整个提取功能不可用、发生实际失败或损失不可恢复。",
+        "verdict": "unresolved",
+        "evidence_ids": [
+          "evidence-0001",
+          "evidence-0002",
+          "evidence-0031",
+          "evidence-0033"
+        ]
+      },
+      {
+        "effect": "独立调用所创建的存款记录可能被用于从池中向受益人转出代币；现有材料不能确认该转出是否可由受益人通过合法入口执行。",
+        "obligation": "从池中转出代币应对应受资金支持且合法建立的存款记录。正常路径在建立记录前转入奖励；独立路径不进行该转账。",
+        "authorized_sources": "上游只在用户有正 pending 时转出相应奖励并传递该用户地址；接收端的普通存款路径从存款人转入资金。接收端 _withdraw 的实现会按记录金额尝试向 msg.sender 转账。",
+        "current_checks": "接收端入口没有验证资金到账或 _from 的授权；_autoDeposit 写入记录并设置接收端自身的 allowance。_withdraw 展示了潜在的 token 转出，但它是 private 函数，给定源码未展示外部可达入口、该入口是否只允许记录所属用户调用，或其他阻止转出的检查。",
+        "entry_difference": "若存在合法可达的提取入口，独立路径可能以无资金支持的记录请求池资产；是否实际转出取决于入口可达性、token 余额、allowance 与配置。正常路径则先转入对应奖励，且接收端失败时上游步骤会回滚。",
+        "repair_and_legal_paths": "在建立记录前校验授权及相应资金到账；另行确认提取入口按 msg.sender 限定到其自身记录。若该入口已有等价检查或不存在可达路径，则不应将潜在转出归因于本入口。",
+        "conditions_or_gaps": "无法从给定证据建立合法提取入口，也无法据此确认提款可提交。缺少公开提款入口、其调用路径和权限检查；还需确认部署中的 tokenAddress 与上游转账资产相同。故不将潜在提款写成已确认效果。",
+        "verdict": "unresolved",
+        "evidence_ids": [
+          "evidence-0001",
+          "evidence-0002",
+          "evidence-0031",
+          "evidence-0033"
+        ]
+      }
+    ]
+  }
+}

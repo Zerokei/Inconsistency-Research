@@ -1,0 +1,42 @@
+I found **one concrete access-control bypass** affecting the contract’s “no contracts” policy.
+
+---
+
+1. **Modifier `noContract` (used by `deposit` and `withdraw`)**  
+   - **Location:** `YVault.sol`, in `noContract(...)` (around lines 41–47 in the `YVault` contract section), and enforced in:
+     - `deposit(uint256)` (around lines 89–102)
+     - `withdraw(uint256)` (around lines 106–119)
+   - **Issue:** Access control relies on `Address.isContract(account)`:
+     ```solidity
+     !_account.isContract() || whitelistedContracts[_account]
+     ```
+     This is bypassable for contracts in construction (`extcodesize == 0` during constructor).  
+     So a non-whitelisted contract can still call `deposit`/`withdraw` from its constructor, violating the stated policy:
+     > “Non whitelisted contracts can't deposit/withdraw.”
+   - **Impact:** Contract-based actors can bypass intended anti-contract restrictions and interact with vault flows despite not being whitelisted.
+
+### PoC (bypass idea)
+
+- Use a factory + `CREATE2` to precompute attacker contract address.
+- Fund that predicted address (or set allowance for it).
+- Deploy attacker contract; in its **constructor**, call vault methods gated by `noContract`.
+
+Example (constructor-time bypass):
+```solidity
+contract Bypass {
+    constructor(YVault vault, ERC20 want, uint256 amt) {
+        // During constructor, address(this).code.length == 0
+        // so vault.noContract(msg.sender) check passes.
+
+        // If funded/approved beforehand:
+        want.approve(address(vault), amt);
+        vault.deposit(amt);        // bypasses noContract
+        vault.withdrawAll();       // also bypasses noContract if shares available
+    }
+}
+```
+
+---
+
+No other clear missing `onlyOwner`-style restriction was found in privileged admin setters (`setController`, `setFarmingPool`, `setAvailableTokensRate`, `setContractWhitelisted` are all properly owner-gated).  
+`earn()` and `withdrawJPEG()` are permissionless by design (anyone can trigger), so they are not access-control bugs by themselves.

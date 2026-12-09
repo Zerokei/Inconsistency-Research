@@ -1,0 +1,51 @@
+I found **2 access-control vulnerabilities** (same issues exist in both `AurumNodePool.sol` and duplicated `MainContractFlattened.sol`).
+
+---
+
+1. **Function `changeNodePrice(uint256 newNodePrice)`**  
+   - **Location:** `AurumNodePool.sol` (near end of file, ~lines **558-560**)  
+   - **Issue:** Missing `onlyOwner` (or equivalent role check).  
+   - **Why vulnerable:** Any external caller can arbitrarily change `nodePrice`, which is a core economic/admin parameter. This should be privileged (especially since similar admin setters like `setTeamWallet`, `setTeamFees`, `setMaxNodes` are owner-restricted).  
+   - **Impact:**  
+     - Attacker can set `nodePrice` extremely low (e.g., `1`) to buy many nodes cheaply.  
+     - Or grief all users by setting `nodePrice` extremely high.
+
+2. **Function `changeRewardPerNode(uint256 _rewardPerDay)`**  
+   - **Location:** `AurumNodePool.sol` (near end of file, ~lines **562-564**)  
+   - **Issue:** Missing `onlyOwner` (or equivalent role check).  
+   - **Why vulnerable:** Any external caller can arbitrarily control global reward emission (`rewardPerDay`), which is a protocol-level admin parameter.  
+   - **Impact:**  
+     - Attacker can set huge rewards and drain pool token reserves after creating nodes.  
+     - Or set reward to `0` to freeze rewards for all users (grief/DoS on reward economics).
+
+---
+
+### Proof of Concept (combined exploit)
+
+```solidity
+// Attacker EOA (not owner):
+pool.changeNodePrice(1);                // unauthorized admin change
+pool.changeRewardPerNode(1_000_000e18); // unauthorized admin change
+
+// Attacker creates max nodes very cheaply
+aurum.approve(address(pool), 30);
+pool.createNode(30);
+
+// after some time passes (e.g., 1 day)
+pool.claimAllNodesReward(); // drains excessive rewards from pool balance
+```
+
+This PoC verifies that a non-owner can mutate critical protocol parameters and exploit reward economics.
+
+---
+
+### Recommendation
+
+Add `onlyOwner` to both functions:
+
+```solidity
+function changeNodePrice(uint256 newNodePrice) external onlyOwner { ... }
+function changeRewardPerNode(uint256 _rewardPerDay) external onlyOwner { ... }
+```
+
+Also consider emitting events for parameter changes for monitoring/auditing.

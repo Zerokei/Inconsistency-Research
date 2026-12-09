@@ -1,0 +1,43 @@
+Based on my analysis of the YVault contract, I've identified the following access control issue:
+
+## Access Control Issue
+
+**Function `earn()` (lines ~263-267)** has an access control issue.
+
+```solidity
+/// @notice Deposits `token` into the underlying strategy
+function earn() external {
+    uint256 _bal = available();
+    token.safeTransfer(address(controller), _bal);
+    controller.earn(address(token), _bal);
+}
+```
+
+**Reason:** The `earn()` function is completely permissionless - any external address (including contracts, since it lacks the `noContract` modifier) can call it to trigger the transfer of vault tokens to the controller and invest them in the underlying strategy. This is inconsistent with the contract's design philosophy where `deposit()` and `withdraw()` are protected by the `noContract` modifier to prevent "non-whitelisted 3rd party contracts from diluting stakers."
+
+While this pattern is common in Yearn-style vaults (where keepers call `earn()` to invest idle funds), in this contract's context it creates a vulnerability:
+
+1. **Griefing/DoS**: An attacker can repeatedly call `earn()` to force tokens into the strategy, potentially causing users' withdrawals to require strategy withdrawals (which may be more expensive or subject to withdrawal delays/fees).
+
+2. **Sandwich Attack Vector**: An attacker could front-run a user's deposit by calling `earn()` to move funds to the strategy, then the user deposits and gets fewer shares due to the changed balance ratio, then the attacker withdraws.
+
+3. **Inconsistency**: The contract explicitly restricts `deposit()` and `withdraw()` with `noContract(msg.sender)` to prevent contract interactions, but `earn()` has no such restriction, allowing any contract to manipulate vault fund allocation.
+
+**Proof of Concept:**
+```solidity
+// Attacker contract can manipulate vault fund allocation
+contract Attacker {
+    YVault vault;
+    
+    constructor(YVault _vault) {
+        vault = _vault;
+    }
+    
+    // Can repeatedly call earn to drain vault liquidity to strategy
+    function grief() external {
+        vault.earn(); // No access control check - any contract can call
+    }
+}
+```
+
+The `earn()` function should either be restricted with `onlyOwner` or at minimum have the `noContract(msg.sender)` modifier to be consistent with the rest of the contract's access control design.

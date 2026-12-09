@@ -1,0 +1,67 @@
+Looking at this contract, I need to analyze access control on the main functions:
+
+1. **`addLiquidity`** - allows anyone to add liquidity on behalf of any router. This is intentional (anyone can credit a router).
+
+2. **`removeLiquidity`** - uses `msg.sender` to check balance and deduct. Properly restricted.
+
+3. **`prepare`** - On receiving chain, requires `msg.sender == invariantData.router`. On sending chain, anyone can call (the user's funds come from `msg.sender`). Acceptable.
+
+4. **`fulfill`** - On sending chain, requires `msg.sender == txData.router`. On receiving chain, anyone (relayer) can call to deliver to user. Acceptable.
+
+5. **`cancel`** - Has chain-specific access control. Let me look closer at the receiving-chain branch:
+
+```solidity
+} else {
+  // Receiver side, router liquidity is returned
+  if (txData.expiry >= block.timestamp) {
+    // Timeout has not expired and tx may only be cancelled by user
+    // Validate signature
+    require(recoverCancelSignature(txData, relayerFee, signature) == txData.user, "cancel: INVALID_SIGNATURE");
+  }
+  // Return liquidity to router
+  routerBalances[txData.router][txData.receivingAssetId] += txData.amount;
+}
+```
+
+Looking carefully — on the receiving chain, before expiry, only the user (via signature) can cancel. After expiry, anyone can. This returns liquidity to the router. This is OK because cancel just refunds router.
+
+However, on the sending chain branch:
+```solidity
+if (txData.expiry >= block.timestamp) {
+  require(msg.sender == txData.router, "cancel: ROUTER_MUST_CANCEL");
+  ...
+} else {
+  // After expiry - anyone can cancel
+  if (relayerFee > 0) {
+    require(recoverCancelSignature(...) == txData.user, "cancel: INVALID_SIGNATURE");
+    ...
+  }
+  ...
+}
+```
+
+After expiry on sending chain, anyone can cancel, but funds always go to `txData.sendingChainFallback` (or relayer fee to msg.sender). This is the intended behavior.
+
+## Critical Access Control Issue Found:
+
+**`cancel` function on the receiving chain — after expiry, anyone can cancel and signature is not validated. While this returns liquidity to the router (seems benign), let me check `prepare` again.**
+
+Actually, the bigger concern: In `prepare`, on the **receiving chain**, the check is `msg.sender == invariantData.router`. But the **encodedBid/bidSignature** are not validated onchain. A malicious router could prepare arbitrary transactions on behalf of a user using their own liquidity — but this is by design (router risks own funds).
+
+## Most significant issue:
+
+**`cancel` function — receiving chain, post-expiry path lacks signature verification**:
+
+After expiry on receiver chain, `cancel` can be called by anyone with no signature check. The router's liquidity is returned. While this benefits the router, it allows **front-running**: an attacker can cancel a receiver-side transaction immediately at expiry, preventing the user from being able to fulfill if they were attempting to do so concurrently with malicious router behavior. However, after expiry users shouldn't fulfill anyway.
+
+## Output:
+
+After thorough review, the contract's access controls appear largely intentional and well-designed for its cross-chain auction model. The main observations:
+
+1. **`addLiquidity` (line ~857)**: No access control on `router` parameter - anyone can add liquidity on behalf of any router. **This is intentional by design** (anyone can credit a router's balance), so not a vulnerability.
+
+2. **`cancel` function (receiving chain, post-expiry branch, ~line 1115-1120)**: After expiry on the receiver side, anyone can call `cancel` without a signature. This returns `txData.amount` to `routerBalances[txData.router][txData.receivingAssetId]`. **No actual access control bug** since it only credits the router (the legitimate owner of those locked funds on receiver side), but worth noting it is permissionless.
+
+3. **`prepare` function (sending chain branch, ~line 970)**: Anyone can call `prepare` on the sending chain on behalf of a `user` (no `msg.sender == user` check). The funds come from `msg.sender` via `transferFrom`, but the `user` field in the transaction is set by the caller. This means an attacker can create a transaction where they pay funds, but designate someone else as the `user`, locking that user's address into the active transactions and granting them refund rights via `sendingChainFallback`. **Mild issue but funds still come from caller**, so no theft.
+
+**No critical access control vulnerabilities were identified.** The contract uses appropriate role/identity checks (`msg.sender == invariantData.router` on receiver-side prepare, `msg.sender == txData.router` on sender-side fulfill/cancel-pre-expiry, and ECDSA signature verification on user actions submitted by relayers). The permissionless paths (`addLiquidity`, post-expiry `cancel`) are designed to be permissionless and don't enable theft of funds.

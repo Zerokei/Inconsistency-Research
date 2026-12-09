@@ -1,0 +1,74 @@
+Analyzing the contract for access control issues:
+
+## Identified Access Control Vulnerabilities:
+
+### 1. `setUPs(address to, address newAddr)` — Critical Access Control Issue
+
+```solidity
+function setUPs(address to, address newAddr) public {
+    require(upaddress[to] == msg.sender);
+    upaddress[to] = newAddr;
+}
+```
+
+**Reason:** The check `upaddress[to] == msg.sender` is wrong-direction logic. The `upaddress[to]` mapping stores the upline (referrer) of `to`. Therefore, this allows the *upline* of `to` to overwrite `to`'s upline reference, not `to` themselves. This means a referrer can change their referee's upline pointer to any arbitrary address, effectively allowing referral-tree manipulation/hijacking by another user. The correct check should be `require(to == msg.sender)` or only callable by the user themselves.
+
+### 2. `addLiquidity(address _token, address token1, uint amount1)` — Missing Access Control
+
+```solidity
+function addLiquidity(address _token, address token1, uint amount1) public {
+    ...
+    listToken[_token] = true;
+    users[_token][0x2F98...].tz += 100 ether;
+}
+```
+
+**Reason:** This function is `public` with no access control, yet it:
+- Whitelists arbitrary tokens via `listToken[_token] = true`, which is a privileged action elsewhere protected by `onlyOwner` in `setListToken`.
+- Calls `pairs(pair).setIRouter(...)` to configure the router on a pair contract.
+- Increments the team-address `tz` value by `100 ether` per call, which directly affects upline reward eligibility (the `updateU` function gates rewards by `tz >= 100 ether`). An attacker can artificially inflate this.
+- Anyone can list a malicious token and then call `stake`/`sell` against it, which would let them drain reward tokens or exploit the rest of the system.
+
+It should be protected by `onlyOwner` (matching `setListToken`).
+
+### 3. `removeLiquidity(address token, address token1)` — Missing Access Control
+
+```solidity
+function removeLiquidity(address token, address token1) public {
+    ...
+    IRouters.removeLiquidity(token, token1, lp, 0, 0, address(this), block.timestamp+100);
+    ...
+    startTime += 86400;
+}
+```
+
+**Reason:** This function is callable by anyone and removes 0.7% of the contract's LP tokens, then performs swaps and re-adds liquidity using minimums of 0, exposing the contract to sandwich/MEV attacks for any LP pair the contract holds. An attacker can repeatedly call this to drain value via slippage. Additionally, it modifies the `startTime` state variable (which is owner-controlled via `setStartTime`). It should be `onlyOwner` or have proper guards.
+
+### 4. `swapBuy(uint amount0In)` and `swapSell(uint256 tokenAmount)` — Missing Access Control
+
+```solidity
+function swapBuy(uint amount0In) payable public { ... }
+function swapSell(uint256 tokenAmount) public { ... }
+```
+
+**Reason:** Both are `public` and use the contract's own approved tokens (SELLC/BNB) and send proceeds to the hardcoded address `0x2F98...`. Since the contract has approved unlimited SELLC to the router, anyone can call `swapSell` with arbitrary `tokenAmount` to dump any SELLC the contract holds, manipulating market price. With zero `amountOutMin` (=0), they are also vulnerable to sandwich attacks. These should be `onlyOwner` or `internal`.
+
+### 5. `sell(address token, address token1, uint amount)` — Logical Access Issue
+
+```solidity
+function sell(address token, address token1, uint amount) public {
+    require(listToken[token]);
+    ...
+}
+```
+
+**Reason:** Combined with the `addLiquidity` issue (#2), since anyone can whitelist a token, anyone can craft a fake `pair` and `token1` to drain the contract's reserves of legitimate `token1` tokens via the `IERC20(token1).transfer(msg.sender, _sellc)` line. The `token1` parameter is not validated as the legitimate paired token of `token`.
+
+### Summary of Vulnerable Functions:
+| Function | Line | Severity | Issue |
+|----------|------|----------|-------|
+| `setUPs` | ~`require(upaddress[to]==msg.sender)` | High | Wrong-direction check: upline can hijack referrals |
+| `addLiquidity` | `function addLiquidity(...)public` | Critical | Missing `onlyOwner`; anyone can whitelist tokens & inflate rewards |
+| `removeLiquidity` | `function removeLiquidity(...)public` | High | Missing access control; allows draining via 0-slippage swaps |
+| `swapBuy` / `swapSell` | both `public` | Medium-High | Anyone can trigger swaps with the contract's approved funds |
+| `sell` | `function sell(...)public` | High | Relies on `listToken` which is freely settable via `addLiquidity` |

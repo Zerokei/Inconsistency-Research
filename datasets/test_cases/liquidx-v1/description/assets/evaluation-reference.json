@@ -1,0 +1,153 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "findings": [
+    {
+      "id": "V-1",
+      "description": "LiquidXv2Zap.deposit() 接受调用者指定的 account，并以 Zap 身份从该账户拉取 token；入口未验证 caller 是否有权决定该账户本次资金用途。第三方可借用户先前给 Zap 的 allowance 指定金额、兑换路径和目标池，强制执行兑换与加池。LP 和退款仍交给 account，因此缺陷是未经授权决定资产用途，经济损失取决于路径、滑点和市场状态。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "代码显示 caller 与 account 未绑定，且LP/退款仍归 account；“仅账户本人或获授权代理可决定本次资金用途”是从资产所有权与 allowance 语义推导的协议授权边界。潜在不利成交依赖交换路径和市场条件。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-code-1",
+            "E-analysis"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "LiquidXv2Zap",
+          "function": "deposit(address,address,address,swapPath,address,address,uint256[3],uint256)",
+          "start_line": 400,
+          "end_line": 414,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "LiquidXv2Zap",
+          "function": "deposit(address,address,address,swapPath,address,address,uint256[3],uint256)",
+          "start_line": 428,
+          "end_line": 435,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "LiquidXv2Zap",
+          "function": "_depositSwap(address,address,address,uint256)",
+          "start_line": 490,
+          "end_line": 525,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "LiquidXv2Zap",
+          "function": "_swap(address,address,uint256,uint256)",
+          "start_line": 530,
+          "end_line": 539,
+          "role": "affected_operation"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "60c58c6618f9d353cfe8f83e4825cc9f26348b7385aaab037c5d07ecf40d70e5"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "60c58c6618f9d353cfe8f83e4825cc9f26348b7385aaab037c5d07ecf40d70e5",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 400,
+          "end_line": 414,
+          "quote": "  function deposit(address account, address token, address tokenM, swapPath calldata path, address token0, address token1, uint256[3] calldata amount, uint256 basketId) public payable returns(uint256) {\n    address pair = ILiquidXv2Factory(factory).getPair(token0, token1);\n    require(pair != address(0), \"LiquidXv2Zap: no pair\");\n\n    // retAddLp 0, 1, 2\n    // inAmount\n    // token0Amount, token1Amount\n    uint256[6] memory lvar;\n    lvar[3] = msg.value;\n    address inToken = token;\n    if (token != address(0)) {\n      lvar[3] = IERC20(token).balanceOf(address(this));\n      IERC20(token).safeTransferFrom(account, address(this), amount[0]);\n      lvar[3] = IERC20(token).balanceOf(address(this)) - lvar[3];\n    }",
+          "supports": [
+            "root_cause",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "60c58c6618f9d353cfe8f83e4825cc9f26348b7385aaab037c5d07ecf40d70e5",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 428,
+          "end_line": 435,
+          "quote": "    (lvar[0], lvar[1], lvar[2]) = ILiquidXv2Router01(router).addLiquidity(token0, token1, lvar[4], lvar[5], amount[1], amount[2], address(this), block.timestamp);\n    _refundReserveToken(account, token0, token1, lvar[4]-lvar[0], lvar[5]-lvar[1]);\n    if (basketId == 0) {\n      IERC20(pair).safeTransfer(account, lvar[2]);\n    }\n    else {\n      _addBalance(account, pair, basketId, lvar[2]);\n    }",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "60c58c6618f9d353cfe8f83e4825cc9f26348b7385aaab037c5d07ecf40d70e5",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 490,
+          "end_line": 525,
+          "quote": "      vamount[2] += ret[1];\n    }\n\n    if (wpath.path.length > 0) {\n      _approveTokenIfNeeded(tokenOut, swapPlus, vamount[2]);\n      (, vamount[2]) = ISwapPlusv1(swapPlus).swap(tokenOut, vamount[2], tokenM==address(0)?wrappedETH:tokenM, address(this), wpath.path);\n      tokenOut = tokenM;\n    }\n\n    if (tokenOut != address(0)) {\n      IERC20(tokenOut).safeTransfer(account, vamount[2]);\n    }\n    else {\n      IWETH(wrappedETH).withdraw(vamount[2]);\n      (bool success, ) = payable(account).call{value: vamount[2]}(\"\");\n      require(success, \"LiquidXv2Zap: Failed withdraw\");\n    }\n\n    if (rewarder != address(0) && IRewarderv2(rewarder).getReward(account, pair) > 0) {\n      IRewarderv2(rewarder).claim(account, pair);\n    }\n\n    emit Withdraw(account, token0, token1, basketId, amount);\n    return vamount[2];\n  }\n\n  function _depositSwap(address token0, address token1, address inToken, uint256 inAmount) internal returns(uint256, uint256) {\n    address pair = ILiquidXv2Factory(factory).getPair(token0, token1);\n\n    bool isToken0 = false;\n    address outToken = token0;\n    uint256 reserve = 0;\n    if (inToken == token0) {\n      isToken0 = true;\n      outToken = token1;\n      (reserve, , ) = ILiquidXv2Pair(pair).getReserves();",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-code-4",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "60c58c6618f9d353cfe8f83e4825cc9f26348b7385aaab037c5d07ecf40d70e5",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 530,
+          "end_line": 539,
+          "quote": "\n    _approveTokenIfNeeded(inToken, router, inAmount);\n    uint256 swapAmount = _calculateSwapAmount(reserve, inAmount);\n\n    address[] memory path = new address[](2);\n    path[0] = inToken;\n    path[1] = outToken;\n    uint256[] memory ret = ILiquidXv2Router01(router).swapExactTokensForTokens(swapAmount, 0, path, address(this), block.timestamp);\n    inAmount = inAmount - ret[0];\n",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "e2ab5ff6a557687cf3e4c24470c35082e2bb6d4f59b720aa68d13b6bc2c0a2d0",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "公开的 deposit() 接受调用者传入的 account，却没有在 ERC-20 扣款前验证调用者是否有权代表该账户。第三方因此可以把已授权 Zap 的用户填写为 account，自行选择金额和目标池，触发 safeTransferFrom(account, ...) 及后续兑换、加池。用户留给 Zap 的额度被当成了外部调用者可以自行发起业务操作的授权。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_2",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "a9b4ac29336332ec96a5fcba4ed59b423ff752b93135d8cc9a84d4307d4d411f",
+        "note": "已核对 deposit 的 account 参数、从 account 扣款及 LP/退款回流；未将其描述为攻击者直接收取 LP，经济损失未量化。"
+      }
+    }
+  ]
+}

@@ -1,0 +1,37 @@
+### Access-control finding
+
+1. **Function `EAI_TokenERC20`**  
+   - **Location:** `EAI_TokenERC.sol` **lines 29–38** (duplicated in `MainContractFlattened.sol`, same function body around lines 31–40)  
+   - **Issue type:** Unrestricted privileged initialization (constructor typo / publicly callable initializer)
+
+**Reason:**  
+The contract name is `EAI_TokenERC`, but the supposed constructor is named `EAI_TokenERC20`.  
+In Solidity `0.4.x`, that means this is **not** a constructor; it is a normal `public` function callable by anyone at any time.
+
+This function performs privileged state initialization:
+- sets `totalSupply`
+- sets `balanceOf[msg.sender] = totalSupply`
+- sets token `name` and `symbol`
+
+Because it is public and lacks access restriction / one-time guard, **any external account can call it and assign themselves a full token supply**, and can re-call it later to rewrite token metadata and supply again.
+
+---
+
+### Proof of Concept (PoC)
+
+1. Deploy `EAI_TokenERC` (no real constructor runs, because misnamed).
+2. Attacker calls:
+   ```solidity
+   EAI_TokenERC20(1000000000, "FakeEAI", "fEAI")
+   ```
+3. State after call:
+   - `totalSupply = 1000000000 * 10^8`
+   - `balanceOf[attacker] = totalSupply`
+   - `name`/`symbol` changed by attacker
+4. Any user can repeat step 2 with arbitrary values.
+
+This confirms missing access control on a critical initialization routine.
+
+---
+
+If you want, I can also provide a minimal patch diff (for `0.4.24` and `0.4.16` styles) to fix this safely.

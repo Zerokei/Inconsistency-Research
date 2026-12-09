@@ -1,0 +1,60 @@
+I found **1 critical access control issue** (present in both files, since `MainContractFlattened.sol` is the flattened duplicate).
+
+---
+
+### 1) `quaker(address wallet)` — **public, unrestricted privileged initializer**
+- **File:** `BOMBBA.sol`
+- **Lines:** approximately **106–112**  
+  (same logic appears in `MainContractFlattened.sol` around **115–121**)
+
+#### Why this is an access control vulnerability
+`quaker` performs privileged actions but has **no access restriction**:
+```solidity
+owner = msg.sender;
+ownerWallet = wallet;
+totalSupply = INITIAL_SUPPLY * 10 ** 18;
+tokenBalances[wallet] = INITIAL_SUPPLY * 10 ** 18;
+```
+
+Any external caller can:
+1. **Take ownership** of the contract (`owner = msg.sender`).
+2. **Reset/reinitialize supply-related state**.
+3. **Assign full initial token balance** to an arbitrary wallet.
+
+This is effectively an unprotected constructor/initializer pattern (classic incorrect constructor-name issue in 0.4.x style contracts).
+
+---
+
+## Proof of Concept (PoC)
+
+### Scenario
+- Deployer `Alice` deploys contract.
+- Attacker `Eve` calls `quaker(Eve)`.
+
+### Result
+- `owner` becomes `Eve`.
+- `Eve` can now call all `onlyOwner` functions (`mint`, `pullBack`, `transferOwnership`).
+- Token state is reinitialized/overwritten by attacker-triggered call.
+
+### Minimal call sequence
+1. `Alice` deploys `BOMBBA`.
+2. `Eve` executes:
+   ```solidity
+   bombba.quaker(eveAddress);
+   ```
+3. Verify:
+   - `bombba.owner() == eveAddress` ✅
+4. `Eve` now successfully calls:
+   ```solidity
+   bombba.mint(eveAddress, eveAddress, 1 ether); // onlyOwner gate bypassed via takeover
+   ```
+
+---
+
+## Recommendation
+- Replace `quaker` with a proper constructor (`function BOMBBA(...) public` in 0.4.18, or `constructor(...) public` in newer syntax), or
+- Gate it with strict one-time initialization + `onlyOwner` / initializer guard:
+  - `require(!initialized);`
+  - `initialized = true;`
+
+This is a **critical** access control flaw.

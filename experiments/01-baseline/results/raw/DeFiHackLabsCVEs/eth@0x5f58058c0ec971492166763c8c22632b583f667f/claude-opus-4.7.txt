@@ -1,0 +1,54 @@
+# Access Control Analysis of BancorNetwork Contracts
+
+After analyzing the contracts, I've identified several access control issues:
+
+## 1. `TokenHandler.safeApprove`, `safeTransfer`, `safeTransferFrom` (lines ~390-440 in TokenHandler.sol)
+
+**Issue**: All three functions are declared `public` with no access control modifier:
+```solidity
+function safeApprove(IERC20Token _token, address _spender, uint256 _value) public { ... }
+function safeTransfer(IERC20Token _token, address _to, uint256 _value) public { ... }
+function safeTransferFrom(IERC20Token _token, address _from, address _to, uint256 _value) public { ... }
+```
+
+**Reason**: These functions invoke arbitrary `approve`, `transfer`, and `transferFrom` calls on any ERC20 token using `BancorNetwork` (which inherits TokenHandler) as the caller. Since `BancorNetwork` will hold token approvals and balances during conversions:
+
+- **Anyone can call `safeApprove(token, attacker, MAX_UINT)`** on the BancorNetwork contract, granting themselves unlimited allowance over any token held by BancorNetwork.
+- **Anyone can call `safeTransfer(token, attacker, amount)`** to drain any tokens accidentally left in the BancorNetwork contract.
+- **Anyone can call `safeTransferFrom(token, victim, attacker, amount)`** to steal tokens from any user who has approved BancorNetwork (which is the standard pattern users follow before calling `convertByPath`).
+
+**Proof of Concept**:
+```solidity
+// Attacker monitors mempool / standard usage where users do:
+//   token.approve(BancorNetwork, amount);
+//   bancorNetwork.convert(...);
+// The attacker front-runs (or just races) by calling:
+BancorNetwork(addr).safeTransferFrom(token, victimAddress, attackerAddress, amount);
+// This succeeds because BancorNetwork is msg.sender to the token,
+// and victim has approved BancorNetwork.
+```
+
+This is a **critical** access control vulnerability — these helper functions should be `internal` (as is standard practice in newer Bancor versions) or guarded with `ownerOnly`. They were almost certainly intended to be `internal`.
+
+## 2. `ContractRegistryClient.updateRegistry` (lines ~330-348)
+
+**Issue**: 
+```solidity
+function updateRegistry() public {
+    require(msg.sender == owner || !onlyOwnerCanUpdateRegistry, "ERR_ACCESS_DENIED");
+    ...
+}
+```
+
+**Reason**: By default `onlyOwnerCanUpdateRegistry` is `false`, meaning **anyone** can call `updateRegistry()` and switch the contract's registry pointer to whatever address is at `addressOf(CONTRACT_REGISTRY)` in the current registry. While there are sanity checks, this still permits any user to swap the registry without owner consent until owner explicitly calls `restrictRegistryUpdate(true)`. This is a design flaw rather than a strict bug, but worth noting.
+
+## Summary of Vulnerable Functions
+
+| Function | Location | Severity | Reason |
+|---|---|---|---|
+| `safeApprove` | TokenHandler.sol | **Critical** | Public, callable by anyone — allows arbitrary approvals from BancorNetwork |
+| `safeTransfer` | TokenHandler.sol | **Critical** | Public, callable by anyone — allows draining tokens from BancorNetwork |
+| `safeTransferFrom` | TokenHandler.sol | **Critical** | Public — lets anyone steal tokens from users that approved BancorNetwork |
+| `updateRegistry` | ContractRegistryClient.sol | Low/Info | Anyone can call by default until owner restricts |
+
+The most severe issue is in `TokenHandler` — these three helper functions are missing access control and should be `internal`. Combined with users' standard practice of approving the BancorNetwork contract before conversions, an attacker can immediately steal approved tokens via `safeTransferFrom`.

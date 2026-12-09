@@ -1,0 +1,30 @@
+1. Function `mintYieldFee` (approximately lines in the Vault contract where the function is defined) has an access control issue. Reason: The `mintYieldFee` function mints Vault shares to an arbitrary `_recipient` but has **no access control** — any external address can call it. The `_yieldFeeTotalSupply` represents yield fees that should only be claimable by the designated `_yieldFeeRecipient`, yet the function does not verify that `msg.sender` is authorized (e.g., the yield fee recipient or owner) nor does it enforce that `_recipient` equals `_yieldFeeRecipient`. An attacker can call `mintYieldFee(_yieldFeeTotalSupply, attackerAddress)` to steal all accrued yield fee shares.
+
+**Proof of Concept:**
+```solidity
+// Attacker can steal all accrued yield fees
+Vault vault = Vault(vaultAddress);
+
+// Attacker calls mintYieldFee, minting all accrued yield fee shares to themselves
+uint256 yieldFeeSupply = vault.yieldFeeTotalSupply();
+vault.mintYieldFee(yieldFeeSupply, attackerAddress);
+
+// Attacker now holds shares worth the entire yield fee accrual
+// and can redeem them for underlying assets
+vault.redeem(yieldFeeSupply, attackerAddress, attackerAddress);
+```
+
+**Fix:** Add an access control check to restrict the caller to the `_yieldFeeRecipient` (or owner), and/or enforce that `_recipient` must be `_yieldFeeRecipient`:
+
+```solidity
+function mintYieldFee(uint256 _shares, address _recipient) external {
+    _requireVaultCollateralized();
+    if (msg.sender != _yieldFeeRecipient) revert CallerNotYieldFeeRecipient(msg.sender, _yieldFeeRecipient);
+    if (_shares > _yieldFeeTotalSupply) revert YieldFeeGTAvailable(_shares, _yieldFeeTotalSupply);
+
+    _yieldFeeTotalSupply -= _shares;
+    _mint(_recipient, _shares);
+
+    emit MintYieldFee(msg.sender, _recipient, _shares);
+}
+```

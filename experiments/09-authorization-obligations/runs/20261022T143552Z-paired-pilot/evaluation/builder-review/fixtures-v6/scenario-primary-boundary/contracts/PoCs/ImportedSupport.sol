@@ -1,0 +1,2 @@
+interface IRealSupport {}
+contract EntireImportedFile {}

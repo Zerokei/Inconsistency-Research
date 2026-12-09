@@ -1,0 +1,48 @@
+After analyzing the `ExchangeV4` contract, I identified the following access control issue:
+
+## Access Control Issue Found
+
+### 1. Function `setRoyalty` (lines ~319-326 in ExchangeV4.sol)
+
+**Issue:** The `setRoyalty` function has insufficient access control validation. It casts the NFT contract address to `Ownable` and calls `owner()` without verifying that the NFT contract properly implements the `Ownable` pattern. A malicious or poorly implemented NFT contract could implement `owner()` to return `msg.sender`, allowing anyone to set royalties for that contract and bypass the intended access control.
+
+```solidity
+function setRoyalty(address contractAddress, address payable _payoutAddress, uint256 _payoutPerMille) external {
+    require(_payoutPerMille <= _maxRoyaltyPerMille, "Royalty must be between 0 and 15%");
+    require(contractAddress.supportsInterface(InterfaceId_ERC721) || contractAddress.supportsInterface(InterfaceId_ERC1155), "Is not ERC721 or ERC1155");
+
+    Ownable ownableNFTContract = Ownable(contractAddress);
+    require(_msgSender() == ownableNFTContract.owner());  // <-- Vulnerable: trusts external contract's owner()
+
+    royaltyRegistry.setRoyalty(contractAddress, _payoutAddress, _payoutPerMille);
+}
+```
+
+**Proof of Concept:**
+```solidity
+// Malicious NFT contract that bypasses setRoyalty access control
+contract MaliciousNFT is IERC721 {
+    // Implement supportsInterface to pass the ERC721/ERC1155 check
+    function supportsInterface(bytes4 interfaceId) external pure returns (bool) {
+        return interfaceId == 0x80ac58cd; // ERC721 interface ID
+    }
+    
+    // Always returns the caller as owner, bypassing access control
+    function owner() external view returns (address) {
+        return msg.sender;
+    }
+    
+    // ... other required ERC721 functions
+}
+
+// Attack: Anyone can call setRoyalty for the malicious contract
+// 1. Deploy MaliciousNFT
+// 2. Call exchange.setRoyalty(maliciousNFTAddress, attackerAddress, 150)
+// 3. The require(_msgSender() == ownableNFTContract.owner()) passes because owner() returns msg.sender
+// 4. Royalty is set with attacker as payout address
+```
+
+**Reason:** The function relies on an external contract's `owner()` implementation for access control without any additional validation. This violates the principle of not trusting external contracts for security-critical checks. A proper fix would be to either:
+1. Maintain an internal whitelist/mapping of authorized NFT contracts
+2. Require the NFT contract to be registered through an admin function before royalties can be set
+3. Add an `onlyOwner` modifier or require the caller to be a registered admin/registrant for the royalty registry

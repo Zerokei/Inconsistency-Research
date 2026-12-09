@@ -1,0 +1,134 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "findings": [
+    {
+      "id": "V-1",
+      "description": "sellTokenForLRC(token,amount) 允许任意调用者决定协议手续费资产的兑换金额和时机，并从金库向固定 Seller 转出资产，无需调用者提供对应本金。攻击者可在同一 AMM 池价被预先推偏时触发金库买卖；Seller 的 1% 交易冲击检查基于该池当前报价，不能证明报价接近独立公允价格。兑换收入仍按既定接收者入账，攻击收益属于后续反向交易。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "协议手续费资金的兑换触发者应具备相应授权，且价格保护应能识别独立市场偏离；当前函数开放给调用者，Seller 检查按同一 AMM 报价计算。影响需要存在可操纵流动性与相应交易条件。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-code-1",
+            "E-code-2",
+            "E-code-3"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "ProtocolFeeVault",
+          "function": "sellTokenForLRC(address,uint256)",
+          "start_line": 877,
+          "end_line": 902,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/UniswapTokenSeller.sol",
+          "contract": "UniswapTokenSeller",
+          "function": "sellToken(...)",
+          "start_line": 319,
+          "end_line": 344,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/UniswapTokenSeller.sol",
+          "contract": "UniswapTokenSeller",
+          "function": "getSlippage(...)",
+          "start_line": 348,
+          "end_line": 381,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "6741578c10f3f71603859b37ed503b7fd202abb39e88a152931d7de81780ead8"
+          },
+          {
+            "path": "buggy/UniswapTokenSeller.sol",
+            "sha256": "f810aabaf3fd3406eabda3371dafc4347ee60e1dc5b1ac03a08acd41e4cb5361"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "6741578c10f3f71603859b37ed503b7fd202abb39e88a152931d7de81780ead8",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 877,
+          "end_line": 902,
+          "quote": "    function sellTokenForLRC(\n        address token,\n        uint    amount\n        )\n        external\n        nonReentrant\n    {\n        require(amount > 0, \"ZERO_AMOUNT\");\n        require(token != lrcAddress, \"PROHIBITED\");\n\n        address recipient = tokenSellerAddress == address(0) ? owner : tokenSellerAddress;\n\n        if (token == address(0)) {\n            recipient.sendETHAndVerify(amount, gasleft());\n        } else {\n            token.safeTransferAndVerify(recipient, amount);\n        }\n\n        require(\n            tokenSellerAddress == address(0) ||\n            ITokenSeller(tokenSellerAddress).sellToken(token, lrcAddress),\n            \"SELL_FAILURE\"\n        );\n\n        emit TokenSold(token, amount);\n    }",
+          "supports": [
+            "root_cause",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/UniswapTokenSeller.sol",
+          "sha256": "f810aabaf3fd3406eabda3371dafc4347ee60e1dc5b1ac03a08acd41e4cb5361",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 319,
+          "end_line": 344,
+          "quote": "    uint256 constant MAX_UINT = ~uint(0);\n    uint    public constant MAX_SLIPPAGE_BIPS = 100; // 1 percent\n    address public uniswapFactoryAddress; // 0xc0a47dFe034B400B47bDaD5FecDa2621de6c4d95 on live\n    address public recipient;\n\n    event TokenSold (\n        address indexed seller,\n        address indexed recipient,\n        address         tokenS,\n        address         tokenB,\n        uint            amountS,\n        uint            amountB,\n        uint8           slippage,\n        uint64          time\n    );\n\n    constructor(\n        address _uniswapFactoryAddress,\n        address _recipient\n        )\n        public\n    {\n        require(_uniswapFactoryAddress != address(0), \"ZERO_ADDRESS\");\n        uniswapFactoryAddress = _uniswapFactoryAddress;\n        recipient = _recipient;\n    }",
+          "supports": [
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/UniswapTokenSeller.sol",
+          "sha256": "f810aabaf3fd3406eabda3371dafc4347ee60e1dc5b1ac03a08acd41e4cb5361",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 348,
+          "end_line": 381,
+          "quote": "    function sellToken(\n        address tokenS,\n        address tokenB\n        )\n        external\n        payable\n        nonReentrant\n        returns (bool success)\n    {\n        require(tokenS != tokenB, \"SAME_TOKEN\");\n\n        // If `recipient` is set to non-zero, we send all purchased Ether/token to it.\n        address _recipient = recipient == address(0) ? msg.sender : recipient;\n        uint  amountS; // amount to sell\n        uint  amountB; // amount bought\n        uint8 slippage;\n        UniswapExchangeInterface exchange;\n\n        if (tokenS == address(0)) {\n            // Sell ETH to ERC20\n            amountS = address(this).balance;\n            require(amountS > 0, \"ZERO_AMOUNT\");\n            exchange = getUniswapExchange(tokenB);\n\n            slippage = getSlippage(\n                exchange.getEthToTokenInputPrice(amountS),\n                exchange.getEthToTokenInputPrice(amountS.mul(2))\n            );\n\n            amountB = exchange.ethToTokenTransferInput.value(amountS)(\n                1,  // min_tokens_bought\n                MAX_UINT,\n                _recipient\n            );",
+          "supports": [
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "874d1f829ea2baa4846877bc5d0f0db4b7b983dbde69c87a1cc7c5dcf78377b6",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "sellTokenForLRC(token, amount) 对外开放，入口仅检查 amount > 0 和 token != lrcAddress。它从金库转出指定 amount 的 ETH 或 token 到 tokenSellerAddress；未配置 Seller 时转给 owner。配置了 Seller 后，再调用 sellToken(token, lrcAddress)。这些参数控制的是协议资产的处置，调用者无需提供对应本金。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_1",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "ef54f3cad339710e4d5286b7b38d5da6de8490c4f2a6813ddc04885b555b2c9b",
+        "note": "核对公开金库卖出入口与 Seller 1% 同池滑点约束；不把间接套利收益或损失金额说成已在本次测试复现。"
+      }
+    }
+  ]
+}

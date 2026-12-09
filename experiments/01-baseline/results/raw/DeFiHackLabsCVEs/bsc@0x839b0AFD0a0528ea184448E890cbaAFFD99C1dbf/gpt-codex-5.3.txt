@@ -1,0 +1,67 @@
+Access-control review result (for both `MainContractFlattened.sol` and `V3Migrator.sol`, which contain the same code):
+
+## 1) `unwrapWETH9` — missing authorization on asset-withdrawal
+- **Function:** `Base.unwrapWETH9(uint256 minAmount, address recipient)`
+- **Location:** `Base` contract (around the `unwrapWETH9` definition, mid-file)
+- **Issue:** Any external caller can withdraw **all WETH held by the contract**, unwrap it, and send ETH to an arbitrary `recipient`.
+- **Why this is access-control relevant:** This is a privileged asset-rescue operation with no caller restriction (`onlyOwner`, trusted router context, etc.).  
+  If WETH is ever present on the contract (accidental transfer, forced flow, leftovers), anyone can drain it.
+
+**PoC (steps):**
+1. Victim accidentally transfers `10 WETH` to `V3Migrator`.
+2. Attacker calls:
+   ```solidity
+   unwrapWETH9(0, attacker);
+   ```
+3. Contract unwraps and sends all ETH to attacker.
+
+---
+
+## 2) `sweepToken` — missing authorization on token sweep
+- **Function:** `Base.sweepToken(address token, uint256 minAmount, address recipient)`
+- **Location:** `Base` contract (immediately after `unwrapWETH9`)
+- **Issue:** Any external caller can transfer **all balance of any ERC20 token** from the contract to arbitrary `recipient`.
+- **Why this is access-control relevant:** Token-sweeping is a sensitive operation and should be restricted or tightly scoped. Current implementation allows public draining of any token held by contract.
+
+**PoC (steps):**
+1. Victim/token mistakenly sends `USDT` to migrator.
+2. Attacker calls:
+   ```solidity
+   sweepToken(USDT, 0, attacker);
+   ```
+3. All USDT in contract is sent to attacker.
+
+---
+
+## 3) `refundETH` — missing authorization on ETH withdrawal
+- **Function:** `Base.refundETH()`
+- **Location:** `Base` contract (immediately after `sweepToken`)
+- **Issue:** Any caller can withdraw the contract’s full ETH balance to themselves.
+- **Why this is access-control relevant:** Public unrestricted withdrawal of contract ETH is effectively open drain if ETH exists on contract (e.g., forced ETH via `selfdestruct`, accidental transfer).
+
+**PoC (steps):**
+1. ETH is forced into migrator (e.g., via `selfdestruct` from another contract).
+2. Attacker calls:
+   ```solidity
+   refundETH();
+   ```
+3. Full ETH balance is transferred to attacker.
+
+---
+
+## 4) `migrate` — no caller/owner binding for `params.recipient` (unauthorized execution risk)
+- **Function:** `V3Migrator.migrate(MigrateParams calldata params)`
+- **Location:** `V3Migrator` contract (line with `transferFrom(params.recipient, params.pair, params.liquidityToMigrate)`)
+- **Issue:** Function allows any caller to execute migration **on behalf of** `params.recipient`, as long as recipient has approved this migrator.
+- **Why this is access-control relevant:** Missing check like `require(msg.sender == params.recipient)` allows third parties to trigger user migration without user-initiated call.  
+  Funds are not directly stolen (recipient still receives minted/refund), but user asset management is performed without explicit caller authorization (grief/control issue).
+
+**PoC (steps):**
+1. Alice has approved migrator to spend her V2 LP token.
+2. Bob calls `migrate` with `recipient = Alice` and arbitrary migration parameters.
+3. Alice’s V2 LP is burned and moved to V3 without Alice initiating the tx.
+
+---
+
+### Notes
+These may be “router-style” design choices, but strictly from an access-control perspective they are unrestricted privileged operations. If intended, document this clearly as “public sweep/refund semantics”; otherwise add authorization/scope constraints.

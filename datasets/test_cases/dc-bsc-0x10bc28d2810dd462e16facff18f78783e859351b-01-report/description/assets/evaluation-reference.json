@@ -1,0 +1,130 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "findings": [
+    {
+      "id": "V-1",
+      "description": "burn(account,amount) 将外部提供的 account 作为实际扣款来源，直接进入内部 _transferFrom(account,DEAD,amount)，没有验证账户本人、allowance 或其他授权关系；普通 transferFrom 的额度扣减路径没有被调用。满足余额、交易时间、黑名单和限额等条件时，任意调用者可减少他人可用代币余额。转入 DEAD 而非攻击者并不消除对他人资产的越权处置。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "他人余额的代扣授权应由持有人或有效 allowance 建立，普通 transferFrom 实现显式消费 allowance，可作为对照；burn 仍受余额及交易约束。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-code-1",
+            "E-code-2",
+            "E-code-3"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "ShadowFi",
+          "function": "burn(address,uint256)",
+          "start_line": 961,
+          "end_line": 965,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "ShadowFi",
+          "function": "_transferFrom(address,address,uint256)",
+          "start_line": 672,
+          "end_line": 698,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "ShadowFi",
+          "function": "transferFrom(address,address,uint256)",
+          "start_line": 664,
+          "end_line": 670,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "c58c14afdc5d4807e31249610536351a5fef4f586ac4f14e9e82e24150b79522"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "c58c14afdc5d4807e31249610536351a5fef4f586ac4f14e9e82e24150b79522",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 961,
+          "end_line": 965,
+          "quote": "    function burn(address account, uint256 _amount) public {\n        _transferFrom(account, DEAD, _amount);\n\n        emit burnTokens(account, _amount);\n    }",
+          "supports": [
+            "root_cause"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "c58c14afdc5d4807e31249610536351a5fef4f586ac4f14e9e82e24150b79522",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 672,
+          "end_line": 698,
+          "quote": "    function _transferFrom(address sender, address recipient, uint256 amount) internal returns (bool) {\n        if (!allowedAddresses[msg.sender] && !allowedAddresses[recipient]) {\n            require(block.timestamp > transferBlockTime, \"Transfers have not been enabled yet.\");\n        }\n       \n       require(!blackList[sender] && !blackList[recipient], \"Either the spender or recipient is blacklisted.\");\n\n        if(inSwap){ return _basicTransfer(sender, recipient, amount); }\n        \n        checkTxLimit(sender, amount);\n\n        if(shouldSwapBack()){ swapBack(); }\n\n        if(!launched() && recipient == pancakeV2BNBPair){ require(_balances[sender] > 0); launch(); }\n\n        _balances[sender] = _balances[sender].sub(amount, \"Insufficient Balance\");\n\n        uint256 amountReceived = shouldTakeFee(sender, recipient) ? takeFee(sender, recipient, amount) : amount;\n        _balances[recipient] = _balances[recipient].add(amountReceived);\n\n        if(!isDividendExempt[sender]){ try distributor.setShare(sender, _balances[sender]) {} catch {} }\n        if(!isDividendExempt[recipient]){ try distributor.setShare(recipient, _balances[recipient]) {} catch {} }\n\n        try distributor.process(distributorGas) {} catch {}\n\n        emit Transfer(sender, recipient, amountReceived);\n        return true;",
+          "supports": [
+            "impact",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "c58c14afdc5d4807e31249610536351a5fef4f586ac4f14e9e82e24150b79522",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 664,
+          "end_line": 670,
+          "quote": "    function transferFrom(address sender, address recipient, uint256 amount) external override returns (bool) {\n        if(_allowances[sender][msg.sender] != ~uint256(0)){\n            _allowances[sender][msg.sender] = _allowances[sender][msg.sender].sub(amount, \"Insufficient Allowance\");\n        }\n\n        return _transferFrom(sender, recipient, amount);\n    }",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "131ead4c5e2680d0a1335b7e9300491d4ca0b0a57bc3a3e29920d1153dfd3344",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "正常 transfer() 将 sender 固定为 msg.sender；正常外部 transferFrom() 则先验证并扣减非无限 allowance，再进入内部 _transferFrom。burn 直接调用内部函数，绕过了本应由外层入口建立的资金操作授权。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_1",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "0d5fb7a0f28c56a763a547bc4508a6c370cfc5312525aafdbe2779add2b79f70",
+        "note": "核对 burn 直达内部扣款路径和正常 transferFrom allowance 校验；PoC 的套利流程为后续影响。"
+      }
+    }
+  ]
+}

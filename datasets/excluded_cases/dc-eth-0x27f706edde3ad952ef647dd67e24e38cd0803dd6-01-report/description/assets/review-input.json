@@ -1,0 +1,277 @@
+{
+  "caseId": "dc-eth-0x27f706edde3ad952ef647dd67e24e38cd0803dd6-01-report",
+  "status": "excluded",
+  "patternIds": [],
+  "summary": "transferFrom() 的反向余额与溢出条件放行大额参数，使名义接收者的余额加法回绕清零、名义付款者的余额减法回绕增加。即使修正 allowance 比较并由攻击者合法自授权，盗币仍可发生；原合约同时保留 allowance 校验写反这一并存缺陷。",
+  "reason": "用户确认将 UselessEthereumToken（CVE-2018-10468）剔除出访问控制 GroundTruth。本条 transferFlaw 盗币机制依赖反向余额／溢出条件及 Solidity 0.4.11 的未检查整数回绕。令 M=2^256，攻击者余额 10、受害者余额 100，调用 transferFrom(attacker, victim, M-100) 后，受害者作为名义接收者的加法回绕为 0，攻击者作为名义付款者的减法回绕为 110。仅将 sufficientAllowance 修正为 allowance >= _value，且攻击者先通过 approve(attacker, M-100) 合法授予自己额度，仍能通过授权检查并获得相同盗币结果，额度扣减也正常得到 0。因此，绕过受害者授权不是该盗币构造的必要前提，不能因结果是他人资产损失就把本条归作访问控制根因。源码 allowance <= _value 仍是实际存在的并存鉴权错误；本次剔除不否认该错误，也不宣称整份合约不存在权限缺陷。若另行纳入该授权错误，应独立论证其越权路径。本轮证据为源码和精确模运算验算，未执行 EVM 或声称还原历史攻击参数。",
+  "record": {
+    "title": "反向余额与溢出检查导致算术回绕盗币（CVE-2018-10468）",
+    "snippets": [
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "UselessEthereumToken",
+        "start": 31,
+        "end": 48,
+        "notes": [
+          {
+            "from": 39,
+            "contains": "bool sufficientFunds = fromBalance >= _value;",
+            "title": "普通转账要求余额充足",
+            "text": "这项比较方向可作为对照：余额必须覆盖转账量。修正 transferFrom 的对应余额条件即可拒绝本次数值构造。"
+          },
+          {
+            "from": 40,
+            "contains": "bool overflowed = balances[_to] + _value < balances[_to];",
+            "title": "正确识别接收余额回绕",
+            "text": "加法结果低于原余额表示回绕；普通 transfer 随后要求 !overflowed。transferFrom 的相反判断却放行这一情形。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "UselessEthereumToken",
+        "start": 51,
+        "end": 73,
+        "notes": [
+          {
+            "from": 58,
+            "contains": "allowed[_from][msg.sender]",
+            "title": "授权只对应名义资金来源",
+            "text": "本次数值构造中 _from 和调用者均为攻击者；即使正确检查该授权，攻击者也能通过合法自授权满足条件。"
+          },
+          {
+            "from": 60,
+            "contains": "bool sufficientFunds = fromBalance <= _value;",
+            "title": "余额不足反被放行",
+            "text": "攻击者余额为 10，传入的 value 为 2^256 - 100，错误比较为 true，使减法下溢进入可达路径。"
+          },
+          {
+            "from": 61,
+            "contains": "bool sufficientAllowance = allowance <= _value;",
+            "title": "并存的 allowance 校验错误",
+            "text": "此处确实应为 allowance >= _value，零授权也可能被错误放行。但只修正这一比较，并由攻击者合法给自己授予 value 额度，回绕盗币仍然成立。"
+          },
+          {
+            "from": 62,
+            "contains": "bool overflowed = balances[_to] + _value > balances[_to];",
+            "title": "接收余额回绕反被接受",
+            "text": "把 _to 设为余额 100 的受害者，100 + (2^256 - 100) 回绕为 0；overflowed 为 false，因此 !overflowed 为 true。"
+          },
+          {
+            "from": 65,
+            "contains": "balances[_to] += _value;",
+            "title": "名义接收者余额被清零",
+            "text": "受害者作为 _to，余额加法回绕为 0；并非通过未授权扣减 _from 为受害者的余额完成盗币。"
+          },
+          {
+            "from": 66,
+            "contains": "balances[_from] -= _value;",
+            "title": "名义付款者余额反而增加",
+            "text": "攻击者作为 _from，10 - (2^256 - 100) 按 256 位回绕为 110，得到受害者原有的 100。"
+          },
+          {
+            "from": 68,
+            "contains": "allowed[_from][msg.sender] -= _value;",
+            "title": "自授权情形无需额度回绕",
+            "text": "若初始 allowance 等于 value，该减法正常得到 0；即使授权条件正确且额度扣减未回绕，余额盗取仍已发生。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "UselessEthereumToken · 合法自授权的源码依据",
+        "start": 75,
+        "end": 87,
+        "notes": [
+          {
+            "from": 77,
+            "contains": "_value != 0 && allowed[msg.sender][_spender] != 0",
+            "title": "从零额度建立授权",
+            "text": "攻击者给自己首次授予非零额度时，已有额度为零，满足此入口的额度变更条件。"
+          },
+          {
+            "from": 79,
+            "contains": "allowed[msg.sender][_spender] = _value;",
+            "title": "合法修改自己的授权",
+            "text": "approve 以 msg.sender 作为授权持有人；攻击者可把 spender 设为自己并授予 value 额度，无需受害者参与。"
+          }
+        ]
+      }
+    ],
+    "evidenceFiles": [
+      {
+        "file": "arithmetic-verification.json",
+        "label": "原始条件与修正授权条件后的算术验算",
+        "detail": "以 256 位模运算对照零授权原始代码与仅修正 allowance 比较、合法自授权后的结果；非 EVM 复现，非历史攻击参数还原。"
+      }
+    ],
+    "detail": {
+      "background": [
+        "UselessEthereumToken 的 transferFrom() 以 balances[_from]、balances[_to] 和 allowed[_from][msg.sender] 更新余额与代扣额度。标准语义要求来源余额、授权额度均覆盖 value，并阻止接收余额溢出。",
+        "本合约采用 Solidity 0.4.11，uint256 加减按 2^256 回绕，不会自动因溢出或下溢回滚。transfer() 使用正确的余额与溢出比较，而 transferFrom() 的对应判断和 allowance 判断方向均写反。",
+        "本次复核按具体盗币机制判断访问控制 GroundTruth 的范围：授权条件是否错误，与算术回绕盗币是否必须绕过授权，是两个需要分别论证的问题。"
+      ],
+      "roles": [
+        {
+          "actor": "代币持有人",
+          "role": "持有 balances 余额，并通过 approve() 设置自己对 spender 的 allowance。"
+        },
+        {
+          "actor": "攻击者／名义付款者",
+          "role": "在验算中同时作为调用者与 _from；可以合法给自己授予额度，再利用余额与溢出判断错误使自己的余额增加。"
+        },
+        {
+          "actor": "受害者／名义接收者",
+          "role": "在验算中作为 _to；其余额在加法回绕中被清零，无需授予攻击者转出权限。"
+        },
+        {
+          "actor": "被授权 spender",
+          "role": "正常应只能在 allowance >= value 的范围内代扣来源资产；原始代码将这一比较写反，属于仍需保留说明的并存鉴权缺陷。"
+        }
+      ],
+      "description": [
+        "transferFrom() 将余额条件写为 fromBalance <= _value，将授权条件写为 allowance <= _value，并把 balances[_to] + _value > balances[_to] 命名为 overflowed，随后要求 !overflowed 才更新状态。余额不足与接收加法回绕反而能够使分支成立；加减法本身又没有安全算术保护。",
+        "设 M=2^256，攻击者余额为 10、受害者余额为 100。令 _from=攻击者、_to=受害者、_value=M-100：错误余额判断为 true，接收余额加法得到 0，overflowed 为 false，随后攻击者的来源余额减法回绕为 110。名义转账方向与最终价值转移方向相反。",
+        "原始零授权时，allowance <= value 的错误比较也会通过，并使额度减法回绕。但是该授权错误不是上述盗币构造的必要前提：只将比较修正为 allowance >= value，攻击者先通过 approve(attacker, M-100) 为自己的账户合法授予相同额度，再执行相同调用，正确授权检查仍会通过。最终受害者余额仍为 0、攻击者余额仍为 110，allowance 则正常减至 0。",
+        "这一反事实说明，盗取受害者余额的关键来自余额校验、溢出判断和未检查算术：受害者作为名义接收者，余额因加法回绕消失，攻击者作为名义付款者，余额因减法下溢增加。这里不需要绕过受害者的授权；修正对应余额比较或阻止加法／减法回绕，就会拒绝本次数值构造。",
+        "**并存的 allowance 校验错误仍然成立。** sufficientAllowance 应比较 allowance >= _value，原始的 <= 会把不充分额度误判为满足条件。本次不把“剔除这条算术盗币案例”解释为“整份合约没有权限控制缺陷”；若将该授权错误单独作为访问控制案例，需为其独立建立越权证据。",
+        "**已剔除出访问控制 GroundTruth。** 本条 CVE 所承载的核心盗币机制按算术回绕处理，不因资产损失结果而归为权限控制根因。该决定保留历史 CVE、源码、原始来源及 allowance 错误说明；不否认漏洞或历史事件存在。数值构造是本轮源码验算，未重跑 EVM，也不声称还原了历史攻击交易的具体参数。"
+      ],
+      "steps": [
+        "选择余额 100 的受害者作为 _to，以余额 10 的攻击者作为调用者及 _from，令 value = 2^256 - 100。原始代码在零授权下也能通过反向比较。",
+        "为了区分根因，再考虑仅把 allowance 条件改为正确的 >=，并由攻击者使用 approve() 合法给自己授予 value 额度；授权持有人仍为攻击者，不需要受害者批准。",
+        "无论原始零授权情形，还是修正授权判断并合法自授权的情形，错误余额与溢出判断都会放行该调用。",
+        "受害者的接收余额加法回绕为 0，攻击者的来源余额减法回绕为 110。自授权情形的 allowance 正常扣至 0，表明核心盗币不依赖授权不足或额度回绕。"
+      ],
+      "fix": [
+        "修正来源余额条件为 fromBalance >= _value，并正确拒绝接收余额加法溢出，保证资产转移不会借助加减法回绕改变方向。普通 transfer() 中的正确比较可作为源码对照。",
+        "独立修正 allowance 条件为 allowance >= _value，并安全扣减授权额度。只修正这一条件不足以消除上述算术盗币构造，不能把它当作完整补丁。",
+        "采用经过审计的标准 ERC-20 实现和安全算术，或迁移至默认检查整数溢出的编译器版本；覆盖余额不足、额度不足和接近 uint256 边界的输入。上述为源码推导的修复建议，未核验项目方最终补丁或执行新的 EVM 复现。"
+      ],
+      "operationComparison": {
+        "title": "算术盗币与 allowance 错误的区分验算",
+        "context": "M=2^256，初始攻击者余额 10、受害者余额 100，均构造 transferFrom(attacker, victim, M-100)。第二行仅替换授权比较并合法自授权，其余余额与算术逻辑保持原样；这是源码模运算验算，不是历史 PoC 或链上复现。",
+        "columns": [
+          "情形",
+          "授权处理",
+          "结果与根因依据",
+          "源码依据"
+        ],
+        "rows": [
+          {
+            "values": [
+              "原始代码，初始 allowance=0",
+              "反向的 allowance <= value 为 true。",
+              "受害者 100→0，攻击者 10→110，allowance 回绕为 100；同时存在错误授权判断和余额回绕。"
+            ],
+            "evidence": [
+              {
+                "snippet": 1,
+                "line": 61,
+                "label": "原始授权比较"
+              },
+              {
+                "snippet": 1,
+                "line": 62,
+                "label": "反向溢出判断"
+              },
+              {
+                "snippet": 1,
+                "line": 65,
+                "label": "接收余额更新"
+              },
+              {
+                "snippet": 1,
+                "line": 66,
+                "label": "来源余额更新"
+              }
+            ]
+          },
+          {
+            "values": [
+              "仅将授权比较修正为 >=，并由攻击者合法自授权",
+              "approve(attacker, value) 后，正确的 allowance >= value 为 true。",
+              "受害者仍为 0，攻击者仍为 110，allowance 正常减至 0；盗币不要求绕过受害者授权。"
+            ],
+            "evidence": [
+              {
+                "snippet": 2,
+                "line": 79,
+                "label": "自己的合法授权"
+              },
+              {
+                "snippet": 1,
+                "line": 60,
+                "label": "保留错误余额条件"
+              },
+              {
+                "snippet": 1,
+                "line": 65,
+                "label": "保留余额加法"
+              },
+              {
+                "snippet": 1,
+                "line": 66,
+                "label": "保留余额减法"
+              },
+              {
+                "snippet": 1,
+                "line": 68,
+                "label": "额度正常扣减"
+              }
+            ]
+          },
+          {
+            "values": [
+              "修正对应余额条件或阻止整数回绕",
+              "授权仍按各自情形判断。",
+              "10 不足以支付 M-100，或接收加法／来源减法被拒绝，因而本次数值构造无法完成。"
+            ],
+            "evidence": [
+              {
+                "snippet": 0,
+                "line": 39,
+                "label": "正确余额比较对照"
+              },
+              {
+                "snippet": 0,
+                "line": 40,
+                "label": "正确溢出判断对照"
+              },
+              {
+                "snippet": 1,
+                "line": 65,
+                "label": "应受保护的加法"
+              },
+              {
+                "snippet": 1,
+                "line": 66,
+                "label": "应受保护的减法"
+              }
+            ]
+          }
+        ]
+      },
+      "primarySources": [
+        {
+          "label": "原始披露 · UET transferFlaw",
+          "url": "https://medium.com/coinmonks/uselessethereumtoken-uet-erc20-token-allows-attackers-to-steal-all-victims-balances-543d42ac808e",
+          "detail": "原始技术披露讨论 transferFrom 的余额、allowance 与溢出条件错误及整数回绕影响。本轮自授权反事实属于依据源码构造的独立验算，不作为披露文章的原始 PoC 或历史交易参数。"
+        },
+        {
+          "label": "NVD · CVE-2018-10468",
+          "url": "https://nvd.nist.gov/vuln/detail/CVE-2018-10468",
+          "detail": "CVE 记录及原始披露链接；页面不为历史攻击条目额外套用审计风险等级。"
+        },
+        {
+          "label": "区块浏览器 · 对应地址源码",
+          "url": "https://etherscan.io/address/0x27f706edde3aD952EF647Dd67E24e38CD0803DD6#code",
+          "detail": "候选对应部署或实现地址；代码片段以冻结的本地源码为准。"
+        }
+      ]
+    }
+  },
+  "evidence": {
+    "verification": "2026-10-21 用户确认剔除 UselessEthereumToken（CVE-2018-10468）算术盗币案例，同时保留 allowance 比较写反说明。核对 transfer()/transferFrom()/approve() 源码，并以精确 256 位模运算验算原始零授权及仅修正授权判断、合法自授权后的余额变化；未编译、执行 EVM 或还原历史交易参数。"
+  }
+}

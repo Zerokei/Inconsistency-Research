@@ -1,0 +1,85 @@
+# Access Control Analysis of PrizePool.sol
+
+## Context Analysis
+
+The PrizePool contract has several privileged functions protected by access control:
+- `onlyDrawManager` modifier - restricts to the draw manager
+- `onlyCreator` check - restricts to the creator address
+- `notShutdown` modifier - prevents calls after shutdown
+
+Let me analyze each public/external function for proper access control.
+
+## Findings
+
+### 1. `contributePrizeTokens` (around line 644-654) - **Access Control Issue**
+
+```solidity
+function contributePrizeTokens(address _prizeVault, uint256 _amount) public returns (uint256) {
+    uint256 _deltaBalance = prizeToken.balanceOf(address(this)) - accountedBalance();
+    if (_deltaBalance < _amount) {
+      revert ContributionGTDeltaBalance(_amount, _deltaBalance);
+    }
+    uint24 openDrawId_ = getOpenDrawId();
+    _vaultAccumulator[_prizeVault].add(_amount, openDrawId_);
+    _totalAccumulator.add(_amount, openDrawId_);
+    emit ContributePrizeTokens(_prizeVault, openDrawId_, _amount);
+    return _deltaBalance;
+}
+```
+
+**Reason:** The function takes `_prizeVault` as an arbitrary user-supplied parameter and credits contributions to ANY vault. While this is somewhat intentional (allowing donors / vaults to contribute), an attacker can call `contributePrizeTokens(victimVault, amount)` after someone transfers prize tokens to the contract — front-running legitimate vault deposits to claim contribution credit for an arbitrary vault address they control. More critically, anyone can attribute contributions to a vault they own, gaining a disproportionately large `getVaultPortion` (and thus winning chances) using funds that someone else transferred. This function should ideally restrict the `_prizeVault` to be `msg.sender`, or document the trust assumption that the caller transfers tokens atomically.
+
+### 2. `setDrawManager` — Properly Controlled
+
+Has proper `creator` check and "already set" guard. No issue.
+
+### 3. `allocateRewardFromReserve` — Properly Controlled
+
+Protected by `onlyDrawManager`. No issue.
+
+### 4. `awardDraw` — Properly Controlled
+
+Protected by `onlyDrawManager` and `notShutdown`. No issue.
+
+### 5. `claimPrize` — Permissionless by Design
+
+Anyone can claim prizes on behalf of winners. This is intentional (claimers earn rewards). The `msg.sender` is treated as the vault for `isWinner` lookup, which is the intended design — vaults call this contract to claim. No access control issue, but a reader should note that the claimer keeper model is permissionless.
+
+### 6. `withdrawRewards` — Properly Controlled
+
+Uses `msg.sender` for the rewards balance. No issue.
+
+### 7. `donatePrizeTokens` — Permissionless
+
+Pulls tokens from `msg.sender` via `safeTransferFrom` — safe.
+
+### 8. `contributeReserve` — Permissionless
+
+Pulls tokens from `msg.sender` via `safeTransferFrom` — safe.
+
+### 9. `withdrawShutdownBalance` — **Potential Access Control Issue**
+
+```solidity
+function withdrawShutdownBalance(address _vault, address _recipient) external returns (uint256) {
+    if (!isShutdown()) {
+      revert PrizePoolNotShutdown();
+    }
+    uint256 balance = shutdownBalanceOf(_vault, msg.sender);
+    _withdrawalObservations[_vault][msg.sender] = _totalAccumulator.newestObservation();
+    if (balance > 0) {
+      prizeToken.safeTransfer(_recipient, balance);
+      _totalWithdrawn += uint128(balance);
+    }
+    return balance;
+}
+```
+
+**Reason:** This function uses `msg.sender` as the account but allows `_recipient` to be any address — that's by design (you can withdraw your own balance to any recipient). However, the function is correctly using `msg.sender` for the balance lookup, so there's no ability to drain another user's balance. No issue.
+
+## Summary of Access Control Issues
+
+**Function `contributePrizeTokens` (public, ~line 644)** — The most notable concern. Any caller can specify an arbitrary `_prizeVault` to credit contribution to. While transferring tokens beforehand is a prerequisite, this allows an attacker to:
+1. Front-run a legitimate vault's contribution call after the vault transfers tokens to the prize pool, attributing the contribution to a vault address controlled by the attacker — increasing the attacker's vault's winning portion using someone else's funds.
+2. The function should require `msg.sender == _prizeVault` (or have the donator pattern enforced) to bind the contribution attribution to the actual sender, OR the design assumption (that vaults atomically transfer + call) must be explicitly documented and the contributing vault must perform both actions in a single transaction.
+
+All other privileged functions (`setDrawManager`, `allocateRewardFromReserve`, `awardDraw`) have proper access control via `onlyCreator` / `onlyDrawManager` modifiers.

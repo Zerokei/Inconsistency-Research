@@ -1,0 +1,303 @@
+{
+  "job": "deployment-cc67fa8645d21fcd",
+  "cases": [
+    "test_cases/dc-bsc-0xbcbcb0e7e28414e084c4a40c1ccc30b75629a7de-01-report"
+  ],
+  "alerts": [
+    {
+      "id": "d9d21bad8a2d39596eda742351907e225ab25f5974bcae9134321b5d770acc6d",
+      "detector": "A2",
+      "contract": "Reward",
+      "entry": "generateReward(uint256)",
+      "line": 355,
+      "path": "BEP20Token.sol",
+      "source_sha256": "b9bac3115a13df465dc204330dcaef27fec529199d1b1dcdac26ed0c64d6e66d",
+      "task_id": "27d73c82f4f4a7b404bb205ed5066ec326875c742927b80550c063a8167ed989",
+      "answer": {
+        "task_id": "xcc116-2ff2f57789dc2c8b7b94daa1",
+        "effects": [
+          {
+            "effect": "Reward 记录的待释放额度及相关账本被提前或按调用者指定价格推进：对 rewardKeys 中 remain 非零的记录，generateReward 增加 waitRelease、historyTotal、history 和 _totalMineCnt，并减少对应 remain。调用本身不转移代币；受影响者是这些记录对应的奖励主体，而非必然是调用者。",
+            "obligation": "这项奖励推进在正常流程中受两项独立约束：一是须经 BEP20Token 的周期触发，且矿池余额非零；二是计算价格取自主交易对储备，而非由任意调用者决定。实例职责关系和状态用途支持这些约束：BEP20Token 创建 Reward 并持有其 private 引用，Pawn 流程写入奖励记录，后续代币转账流程触发奖励计算。结论限于绕过这些已显示的业务条件，不推断某个部署者或用户享有未见源码规定的权限。",
+            "authorized_sources": "BEP20Token 构造时 new Reward 并调用 init；其 _mineCoin 在 _tokenOperation 的频率条件满足后，先检查 distributor 余额，再以 _getPrice() 的主交易对储备价格调用 generateReward。Pawn 流程通过 setReward 建立待分配记录。这些共同支持正常推进应依赖 token 流程、周期、矿池和其计算出的价格，而不只是因为观察到一个调用点。",
+            "current_checks": "generateReward 是 public；入口没有调用者校验、周期校验、矿池余额校验或价格与主交易对价格的比较。coinPrice 为零时仅改用固定默认值，不会验证非零输入。正常上游的周期、余额和价格检查见 _tokenOperation、_mineCoin、_getPrice；同一 Reward 入口没有等价检查。相关写入若后续交易回滚则不持久，但满足算术及记录条件的独立调用可提交。",
+            "entry_difference": "相同配置和初始奖励记录下，正常上游只在周期到期且矿池余额非零时，以储备价格计算；独立调用可以在这些条件不满足时提交，并可传入与储备价格不同的 coinPrice。若记录 remain 非零且参数、比率与算术状态使 release 非零，入口会直接改变所有相关记录；较低的正 coinPrice 可使计算的 release 增大，最大仍受 remain 限制。调用者不因此自动成为奖励受益人。",
+            "repair_and_legal_paths": "将该状态转换限制为经可信绑定的 BEP20Token 实例调用，并确保价格由该实例可信计算或验证，可阻止独立入口绕过条件，同时保留现有 _mineCoin → generateReward 路径。Reward 当前没有显示可供该入口使用的授权 token 地址；需在创建或受控配置时绑定。此修复只覆盖本入口；public 的 init 和 setReward 仍是其他可写入口，需另行审查。",
+            "conditions_or_gaps": "确认范围是源码支持的条件性效果，不是实际部署或已发生交易的结论。需要相容配置、已存在且 remain 非零的记录以及可安全完成计算的参数；若要体现可操纵额度，还需调用者输入价格产生的 release 大于正常储备价格对应值。源码显示 Reward 由 BEP20Token 创建并被其 private 引用，但未提供部署状态或授权配置事实；init、setReward 也是 public，因此不据此断言所有业务写权限都已被排他保护。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0004",
+              "evidence-0005",
+              "evidence-0006",
+              "evidence-0009",
+              "evidence-0011",
+              "evidence-0016",
+              "evidence-0020",
+              "evidence-0021"
+            ]
+          },
+          {
+            "effect": "在特定池余额和价格条件下，独立推进可使合法主体之后的领取操作少于账面待释放额：领取路径把 waitRelease 限为 distributor 的当前余额，却随后清零该主体的全部 waitRelease，只转出余额上限。未支付部分因此不会保留在 waitRelease 中；这是领取金额不足，不是交易必然回滚或整个领取功能不可用。",
+            "obligation": "Pawn 流程为主体建立带 remain 的 Reward 记录；正常矿池触发为其逐步形成 waitRelease。对同一主体的后续合法领取，记录的待释放额应与实际支付相匹配，否则清零会抹去未支付部分。此处无需假设主体取得额外权限：主体只需满足 token 领取分支自身的条件。",
+            "authorized_sources": "正常发行路径由 BEP20Token 的 _mineCoin 调用 Reward.generateReward；记录可由 _toPawn 的 setReward 为相应 sender 建立。随后 BEP20Token._transfer 在收款地址为本代币合约且 amount 等于 releaseAmount 时读取该 sender 的 waitRelease，并执行释放及代币转账。",
+            "current_checks": "_transfer 会把拟支付额限制为 min(waitRelease, distributor 余额)，但紧接着调用的 releaseCoin 无条件将该 sender 的 waitRelease 置零，并返回完整旧额度；上游只转出受余额限制的金额。余额不足时没有要求全额支付或保留差额的检查。claim 交易在满足余额等前提时可成功提交并清零状态，而非因短付自动回滚。",
+            "entry_difference": "从相同初始状态比较：设该主体初始 waitRelease 为零，记录 remain 足够，正常上游储备价格产生额度 r；独立调用者传入较低但可安全计算的正价格，使额度达到 R，且 r ≤ 矿池余额 P < R。正常路径后续领取可支付 r 并清零 r；独立路径后续同一主体通过同一 token 对象领取时，只支付 P，却清零 R。若 R 已耗尽该记录的 remain，之后没有该记录的剩余额度可补回这笔差额。领取主体还须满足 _transfer 的实际前提，例如 hasStart 已开启、未被黑名单阻止、余额足以完成 releaseAmount 转账，且领取分支可达。",
+            "repair_and_legal_paths": "限制 generateReward 的调用者并约束价格，可消除独立入口相对正常储备价格造成的差异；但要避免领取短付，还须让释放状态只清除实际支付额，或在余额不足以全额支付时回滚并保留待领额。public 的 releaseCoin(sender) 还允许独立调用者直接清除任意 sender 的待释放额，因此仅修复 generateReward 不能解决所有待领状态损失路径。",
+            "conditions_or_gaps": "这是源码条件性对比，并非实际部署事件。需要适用的奖励配置与记录、独立价格令 R 大于正常价格下的 r、且矿池余额落在上述区间；还须满足后续领取前提。正常上游若自身的储备价格也产生超过矿池余额的待释放额，会遭遇相同的短付问题；因此该入口归因仅限其绕过价格来源而造成的差异，剩余短付机制属于释放逻辑本身。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0006",
+              "evidence-0007",
+              "evidence-0008",
+              "evidence-0013",
+              "evidence-0014",
+              "evidence-0016",
+              "evidence-0018",
+              "evidence-0021"
+            ]
+          }
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          2
+        ],
+        [
+          2,
+          2
+        ]
+      ]
+    },
+    {
+      "id": "6f784a52873a53f626a9e863432f3ae034fafd105f0558e4d8ab10da0cd16fd9",
+      "detector": "A2",
+      "contract": "Reward",
+      "entry": "releaseCoin(address)",
+      "line": 394,
+      "path": "BEP20Token.sol",
+      "source_sha256": "b9bac3115a13df465dc204330dcaef27fec529199d1b1dcdac26ed0c64d6e66d",
+      "task_id": "0a33db37a3ccc88ac62e5d9e575f801ecd3d50f3668e13deed19f6793af38b63",
+      "answer": {
+        "task_id": "xcc116-6d8bbf4b5286aaa0fa71ae4f",
+        "effects": [
+          {
+            "effect": "任意调用者可为指定 sender 清零其 waitRelease，并相应减少 _totalRemainCnt，却不向该 sender 支付代币。对有正数待领取额的状态，这会消耗既有奖励记录；它不等同于盗取代币。",
+            "obligation": "奖励按受益地址记录；正常领取由 BEP20Token 的转账流程触发，先读取该 sender 的待领取额，再调用 releaseCoin(sender)，随后从 TokenDistributor 向 sender 转账。transfer 中的 sender 是调用者；transferFrom 的 sender 转账需有 allowance，后续 allowance 检查失败会使整笔交易回滚。正常路径由此提供了与受益地址及转账操作相连的授权和结算上下文。",
+            "authorized_sources": "源码构造并保存 Reward 实例、调用 init；正常上游调用点位于 recipient == contractAddress 且 amount == releaseAmount 的分支。奖励生成也会按 reward key 写入 waitRelease；_toPawn 将 msg.sender 作为 reward sender。源码支持上述调用关系，但没有实际部署地址、运行时配置或交易事实。",
+            "current_checks": "releaseCoin 是 public，参数 sender 可由调用者指定；函数只读取 waitRelease[sender]、将其置零、扣减 _totalRemainCnt 并返回数值，没有检查 msg.sender、token 实例或配套付款。正常上游则有 recipient、amount 条件，读取并按 TokenDistributor 余额限制付款额，再调用 releaseCoin；若池余额足够，正常路径会付出完整待领取额。",
+            "entry_difference": "直接调用 releaseCoin(address) 绕过正常转账分支，既不要求 sender 发起或授权此次转账，也不执行其后的 TokenDistributor 付款。适用条件包括：目标 Reward 与 token 的实例关系如源码所示、waitRelease[sender] > 0、_totalRemainCnt 足以扣减且交易未因其他条件回滚。若池余额不少于待领取额，正常上游会支付该额，而独立调用只清账。实际部署是否满足这些条件未知。",
+            "repair_and_legal_paths": "最小修复是让 Reward 在创建时绑定部署它的 BEP20Token，并要求 releaseCoin 的 msg.sender 等于该绑定地址；不要依赖可被外部重设的公开 init 来绑定。源码中的正常 BEP20Token 调用可保留；transferFrom 的 allowance 检查虽在 _transfer 后执行，但失败会回滚此前状态变化。setReward 与 generateReward 也是源码中的 public 入口，可产生新的奖励记录，但没有证据表明它们能恢复已清零的同一笔记录。授权修复不解决正常路径的池余额问题：池余额不足时，上游仍清除全部 waitRelease、却最多支付池余额。",
+            "conditions_or_gaps": "这是源码条件性结论，不是实际部署事件。还需部署字节码及运行时实例、releaseAmount、余额、奖励状态和交易资料，才能确认具体实例或事件。完整正常支付的比较要求 waitRelease[sender] > 0、池余额不少于该值、sender 满足 token 转账余额及其他检查，且计数器可扣减。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0004",
+              "evidence-0005",
+              "evidence-0006",
+              "evidence-0009",
+              "evidence-0010",
+              "evidence-0014",
+              "evidence-0017",
+              "evidence-0020"
+            ]
+          },
+          {
+            "effect": "在上述独立清账后，受益人不能再通过正常领取分支取回这笔已清零的既有待领取额。具体后续操作并非必然 revert：在其余转账条件满足时，分支读取到零、支付零，仍会尝试把 releaseAmount 从 sender 转入 token 合约。因此确认的是这笔既有奖励无法由该次后续领取取回，不是整个转账功能被封锁。",
+            "obligation": "正常领取应把同一笔待领取记录与向受益人付款配套。经正常上游首次领取时，条件满足且池余额足够会读取并支付该笔金额；独立调用先清除记录但未支付，随后同一受益人按正常入口操作时，读取到的已不是原有待领取额。",
+            "authorized_sources": "后续合法入口仍是 BEP20Token 的 transfer，或由 sender 授权的 transferFrom；正常分支要求 recipient 为 contractAddress 且 amount 等于 releaseAmount。sender 的来源及 allowance 约束分别见 transfer、transferFrom。源码不证明实际主体、余额或部署配置。",
+            "current_checks": "正常分支没有要求 waitRelease 必须大于零；getWaitReleaseCoin 返回零后，releaseCoin(sender) 对零值清账，随后从 TokenDistributor 转账零，继续执行 sender 到 contractAddress 的转账。该分支没有显示因零待领取额而拒绝整个操作的检查。",
+            "entry_difference": "可比起始状态下，正常首次领取在池余额足够时支付原待领取额并清零；独立首次调用只清零、不付款。独立路径之后的同一正常领取操作无法读回原额，因而不能补领该笔奖励；交易本身在 sender 有足够余额且通过其他检查时仍可成功。正常路径的首次操作已支付该额，所以这不是两条路径都会发生的同一种未付款结果。",
+            "repair_and_legal_paths": "限制 releaseCoin 为 token 专用入口可阻止外部先行清账，并保留正常领取路径。setReward 与 generateReward 可创建或累积新的奖励，但源码未证明它们会恢复这笔已清零的既有 waitRelease；也未证明所有可能的补偿途径均不存在。若池余额不足，正常路径本身也会清掉全部待领取额而只支付池余额，故该部分风险不是独立入口造成的。",
+            "conditions_or_gaps": "该结论限于经正常领取入口取回同一笔既有记录；不表示后续交易必然失败、全部领取功能不可用或损失不可恢复。若要确认实际用户无法通过其他补办或补偿路径获得等值利益，还需相应业务流程和部署状态证据。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0004",
+              "evidence-0005",
+              "evidence-0006",
+              "evidence-0012",
+              "evidence-0014"
+            ]
+          }
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          3
+        ],
+        [
+          2,
+          3
+        ]
+      ]
+    },
+    {
+      "id": "60d792fe363ebf42b89003818f93254698b0a26070e8c51bcf233b9ea4627ae4",
+      "detector": "B1",
+      "contract": "Reward",
+      "entry": "init",
+      "line": 338,
+      "path": "BEP20Token.sol",
+      "source_sha256": "b9bac3115a13df465dc204330dcaef27fec529199d1b1dcdac26ed0c64d6e66d",
+      "task_id": "e47351934fc5fab9bc2a83d7576a0f51f4da0c68c33a7a32c869730d68a7c7a0",
+      "answer": {
+        "opportunity_id": "374908e4c3a789c2b5b29e3470db274af32708cc0ce8b23d8abcc9a539f9b96e",
+        "decisions": [
+          {
+            "entry_id": "d44e0e3e9acb27247c45ef1a2fa8e0fee3af2d6cf445d9e9e29fb9cd9d455d4b",
+            "source": "established",
+            "preconditions": "Reward 实例已创建；任何调用者均可调用 public init(uint256,uint256,address)。源码所示函数没有调用者、阶段或一次性条件。BEP20Token 的创建路径会 new Reward 并立即调用 init，但该调用后仍可再次调用此入口。",
+            "authorization": "init 内没有身份检查或授权修饰器。创建路径中的调用只为该次调用写入参数，不限制之后的调用者。",
+            "effect": "调用者可将同一 Reward 实例的 _mineDaliyRatio、_decimals 和 _mainPair 改为所传值；前两项分别用于奖励释放比例计算和默认 coinPrice 的小数位计算，_mainPair 被写入该实例。",
+            "evidence_ids": [
+              "d44e0e3e9acb27247c45ef1a2fa8e0fee3af2d6cf445d9e9e29fb9cd9d455d4b"
+            ],
+            "creation_window": "open_under_source_conditions",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          0
+        ],
+        [
+          2,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "3a1c53cab2573ff466f0b75fda0b8d64674280f91988c978a14005b583437ccc",
+      "detector": "B1",
+      "contract": "Reward",
+      "entry": "init",
+      "line": 114,
+      "path": "contracts/Reward.sol",
+      "source_sha256": "8107a09e76b7e9fb64ec973c0be688c97aee6eef1f4215cb0d37f738f1c9ae16",
+      "task_id": "1c60547842d6b3ce1d52cd4fafa3270393b52efd26282d1b6558a967792bef6c",
+      "answer": {
+        "opportunity_id": "c6ea74f4df221f065fdb361f8e5a60b02f856e5a5450eb7fba9a3e2e1d3ab1e6",
+        "decisions": [
+          {
+            "entry_id": "6cdd5cb864aee5769ed0aa9a45e8b366c0027287a66612235dbeaed2bd6aead2",
+            "source": "established",
+            "preconditions": "`Reward.init(uint256,uint256,address)` 为 `public`，函数体没有身份检查、修饰器或其他条件；调用者提供三个参数即可执行写入。源码未显示调用次数限制，因此后续调用也可再次执行。",
+            "authorization": "该入口没有将调用者绑定到任何身份或既有授权；依据所示源码，缺乏授权的调用者也能调用并选择参数。",
+            "effect": "写入 Reward 的 `_mineDaliyRatio`、`_decimals` 和 `_mainPair`。前两项分别用于奖励释放比例计算和价格默认值计算；`_mainPair` 被写入，但所给证据未显示其消费者。重复调用可覆盖这些配置，因而该入口既能决定初始值，也能改变同一配置机会的可用性。",
+            "evidence_ids": [
+              "6cdd5cb864aee5769ed0aa9a45e8b366c0027287a66612235dbeaed2bd6aead2"
+            ],
+            "creation_window": "unknown",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          1
+        ],
+        [
+          2,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "d395b702f8cb97bfd8f3ff7d9fe7f7c84a0908ad1bef6977cf794294638176c7",
+      "detector": "E1",
+      "contract": "BEP20Token",
+      "entry": "transfer(address,uint256)",
+      "line": 732,
+      "path": "BEP20Token.sol",
+      "source_sha256": "b9bac3115a13df465dc204330dcaef27fec529199d1b1dcdac26ed0c64d6e66d",
+      "task_id": "aed7074c8108fcaa2c6832e72aba51fbbd09291f8ada27e3e44f86e0ff927f98",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "入口为外部 transfer；msg.sender 发起转账，代币合约实际扣账。",
+        "effect": "满足卖入交易对及烧毁间隔时，可触发从 _mainPair 扣除按 lpBurnRate 计算的余额并送往销毁地址；另一路只释放请求人自己的待释放奖励。",
+        "authorization": "奖励扣款受 sender 的 waitRelease 账额约束，并从分发池转给该 sender；源码未显示 _mainPair 授权其余额被销毁。",
+        "legal_explanation": "普通调用者可通过符合条件的转账触发对第三方持有人余额的自动销毁；该效果超出其自身转账授权，故确认。",
+        "missing": "未见交易对持有人同意、有效委托或协议明示授权；烧毁路径还受烧毁门槛约束。",
+        "source_lines": [
+          840,
+          841,
+          949,
+          867,
+          874
+        ]
+      },
+      "historical_matches": {
+        "test_cases/dc-bsc-0xbcbcb0e7e28414e084c4a40c1ccc30b75629a7de-01-report": {
+          "basis": "报警针对主代币转账触发的交易对余额销毁，登记根因均在 Reward 的记录、配置、生成或清账权限。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          0
+        ],
+        [
+          2,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "5302c5f8fa43f57bdd1a0897afbf4f06e500ccd203a5104c07f6215f8a44ee8f",
+      "detector": "E1",
+      "contract": "BEP20Token",
+      "entry": "transferFrom(address,address,uint256)",
+      "line": 768,
+      "path": "BEP20Token.sol",
+      "source_sha256": "b9bac3115a13df465dc204330dcaef27fec529199d1b1dcdac26ed0c64d6e66d",
+      "task_id": "173b4ff21cbda595efc333a5c08c681cc37ee98bb12f287b43d7ee06f746fc03",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "编译器声明显示入口为 external；msg.sender 是调用者，BEP20Token 执行扣账。",
+        "effect": "effect:5：收款人为交易对且销毁间隔到期时，调用自动销毁；通过销毁条件后，扣减_mainPair余额。",
+        "authorization": "sender授予的allowance按amount核验；源码未见_mainPair授权或委托此扣账。",
+        "legal_explanation": "最强合法解释是预设的LP自动销毁机制，但代码意图不等于_mainPair持有人授权调用者。成功转账仍可附带这一超出sender授权范围的效果。",
+        "missing": "链外协议不可见；若存在明确的LP持有人授权，可能影响法律结论。",
+        "source_lines": [
+          768,
+          770,
+          840,
+          841,
+          949
+        ]
+      },
+      "historical_matches": {
+        "test_cases/dc-bsc-0xbcbcb0e7e28414e084c4a40c1ccc30b75629a7de-01-report": {
+          "basis": "报警针对 transferFrom 连带执行的交易对余额扣减，与 Reward 的四项已登记操作授权边界不同。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          1
+        ],
+        [
+          2,
+          1
+        ]
+      ]
+    }
+  ]
+}

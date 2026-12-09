@@ -1,0 +1,48 @@
+I found **1 critical access-control issue** (duplicated in both files, since they contain the same contract logic).
+
+---
+
+### 1) `transferFrom` — **authorization bypass on delegated transfer**
+- **File/lines**:  
+  - `Virgo_ZodiacToken.sol` **83–105**  
+  - `MainContractFlattened.sol` (same function block; equivalent duplicated logic)
+- **Vulnerable function**: `transferFrom(address _from, address _to, uint256 _value)`
+
+#### Why this is an access-control issue
+`transferFrom` should enforce that `msg.sender` is authorized by `_from` via allowance.  
+Instead, it uses inverted checks:
+
+- `fromBalance <= _value` (should be `>=`)
+- `allowance <= _value` (should be `>=`)
+- overflow flag logic is also inverted (`>`, then requires `!overflowed`), so crafted overflow values pass.
+
+As a result, an arbitrary caller can execute `transferFrom` **without approval** and manipulate balances by using a crafted `_value`, bypassing the intended spender authorization model.
+
+#### Proof of Concept (no approval needed)
+Assume:
+- Victim has `B` tokens (`balanceOf(victim) = B`)
+- Attacker has `A` tokens (`balanceOf(attacker) = A`)
+- `allowed[attacker][attacker]` is 0 (default)
+
+Attack:
+1. Attacker reads `B = balanceOf(victim)`.
+2. Attacker computes: `v = 2^256 - B`.
+3. Attacker calls:
+   ```solidity
+   transferFrom(attacker, victim, v)
+   ```
+4. Conditions pass due to broken comparisons:
+   - `fromBalance(attacker)=A <= v` ✅
+   - `allowance(attacker, attacker)=0 <= v` ✅
+   - `balances[victim] + v` overflows to 0, making `overflowed` false, so `!overflowed` ✅
+5. State effects:
+   - `balances[victim] += v` => overflows to 0
+   - `balances[attacker] -= v` => underflows to `A + B`
+6. Net result:
+   - Victim balance becomes 0
+   - Attacker gains `B` tokens
+   - No prior approval from victim/attacker required for delegated spend semantics
+
+---
+
+If you want, I can also provide a minimal patch diff for `transferFrom` (fixing comparison directions + safe math behavior).

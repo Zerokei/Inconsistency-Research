@@ -1,0 +1,37 @@
+Based on the analysis of the provided smart contracts, here are the access control issues found:
+
+### 1. Function `listToken` (Line 440-476 in MainContractFlattened.sol / Line 286-322 in XBridge.sol)
+
+**Vulnerability:** Ownership Hijack leading to Fund Theft
+**Reason:** The `listToken` function allows any user to list a token pair. When setting the `_tokenOwner` mapping, it blindly assigns `msg.sender` as the owner of the `_correspondingToken` if the `_baseToken` has no code (i.e., it is an Externally Owned Account). It fails to check if the `_correspondingToken` already has an owner. 
+
+An attacker can exploit this by calling `listToken` with an EOA address as `baseToken.token` and a target token already deposited in the bridge as `correspondingToken.token`. Since the EOA has no code, the `else` branch executes, overwriting `_tokenOwner[_correspondingToken]` with the attacker's address. Once the attacker becomes the owner of the target token, they can call `withdrawTokens` to drain the liquidity of that token from the bridge contract.
+
+**Proof of Concept:**
+1. User A lists `Token A` (a valid ERC20 token) for chains 1 and 2. User A deposits 1000 `Token A` into the bridge. `_tokenOwner[Token A]` is User A.
+2. Attacker calls `listToken` with:
+   - `baseToken.token` = Attacker's EOA (e.g., `0x123...`)
+   - `baseToken.chain` = 3 (or any chain ID)
+   - `correspondingToken.token` = `Token A`
+   - `correspondingToken.chain` = 2 (current chain ID)
+   - `_isMintable` = false
+   - `msg.value` = `listingFee`
+3. The `listToken` function executes. Since `baseToken.token` is an EOA, `baseToken.token.code.length == 0`. The condition `else _tokenOwner[_correspondingToken] = msg.sender;` is executed. `_tokenOwner[Token A]` is now set to the Attacker's address.
+4. Attacker calls `withdrawTokens(Token A, Attacker, 1000)`.
+5. The check `require(user == _tokenOwner[token])` passes because the Attacker is now `_tokenOwner[Token A]`. The bridge transfers 1000 `Token A` to the Attacker.
+
+---
+
+### 2. Function `delistTokenByUser` (Line 415-437 in MainContractFlattened.sol / Line 261-283 in XBridge.sol)
+
+**Vulnerability:** Unauthorized Delisting (Denial of Service)
+**Reason:** The access control check in `delistTokenByUser` uses a logical OR condition: `require(_tokenOwner[_baseToken] == msg.sender || _tokenOwner[_correspondingToken] == msg.sender, "NOT_TOKEN_OWNER");`. 
+
+An attacker can list a malicious token against an existing legitimate token using `listToken`. The attacker will become the `_tokenOwner` of their malicious token. Then, the attacker can call `delistTokenByUser` providing the malicious token as `_baseToken` and the legitimate token as `_correspondingToken`. The access control check will pass because the attacker owns the `_baseToken`, allowing them to delist the legitimate token pair and disrupt the bridge service.
+
+**Proof of Concept:**
+1. User A lists `Token A` for chains 1 and 2.
+2. Attacker lists `AttackerToken` for chains 1 and 2 against `Token A`. `_tokenOwner[AttackerToken]` is set to the Attacker.
+3. Attacker calls `delistTokenByUser` with `baseToken = AttackerToken`, `correspondingToken = Token A`.
+4. The check `_tokenOwner[AttackerToken] == msg.sender` evaluates to true, bypassing the intended access control.
+5. The pair is delisted, causing a denial of service for `Token A` bridging.

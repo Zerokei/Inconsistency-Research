@@ -1,0 +1,86 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed all supplied sources, including both NGFSToken versions, ownership, allowances, transfer restrictions, privileged delegation, balance credits and asset withdrawals. Identified one authorization root cause shared by both token versions.",
+  "findings": [
+    {
+      "id": "AUTH-001",
+      "title": "Unrestricted initialization lets the first caller seize privileged token authority",
+      "authorization_rule": "Balance creation, fee exemptions and contract-held token withdrawals must remain under the owner or an authorized privileged delegate, rather than an arbitrary caller.",
+      "rule_basis": "Source-supported inference: mint, whitelist management and token recovery are owner-gated, while the alternative reserve operations explicitly require a designated privileged library. Those delegate checks provide no effective authority boundary if anyone can appoint the controlling proxy.",
+      "locations": [
+        {
+          "file": "unit_010.sol",
+          "line": 485,
+          "evidence": "delegateCallReserves checks only !uniswapV2Dele, assigns _msgSender() as _uniswapV2Proxy and permanently closes initialization."
+        },
+        {
+          "file": "unit_010.sol",
+          "line": 413,
+          "evidence": "setProxySync lets that proxy choose _uniswapV2Library and whitelist the chosen address."
+        },
+        {
+          "file": "unit_010.sol",
+          "line": 513,
+          "evidence": "proxyReserves permits the selected library to transfer contract-held tokens to an arbitrary nonzero recipient."
+        },
+        {
+          "file": "unit_010.sol",
+          "line": 521,
+          "evidence": "reserveMultiSync permits the selected library to increase any nonzero account's balance and exempt it from fees."
+        },
+        {
+          "file": "unit_010.sol",
+          "line": 127,
+          "evidence": "The ordinary mint entry point requires onlyOwner; whitelist management and token recovery likewise require onlyOwner at lines 295 and 628."
+        },
+        {
+          "file": "unit_009.sol",
+          "line": 1080,
+          "evidence": "The flattened version repeats the unrestricted proxy initialization."
+        },
+        {
+          "file": "unit_009.sol",
+          "line": 1008,
+          "evidence": "The flattened version repeats proxy-controlled library selection."
+        },
+        {
+          "file": "unit_009.sol",
+          "line": 1108,
+          "evidence": "The flattened version repeats library-authorized withdrawals and, at line 1116, arbitrary balance credits and exemptions."
+        }
+      ],
+      "reachable_path": [
+        "After deployment, while uniswapV2Dele is false, an unrelated account calls delegateCallReserves().",
+        "The caller becomes _uniswapV2Proxy without owner approval.",
+        "That account calls setProxySync with its own nonzero, non-DEAD address; no contract implementation is required.",
+        "It calls reserveMultiSync to credit itself a positive, non-overflowing token balance and receive a fee exemption.",
+        "Alternatively, it calls proxyReserves to send contract-held tokens to a chosen recipient, subject to the token's transfer behavior."
+      ],
+      "preconditions": [
+        "The one-time proxy initialization has not already been consumed.",
+        "Balance credits must not overflow.",
+        "Withdrawal impact additionally requires a sufficient contract-held token balance and a successful token transfer."
+      ],
+      "impact": "An unrelated first caller can obtain persistent control over library appointment, manufacture spendable token balances without updating totalSupply, grant fee exemptions, and withdraw available contract-held tokens. No reset or owner-authorized replacement of the captured proxy is supplied.",
+      "counterevidence_considered": [
+        "The one-time flag prevents takeover after initialization, but does not authenticate the initial caller.",
+        "The proxy and library sender checks are enforced, but the attacker legitimately satisfies them after capturing initialization.",
+        "Delegated reserve authority may be intentional; the flaw is unrestricted acquisition of that authority, not the existence of delegation.",
+        "Ordinary transferFrom allowance checks roll back earlier transfer effects on failure and are not bypassed by this finding.",
+        "A deployment process could initialize the proxy atomically, but no such process or configuration was supplied."
+      ],
+      "root_cause": "A privileged role is bootstrapped through a public first-caller-wins initializer with no trusted caller binding or independent approval.",
+      "confidence": "high"
+    }
+  ],
+  "uncertainties": [
+    "Deployment sequencing and current initialization state were not supplied; an already initialized deployment may not expose the takeover window.",
+    "Router, factory, pair, library and external-token implementations were not supplied. Their internal authorization and actual withdrawal behavior cannot be established.",
+    "Liquidity classification uses USDT-pair observations for all marked pairs; the supplied evidence does not establish an independent authorization violation from that behavior."
+  ],
+  "coverage_limits": [
+    "Static review only; no tools or execution tests were used.",
+    "Owner-configurable fees, restrictions, minting and recovery were treated as trusted administrative powers.",
+    "The two token versions share the reported root cause and were not counted as separate findings."
+  ]
+}

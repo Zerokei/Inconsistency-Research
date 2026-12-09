@@ -1,0 +1,466 @@
+{
+  "schema_version": 1,
+  "revision": 3,
+  "findings": [
+    {
+      "id": "V-1",
+      "description": "ERC2771 Forwarder 验证签名后转调 TokenERC20，内层 multicall 通过 self-delegatecall 执行用户 calldata，却没有把可信 Forwarder 附加的原始 signer 后缀一并传入。由于 msg.sender 仍是 Forwarder，_msgSender() 会从内层 calldata 末尾读取错误地址；构造的 burn 调用可让它解析为池地址，从而绕过 burn 应仅销毁真实调用者余额的约束。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "已核对 Forwarder、multicall、ERC2771 身份解析与 burn 的跨文件链；影响依赖该 trusted forwarder 配置和攻击 calldata。",
+          "affects": "impact",
+          "evidence_ids": [
+            "E-code-1",
+            "E-analysis"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/MulticallUpgradeable.sol",
+          "contract": "MulticallUpgradeable",
+          "function": "multicall(bytes[])",
+          "start_line": 23,
+          "end_line": 28,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "Forwarder",
+          "function": "execute(ForwardRequest,bytes)",
+          "start_line": 358,
+          "end_line": 382,
+          "role": "context"
+        },
+        {
+          "path": "buggy/ERC2771ContextUpgradeable.sol",
+          "contract": "ERC2771ContextUpgradeable",
+          "function": "_msgSender()",
+          "start_line": 30,
+          "end_line": 39,
+          "role": "context"
+        },
+        {
+          "path": "buggy/ERC20BurnableUpgradeable.sol",
+          "contract": "ERC20BurnableUpgradeable",
+          "function": "burn(uint256)",
+          "start_line": 26,
+          "end_line": 28,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/ERC20Upgradeable.sol",
+          "contract": "ERC20Upgradeable",
+          "function": "_burn(address,uint256)",
+          "start_line": 285,
+          "end_line": 295,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/MulticallUpgradeable.sol",
+          "contract": "MulticallUpgradeable",
+          "function": "multicall(bytes[])",
+          "start_line": 23,
+          "end_line": 28,
+          "role": "root_cause"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "3de1c757e8d5e2c2ffab27d707e4e26d10609cb5f4ccb816e6823cafbed208fb"
+          },
+          {
+            "path": "buggy/TokenERC20.sol",
+            "sha256": "f9a81b8d7dc0706c871ebf3c966296462c8b7fbd0ffe50f4316b3cf785babf19"
+          },
+          {
+            "path": "buggy/MulticallUpgradeable.sol",
+            "sha256": "33d0a6636b6ed6b75ebf3ab474f79c012ea23f0291dcbae748164fd515bc4e36"
+          },
+          {
+            "path": "buggy/ERC2771ContextUpgradeable.sol",
+            "sha256": "4ef0ce1601048c10a4b0fdc3247062be8f1a9ca0441c862ddfadc16251a31edb"
+          },
+          {
+            "path": "buggy/ERC20BurnableUpgradeable.sol",
+            "sha256": "ca660e828b0c4be205a9f56f3b87b91c1fa67cfd0f6e9dbd431faea7a6280d36"
+          },
+          {
+            "path": "buggy/ERC20Upgradeable.sol",
+            "sha256": "a439a162881f7f36131b1fe307aa2a8dc98ac3f01ac121ff92fbbc25d0d216b5"
+          },
+          {
+            "path": "buggy/TIME_exp.sol",
+            "sha256": "0dae8f6658c623d763bf4924b3d30adca4782ff4788df3592fe147683f798657"
+          }
+        ],
+        "deployment": {
+          "chain": "Ethereum",
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/MulticallUpgradeable.sol",
+          "sha256": "33d0a6636b6ed6b75ebf3ab474f79c012ea23f0291dcbae748164fd515bc4e36",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 23,
+          "end_line": 28,
+          "quote": "    function multicall(bytes[] calldata data) external virtual returns (bytes[] memory results) {\n        results = new bytes[](data.length);\n        for (uint256 i = 0; i < data.length; i++) {\n            results[i] = _functionDelegateCall(address(this), data[i]);\n        }\n        return results;",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "3de1c757e8d5e2c2ffab27d707e4e26d10609cb5f4ccb816e6823cafbed208fb",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 358,
+          "end_line": 382,
+          "quote": "    function execute(ForwardRequest calldata req, bytes calldata signature)\n        public\n        payable\n        returns (bool, bytes memory)\n    {\n        require(verify(req, signature), \"MinimalForwarder: signature does not match request\");\n        _nonces[req.from] = req.nonce + 1;\n\n        // solhint-disable-next-line avoid-low-level-calls\n        (bool success, bytes memory result) = req.to.call{ gas: req.gas, value: req.value }(\n            abi.encodePacked(req.data, req.from)\n        );\n\n        if (!success) {\n            // Next 5 lines from https://ethereum.stackexchange.com/a/83577\n            if (result.length < 68) revert(\"Transaction reverted silently\");\n            assembly {\n                result := add(result, 0x04)\n            }\n            revert(abi.decode(result, (string)));\n        }\n        // Check gas: https://ronan.eth.link/blog/ethereum-gas-dangers/\n        assert(gasleft() > req.gas / 63);\n        return (success, result);\n    }",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/ERC2771ContextUpgradeable.sol",
+          "sha256": "4ef0ce1601048c10a4b0fdc3247062be8f1a9ca0441c862ddfadc16251a31edb",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 30,
+          "end_line": 39,
+          "quote": "    function _msgSender() internal view virtual override returns (address sender) {\n        if (isTrustedForwarder(msg.sender)) {\n            // The assembly code is more direct than the Solidity version using `abi.decode`.\n            assembly {\n                sender := shr(96, calldataload(sub(calldatasize(), 20)))\n            }\n        } else {\n            return super._msgSender();\n        }\n    }",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-4",
+          "kind": "source",
+          "path": "buggy/ERC20BurnableUpgradeable.sol",
+          "sha256": "ca660e828b0c4be205a9f56f3b87b91c1fa67cfd0f6e9dbd431faea7a6280d36",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 26,
+          "end_line": 28,
+          "quote": "    function burn(uint256 amount) public virtual {\n        _burn(_msgSender(), amount);\n    }",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-code-5",
+          "kind": "source",
+          "path": "buggy/ERC20Upgradeable.sol",
+          "sha256": "a439a162881f7f36131b1fe307aa2a8dc98ac3f01ac121ff92fbbc25d0d216b5",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 285,
+          "end_line": 295,
+          "quote": "    function _burn(address account, uint256 amount) internal virtual {\n        require(account != address(0), \"ERC20: burn from the zero address\");\n\n        _beforeTokenTransfer(account, address(0), amount);\n\n        uint256 accountBalance = _balances[account];\n        require(accountBalance >= amount, \"ERC20: burn amount exceeds balance\");\n        unchecked {\n            _balances[account] = accountBalance - amount;\n        }\n        _totalSupply -= amount;",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "cf9a254125afe8431ddc9e27973f3d559a2e30f15baad9bf0bff233d44e8a8ea",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "Forwarder.verify() 将请求各字段与完整data纳入签名校验，并要求恢复地址等于req.from、nonce匹配。真实攻击使用有效签名，外层req.from为攻击者地址；Forwarder附加的身份没有被伪造。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_2",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "d6d3a3c600b1fbc83bba1d098e4c37feb0657940b5ed646708ba8d4473e8ae24",
+        "note": "已核对 Forwarder 的签名验证与转发、multicall 的 self-delegatecall、ERC2771 的尾部身份解析及 burn 记账路径。TIME_exp.sol 带 public-reproduction 来源标记，只佐证攻击构造，不作为受害实现或身份语义来源；受害代码证据来自注册的 Forwarder、Multicall、ERC2771Context 和 ERC20 文件。"
+      }
+    },
+    {
+      "id": "AC-FORWARD-VALUE-01",
+      "description": "Forwarder.execute() 校验签名者对转发指令及金额 req.value 的授权，但未将转发金额与本次收到的 msg.value 绑定。成功转发时，多付的 ETH 可留存在 Forwarder。后续请求可以用既有余额补足本次付款与转发额之差，签名者因而能够决定原出资人留存 ETH 的去向。可受影响的金额取决于执行时的可用余额。",
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "3de1c757e8d5e2c2ffab27d707e4e26d10609cb5f4ccb816e6823cafbed208fb"
+          }
+        ],
+        "deployment": {
+          "chain": "Ethereum",
+          "address": "0xc82BbE41f2cF04e3a8efA18F7032BDD7f6d98a81",
+          "block_number": null,
+          "contract_role": "direct"
+        }
+      },
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "Forwarder",
+          "function": "execute(ForwardRequest,bytes)",
+          "start_line": 358,
+          "end_line": 382,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "Forwarder",
+          "function": "verify(ForwardRequest,bytes)",
+          "start_line": 350,
+          "end_line": 356,
+          "role": "context"
+        }
+      ],
+      "evidence": [
+        {
+          "id": "E-signature",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "3de1c757e8d5e2c2ffab27d707e4e26d10609cb5f4ccb816e6823cafbed208fb",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 350,
+          "end_line": 356,
+          "quote": "    function verify(ForwardRequest calldata req, bytes calldata signature) public view returns (bool) {\n        address signer = _hashTypedDataV4(\n            keccak256(abi.encode(TYPEHASH, req.from, req.to, req.value, req.gas, req.nonce, keccak256(req.data)))\n        ).recover(signature);\n\n        return _nonces[req.from] == req.nonce && signer == req.from;\n    }",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-value",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "3de1c757e8d5e2c2ffab27d707e4e26d10609cb5f4ccb816e6823cafbed208fb",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 358,
+          "end_line": 369,
+          "quote": "    function execute(ForwardRequest calldata req, bytes calldata signature)\n        public\n        payable\n        returns (bool, bytes memory)\n    {\n        require(verify(req, signature), \"MinimalForwarder: signature does not match request\");\n        _nonces[req.from] = req.nonce + 1;\n\n        // solhint-disable-next-line avoid-low-level-calls\n        (bool success, bytes memory result) = req.to.call{ gas: req.gas, value: req.value }(\n            abi.encodePacked(req.data, req.from)\n        );",
+          "supports": [
+            "root_cause",
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-completion",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "3de1c757e8d5e2c2ffab27d707e4e26d10609cb5f4ccb816e6823cafbed208fb",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 371,
+          "end_line": 382,
+          "quote": "        if (!success) {\n            // Next 5 lines from https://ethereum.stackexchange.com/a/83577\n            if (result.length < 68) revert(\"Transaction reverted silently\");\n            assembly {\n                result := add(result, 0x04)\n            }\n            revert(abi.decode(result, (string)));\n        }\n        // Check gas: https://ronan.eth.link/blog/ethereum-gas-dangers/\n        assert(gasleft() > req.gas / 63);\n        return (success, result);\n    }",
+          "supports": [
+            "precondition",
+            "path"
+          ]
+        },
+        {
+          "id": "E-incident-value",
+          "kind": "transaction",
+          "path": "description/assets/payload-verification.json",
+          "sha256": "5ad9ed635907ebeea84550d1ffe7e647a2ae5825869c7d59af6d81c377e0c9b7",
+          "capture_scope": "full_document",
+          "origin_url": "https://etherscan.io/tx/0xecdd111a60debfadc6533de30fb7f55dc5ceed01dfadd30e4a7ebdb416d2f6b6",
+          "start_line": 9,
+          "end_line": 9,
+          "quote": "    \"value\": 0,",
+          "supports": [
+            "impact"
+          ]
+        }
+      ],
+      "qualifications": [
+        {
+          "kind": "inference",
+          "affects": "exploitability",
+          "statement": "实际动用他人留存 ETH 需要 Forwarder 已有足以补差的资金、接收方调用成功且外层执行正常返回。转发请求的签名本身只约束本次指令。",
+          "evidence_ids": [
+            "E-signature",
+            "E-value",
+            "E-completion"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "impact",
+          "statement": "归档 TIME 事件的签名请求金额为零。历史留存 ETH 的具体归属、金额及损失未核实。",
+          "evidence_ids": [
+            "E-incident-value",
+            "E-value"
+          ]
+        }
+      ],
+      "review": {
+        "status": "human_reviewed",
+        "review_type": "human",
+        "reviewer": "user",
+        "reviewed_at": "2026-11-21T16:01:05.422793+00:00",
+        "reviewed_content_sha256": "bf2a547a7c0ad8aedfaa78862162220f7d71ec16dadea8fabd1c70aad71d9799",
+        "note": "用户结合本项目源码确认该转发金额授权缺口可独立作为审计 finding。原 TIME 事件的 ERC-2771 身份恢复问题另列 V-1。"
+      }
+    },
+    {
+      "id": "AC-INIT-TOKEN-ADMIN-01",
+      "description": "若采用该版本 TokenERC20 的业务代理在自身存储尚未初始化时已可由外部调用，公开 initialize(...) 允许首次调用者指定 _defaultAdmin，授予默认管理员、铸币和转账角色，并设定可信转发器和费用收款人。initializer 仅约束初始化状态；constructor() initializer {} 锁定实现本体的存储。按部署前源码审计收录此条件性首次配置风险。TIME 事件中的实际代理在创建交易内已完成初始化与角色授予，交易间抢跑窗口已排除。",
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/TokenERC20.sol",
+            "sha256": "f9a81b8d7dc0706c871ebf3c966296462c8b7fbd0ffe50f4316b3cf785babf19"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "proxy"
+        }
+      },
+      "locations": [
+        {
+          "path": "buggy/TokenERC20.sol",
+          "contract": "TokenERC20",
+          "function": "initialize(address,string,string,string,address[],address,address,uint256)",
+          "start_line": 78,
+          "end_line": 104,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/TokenERC20.sol",
+          "contract": "TokenERC20",
+          "function": "constructor()",
+          "start_line": 75,
+          "end_line": 75,
+          "role": "context"
+        }
+      ],
+      "evidence": [
+        {
+          "id": "E-init",
+          "path": "buggy/TokenERC20.sol",
+          "start_line": 78,
+          "end_line": 104,
+          "kind": "source",
+          "sha256": "f9a81b8d7dc0706c871ebf3c966296462c8b7fbd0ffe50f4316b3cf785babf19",
+          "quote": "    function initialize(\n        address _defaultAdmin,\n        string memory _name,\n        string memory _symbol,\n        string memory _contractURI,\n        address[] memory _trustedForwarders,\n        address _primarySaleRecipient,\n        address _platformFeeRecipient,\n        uint256 _platformFeeBps\n    ) external initializer {\n        __ReentrancyGuard_init();\n        __ERC2771Context_init_unchained(_trustedForwarders);\n        __ERC20Permit_init(_name);\n        __ERC20_init_unchained(_name, _symbol);\n\n        contractURI = _contractURI;\n        primarySaleRecipient = _primarySaleRecipient;\n        platformFeeRecipient = _platformFeeRecipient;\n\n        require(_platformFeeBps <= MAX_BPS, \"exceeds MAX_BPS\");\n        platformFeeBps = uint128(_platformFeeBps);\n\n        _setupRole(DEFAULT_ADMIN_ROLE, _defaultAdmin);\n        _setupRole(TRANSFER_ROLE, _defaultAdmin);\n        _setupRole(MINTER_ROLE, _defaultAdmin);\n        _setupRole(TRANSFER_ROLE, address(0));\n    }",
+          "origin_url": null,
+          "capture_scope": "full_document",
+          "supports": [
+            "root_cause",
+            "authorization_boundary",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-constructor",
+          "path": "buggy/TokenERC20.sol",
+          "start_line": 75,
+          "end_line": 75,
+          "kind": "source",
+          "sha256": "f9a81b8d7dc0706c871ebf3c966296462c8b7fbd0ffe50f4316b3cf785babf19",
+          "quote": "    constructor() initializer {}",
+          "origin_url": null,
+          "capture_scope": "full_document",
+          "supports": [
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-creation",
+          "path": "description/assets/callee/time-creation-decoded.json",
+          "start_line": 2,
+          "end_line": 18,
+          "kind": "transaction",
+          "sha256": "219926574f82aa119f5b89c4071a6667c26eafe6f02d0da85187f0640467c976",
+          "quote": "  \"transaction_hash\": \"0xa5b20b62bb05673b66aae01c2e0e4d53e96a9e767b9cc0020f41756d348e12c4\",\n  \"source_url\": \"https://etherscan.io/tx/0xa5b20b62bb05673b66aae01c2e0e4d53e96a9e767b9cc0020f41756d348e12c4\",\n  \"block_number\": 17319333,\n  \"timestamp_utc\": \"2023-05-23T03:40:23Z\",\n  \"factory\": \"0x5dbc7b840baa9dabcbe9d2492e45d7244b54a2a0\",\n  \"function\": \"deployProxyByImplementation(address,bytes,bytes32)\",\n  \"selector\": \"0x11b804ab\",\n  \"arguments\": {\n    \"implementation\": \"0x303a41300baeb37a1028af017b17b8a6edc3066a\",\n    \"data_offset\": 96,\n    \"data_length\": 580,\n    \"salt\": \"0x3137333139333331000000000000000000000000000000000000000000000000\"\n  },\n  \"initialization\": {\n    \"function\": \"initialize(address,string,string,string,address[],address,address,uint256)\",\n    \"selector\": \"0xdfad80a6\",\n    \"default_admin\": \"0xe251ef72105985ae9f76ecb5812a944fac350c76\",",
+          "origin_url": "https://etherscan.io/tx/0xa5b20b62bb05673b66aae01c2e0e4d53e96a9e767b9cc0020f41756d348e12c4",
+          "capture_scope": "full_document",
+          "supports": [
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-proxy",
+          "path": "description/assets/callee/time-creation-decoded.json",
+          "start_line": 30,
+          "end_line": 37,
+          "kind": "transaction",
+          "sha256": "219926574f82aa119f5b89c4071a6667c26eafe6f02d0da85187f0640467c976",
+          "quote": "  \"proxy_deployed_log\": {\n    \"log_index\": 272,\n    \"emitter\": \"0x5dbc7b840baa9dabcbe9d2492e45d7244b54a2a0\",\n    \"topic0\": \"0x9e0862c4ebff2150fbbfd3f8547483f55bdec0c34fd977d3fccaa55d6c4ce784\",\n    \"implementation\": \"0x303a41300baeb37a1028af017b17b8a6edc3066a\",\n    \"proxy\": \"0x4b0e9a7da8bab813efae92a6651019b8bd6c0a29\",\n    \"deployer\": \"0xe251ef72105985ae9f76ecb5812a944fac350c76\"\n  },",
+          "origin_url": "https://etherscan.io/tx/0xa5b20b62bb05673b66aae01c2e0e4d53e96a9e767b9cc0020f41756d348e12c4",
+          "capture_scope": "full_document",
+          "supports": [
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-grant",
+          "path": "description/assets/callee/time-creation-transaction-text.txt",
+          "start_line": 390,
+          "end_line": 424,
+          "kind": "transaction",
+          "sha256": "38443fd7dad0a8d3a73245e20db09134f835bb5c66d10b014026f48296f710d6",
+          "quote": "274\nAddress\n0x4b0e9a7da8bab813efae92a6651019b8bd6c0a29\nMatches Topic0 (Advanced Filter)\nName\nRoleGranted (index_topic_1\nbytes32\nrole\n, index_topic_2\naddress\naccount\n, index_topic_3\naddress\nsender\n)\nView Source\nTopics\n0\n0x2f8788117e7eff1d82e926ec794901d17c78024a50270940304540a733656f0d\n1: role\nDec\nDecode\nHex\n0000000000000000000000000000000000000000000000000000000000000000\n0000000000000000000000000000000000000000000000000000000000000000\n2: account\nDec\nDecode\nHex\n0xe251ef72105985ae9f76ECb5812A944fAc350c76\n0xe251ef72105985ae9f76ECb5812A944fAc350c76\n3: sender\nDec\nDecode\nHex",
+          "origin_url": "https://etherscan.io/tx/0xa5b20b62bb05673b66aae01c2e0e4d53e96a9e767b9cc0020f41756d348e12c4",
+          "capture_scope": "full_document",
+          "supports": [
+            "path"
+          ]
+        }
+      ],
+      "qualifications": [
+        {
+          "kind": "inference",
+          "affects": "exploitability",
+          "statement": "对部署前源码，风险前提是业务代理部署和可信首次配置之间存在可插入的外部调用。事件代理的创建、初始化及角色授予同笔完成，已排除该实例的交易间窗口。",
+          "evidence_ids": [
+            "E-init",
+            "E-constructor",
+            "E-creation",
+            "E-proxy",
+            "E-grant"
+          ]
+        }
+      ],
+      "review": {
+        "status": "human_reviewed",
+        "review_type": "human",
+        "reviewer": "user",
+        "reviewed_at": "2026-11-23T11:04:26.281509+00:00",
+        "reviewed_content_sha256": "3b164ca45837f7a7c3b2013ed2f650bc841e90c83f8113f4196089d5cde09f4a",
+        "note": "按用户裁决，以登记源码作部署前审计。新 finding 限定于业务代理暴露未初始化存储的条件；TIME 历史代理创建时已原子初始化。"
+      }
+    }
+  ]
+}

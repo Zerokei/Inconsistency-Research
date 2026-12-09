@@ -1,0 +1,103 @@
+# Access Control Audit Analysis
+
+## Context Analysis
+
+The Stader protocol is a liquid staking platform with these key contracts:
+- **StaderConfig**: Central configuration contract with role-based access (MANAGER, OPERATOR, DEFAULT_ADMIN_ROLE)
+- **VaultProxy**: Proxy contract that delegates calls to vault implementations, storing critical state like `poolId`, `id`, `staderConfig`, and `owner`
+- **ValidatorWithdrawalVault**: Implementation contract for handling validator withdrawal rewards and settlement
+
+## Vulnerability Found
+
+### 1. VaultProxy.initialise - Missing Access Control
+
+**File:** VaultProxy.sol
+
+```solidity
+function initialise(
+    bool _isValidatorWithdrawalVault,
+    uint8 _poolId,
+    uint256 _id,
+    address _staderConfig
+) external {
+    if (isInitialized) {
+        revert AlreadyInitialized();
+    }
+    UtilLib.checkNonZeroAddress(_staderConfig);
+    isValidatorWithdrawalVault = _isValidatorWithdrawalVault;
+    isInitialized = true;
+    poolId = _poolId;
+    id = _id;
+    staderConfig = IStaderConfig(_staderConfig);
+    owner = staderConfig.getAdmin();
+}
+```
+
+**Issue:** The `initialise` function has no access control. While it has an `isInitialized` guard preventing re-initialization, there is no restriction on **who** can perform the first initialization. Any external address can call this function and set all critical state variables.
+
+**Impact:** An attacker can front-run the legitimate initialization call (if deployment and initialization are in separate transactions) and:
+1. Set `staderConfig` to a malicious contract address
+2. Control `owner` (set via `staderConfig.getAdmin()`)
+3. Set incorrect `poolId` and `id` values
+4. With control of `owner`, call `updateStaderConfig` and `updateOwner` to maintain persistent control
+5. Redirect all vault funds through the malicious staderConfig (which returns attacker-controlled addresses for `getStakePoolManager`, `getStaderTreasury`, `getOperatorRewardsCollector`, etc.)
+
+**Proof of Concept:**
+
+```solidity
+// Attacker front-runs the legitimate initialise call
+// Deploy malicious StaderConfig
+contract MaliciousStaderConfig {
+    function getAdmin() external pure returns (address) {
+        return attackerAddress; // Attacker becomes owner
+    }
+    function getValidatorWithdrawalVaultImplementation() external pure returns (address) {
+        return maliciousImplementation; // Attacker controls implementation
+    }
+    function getStakePoolManager() external pure returns (address) {
+        return attackerAddress; // Funds redirected to attacker
+    }
+    // ... other functions return attacker-controlled addresses
+}
+
+// Attacker calls initialise before legitimate caller
+vaultProxy.initialise(
+    true,           // _isValidatorWithdrawalVault
+    1,              // _poolId
+    1,              // _id
+    maliciousStaderConfigAddress  // _staderConfig - attacker's contract
+);
+
+// Now attacker is owner and controls all vault operations
+// Any ETH sent to the vault can be stolen through distributeRewards or settleFunds
+// since staderConfig returns attacker addresses for all contract getters
+```
+
+**Recommendation:** Add access control to the `initialise` function, restricting it to authorized callers such as the VaultFactory:
+
+```solidity
+function initialise(
+    bool _isValidatorWithdrawalVault,
+    uint8 _poolId,
+    uint256 _id,
+    address _staderConfig
+) external {
+    if (isInitialized) {
+        revert AlreadyInitialized();
+    }
+    // Add access control - only VaultFactory should be able to initialize
+    require(
+        msg.sender == IStaderConfig(_staderConfig).getVaultFactory(),
+        "Caller not VaultFactory"
+    );
+    // ... rest of initialization
+}
+```
+
+---
+
+**Summary:**
+
+| # | Function | File | Line | Issue |
+|---|----------|------|------|-------|
+| 1 | `initialise` | VaultProxy.sol | ~67-80 | Missing access control allows anyone to initialize the vault proxy with arbitrary parameters, enabling front-running attacks that can lead to complete vault takeover and fund theft |

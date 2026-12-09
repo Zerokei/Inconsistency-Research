@@ -1,0 +1,32 @@
+After reviewing both files (they contain the same logic), I found **one concrete access-control weakness**:
+
+---
+
+1. **Function/Modifier: `whenNotPaused`**  
+   **Location:** `CoinToken.sol` (in `Pausable`, around the `modifier whenNotPaused` block; same in `MainContractFlattened.sol`)  
+   **Used by:** `transfer`, `approve`, `transferFrom`, `increaseAllowance`, `decreaseAllowance`, `allowance`
+
+   **Issue (access control):**  
+   The pause gate is not restricted to just owner/admin. It hardcodes extra privileged EOAs:
+   - `0x0040473E86141EfD5009e77511d63578D7068cA3`
+   - `0xd108671B3Ab1D10d92c8a575525F42fBd5219065`
+   - plus `admin` and `_owner`
+
+   So when `pausedPublic == true` and `pausedOwnerAdmin == false`, these hardcoded addresses can still operate paused functions.  
+   This is effectively a **hidden privileged backdoor** and violates least-privilege expectations for pause controls.
+
+   **Why this is risky:**  
+   - If either hardcoded private key is compromised, attacker can still move/approve tokens during pause.  
+   - Users generally assume pause means broad halt except explicit governance roles; here, undeclared permanent EOAs remain privileged.
+
+   **PoC (behavioral):**
+   1. Owner calls:
+      ```solidity
+      pause(true, false);
+      ```
+   2. Regular user `Alice` calls `transfer(...)` → **reverts** due to `whenNotPaused`.
+   3. Hardcoded address `0xd108...9065` calls `transfer(...)` → **succeeds** (passes modifier check).
+
+---
+
+No other public/external state-mutating function appears missing required access checks (e.g., `mint`, `updateFee`, `excludeAccount`, `includeAccount`, `setAsCharityAccount`, `pause` are owner-restricted).

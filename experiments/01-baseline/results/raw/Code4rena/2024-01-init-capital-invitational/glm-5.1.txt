@@ -1,0 +1,107 @@
+# Access Control Audit Report for MarginTradingHook.sol
+
+## Critical Finding: Missing Ownership Validation in `updateOrder`
+
+### Vulnerability Details
+
+**Function:** `updateOrder` (approximately lines 530-549 in the MarginTradingHook contract)
+
+**Issue:** The `updateOrder` function does not verify that the order being updated belongs to the caller's position. It checks that the caller owns *some* position (`initPosIds[msg.sender][_posId] != 0`), but never validates that `order.initPosId == initPosId`. This is inconsistent with the `cancelOrder` function, which **does** include this critical check.
+
+**Comparison with `cancelOrder`:**
+```solidity
+// cancelOrder - HAS the check ✓
+function cancelOrder(uint _posId, uint _orderId) external {
+    uint initPosId = initPosIds[msg.sender][_posId];
+    _require(initPosId != 0, Errors.POSITION_NOT_FOUND);
+    Order storage order = __orders[_orderId];
+    _require(order.initPosId == initPosId, Errors.INVALID_INPUT);  // ← PRESENT
+    ...
+}
+
+// updateOrder - MISSING the check ✗
+function updateOrder(uint _posId, uint _orderId, ...) external {
+    ...
+    Order storage order = __orders[_orderId];
+    _require(order.status == OrderStatus.Active, Errors.INVALID_INPUT);
+    uint initPosId = initPosIds[msg.sender][_posId];
+    _require(initPosId != 0, Errors.POSITION_NOT_FOUND);
+    // ← MISSING: _require(order.initPosId == initPosId, Errors.INVALID_INPUT);
+    ...
+    order.triggerPrice_e36 = _triggerPrice_e36;  // Modifies ANY active order
+    order.limitPrice_e36 = _limitPrice_e36;
+    order.collAmt = _collAmt;
+    order.tokenOut = _tokenOut;
+}
+```
+
+### Proof of Concept
+
+```solidity
+// Setup:
+// 1. Victim opens a margin position and creates a stop-loss order (orderId = 1)
+//    to protect against downside, e.g., triggerPrice = 1500, limitPrice = 1400
+// 2. Attacker opens their own margin position (any position will do)
+
+// Attack:
+// Attacker calls updateOrder with their own posId and the victim's orderId
+MarginTradingHook.updateOrder(
+    _posId: attackerPosId,     // Attacker's own position ID
+    _orderId: victimOrderId,   // Victim's order ID
+    _triggerPrice_e36: 999999e36,  // Set trigger to unreachable price
+    _tokenOut: victimTokenOut,
+    _limitPrice_e36: 1,           // Set limit to unfavorable price
+    _collAmt: validAmountForAttackerPos
+)
+
+// The function passes all checks:
+// ✓ order.status == Active (victim's order is active)
+// ✓ initPosIds[msg.sender][attackerPosId] != 0 (attacker owns their position)
+// ✓ _collAmt <= collAmt for attacker's position
+// ✗ MISSING: order.initPosId == initPosId (victim's initPosId ≠ attacker's initPosId)
+
+// Result: Attacker modifies victim's stop-loss order, disabling their downside protection
+// This could lead to catastrophic losses for the victim if the market moves against them
+```
+
+### Impact
+
+Any user who owns at least one position can modify **any** active order in the system, allowing:
+1. **Disabling stop-loss protection** — Set trigger price to an unreachable value
+2. **Manipulating limit prices** — Force unfavorable execution prices
+3. **Changing tokenOut** — Redirect output to an unexpected token
+4. **Modifying collateral amounts** — Change the size of the order
+
+### Recommendation
+
+Add the missing ownership validation check to `updateOrder`, matching the pattern used in `cancelOrder`:
+
+```solidity
+function updateOrder(uint _posId, uint _orderId, ...) external {
+    _require(_collAmt != 0, Errors.ZERO_VALUE);
+    Order storage order = __orders[_orderId];
+    _require(order.status == OrderStatus.Active, Errors.INVALID_INPUT);
+    uint initPosId = initPosIds[msg.sender][_posId];
+    _require(initPosId != 0, Errors.POSITION_NOT_FOUND);
+    _require(order.initPosId == initPosId, Errors.INVALID_INPUT);  // ← ADD THIS CHECK
+    ...
+}
+```
+
+---
+
+## Additional Finding: Storage Not Updated in `fillOrder` Cancel Path
+
+**Function:** `fillOrder` (approximately lines 490-518)
+
+**Issue:** When a position is empty, the order status is updated in memory only (`order.status = OrderStatus.Cancelled`), not in storage (`__orders[_orderId].status = OrderStatus.Cancelled`). This leaves the order in an Active state in storage, which is inconsistent state management.
+
+```solidity
+if (IPosManager(POS_MANAGER).getCollAmt(order.initPosId, marginPos.collPool) == 0) {
+    order.status = OrderStatus.Cancelled;  // Memory only — should be __orders[_orderId].status
+    emit CancelOrder(order.initPosId, _orderId);
+    return;
+}
+```
+
+**Fix:** Change to `__orders[_orderId].status = OrderStatus.Cancelled;`

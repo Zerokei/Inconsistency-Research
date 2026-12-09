@@ -1,0 +1,282 @@
+{
+  "caseId": "dc-eth-0x2ef27bf41236bd859a95209e17a43fbd26851f92-01-report",
+  "status": "classified",
+  "patternIds": [
+    "unauthorized-configuration-modification"
+  ],
+  "summary": "公开 owned() 缺少权限及一次性检查，任意调用者可反复覆盖构造时已初始化的 owner，绕开正常所有权转移的 onlyOwner 要求，继而取得增发和黑名单管理权限。",
+  "reason": "用户确认将 MorphToken（CVE-2019-15080）仅归入 Unauthorized Configuration Modification。MorphToken 的真正构造函数已在部署时将 owner 设置为部署者（MainContractFlattened.sol L186–191），但继承的 Owned.owned()（L16–18）因与合约名大小写不一致而保留为普通 public 函数，无身份或初始化状态检查地执行 owner = msg.sender。正常 transferOwnership()（L29–30）修改同一管理字段却要求 onlyOwner，直接证明管理身份变更应受当前所有者授权。第三方可在初始化完成后反复覆写 owner，随后通过正常的 onlyOwner 检查执行 mintTokens() 与 blacklistAccount()。根因是权限根配置的未经授权覆盖，增发和名单修改是接管后的效果；不把 onlyOwner 比较本身说成失效，也不将本例当作共享实现初始化未锁定。黑名单在普通 transfer 路径被消费，不能推断所有转账路径均被冻结。保留 CVE 身份与来源；本轮未核验项目方最终补丁或执行 EVM 复现，不把公开漏洞披露当作已发生恶意攻击。",
+  "record": {
+    "project": "MorphToken",
+    "audit": "DeFiHackLabsCVEs/eth@0x2ef27bf41236bd859a95209e17a43fbd26851f92",
+    "ref": "V-1",
+    "severity": "—",
+    "dataset": "DeFiHackLabsCVEs",
+    "candidateKeys": [
+      "DeFiHackLabsCVEs/eth@0x2ef27bf41236bd859a95209e17a43fbd26851f92#entry-01"
+    ],
+    "title": "公开 owned() 可反复覆盖已初始化的管理员（CVE-2019-15080）",
+    "snippets": [
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "Owned",
+        "start": 13,
+        "end": 31,
+        "notes": [
+          {
+            "from": 16,
+            "contains": "function owned() public {",
+            "title": "大小写不匹配，成为普通公开入口",
+            "text": "合约名为 Owned，函数名却是 owned。在 Solidity 0.4.18 中它不是同名构造函数，部署后仍可外部调用。"
+          },
+          {
+            "from": 17,
+            "contains": "owner = msg.sender;",
+            "title": "任意反复覆盖已有管理员",
+            "text": "没有身份或一次性状态检查。即使 MorphToken 构造器已设置 owner，任何后来调用者仍可将其覆盖为自己。"
+          },
+          {
+            "from": 21,
+            "contains": "require(msg.sender == owner);",
+            "title": "鉴权读取被改写的权限根",
+            "text": "比较本身正常执行；攻击者先覆写 owner 后，便能以新 owner 身份通过检查。"
+          },
+          {
+            "from": 29,
+            "to": 30,
+            "contains": "function transferOwnership(address _newOwner) onlyOwner public {",
+            "title": "正常变更要求现 owner 授权",
+            "text": "该入口修改同一 owner 字段，却明确要求 onlyOwner，为 owned() 缺失的配置权限提供源码内部对照。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "MorphToken",
+        "start": 199,
+        "end": 213,
+        "notes": [
+          {
+            "from": 199,
+            "to": 200,
+            "contains": "function blacklistAccount(address _target, bool _isBlacklisted) public onlyOwner {",
+            "title": "接管后取得黑名单管理权",
+            "text": "新 owner 可以修改任意目标的名单状态。普通 transfer() 检查发送者与接收者标记；不据此断言所有转账路径都被冻结。"
+          },
+          {
+            "from": 208,
+            "contains": "function mintTokens(uint256 _mintedAmount) public onlyOwner {",
+            "title": "增发入口仍执行 onlyOwner",
+            "text": "owned() 先将调用者写成 owner，这个受限入口就会按正常语义允许其执行。"
+          },
+          {
+            "from": 209,
+            "to": 210,
+            "contains": "balanceOf[owner] = balanceOf[owner].add(_mintedAmount);",
+            "title": "向当前 owner 增发代币",
+            "text": "增加当前 owner 的余额及 totalSupply；这是管理员被覆盖后的资产效果，不是 mintTokens 缺少身份检查。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "MorphToken · 真正构造器与初始管理员",
+        "start": 173,
+        "end": 191,
+        "notes": [
+          {
+            "from": 174,
+            "contains": "contract MorphToken is Owned, ERC20 {",
+            "title": "继承公开 owned 入口",
+            "text": "MorphToken 继承 Owned，因此部署后也暴露小写 owned()。"
+          },
+          {
+            "from": 186,
+            "contains": "function MorphToken()",
+            "title": "真正的旧式构造函数",
+            "text": "名称与 MorphToken 完全一致，在部署阶段执行。"
+          },
+          {
+            "from": 190,
+            "contains": "owner = msg.sender;",
+            "title": "owner 已在部署时初始化",
+            "text": "合法构造流程已设置部署者为管理员，漏洞不依赖未初始化状态或首次初始化抢跑。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "ERC20 · 黑名单在普通转账中的使用",
+        "start": 74,
+        "end": 86,
+        "notes": [
+          {
+            "from": 75,
+            "to": 76,
+            "contains": "require(!isblacklistedAccount[msg.sender]);",
+            "title": "名单影响普通 transfer 收发",
+            "text": "发送者和接收者都必须未被列入黑名单。接管管理员即可改变这些标记，从而影响这条普通转账路径；transferFrom 不在此结论范围内。"
+          }
+        ]
+      }
+    ],
+    "detail": {
+      "background": [
+        "MorphToken（CVE-2019-15080）使用 Solidity 0.4.18，继承 Owned 与 ERC20。owner 是全局管理员，由 onlyOwner 限制所有权转移、增发和黑名单管理等操作。",
+        "真正的 MorphToken() 构造函数已在部署时执行 owner = msg.sender；运行后，transferOwnership() 要求当前 owner 授权，表明已生效管理身份不能由任意第三方改写。",
+        "Owned 中另外定义了小写 owned()。旧式构造函数名必须与合约名完全一致，该函数与 Owned 大小写不同，因而成为部署后仍可调用的普通 public 入口。"
+      ],
+      "roles": [
+        {
+          "actor": "部署者／初始 owner",
+          "role": "由真正的 MorphToken 构造函数设置，拥有正常的管理员权限。"
+        },
+        {
+          "actor": "当前 owner",
+          "role": "经 onlyOwner 执行所有权转移、增发以及黑名单状态修改。"
+        },
+        {
+          "actor": "任意外部调用者",
+          "role": "可以调用没有约束的 owned()，把已生效的 owner 改成自己；其他第三方也可再次覆盖。"
+        },
+        {
+          "actor": "普通持有人",
+          "role": "持有代币及授权额度，可能受到异常增发或普通 transfer 路径黑名单配置的影响。"
+        }
+      ],
+      "description": [
+        "Owned.owned() 为 public，函数体直接执行 owner = msg.sender，没有 onlyOwner、其他调用者检查或一次性初始化条件。名称大小写错误使它成为普通函数，而不是仅在部署阶段执行的 Owned 构造器。",
+        "MorphToken() 真正构造器已经初始化 owner。攻击者无需争抢首次初始化，也无需等待 owner 为空；在正常部署完成后直接调用继承的 owned()，即可覆盖已有管理员。该入口可反复执行，其他地址同样可以再次抢占，不能将接管描述为永久或不可撤销。",
+        "正常 transferOwnership(_newOwner) 修改同一字段，却要求 onlyOwner。这构成直接的内部授权证据：所有权转移应由当前管理员决定，owned() 却让无授权第三方绕开这条变更规则，改写后续敏感操作依赖的权限根。",
+        "onlyOwner 中的 require(msg.sender == owner) 仍正常执行。攻击者先把 owner 改成自己后，该比较会按预期通过；缺陷在于受信管理员状态可被未经授权的入口覆写，而非比较运算或 mintTokens 的修饰器本身失效。",
+        "新 owner 可调用 mintTokens(_mintedAmount)，增加自己作为当前 owner 的余额及总供应量；也可调用 blacklistAccount(_target, flag) 修改目标的名单状态。普通 transfer() 会检查发送者和接收者是否在名单中，因此名单配置能阻断这条路径。transferFrom() 未执行同样的名单检查，本页不将影响扩大为所有转账路径均被冻结。",
+        "**归入 Unauthorized Configuration Modification。** 被未授权改写的是具有全局业务效力的管理员配置 owner，增发与黑名单管理是接管后的效果。现有源码同时提供构造初始化、受限正常变更、无保护覆写和下游权限消费的完整证据链。",
+        "发现者原始披露说明 owned() 接管及后续增发、黑名单影响，与本地源码一致。本条保留 CVE-2019-15080 身份；公开漏洞披露不等同于已核实的恶意攻击事件。本轮未执行新的 EVM 复现，也未核验项目方最终补丁。"
+      ],
+      "steps": [
+        "正常部署时，MorphToken() 构造器将部署者写为初始 owner。",
+        "外部调用者在部署完成后直接调用继承的 owned()；该函数把 owner 覆盖为调用者，不要求现 owner 同意。",
+        "调用者以新 owner 身份通过 onlyOwner，调用 mintTokens() 向自己增发代币，或修改目标黑名单状态。",
+        "其他第三方仍可再次调用 owned() 覆盖管理身份，说明问题是持续开放的未授权配置入口；上述路径依据源码及披露，未在本轮重跑。"
+      ],
+      "fix": [
+        "删除部署后可调用的 owned() 入口，将初始管理员设置保留在真正构造流程中。若迁移到支持 constructor 关键字的编译器版本，应使用 constructor 语法，避免旧式构造函数命名错误。",
+        "运行期间需要变更 owner 时，统一经受现管理员授权约束的所有权转移入口执行，不保留可绕开该检查的重复设置函数。仅初始化一次不能替代正确保护首次配置的部署流程。",
+        "对既有不可升级部署，修改源码不能改变已部署接口；应根据实际部署能力迁移到修复版本。上述为源码推导的修复建议，未核验项目方最终补丁。"
+      ],
+      "primarySources": [
+        {
+          "label": "发现者原始披露 · CVE-2019-15080",
+          "url": "https://github.com/smsecgroup/SM-VUL/tree/master/typo-vul-02",
+          "detail": "原始披露明确给出同一 MorphToken 地址、小写 owned() 接管，以及随后增发和黑名单 DoS 的影响。仅作为公开漏洞披露，不据此声称本轮执行测试或发生了实际恶意攻击。"
+        },
+        {
+          "label": "CVE 记录 · CVE-2019-15080",
+          "url": "https://www.cve.org/CVERecord?id=CVE-2019-15080",
+          "detail": "原始披露标识；不把 CVE 披露当成已发生攻击。"
+        }
+      ],
+      "operationComparison": {
+        "title": "管理员初始化、正常变更与未授权覆写对照",
+        "context": "同一 owner 既在构造阶段设置，又由 onlyOwner 保护正常转移；公开 owned() 却允许任何人反复覆盖这一权限根。",
+        "columns": [
+          "环节",
+          "实际源码行为",
+          "授权含义与影响",
+          "源码依据"
+        ],
+        "rows": [
+          {
+            "values": [
+              "部署初始化",
+              "MorphToken() 构造器设置 owner = msg.sender。",
+              "部署后已有合法管理员，不以未初始化或首次抢跑为必要前提。"
+            ],
+            "evidence": [
+              {
+                "snippet": 2,
+                "line": 186,
+                "label": "真正构造器"
+              },
+              {
+                "snippet": 2,
+                "line": 190,
+                "label": "初始化 owner"
+              }
+            ]
+          },
+          {
+            "values": [
+              "正常所有权转移",
+              "transferOwnership(_newOwner) 要求 onlyOwner。",
+              "同一管理字段的正常变更应受当前 owner 授权。"
+            ],
+            "evidence": [
+              {
+                "snippet": 0,
+                "line": 29,
+                "label": "受限变更入口"
+              },
+              {
+                "snippet": 0,
+                "line": 30,
+                "label": "写入新 owner"
+              }
+            ]
+          },
+          {
+            "values": [
+              "未授权重复覆写",
+              "public owned() 无条件把 owner 改为调用者。",
+              "第三方可反复覆盖已生效管理员，绕开正常配置权限。"
+            ],
+            "evidence": [
+              {
+                "snippet": 0,
+                "line": 16,
+                "label": "部署后公开入口"
+              },
+              {
+                "snippet": 0,
+                "line": 17,
+                "label": "无条件覆盖 owner"
+              }
+            ]
+          },
+          {
+            "values": [
+              "敏感权限消费",
+              "onlyOwner 读取当前 owner，控制增发与黑名单管理。",
+              "新 owner 通过正常身份比较取得权限；普通 transfer 会消费名单配置。"
+            ],
+            "evidence": [
+              {
+                "snippet": 0,
+                "line": 21,
+                "label": "正常身份比较"
+              },
+              {
+                "snippet": 1,
+                "line": 208,
+                "label": "受限增发"
+              },
+              {
+                "snippet": 1,
+                "line": 199,
+                "label": "名单管理"
+              },
+              {
+                "snippet": 3,
+                "line": 75,
+                "label": "名单约束转账"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "evidence": {
+    "verification": "2026-10-22：已核对冻结 Solidity、发现者原始披露与 CVE-2019-15080。MorphToken 构造器已初始化 owner，owned() 仍可反复覆盖；仅作本地更新，未重跑 EVM 或核验最终补丁。"
+  }
+}

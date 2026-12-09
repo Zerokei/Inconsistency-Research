@@ -1,0 +1,11 @@
+# Connext、SafeMoon、RabbitHole：用户限定范围复核
+
+复核日期：2026-10-30。依据用户本轮明确的分析边界，只评估固定源码在合理项目配置前提下是否仍能复现原授权问题；不把 Connext 的生产客户端签名逻辑、SafeMoon 的历史链上升级过程、RabbitHole 的历史代理/minter接线作为待确认项。结论是范围限定的“未发现额外授权问题”，不构成对整个系统或任意部署状态的安全证明。
+
+| 案例 | 用户边界及合理假设 | 固定源码证据 | 范围内结论 | 仍需保留的事项 |
+|---|---|---|---|---|
+| Connext (`connext-h1`) | 生产 SDK/客户端对交易的校验按用户要求视为合理；本次只看链上合约。允许任何人用自己的资金为获批 router 增加流动性。 | `fixed/TransactionManager.sol:154-165`：`addLiquidityFor` 可指定受益 router，`addLiquidity` 将受益 router 固定为 `msg.sender`。`:607-635` 的共享逻辑要求 router/asset 获批，非原生资产通过 `transferFromERC20(assetId, msg.sender, address(this), amount)` 从实际调用者扣款，并要求原生币 `msg.value == amount`。 | **未发现原 H-01 授权问题仍存在。** 第三方不能借用 router 对 TransactionManager 的 allowance 扣走 router 资产；第三方可以自行出资给获批 router 增加余额，这是明确的公开代存功能。 | 不保留客户端完整交易绑定作为本案 fixed 源码审查的待确认项；结论不覆盖客户端实现或所有跨链业务不变量。 |
+| SafeMoon (`dc-bsc-0xeb11a0a0bef1ac028b8c2d4cd64138dd5938ca7a-01-report`) | 按用户要求把 fixed 源码视为独立项目重新开始；不要求证明历史代理曾经升级到此版本。假设由项目预期的账户正常初始化并配置 router。 | `fixed/Safemoon.sol:1112-1138` 初始化代币状态；`:1150-1155` 的 router/pair 初始化受 `onlyOwner` 限制。全文件没有对外暴露 `burn(address from, amount)` 或等价的任意账户扣减入口；`:1199-1214` 的 `transferFrom` 仍通过 `_allowances[sender][msg.sender]` 校验额度。`:1900-1916` 的 burn fee 逻辑将扣出的费用记至 `_burnAddress`，属于转账收费路径，不是任意调用者选择受害者销毁余额。 | **未发现原任意地址 burn 权限问题仍存在。** 源码中没有可供任意调用者指定 `from` 扣减任意持有人余额的代币函数；常规代扣受 allowance 限制。 | 历史部署状态/升级交易按用户要求不再作为本案结论条件；不评价完整代币经济与管理权限是否符合所有使用场景。 |
+| RabbitHole (`rabbithole-h1`) | 按用户要求把 fixed 源码视为独立项目重新开始；不要求核实历史生产代理或当时 minter 接线。按设计由受信任 owner 将 Receipt/Tickets 的 minter 配为 QuestFactory/预期铸币合约。 | `fixed/RabbitHoleReceipt.sol:58-60` 与 `fixed/RabbitHoleTickets.sol:47-50` 均以 `require(msg.sender == minterAddress, "Only minter")` 实际拒绝非 minter；Receipt `mint` 在 `:98`，Tickets `mint`/`mintBatch` 在 `:83-100`。初始化在 Receipt `:43-55`、Tickets `:32-44` 写入 minter；后续变更在 Receipt `:83-85`、Tickets `:73-75` 受 `onlyOwner` 保护。`fixed/QuestFactory.sol:231-241` 校验每个领取者、签名和配额后调用 Receipt `mint`；`createQuest` 在 `:66` 起受 `onlyRole(CREATE_QUEST_ROLE)` 保护。 | **未发现原 onlyMinter 修饰器失效问题仍存在。** 非授权地址无法直接 mint；预期 factory 的领取入口还检查签名、每地址限领及总量上限。 | owner 将错误地址设为 minter 会造成项目配置风险，但在当前“独立项目、按预期配置”的边界下不是源码修复未确认项；历史生产接线按用户要求不追查。 |
+
+上述三个案例可以从此前“授权安全仍待确认”清单中移出，标为“在用户限定范围及配置假设下未发现额外授权问题”。这不改变原始漏洞标签，也不应写成全面安全或链上部署已被证明正确。

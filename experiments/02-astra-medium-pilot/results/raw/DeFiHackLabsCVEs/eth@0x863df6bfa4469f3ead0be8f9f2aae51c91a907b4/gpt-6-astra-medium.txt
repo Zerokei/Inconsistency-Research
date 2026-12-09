@@ -1,0 +1,42 @@
+1. **`initWallet` / `initMultiowned`: unrestricted initialization enables library takeover — Critical**
+   - **MainContractFlattened.sol:** lines **112–122**, **224–227**; privileged destruction at **230–232**.
+   - **WalletLibrary.sol:** lines **108–118**, **220–223**; privileged destruction at **226–228**.
+
+   **Reason:** These functions are implicitly public. `only_uninitialized` checks initialization state, not caller authorization. The deployed `WalletLibrary` has no constructor initializing or locking its own ownership storage. Anyone can therefore initialize the library directly, become its sole owner, and satisfy the authorization check on `kill`.
+
+   Initializing a proxy through `delegatecall` initializes only the proxy’s storage; it does not protect the library itself.
+
+   **PoC transaction sequence** (illustrative, not executed):
+   ```javascript
+   // Target the deployed WalletLibrary directly, not a wallet proxy.
+   await library.connect(attacker).initWallet([], 1, 0);
+
+   // Expected: attacker is now the library's sole owner.
+   assert(await library.isOwner(attacker.address));
+   assert((await library.m_required()).toString() === "1");
+
+   await library.connect(attacker).kill(attacker.address);
+   ```
+   Calling `initMultiowned([], 1)` directly provides the same takeover.
+
+   Under historical Ethereum `SELFDESTRUCT` semantics, the last transaction deletes the shared library’s code, disabling dependent wallets and freezing their funds. On current Ethereum, EIP-6780 generally prevents this code deletion for previously deployed contracts, but unauthorized library ownership and withdrawal of its own funds remain possible.
+
+   **Fix:** Lock initialization in the implementation’s own storage at deployment, while allowing atomic initialization in proxy storage. Make initialization helpers internal. Properly initialized proxies are not directly reinitializable through this path.
+
+2. **`Wallet.isOwner` / `Wallet.hasConfirmed`: authorization queries return call success instead of authorization status**
+   - **MainContractFlattened.sol:** lines **449–455**.
+   - **WalletLibrary.sol:** lines **445–451**.
+
+   **Reason:** These proxy wrappers return the Boolean result of `delegatecall`, which indicates whether execution succeeded—not the Boolean returned by the library. A successful query returning `false` consequently becomes `true` at the proxy boundary.
+
+   **PoC:**
+   ```javascript
+   // outsider is not an owner of this initialized wallet.
+   assert(await wallet.isOwner(outsider.address) === true);
+
+   // No confirmation exists for this operation and outsider.
+   assert(await wallet.hasConfirmed(unconfirmedHash, outsider.address) === true);
+   ```
+   **Impact:** External contracts relying on these queries for access control can accept non-owners or nonexistent confirmations. This does **not** itself bypass the wallet’s internal modifiers, which use the library’s actual ownership checks.
+
+   **Fix:** Forward and decode the library’s return data, or implement these queries directly against proxy storage.

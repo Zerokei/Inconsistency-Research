@@ -1,0 +1,65 @@
+I found **access-control weaknesses** that allow unauthorized users to trigger privileged lifecycle actions for other users’ positions (griefing / forced state transitions).
+
+## 1) `BaseTapOFT.claimRewards(...)` + `BaseTapOFT._claimRewards(...)`
+- **Location:** `TwTAP.sol` (BaseTapOFT section), function `claimRewards(...) external payable` and internal handler `_claimRewards(...)`.
+- **Issue:**  
+  `claimRewards` is callable by anyone and does **not** verify that caller is the owner/approved operator of `tokenID`.  
+  On destination, `_claimRewards` only checks:
+  ```solidity
+  require(twTap.ownerOf(tokenID) == to, "TapOFT: Not owner");
+  ```
+  but does **not** bind `msg.sender` from source payload to ownership rights.
+- **Impact:**  
+  Any attacker can force-claim rewards for someone else’s position and force reward bridging timing/chain behavior (griefing, unauthorized action execution).
+
+### PoC
+1. Alice owns `twTAP tokenId = 7` on destination chain.
+2. Bob calls source-chain `TapOFT.claimRewards(to = Alice, tokenID = 7, ...)`.
+3. Message arrives, `_claimRewards` passes owner check (`ownerOf(7) == Alice`).
+4. Contract claims and sends rewards without Alice initiating.
+
+---
+
+## 2) `BaseTapOFT.unlockTwTapPosition(...)` + `BaseTapOFT._unlockTwTapPosition(...)`
+- **Location:** `TwTAP.sol` (BaseTapOFT section), function `unlockTwTapPosition(...) external payable` and internal handler `_unlockTwTapPosition(...)`.
+- **Issue:**  
+  Same pattern: anyone can invoke unlock flow; destination only checks `ownerOf(tokenID) == to` and ignores whether source caller was authorized by that owner.
+- **Impact:**  
+  Unauthorized users can force-unlock another user’s expired lock and force cross-chain TAP movement destination/timing (major griefing / control-loss over withdrawal path).
+
+### PoC
+1. Alice owns expired `tokenId = 7`.
+2. Bob calls `TapOFT.unlockTwTapPosition(to = Alice, tokenID = 7, lzDstChainId = hostChain, ...)` from another trusted chain.
+3. Destination `_unlockTwTapPosition` validates only `owner == Alice`, then calls `twTap.exitPositionAndSendTap(7)`.
+4. Funds are unlocked and bridged due to Bob’s action, not Alice’s authorization.
+
+---
+
+## 3) `TwTAP.exitPosition(uint256 _tokenId)`
+- **Location:** `TwTAP.sol` (TwTAP section), function `exitPosition(...) external`.
+- **Issue:**  
+  No owner/approved access check before releasing locked TAP:
+  ```solidity
+  function exitPosition(uint256 _tokenId) external {
+      address to = ownerOf(_tokenId);
+      _releaseTap(_tokenId, to);
+  }
+  ```
+- **Impact:**  
+  Any user can force-exit another user’s expired position.  
+  Even if tokens go to owner, this can break intended user flow (e.g., preempt cross-chain exit path, force local release, set `tapReleased`).
+
+### PoC
+1. Alice’s lock is expired but she plans to exit via another route (e.g., cross-chain path).
+2. Bob calls `twTap.exitPosition(tokenId)`.
+3. Position is released immediately and `tapReleased = true`, changing Alice’s intended control flow.
+
+---
+
+## Recommended fixes
+- In BaseTapOFT cross-chain message entrypoints, enforce source authorization:
+  - require `msg.sender == to`, or
+  - include signed authorization, or
+  - destination verifies payload `from == to` (or approved operator model).
+- In `TwTAP.exitPosition`, require owner/approved operator (`_isApprovedOrOwner`) before `_releaseTap`.
+- If permissionless execution is intended, explicitly document it and add anti-grief controls (e.g., user opt-in flags / relayer authorization).

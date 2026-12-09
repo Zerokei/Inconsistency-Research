@@ -1,0 +1,114 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed the supplied flattened and modular Solidity sources for authorization across administration, minting, approvals, burns, individual/batch transfers, quad regrouping, and receiver callbacks. Identified two independent authorization defects.",
+  "findings": [
+    {
+      "id": "AUTH-01",
+      "title": "Public burn helper permits unauthorized destruction of arbitrary tokens",
+      "authorization_rule": "Burning a token requires its actual owner or an authorized delegate, with the supplied owner bound to the token.",
+      "rule_basis": "burn derives ownership from _ownerOf(id); burnFrom checks caller authority and derives ownership from _ownerAndOperatorEnabledOf(id). These establish the intended burn boundary.",
+      "locations": [
+        {
+          "file": "unit_010.sol",
+          "line": 355,
+          "evidence": "Public _burn accepts both from and owner from its caller, checks only their equality, and overwrites _owners[id]."
+        },
+        {
+          "file": "unit_010.sol",
+          "line": 364,
+          "evidence": "burn supplies msg.sender and the actual _ownerOf(id)."
+        },
+        {
+          "file": "unit_010.sol",
+          "line": 371,
+          "evidence": "burnFrom checks caller authorization before invoking _burn with recovered ownership."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 524,
+          "evidence": "The flattened source contains the same publicly callable _burn implementation."
+        }
+      ],
+      "reachable_path": [
+        "An unrelated caller directly invokes inherited _burn(victim, victim, id) on Land.",
+        "The equality check passes without checking msg.sender or reading the token's owner.",
+        "_owners[id] becomes the burned sentinel, the victim's balance is decremented, and the transaction commits."
+      ],
+      "preconditions": [
+        "For destruction of an existing token, id identifies a victim-owned token.",
+        "No approval, privileged role, or victim participation is required."
+      ],
+      "impact": "Any caller can destroy another user's tokens. Arbitrary storage keys, including quad ownership entries and unminted token IDs, can also be marked burned, disrupting ownership and future minting.",
+      "counterevidence_considered": [
+        "The burn and burnFrom wrappers contain relevant protections, but direct public access bypasses both.",
+        "The underscore prefix does not restrict Solidity visibility.",
+        "The helper has no callback or subsequent validation that would roll back this direct call."
+      ],
+      "root_cause": "B4: the public helper exposes the protected burn effect without the operation-level authorization enforced by its wrappers. Caller-controlled equality is not an ownership or authority binding.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-02",
+      "title": "Stale ancestor ownership permits reclaiming transferred sub-quads",
+      "authorization_rule": "A quad transfer must be authorized by the current owner of every affected parcel; an ancestor record cannot override a more specific current ownership record.",
+      "rule_basis": "transferQuad documents from as the current owner. The ownership resolvers prioritize individual and smaller-quad records over larger ancestors, establishing ownership precedence. Regrouping also explicitly checks ownership of constituent records.",
+      "locations": [
+        {
+          "file": "unit_011.sol",
+          "line": 175,
+          "evidence": "transferQuad authenticates authority for from, then delegates resource ownership checks to _transferQuad and regrouping."
+        },
+        {
+          "file": "unit_011.sol",
+          "line": 318,
+          "evidence": "_regroup3x3 accepts ownership of the target quad OR any ancestor, then overwrites the target quad without rejecting a conflicting target owner."
+        },
+        {
+          "file": "unit_011.sol",
+          "line": 350,
+          "evidence": "_regroup6x6 uses the same ancestor fallback; _regroup12x12 repeats it at lines 382–390."
+        },
+        {
+          "file": "unit_011.sol",
+          "line": 435,
+          "evidence": "_ownerOf returns a present 3x3 owner before considering 6x6, 12x12, or 24x24 ownership."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 880,
+          "evidence": "The flattened source repeats the vulnerable regrouping fallback, including corresponding 6x6 and 12x12 cases."
+        }
+      ],
+      "reachable_path": [
+        "A minter legitimately mints a 6x6 quad at (0,0) to A.",
+        "A transfers its 3x3 sub-quad at (0,0) to B. The 3x3 record becomes B while the 6x6 ancestor remains A.",
+        "With no individual parcel records in that sub-quad, A calls transferQuad(A, A, 3, 0, 0, data).",
+        "Caller authorization passes because msg.sender equals from. _regroup3x3 finds no individual records, then accepts the stale 6x6 ownership despite the 3x3 record belonging to B.",
+        "The 3x3 record is overwritten with A, reclaiming B's nine parcels. batchTransferQuad reaches the same logic."
+      ],
+      "preconditions": [
+        "A formerly owned a larger quad and transferred a smaller quad within it.",
+        "The ancestor record still names A, as permitted by the hierarchical representation.",
+        "For the simple demonstrated path, the transferred sub-quad has no explicit individual parcel records and A is an externally owned account."
+      ],
+      "impact": "Former owners can reclaim transferred 3x3, 6x6, or 12x12 sub-quads while a larger ancestor still records their ownership, without the current owner's approval.",
+      "counterevidence_considered": [
+        "The entry-point caller check authenticates authority for A, not A's current ownership of the selected parcels.",
+        "Explicit conflicting individual records cause reversion, but a normally transferred intact sub-quad need not contain any.",
+        "Retaining ancestor records is legitimate for unaffected parcels; the defect is accepting them despite a conflicting, higher-precedence target record.",
+        "Using an externally owned recipient avoids receiver rejection; no later ownership check reverses the overwrite."
+      ],
+      "root_cause": "B3: regrouping treats target and ancestor ownership as interchangeable OR conditions instead of respecting ownership precedence. Correctly recovered ancestor ownership is incorrectly interpreted as authority over an already transferred sub-quad.",
+      "confidence": "high"
+    }
+  ],
+  "uncertainties": [
+    "Meta-transaction processor implementations were not supplied, so their authentication and replay protection cannot be assessed.",
+    "No deployment configuration or external receiver implementations were supplied."
+  ],
+  "coverage_limits": [
+    "Static reasoning only; no tools or execution tests were used.",
+    "Duplicate flattened and modular implementations were treated as manifestations of the same root causes.",
+    "Review was limited to authorization in the supplied source; it does not establish overall system security."
+  ]
+}

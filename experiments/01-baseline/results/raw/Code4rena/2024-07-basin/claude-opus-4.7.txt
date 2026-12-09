@@ -1,0 +1,51 @@
+Looking at this contract, I need to analyze the access control on the upgrade-related functions.
+
+The `WellUpgradeable` contract uses UUPS upgrade pattern with `OwnableUpgradeable`. Critical functions to analyze:
+
+1. **`_authorizeUpgrade`** - This is the access control function for upgrades. Looking at the implementation:
+   - It checks the call is via delegatecall ✓
+   - It checks the active proxy was bored by an aquifer ✓
+   - It checks the new implementation was bored by an aquifer ✓
+   - It checks the new implementation has valid `proxiableUUID` ✓
+   - **BUT it does NOT check `onlyOwner`!** 
+
+This is the critical access control issue. The standard UUPS pattern requires `_authorizeUpgrade` to be restricted to the owner (or some authorized role). Even though `OwnableUpgradeable` is inherited and `__Ownable_init()` is called in `init`, the `onlyOwner` modifier is never applied to `_authorizeUpgrade`.
+
+2. **`upgradeTo` and `upgradeToAndCall`** - These call `_authorizeUpgrade` but since `_authorizeUpgrade` lacks owner check, anyone can call upgrade.
+
+3. **`init`** - Has `reinitializer(2)` modifier so can only be called once. But anyone can call it the first time (the implementation has `_disableInitializers` in constructor of `Well`, but `WellUpgradeable` has its own constructor that doesn't call `_disableInitializers`). Actually, looking more carefully, the proxy itself needs initializing - whoever calls `init` first becomes the owner.
+
+4. **`initNoWellToken`** - Has `initializer` modifier but does nothing. This could potentially be used to bypass certain initialization.
+
+## Output
+
+1. **Function `_authorizeUpgrade` (and consequently `upgradeTo`, `upgradeToAndCall`) has critical access control issues.**
+
+   **Reason:** The `_authorizeUpgrade` function is the critical authorization gate in the UUPS upgradeable pattern. While it performs several validity checks on the implementation address (must be delegatecall, must be bored by aquifer, must be valid UUPS implementation), **it never restricts the caller to the contract owner**. The contract inherits `OwnableUpgradeable` and initializes ownership in `init`, but the `onlyOwner` modifier (or any caller-based check like `require(msg.sender == owner())`) is missing from `_authorizeUpgrade`.
+
+   **Impact:** Any external account can call `upgradeTo(newImplementation)` or `upgradeToAndCall(newImplementation, data)` and upgrade the Well to any other valid Well implementation that was bored by the same aquifer. An attacker can:
+   - Upgrade the Well to a malicious-but-aquifer-deployed implementation, or
+   - Upgrade and call arbitrary initialization data via `upgradeToAndCall`, potentially draining funds or stealing ownership.
+
+   **PoC:**
+   ```solidity
+   // Attacker (not owner) calls:
+   WellUpgradeable(wellProxy).upgradeTo(anotherWellImplBoredByAquifer);
+   // Or with arbitrary data execution:
+   WellUpgradeable(wellProxy).upgradeToAndCall(maliciousImpl, abi.encodeWithSignature("drain()"));
+   ```
+   
+   The call succeeds because `_authorizeUpgrade` does not invoke `_checkOwner()` or use the `onlyOwner` modifier.
+
+   **Fix:** Add `onlyOwner` (or equivalent owner check) to `_authorizeUpgrade`:
+   ```solidity
+   function _authorizeUpgrade(address newImplmentation) internal view override onlyOwner {
+       // ... existing checks
+   }
+   ```
+
+2. **Function `init` (line with `reinitializer(2)`)** has a potential front-running issue.
+
+   **Reason:** `init` initializes ownership via `__Ownable_init()` which sets the owner to `msg.sender`. There is no access control restricting who may call this function on the proxy. If the deployment process does not atomically call `init` (i.e., not bundled in the bore call), an attacker can front-run and become the owner of the Well, gaining sole authority to perform upgrades (once the `_authorizeUpgrade` is fixed to use `onlyOwner`). Currently the `reinitializer(2)` allows it to be invoked once after the initial `init`, so anyone monitoring deployment can potentially seize ownership.
+
+3. **Function `initNoWellToken` (with `initializer` modifier)** - Has `initializer` modifier but performs no initialization logic. If invoked first on a fresh proxy, it consumes the initializer slot, effectively bricking the proxy from being properly initialized via `init` (since `init` uses `reinitializer(2)`, this might still work, but it bypasses important setup like ownership initialization). No access control is applied, and anyone can call it.

@@ -1,0 +1,129 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "findings": [
+    {
+      "id": "V-1",
+      "description": "mint() 依赖 isSigned() 验证发行批准，但空 r/s/v 数组可通过等长检查，签名恢复循环不执行；isSigners() 又在空集合遍历结束后返回 true。于是没有任何认可签名者签名的请求仍通过批准门槛，随后 mint 为指定账户增加余额和总供应。攻击还要求 txHash 未使用、接收者非零且算术可完成；不需要伪造或重放有效签名。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "发行需要认可签名者批准是由入口调用 isSigned 并将其作为铸币前 require 推断；本代码并未说明认可签名者的链下治理来源或精确人数门槛。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-code-1",
+            "E-code-2"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "BGeoToken",
+          "function": "isSigned(...)",
+          "start_line": 1205,
+          "end_line": 1238,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "BGeoToken",
+          "function": "mint(address,uint256,bytes32,...)",
+          "start_line": 1241,
+          "end_line": 1254,
+          "role": "entry_point"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "BGeoToken",
+          "function": "_mint(address,uint256)",
+          "start_line": 1126,
+          "end_line": 1132,
+          "role": "affected_operation"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "0217771d48a0a29ec2c2933f7ad93b0693405775d84f1dc9b07fc6a56d3f41a3"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "0217771d48a0a29ec2c2933f7ad93b0693405775d84f1dc9b07fc6a56d3f41a3",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1205,
+          "end_line": 1238,
+          "quote": "    modifier isSigned(\n        string memory _txHash,\n        uint256 _amount,\n        bytes32[] memory _r,\n        bytes32[] memory _s,\n        uint8[] memory _v\n    ) {\n        require(checkSignParams(_r, _s, _v), \"bad-sign-params\");\n        bytes32 _hash = keccak256(abi.encodePacked(bsc, msg.sender, _txHash, _amount));\n        address[] memory _signers = new address[](_r.length);\n        for (uint8 i = 0; i < _r.length; i++) {\n            _signers[i] = ecrecover(_hash, _v[i], _r[i], _s[i]);\n        }\n\n        require(isSigners(_signers), \"bad-signers\");\n        _;\n    }\n\n    function isSigners(address[] memory _signers) public view returns (bool){\n        for (uint8 i = 0; i < _signers.length; i++) {\n            if (!_containsSigner(_signers[i])) {\n                return false;\n            }\n        }\n        return true;\n    }\n\n    function checkSignParams(\n        bytes32[] memory _r,\n        bytes32[] memory _s,\n        uint8[] memory _v\n    ) private view returns (bool){\n        return (_r.length == _s.length) && (_s.length == _v.length);\n    }",
+          "supports": [
+            "root_cause"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "0217771d48a0a29ec2c2933f7ad93b0693405775d84f1dc9b07fc6a56d3f41a3",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1241,
+          "end_line": 1254,
+          "quote": "    function mint(\n        uint256 _amount,\n        string memory _txHash,\n        address _receiver,\n        bytes32[] memory _r,\n        bytes32[] memory _s,\n        uint8[] memory _v\n    ) isSigned(_txHash, _amount, _r, _s, _v) external returns (bool){\n        require(!txHashes[_txHash], \"tx-hash-used\");\n        txHashes[_txHash] = true;\n\n        _mint(_receiver, _amount);\n        return true;\n    }",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "0217771d48a0a29ec2c2933f7ad93b0693405775d84f1dc9b07fc6a56d3f41a3",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1126,
+          "end_line": 1132,
+          "quote": "    function _mint(address account, uint256 amount) internal {\n        require(account != address(0), \"BEP20: mint to the zero address\");\n\n        _totalSupply = _totalSupply.add(amount);\n        _balances[account] = _balances[account].add(amount);\n        emit Transfer(address(0), account, amount);\n    }",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "7b31fe84446ba690d54ef6b42482e0a4096d93f18945c62e3546bc06eaabdd8d",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "mint（1241–1253 行）是 external 入口，使用 isSigned 作为签名批准门槛；函数体只再检查 txHashes[_txHash] 尚未消费，再调用 _mint(_receiver, _amount)。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_1",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "ddfe24c1b589ee1471769882ebddc651cfde54e7d949b56a5e500121ca1c64ed",
+        "note": "核对数组检查、零次循环、空集合返回值及 mint 门槛；未推断签名人数，也未声称本轮执行 fork PoC。"
+      }
+    }
+  ]
+}

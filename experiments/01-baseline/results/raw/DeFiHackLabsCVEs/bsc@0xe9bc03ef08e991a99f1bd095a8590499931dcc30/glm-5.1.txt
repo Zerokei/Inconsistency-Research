@@ -1,0 +1,64 @@
+Based on my analysis of the smart contracts, I've identified the following access control issues:
+
+## Critical Access Control Vulnerability
+
+**1. Function `setToken` in `MintableAutoCompundRelockBonus` contract (contracts/presets/MintableAutoCompundRelockBonus.sol)**
+
+```solidity
+function setToken(address _addr) public {
+    configuration.stakingToken = ERC20(_addr);
+    configuration.rewardsToken = ERC20(_addr);
+}
+```
+
+**Reason:** This function is `public` with **no access control** (no `onlyRole`, `onlyOwner`, or any other modifier). Any external address can call this function to change both the `stakingToken` and `rewardsToken` configuration to any arbitrary address. An attacker could:
+- Set the tokens to a malicious contract they control
+- Redirect all future staking/unstaking operations to steal user funds
+- Manipulate reward calculations and drain the contract
+
+This should be protected by `onlyRole(DEFAULT_ADMIN_ROLE)` or `onlyRole(MANAGER_ROLE)`, matching the pattern used by other configuration functions like `setRewardRate`, `setStartTime`, and `setLimits`.
+
+**Proof of Concept:**
+```javascript
+// Attacker calls setToken with a malicious token address
+await mintableAutoCompundRelockBonus.setToken(attackerTokenAddress);
+// Now all staking/unstaking uses the attacker's token
+// Users who stake will send their real tokens but the contract now references the attacker's token
+// The attacker can drain funds through the malicious token contract
+```
+
+---
+
+**2. Function `compundForAccount` in `AutocompundStaking` contract (contracts/autocompound/AutocompundStaking.sol)**
+
+```solidity
+function compundForAccount(address account) public updateReward(account) returns (uint256, uint256) {
+    uint256 performaceTax = (rewards[account] * autoConfig.performaceFee) / 10_000;
+    uint256 compundFee = (rewards[account] * autoConfig.compundReward) / 10_000;
+    rewards[account] -= compundFee + performaceTax;
+    _compound(account);
+    return (compundFee, performaceTax);
+}
+```
+
+**Reason:** This function is `public` with no access control, allowing anyone to force-compound rewards for any account. This modifies the reward state for the specified account without their consent, potentially causing users to compound at unfavorable times or lose accumulated rewards through fees.
+
+---
+
+**3. Function `runCompund` in `AutocompundStaking` contract (contracts/autocompound/AutocompundStaking.sol)**
+
+```solidity
+function runCompund(uint256 batchSize) external {
+    // ... compounds for batch of stakeholders
+    IERC20(configuration.rewardsToken).safeTransfer(msg.sender, totalCompundFee);
+    IERC20(configuration.rewardsToken).safeTransfer(taxConfiguration.hpayFeeAddress, totalPefromanceFee);
+}
+```
+
+**Reason:** This function is `external` with no access control. While it may be designed as a keeper function, it transfers reward tokens directly to `msg.sender`. Any caller can execute this and receive the compound fees, which should likely be restricted to authorized keepers.
+
+---
+
+**Summary of Most Critical Issue:**
+
+The `setToken` function in `MintableAutoCompundRelockBonus` is the most severe access control vulnerability. It allows any external address to change the core token configuration of the staking contract, which could lead to complete loss of user funds. The fix should add `onlyRole(DEFAULT_ADMIN_ROLE)` or `onlyRole(MANAGER_ROLE)` to restrict access to authorized administrators only.

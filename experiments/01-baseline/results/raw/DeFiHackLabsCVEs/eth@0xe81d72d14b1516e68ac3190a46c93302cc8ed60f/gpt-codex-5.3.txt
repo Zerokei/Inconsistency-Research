@@ -1,0 +1,40 @@
+After reviewing both files, there is **one access-control flaw** (duplicated in both files because `MainContractFlattened.sol` contains the same contract).
+
+### 1) `onlyOwner` modifier is logically inverted  
+- **Location:**  
+  - `Coinlancer.sol` — `modifier onlyOwner()` (around lines **52–58**)  
+  - `MainContractFlattened.sol` — `modifier onlyOwner()` (around lines **55–61**)  
+- **Code:** `require(msg.sender != owner);`
+- **Reason:**  
+  The check is reversed.  
+  A correct owner check should be `require(msg.sender == owner)`.  
+  Current logic allows **any non-owner** and rejects the **actual owner**, breaking intended privileged access control.
+
+---
+
+## Proof of Concept (to verify issue)
+
+Even though this token currently does not call `onlyOwner` anywhere, the modifier itself is vulnerable.  
+You can verify by inheriting and using it:
+
+```solidity
+pragma solidity 0.4.13;
+
+contract TestCoin is Coinlancer {
+    function adminAction() public onlyOwner returns (bool) {
+        return true;
+    }
+}
+```
+
+### Steps
+1. Deploy `TestCoin` from `Owner` account (constructor sets `owner = Owner`).
+2. `Owner` calls `adminAction()` → **reverts** (fails `msg.sender != owner`).
+3. Any other account (`Attacker`) calls `adminAction()` → **succeeds**.
+
+This confirms the access control is inverted and unsafe.
+
+---
+
+### Note
+No other functions in current codebase appear to require owner-only restriction (standard ERC20 methods are expected to be public). The key access-control defect is this broken modifier logic.

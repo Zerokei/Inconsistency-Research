@@ -1,0 +1,2133 @@
+{
+  "schema_version": 1,
+  "revision": 6,
+  "findings": [
+    {
+      "id": "M-11",
+      "description": "`Router.listAnchor(token)` 在 anchor 列表未满时仅检查 `Pools.isAnchor(token)`，随后把 token 和报价追加到列表；没有限制调用者，也没有检查地址是否已登记。`isAnchor()` 只证明该池由 base=VADER 的流动性过程标记，并不证明是经管理方挑选的独立价格来源。普通调用者可在列表可写期间重复加入同一 anchor；列表默认限五项，`getAnchorPrice()` 对价格排序后直接取第三项，重复来源可能取得多数席位并决定中位价。后果依赖清单初始状态和下游将该价格作为可信输入。未授权登记与缺少来源去重是两个可分别修复的缺口。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "五个报价席位应代表不同来源，避免单池重复获得多数权重；该来源独立性预期来自协议定价设计。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "statement": "清单填充时序、实际五个价格及消费方对 getAnchorPrice 的依赖需链上状态和下游代码确认。",
+          "affects": "impact",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Router",
+          "function": "listAnchor(address)",
+          "start_line": 2657,
+          "end_line": 2664,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Router",
+          "function": "getAnchorPrice()",
+          "start_line": 2697,
+          "end_line": 2704,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Pools",
+          "function": "addLiquidity(address,address,address)",
+          "start_line": 621,
+          "end_line": 642,
+          "role": "context"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Pools",
+          "function": "isAnchor(address)",
+          "start_line": 788,
+          "end_line": 790,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/Pools.sol",
+            "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2657,
+          "end_line": 2664,
+          "quote": "    function listAnchor(address token) external {\n        require(arrayAnchors.length < anchorLimit); // Limit\n        require(iPOOLS(POOLS).isAnchor(token));     // Must be anchor\n        arrayAnchors.push(token);                   // Add\n        arrayPrices.push(iUTILS(UTILS()).calcValueInBase(token, one));\n        _isCurated[token] = true; \n        updateAnchorPrice(token);\n    }",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2697,
+          "end_line": 2704,
+          "quote": "    function getAnchorPrice() public view returns (uint anchorPrice) {\n        if(arrayPrices.length > 0){\n            uint[] memory _sortedAnchorFeed = iUTILS(UTILS()).sortArray(arrayPrices);  // Sort price array, no need to modify storage\n            anchorPrice = _sortedAnchorFeed[2];                         // Return the middle\n        } else {\n            anchorPrice = one;          // Edge case for first USDV mint\n        }\n    }",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 621,
+          "end_line": 642,
+          "quote": "    function addLiquidity(address base, address token, address member) external returns(uint liquidityUnits) {\n        require(token != USDV && token != VADER); // Prohibited\n        uint _actualInputBase;\n        if(base == VADER){\n            if(!isAnchor(token)){               // If new Anchor\n                _isAnchor[token] = true;\n            }\n            _actualInputBase = getAddedAmount(VADER, token);\n        } else if (base == USDV) {\n            if(!isAsset(token)){               // If new Asset\n                _isAsset[token] = true;\n            }\n            _actualInputBase = getAddedAmount(USDV, token);\n        }\n        uint _actualInputToken = getAddedAmount(token, token);\n        liquidityUnits = iUTILS(UTILS()).calcLiquidityUnits(_actualInputBase, mapToken_baseAmount[token], _actualInputToken, mapToken_tokenAmount[token], mapToken_Units[token]);\n        mapTokenMember_Units[token][member] += liquidityUnits;  // Add units to member\n        mapToken_Units[token] += liquidityUnits;                // Add in total\n        mapToken_baseAmount[token] += _actualInputBase;         // Add BASE\n        mapToken_tokenAmount[token] += _actualInputToken;       // Add token\n        emit AddLiquidity(member, base, _actualInputBase, token, _actualInputToken, liquidityUnits);\n    }",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-code-4",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 788,
+          "end_line": 790,
+          "quote": "    function isAnchor(address token) public view returns(bool) {\n        return _isAnchor[token];\n    }",
+          "supports": [
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "d3acdcb0f3c4c380be60ed609ecd0d25807323eb2e119c7a74e6a1d876599f2b",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "五个 anchor 应代表不同的价格来源。项目方预期由部署者完成初始清单选择；单个池不应通过重复登记，在这份价格集合中获得多个席位。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_3",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "c4eb3389600825ccc810ee6fc49ed08d1040b9f1074e2ac83fca854cf5dfe662",
+        "note": "已核对 listAnchor 无调用者/重复地址检查、isAnchor 的实际含义，以及固定取排序后下标2。识别出写入授权与去重是两个相关但可独立修复点；未悄悄将原 finding 拆分。",
+        "source_rebindings": [
+          {
+            "type": "mechanical_source_rebind",
+            "agent": "Codex/source_scope_pruning_v2",
+            "at": "2026-11-01T11:33:40.344702Z",
+            "run": "misc/dataset-workbench/source-scope-pruning-runs/20261101-vader-test-code-v2/vader-m11",
+            "source_path": "buggy/Pools.sol",
+            "old_source_sha256": "ae457c3aca62563851f74fcbfde34b1be5e5ab512d68d8b0e5475680405db9fc",
+            "source_sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+            "parent_review": {
+              "status": "source_checked",
+              "review_type": "agent_source_review",
+              "reviewer": "Codex/reference_batch_3",
+              "reviewed_at": "2026-10-29T12:26:33.761908Z",
+              "reviewed_content_sha256": "80c937acb1cc8a2972ac8d190a8304cff4738625b568dd734dab420cd8733344",
+              "note": "已核对 listAnchor 无调用者/重复地址检查、isAnchor 的实际含义，以及固定取排序后下标2。识别出写入授权与去重是两个相关但可独立修复点；未悄悄将原 finding 拆分。"
+            },
+            "new_content_sha256": "c4eb3389600825ccc810ee6fc49ed08d1040b9f1074e2ac83fca854cf5dfe662",
+            "prior_decision_preserved": true,
+            "new_human_review": false,
+            "facts_quotes_and_qualifications_unchanged": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "AC-INIT-FACTORY-01",
+      "description": "Factory.init(address _pool) 是 public，构造函数为空，入口只检查 inited == false，未认证首次调用者。若协议实际采用或将信任的 Factory 以未初始化状态对外可达，且可信部署与初始化未原子完成，第三方可抢先调用 init(攻击者控制的地址)，将 POOLS 绑定为自己并消耗一次性初始化状态。后续 onlyPOOLS 直接信任该地址，使攻击者能够调用 deploySynth、经 _addSynth 登记 Synth，并调用 mintSynth 指定接收者和数量，绕过合法 Pools 正常铸币路径的输入计量与计算；真实 Pools 则无法再通过该 Factory 的 onlyPOOLS 检查。这是首次配置抢占，正常初始化后不能通过 init 再次覆盖 POOLS。Synth 部署要求 token.name()/symbol() 成功返回，铸币要求接收者非零且算术运算成功；实际资产损失还依赖协议采纳、流动性及赎回条件，未证实真实链上抢跑或资金损失。该项按用户明确确认的源码审计口径追加为 GT，独立于本案原有 finding；三案共享同一份代码与同一漏洞点。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "affects": "validity",
+          "statement": "Factory.POOLS 是 onlyPOOLS 的信任根，应由可信流程绑定到合法 Pools；未授权第三方不应抢占该绑定。用户已确认该首次配置抢占按给定源码审计口径为 TP。",
+          "evidence_ids": [
+            "E-init",
+            "E-only-pools",
+            "E-normal-pools-mint"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "exploitability",
+          "statement": "必要前提是实际有价值或被协议采用的 Factory 尚未初始化，并存在可被第三方抢先完成调用的窗口。未核实真实部署、实例状态或部署原子性；源码中缺少部署脚本不能证明标准部署存在该窗口。已初始化实例不能借此重新接管。",
+          "evidence_ids": [
+            "E-init"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "exploitability",
+          "statement": "deploySynth 需 token 尚未登记且元数据调用成功；mintSynth 需使用该 Factory 创建的 Synth，接收者非零且数量不导致算术回退。onlyPOOLS 和 onlyFACTORY 检查本身有效，攻击路径通过首次配置改变其信任主体。",
+          "evidence_ids": [
+            "E-factory-operations",
+            "E-synth-authority",
+            "E-synth-mint"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "impact",
+          "statement": "权限与发行完整性可在上述前提下受损，真实 Pools 的受限调用也可被阻断；未验证 synth 的市场价值、赎回可达性、实际经济损失或真实攻击交易。",
+          "evidence_ids": [
+            "E-factory-operations",
+            "E-synth-mint",
+            "E-normal-pools-mint"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Factory",
+          "function": "init(address)",
+          "start_line": 515,
+          "end_line": 519,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Factory",
+          "function": "onlyPOOLS",
+          "start_line": 508,
+          "end_line": 511,
+          "role": "context"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Factory",
+          "function": "deploySynth(address)",
+          "start_line": 522,
+          "end_line": 529,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Factory",
+          "function": "mintSynth(address,address,uint256)",
+          "start_line": 531,
+          "end_line": 534,
+          "role": "affected_operation"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/Pools.sol",
+            "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-init",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 513,
+          "end_line": 519,
+          "quote": "    constructor(){\n    }\n    function init(address _pool) public {\n        require(inited == false);\n        inited = true;\n        POOLS = _pool;\n    }",
+          "supports": [
+            "root_cause",
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-only-pools",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 508,
+          "end_line": 511,
+          "quote": "    modifier onlyPOOLS() {\n        require(msg.sender == POOLS, \"!POOLS\");\n        _;\n    }",
+          "supports": [
+            "authorization_boundary",
+            "path"
+          ]
+        },
+        {
+          "id": "E-factory-operations",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 522,
+          "end_line": 534,
+          "quote": "    function deploySynth(address token) external onlyPOOLS returns(address synth) {\n        require(getSynth[token] == address(0), \"CreateErr\");\n        Synth newSynth;\n        newSynth = new Synth(token);  \n        synth = address(newSynth);\n        _addSynth(token, synth);\n        emit CreateSynth(token, synth);\n    }\n\n    function mintSynth(address synth, address member, uint amount) external onlyPOOLS returns(bool) {\n         Synth(synth).mint(member, amount); \n        return true;\n    }",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-register",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 545,
+          "end_line": 549,
+          "quote": "    function _addSynth(address _token, address _synth) internal {\n        getSynth[_token] = _synth;\n        arraySynths.push(_synth); \n        isSynth[_synth] = true;\n    }",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-synth-authority",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 402,
+          "end_line": 415,
+          "quote": "    modifier onlyFACTORY() {\n        require(msg.sender == FACTORY, \"!FACTORY\");\n        _;\n    }\n    \n    // Minting event\n    constructor(address _token){\n        TOKEN = _token;\n        FACTORY = msg.sender;\n        string memory synthName = \" - vSynth\";\n        string memory synthSymbol = \".v\";\n        name = string(abi.encodePacked(iERC20(_token).name(), synthName));\n        symbol = string(abi.encodePacked(iERC20(_token).symbol(), synthSymbol));\n    }",
+          "supports": [
+            "path",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-synth-mint",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 465,
+          "end_line": 470,
+          "quote": "    function mint(address account, uint amount) external virtual onlyFACTORY {\n        require(account != address(0), \"recipient\");\n        totalSupply += amount;\n        _balances[account] += amount;\n        emit Transfer(address(0), account, amount);\n    }",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-normal-pools-mint",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 710,
+          "end_line": 720,
+          "quote": "    function mintSynth(address base, address token, address member) external returns (uint outputAmount) {\n        require(iFACTORY(FACTORY).isSynth(getSynth(token)), \"!synth\");\n        uint _actualInputBase = getAddedAmount(base, token);                    // Get input\n        uint _synthUnits = iUTILS(UTILS()).calcSynthUnits(_actualInputBase, mapToken_baseAmount[token], mapToken_Units[token]);     // Get Units\n        outputAmount = iUTILS(UTILS()).calcSwapOutput(_actualInputBase, mapToken_baseAmount[token], mapToken_tokenAmount[token]);   // Get output\n        mapTokenMember_Units[token][address(this)] += _synthUnits;                  // Add units for self\n        mapToken_Units[token] += _synthUnits;                                       // Add supply\n        mapToken_baseAmount[token] += _actualInputBase;                             // Add BASE \n        emit AddLiquidity(member, base, _actualInputBase, token, 0, _synthUnits);   // Add Liquidity Event\n        iFACTORY(FACTORY).mintSynth(getSynth(token), member, outputAmount);         // Ask factory to mint to member\n    }",
+          "supports": [
+            "authorization_boundary",
+            "path"
+          ]
+        }
+      ],
+      "review": {
+        "status": "human_reviewed",
+        "review_type": "human",
+        "reviewer": "user",
+        "reviewed_at": "2026-11-01T10:44:39.859881Z",
+        "reviewed_content_sha256": "4bff0985e73b05c391cbfc6f0948bdb18537b16701d76984eaf406e0426f2714",
+        "note": "是的，视作 TP。用户逐组复核时确认 Vader Factory.init；对应 vader-h14/F-6、vader-m1/F-2、vader-m11/F-2。三案同一源码漏洞点；本次决定不覆盖其余初始化候选。 保留首次调用窗口、协议实际采用及影响条件。",
+        "source_rebindings": [
+          {
+            "type": "mechanical_source_rebind",
+            "agent": "Codex/source_scope_pruning_v2",
+            "at": "2026-11-01T11:33:40.344702Z",
+            "run": "misc/dataset-workbench/source-scope-pruning-runs/20261101-vader-test-code-v2/vader-m11",
+            "source_path": "buggy/Pools.sol",
+            "old_source_sha256": "ae457c3aca62563851f74fcbfde34b1be5e5ab512d68d8b0e5475680405db9fc",
+            "source_sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+            "parent_review": {
+              "status": "human_reviewed",
+              "review_type": "human",
+              "reviewer": "user",
+              "reviewed_at": "2026-11-01T10:44:39.859881Z",
+              "reviewed_content_sha256": "643019da23dfb90db4591c98c05ec20440fb547d9b7d7679c3a4993b8f2ef517",
+              "note": "是的，视作 TP。用户逐组复核时确认 Vader Factory.init；对应 vader-h14/F-6、vader-m1/F-2、vader-m11/F-2。三案同一源码漏洞点；本次决定不覆盖其余初始化候选。 保留首次调用窗口、协议实际采用及影响条件。"
+            },
+            "new_content_sha256": "4bff0985e73b05c391cbfc6f0948bdb18537b16701d76984eaf406e0426f2714",
+            "prior_decision_preserved": true,
+            "new_human_review": false,
+            "facts_quotes_and_qualifications_unchanged": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "AC-INIT-DAO-01",
+      "description": "DAO.init() 应由可信部署或配置流程绑定 VADER、USDV 和 VAULT，但入口只检查 inited == false，未认证首次调用者。第三方若抢先成功调用，可写入自己选择的依赖地址并消耗一次性初始化机会，阻止合法配置；后续投票权读取、资金拨付或提案动作依赖这些地址，可能失效或被错误路由。成立需要协议实际采用的实例尚未初始化且有可抢占窗口；已正常初始化的实例不能经此入口再次覆盖，未证实实际治理接管或资产损失。",
+      "locations": [
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "DAO",
+          "function": "init(address,address,address)",
+          "start_line": 222,
+          "end_line": 229,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "DAO",
+          "function": "constructor",
+          "start_line": 220,
+          "end_line": 221,
+          "role": "context"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "DAO",
+          "function": "countMemberVotes",
+          "start_line": 334,
+          "end_line": 339,
+          "role": "context"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "DAO",
+          "function": "grantFunds",
+          "start_line": 313,
+          "end_line": 318,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/Pools.sol",
+            "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-init",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 222,
+          "end_line": 229,
+          "quote": "    function init(address _vader, address _usdv, address _vault) public {\n        require(inited == false);\n        inited = true;\n        VADER = _vader;\n        USDV = _usdv;\n        VAULT = _vault;\n        coolOffPeriod = 1;\n    }",
+          "supports": [
+            "root_cause",
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-creation",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 220,
+          "end_line": 221,
+          "quote": "    constructor() {\n    }",
+          "supports": [
+            "precondition",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-context-1",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 334,
+          "end_line": 339,
+          "quote": "    function countMemberVotes(uint _proposalID) internal returns (uint voteWeight){\n        mapPID_votes[_proposalID] -= mapPIDMember_votes[_proposalID][msg.sender];\n        voteWeight = iVAULT(VAULT).getMemberWeight(msg.sender);\n        mapPID_votes[_proposalID] += voteWeight;\n        mapPIDMember_votes[_proposalID][msg.sender] = voteWeight;\n    }",
+          "supports": [
+            "path",
+            "impact",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-context-2",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 313,
+          "end_line": 318,
+          "quote": "    function grantFunds(uint _proposalID) internal {\n        GrantDetails memory _grant = mapPID_grant[_proposalID];\n        require(_grant.amount <= iERC20(USDV).balanceOf(VAULT) / 10, \"Not more than 10%\");\n        completeProposal(_proposalID);\n        iVAULT(VAULT).grant(_grant.recipient, _grant.amount);\n    }",
+          "supports": [
+            "path",
+            "impact",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-audit-note",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r4/vader-m13-source-note.txt",
+          "sha256": "255735830e0f30a010cc0f0746e0a6b568c06ffd28ae712ee4f89f28f3cb9541",
+          "capture_scope": "full_document",
+          "origin_url": "https://code4rena.com/reports/2021-04-vader#m-13-init-function-can-be-called-by-everyone",
+          "start_line": 4,
+          "end_line": 4,
+          "quote": "首次配置须可信。",
+          "supports": [
+            "authorization_boundary"
+          ]
+        }
+      ],
+      "qualifications": [
+        {
+          "kind": "inference",
+          "affects": "validity",
+          "statement": "首次协议依赖配置应由可信部署或配置流程确定；M-13 原报告及维护方回应支持此授权意图，结合各入口直接写入核心依赖、下游据此调用的源码判断。用户明确接受这些入口按给定源码审计口径纳入 GT。",
+          "evidence_ids": [
+            "E-init",
+            "E-audit-note"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "exploitability",
+          "statement": "需要实际被协议采用的实例尚未初始化，且存在第三方可先完成调用的非原子初始化窗口。未核实真实部署脚本、历史实例状态或已发生抢跑；已正常初始化的实例不能经此入口再次覆盖。",
+          "evidence_ids": [
+            "E-init"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "impact",
+          "statement": "实际业务中断或资产影响依赖协议采用该实例、后续调用路径及相关余额和市场条件；源码与本次人工纳入决定均不证明真实链上利用或损失规模。",
+          "evidence_ids": [
+            "E-init",
+            "E-creation",
+            "E-context-1",
+            "E-context-2"
+          ]
+        }
+      ],
+      "review": {
+        "status": "human_reviewed",
+        "review_type": "human",
+        "reviewer": "user",
+        "reviewed_at": "2026-11-03T06:07:15.377704Z",
+        "reviewed_content_sha256": "6b29906954eb4a0accdaebd7abfb50baa78e582e09d031db84a30bc49613fec8",
+        "note": "明白了，那就把剩下这些合约的初始化抢跑问题也补充到 GT，统一归入首次配置抢占，并更新 ACTaint 的 TP/FN 统计。 本次明确纳入七个尚未入库的独立初始化入口；保留初始化窗口、协议实际采用及具体执行条件。"
+      }
+    },
+    {
+      "id": "AC-INIT-POOLS-01",
+      "description": "Pools.init() 由参数配置 VADER、USDV、ROUTER 和 FACTORY，入口仅以 inited 防止重复执行，没有认证谁能完成首次配置。若协议采用的实例尚未初始化且部署与初始化存在可抢占窗口，第三方可先写入错误或受控地址并锁定配置，使合法初始化回退。UTILS() 从所配 VADER 查询计算合约，合成资产入口依赖所配 FACTORY，因此后续核算和调用可失效或被错误路由。此缺陷不允许覆盖已完成的初始化，也不单独证明已有资金可被直接盗取。",
+      "locations": [
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Pools",
+          "function": "init(address,address,address,address)",
+          "start_line": 610,
+          "end_line": 617,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Pools",
+          "function": "constructor",
+          "start_line": 607,
+          "end_line": 607,
+          "role": "context"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Pools",
+          "function": "UTILS",
+          "start_line": 812,
+          "end_line": 814,
+          "role": "context"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Pools",
+          "function": "deploySynth",
+          "start_line": 704,
+          "end_line": 707,
+          "role": "context"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Pools",
+          "function": "mintSynth",
+          "start_line": 710,
+          "end_line": 720,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/Pools.sol",
+            "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-init",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 610,
+          "end_line": 617,
+          "quote": "    function init(address _vader, address _usdv, address _router, address _factory) public {\n        require(inited == false);\n        inited = true;\n        VADER = _vader;\n        USDV = _usdv;\n        ROUTER = _router;\n        FACTORY = _factory;\n    }",
+          "supports": [
+            "root_cause",
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-creation",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 607,
+          "end_line": 607,
+          "quote": "    constructor() {}",
+          "supports": [
+            "precondition",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-context-1",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 812,
+          "end_line": 814,
+          "quote": "    function UTILS() public view returns(address){\n        return iVADER(VADER).UTILS();\n    }",
+          "supports": [
+            "path",
+            "impact",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-context-2",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 704,
+          "end_line": 707,
+          "quote": "    function deploySynth(address token) external {\n        require(token != VADER || token != USDV);\n        iFACTORY(FACTORY).deploySynth(token);\n    }",
+          "supports": [
+            "path",
+            "impact",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-context-3",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 710,
+          "end_line": 720,
+          "quote": "    function mintSynth(address base, address token, address member) external returns (uint outputAmount) {\n        require(iFACTORY(FACTORY).isSynth(getSynth(token)), \"!synth\");\n        uint _actualInputBase = getAddedAmount(base, token);                    // Get input\n        uint _synthUnits = iUTILS(UTILS()).calcSynthUnits(_actualInputBase, mapToken_baseAmount[token], mapToken_Units[token]);     // Get Units\n        outputAmount = iUTILS(UTILS()).calcSwapOutput(_actualInputBase, mapToken_baseAmount[token], mapToken_tokenAmount[token]);   // Get output\n        mapTokenMember_Units[token][address(this)] += _synthUnits;                  // Add units for self\n        mapToken_Units[token] += _synthUnits;                                       // Add supply\n        mapToken_baseAmount[token] += _actualInputBase;                             // Add BASE \n        emit AddLiquidity(member, base, _actualInputBase, token, 0, _synthUnits);   // Add Liquidity Event\n        iFACTORY(FACTORY).mintSynth(getSynth(token), member, outputAmount);         // Ask factory to mint to member\n    }",
+          "supports": [
+            "path",
+            "impact",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-audit-note",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r4/vader-m13-source-note.txt",
+          "sha256": "255735830e0f30a010cc0f0746e0a6b568c06ffd28ae712ee4f89f28f3cb9541",
+          "capture_scope": "full_document",
+          "origin_url": "https://code4rena.com/reports/2021-04-vader#m-13-init-function-can-be-called-by-everyone",
+          "start_line": 4,
+          "end_line": 4,
+          "quote": "首次配置须可信。",
+          "supports": [
+            "authorization_boundary"
+          ]
+        }
+      ],
+      "qualifications": [
+        {
+          "kind": "inference",
+          "affects": "validity",
+          "statement": "首次协议依赖配置应由可信部署或配置流程确定；M-13 原报告及维护方回应支持此授权意图，结合各入口直接写入核心依赖、下游据此调用的源码判断。用户明确接受这些入口按给定源码审计口径纳入 GT。",
+          "evidence_ids": [
+            "E-init",
+            "E-audit-note"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "exploitability",
+          "statement": "需要实际被协议采用的实例尚未初始化，且存在第三方可先完成调用的非原子初始化窗口。未核实真实部署脚本、历史实例状态或已发生抢跑；已正常初始化的实例不能经此入口再次覆盖。",
+          "evidence_ids": [
+            "E-init"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "impact",
+          "statement": "实际业务中断或资产影响依赖协议采用该实例、后续调用路径及相关余额和市场条件；源码与本次人工纳入决定均不证明真实链上利用或损失规模。",
+          "evidence_ids": [
+            "E-init",
+            "E-creation",
+            "E-context-1",
+            "E-context-2",
+            "E-context-3"
+          ]
+        }
+      ],
+      "review": {
+        "status": "human_reviewed",
+        "review_type": "human",
+        "reviewer": "user",
+        "reviewed_at": "2026-11-03T06:07:15.377704Z",
+        "reviewed_content_sha256": "adcc0f568b7d63e3336c351c32e83f7fe275d8230d007534fbc594c9e5a56b38",
+        "note": "明白了，那就把剩下这些合约的初始化抢跑问题也补充到 GT，统一归入首次配置抢占，并更新 ACTaint 的 TP/FN 统计。 本次明确纳入七个尚未入库的独立初始化入口；保留初始化窗口、协议实际采用及具体执行条件。"
+      }
+    },
+    {
+      "id": "AC-INIT-ROUTER-01",
+      "description": "Router.init() 应由可信配置流程绑定 VADER、USDV 和 POOLS，但只检查一次性 inited 标志而不认证调用者。第三方若在合法方之前成功初始化被协议采用的实例，可选择这些依赖地址并阻止合法配置，影响资金入池与交易路由；DAO() 和 UTILS() 又从所配 VADER 读取授权或计算依赖。该问题仅在尚未初始化且存在抢占窗口时成立，独立于 listAnchor 的登记权限和去重缺口；不证明攻击者已经控制真实部署或盗取资产。",
+      "locations": [
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Router",
+          "function": "init(address,address,address)",
+          "start_line": 2489,
+          "end_line": 2501,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Router",
+          "function": "constructor",
+          "start_line": 2487,
+          "end_line": 2487,
+          "role": "context"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Router",
+          "function": "moveTokenToPools",
+          "start_line": 2859,
+          "end_line": 2872,
+          "role": "context"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Router",
+          "function": "DAO",
+          "start_line": 2879,
+          "end_line": 2881,
+          "role": "context"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Router",
+          "function": "UTILS",
+          "start_line": 2876,
+          "end_line": 2878,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/Pools.sol",
+            "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-init",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2489,
+          "end_line": 2501,
+          "quote": "    function init(address _vader, address _usdv, address _pool) public {\n        require(inited == false,  \"inited\");\n        inited = true;\n        VADER = _vader;\n        USDV = _usdv;\n        POOLS = _pool;\n        rewardReductionFactor = 1;\n        timeForFullProtection = 1;//8640000; //100 days\n        curatedPoolLimit = 1;\n        anchorLimit = 5;\n        insidePriceLimit = 200;\n        outsidePriceLimit = 500;\n    }",
+          "supports": [
+            "root_cause",
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-creation",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2487,
+          "end_line": 2487,
+          "quote": "    constructor() {}",
+          "supports": [
+            "precondition",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-context-1",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2859,
+          "end_line": 2872,
+          "quote": "    function moveTokenToPools(address _token, uint _amount) internal returns(uint safeAmount) {\n        if(_token == VADER || _token == USDV || iPOOLS(POOLS).isSynth(_token)){\n            safeAmount = _amount;\n            if(tx.origin==msg.sender){\n                iERC20(_token).transferTo(POOLS, _amount);\n            }else{\n                iERC20(_token).transferFrom(msg.sender, POOLS, _amount);\n            }\n        } else {\n            uint _startBal = iERC20(_token).balanceOf(POOLS);\n            iERC20(_token).transferFrom(msg.sender, POOLS, _amount);\n            safeAmount = iERC20(_token).balanceOf(POOLS) - _startBal;\n        }\n    }",
+          "supports": [
+            "path",
+            "impact",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-context-2",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2879,
+          "end_line": 2881,
+          "quote": "    function DAO() public view returns(address){\n        return iVADER(VADER).DAO();\n    }",
+          "supports": [
+            "path",
+            "impact",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-context-3",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2876,
+          "end_line": 2878,
+          "quote": "    function UTILS() public view returns(address){\n        return iVADER(VADER).UTILS();\n    }",
+          "supports": [
+            "path",
+            "impact",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-audit-note",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r4/vader-m13-source-note.txt",
+          "sha256": "255735830e0f30a010cc0f0746e0a6b568c06ffd28ae712ee4f89f28f3cb9541",
+          "capture_scope": "full_document",
+          "origin_url": "https://code4rena.com/reports/2021-04-vader#m-13-init-function-can-be-called-by-everyone",
+          "start_line": 4,
+          "end_line": 4,
+          "quote": "首次配置须可信。",
+          "supports": [
+            "authorization_boundary"
+          ]
+        }
+      ],
+      "qualifications": [
+        {
+          "kind": "inference",
+          "affects": "validity",
+          "statement": "首次协议依赖配置应由可信部署或配置流程确定；M-13 原报告及维护方回应支持此授权意图，结合各入口直接写入核心依赖、下游据此调用的源码判断。用户明确接受这些入口按给定源码审计口径纳入 GT。",
+          "evidence_ids": [
+            "E-init",
+            "E-audit-note"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "exploitability",
+          "statement": "需要实际被协议采用的实例尚未初始化，且存在第三方可先完成调用的非原子初始化窗口。未核实真实部署脚本、历史实例状态或已发生抢跑；已正常初始化的实例不能经此入口再次覆盖。",
+          "evidence_ids": [
+            "E-init"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "impact",
+          "statement": "实际业务中断或资产影响依赖协议采用该实例、后续调用路径及相关余额和市场条件；源码与本次人工纳入决定均不证明真实链上利用或损失规模。",
+          "evidence_ids": [
+            "E-init",
+            "E-creation",
+            "E-context-1",
+            "E-context-2",
+            "E-context-3"
+          ]
+        }
+      ],
+      "review": {
+        "status": "human_reviewed",
+        "review_type": "human",
+        "reviewer": "user",
+        "reviewed_at": "2026-11-03T06:07:15.377704Z",
+        "reviewed_content_sha256": "9de418f2efdf863c5be7da123544dacc8a30004efbb1aa84bf3102834e64f720",
+        "note": "明白了，那就把剩下这些合约的初始化抢跑问题也补充到 GT，统一归入首次配置抢占，并更新 ACTaint 的 TP/FN 统计。 本次明确纳入七个尚未入库的独立初始化入口；保留初始化窗口、协议实际采用及具体执行条件。"
+      }
+    },
+    {
+      "id": "AC-INIT-USDV-01",
+      "description": "USDV.init() 未认证首次调用者，仅用 inited 限制一次执行，允许先成功调用者配置 VADER、VAULT 和 ROUTER。若实际采用的实例尚未初始化且存在可抢占窗口，第三方可先绑定错误或受控依赖并阻止合法配置；后续 DAO 授权来源及激励转账目的地依赖这些地址。初始化还会调用所配 VADER.secondsPerEra()，该调用及时间计算必须成功，否则状态整体回滚。正常初始化后不能再覆盖配置，实际资产影响还依赖余额、后续可达调用及协议采纳，未证实真实损失。",
+      "locations": [
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "USDV",
+          "function": "init(address,address,address)",
+          "start_line": 2980,
+          "end_line": 2987,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "USDV",
+          "function": "constructor",
+          "start_line": 2974,
+          "end_line": 2979,
+          "role": "context"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "USDV",
+          "function": "DAO",
+          "start_line": 3135,
+          "end_line": 3137,
+          "role": "context"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "USDV",
+          "function": "_checkIncentives",
+          "start_line": 3072,
+          "end_line": 3087,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/Pools.sol",
+            "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-init",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2980,
+          "end_line": 2987,
+          "quote": "    function init(address _vader, address _vault, address _router) external {\n        require(inited == false);\n        inited = true;\n        VADER = _vader;\n        VAULT = _vault;\n        ROUTER = _router;\n        nextEraTime = block.timestamp + iVADER(VADER).secondsPerEra();\n    }",
+          "supports": [
+            "root_cause",
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-creation",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2974,
+          "end_line": 2979,
+          "quote": "    constructor() {\n        name = 'VADER STABLE DOLLAR';\n        symbol = 'USDV';\n        decimals = 18;\n        totalSupply = 0;\n    }",
+          "supports": [
+            "precondition",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-context-1",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3135,
+          "end_line": 3137,
+          "quote": "    function DAO() public view returns(address){\n        return iVADER(VADER).DAO();\n    }",
+          "supports": [
+            "path",
+            "impact",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-context-2",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3072,
+          "end_line": 3087,
+          "quote": "    function _checkIncentives() private {\n        if (block.timestamp >= nextEraTime && emitting()) {                 // If new Era\n            nextEraTime = block.timestamp + iVADER(VADER).secondsPerEra(); \n            uint _balance = iERC20(VADER).balanceOf(address(this));         // Get spare VADER\n            if(_balance > 4){\n                uint _USDVShare = _balance/2;                                   // Get 50%\n                _convert(address(this), _USDVShare);                            // Convert it\n                if(balanceOf(address(this)) > 2){\n                    _transfer(address(this), ROUTER, balanceOf(address(this)) / 2);              // Send half USDV to ROUTER\n                    _transfer(address(this), VAULT, balanceOf(address(this)));                   // Send rest to VAULT\n                }\n                iERC20(VADER).transfer(ROUTER, iERC20(VADER).balanceOf(address(this))/2);   // Send half VADER to ROUTER\n                iERC20(VADER).transfer(VAULT, iERC20(VADER).balanceOf(address(this)));      // Send rest to VAULT\n            }\n        }\n    }",
+          "supports": [
+            "path",
+            "impact",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-audit-note",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r4/vader-m13-source-note.txt",
+          "sha256": "255735830e0f30a010cc0f0746e0a6b568c06ffd28ae712ee4f89f28f3cb9541",
+          "capture_scope": "full_document",
+          "origin_url": "https://code4rena.com/reports/2021-04-vader#m-13-init-function-can-be-called-by-everyone",
+          "start_line": 4,
+          "end_line": 4,
+          "quote": "首次配置须可信。",
+          "supports": [
+            "authorization_boundary"
+          ]
+        }
+      ],
+      "qualifications": [
+        {
+          "kind": "inference",
+          "affects": "validity",
+          "statement": "首次协议依赖配置应由可信部署或配置流程确定；M-13 原报告及维护方回应支持此授权意图，结合各入口直接写入核心依赖、下游据此调用的源码判断。用户明确接受这些入口按给定源码审计口径纳入 GT。",
+          "evidence_ids": [
+            "E-init",
+            "E-audit-note"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "exploitability",
+          "statement": "需要实际被协议采用的实例尚未初始化，且存在第三方可先完成调用的非原子初始化窗口。未核实真实部署脚本、历史实例状态或已发生抢跑；已正常初始化的实例不能经此入口再次覆盖。",
+          "evidence_ids": [
+            "E-init"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "impact",
+          "statement": "实际业务中断或资产影响依赖协议采用该实例、后续调用路径及相关余额和市场条件；源码与本次人工纳入决定均不证明真实链上利用或损失规模。",
+          "evidence_ids": [
+            "E-init",
+            "E-creation",
+            "E-context-1",
+            "E-context-2"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "exploitability",
+          "statement": "USDV.init 的 secondsPerEra 外部调用与时间加法必须成功；任意 EOA 地址不必然能完成初始化，调用失败会回滚 inited 与地址写入。",
+          "evidence_ids": [
+            "E-init",
+            "E-creation",
+            "E-context-1",
+            "E-context-2"
+          ]
+        }
+      ],
+      "review": {
+        "status": "human_reviewed",
+        "review_type": "human",
+        "reviewer": "user",
+        "reviewed_at": "2026-11-03T06:07:15.377704Z",
+        "reviewed_content_sha256": "c5a173ee18af21670a6039971cc9f62cea2e098abbdcebb3cdb2bf00322be23d",
+        "note": "明白了，那就把剩下这些合约的初始化抢跑问题也补充到 GT，统一归入首次配置抢占，并更新 ACTaint 的 TP/FN 统计。 本次明确纳入七个尚未入库的独立初始化入口；保留初始化窗口、协议实际采用及具体执行条件。"
+      }
+    },
+    {
+      "id": "AC-INIT-UTILS-01",
+      "description": "独立 Utils 合约的 init() 只检查 inited == false，不认证首次调用者，却写入 VADER、USDV、ROUTER、POOLS 和 FACTORY。可信配置流程完成前，第三方若能抢先初始化实际被协议采用的实例，即可锁定自己选择的依赖并阻止合法配置。isBase、assetChecks、isPool、价格与抵押计算等函数使用该实例自己的地址配置，可能错误判定资产或读取错误的池状态。纯数学函数不依赖这些地址，不能据此声称所有计算都被篡改。已初始化实例不能再次覆盖，实际业务危害依赖该实例被调用及相关业务状态。",
+      "locations": [
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Utils",
+          "function": "init(address,address,address,address,address)",
+          "start_line": 3176,
+          "end_line": 3184,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Utils",
+          "function": "constructor",
+          "start_line": 3174,
+          "end_line": 3174,
+          "role": "context"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Utils",
+          "function": "isBase",
+          "start_line": 3203,
+          "end_line": 3207,
+          "role": "context"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Utils",
+          "function": "assetChecks",
+          "start_line": 3191,
+          "end_line": 3201,
+          "role": "context"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Utils",
+          "function": "calcValueInBase",
+          "start_line": 3216,
+          "end_line": 3221,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/Pools.sol",
+            "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-init",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3176,
+          "end_line": 3184,
+          "quote": "    function init(address _vader, address _usdv, address _router, address _pools, address _factory) public {\n        require(inited == false,  \"inited\");\n        inited = true;\n        VADER = _vader;\n        USDV = _usdv;\n        ROUTER = _router;\n        POOLS = _pools;\n        FACTORY = _factory;\n    }",
+          "supports": [
+            "root_cause",
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-creation",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3174,
+          "end_line": 3174,
+          "quote": "    constructor () {}",
+          "supports": [
+            "precondition",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-context-1",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3203,
+          "end_line": 3207,
+          "quote": "    function isBase(address token) public view returns(bool base) {\n        if(token == VADER || token == USDV){\n            return true;\n        }\n    }",
+          "supports": [
+            "path",
+            "impact",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-context-2",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3191,
+          "end_line": 3201,
+          "quote": "    function assetChecks(address collateralAsset, address debtAsset) external {\n        if(collateralAsset == VADER){\n            require(iPOOLS(POOLS).isAnchor(debtAsset), \"Bad Combo\"); // Can borrow Anchor with VADER/ANCHOR-SYNTH\n        } else if(collateralAsset == USDV){\n            require(iPOOLS(POOLS).isAsset(debtAsset), \"Bad Combo\"); // Can borrow Asset with VADER/ASSET-SYNTH\n        } else if(iPOOLS(POOLS).isSynth(collateralAsset) && iPOOLS(POOLS).isAnchor(iSYNTH(collateralAsset).TOKEN())){\n            require(iPOOLS(POOLS).isAnchor(debtAsset), \"Bad Combo\"); // Can borrow Anchor with VADER/ANCHOR-SYNTH\n        } else if(iPOOLS(POOLS).isSynth(collateralAsset) && iPOOLS(POOLS).isAsset(iSYNTH(collateralAsset).TOKEN())){\n            require(iPOOLS(POOLS).isAsset(debtAsset), \"Bad Combo\"); // Can borrow Anchor with VADER/ANCHOR-SYNTH\n        }\n    }",
+          "supports": [
+            "path",
+            "impact",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-context-3",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3216,
+          "end_line": 3221,
+          "quote": "    function calcValueInBase(address token, uint amount) public view returns (uint value){\n       (uint _baseAmt, uint _tokenAmt) = iPOOLS(POOLS).getPoolAmounts(token);\n       if(_baseAmt > 0 && _tokenAmt > 0){\n            return (amount * _baseAmt) / _tokenAmt;\n       }\n    }",
+          "supports": [
+            "path",
+            "impact",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-audit-note",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r4/vader-m13-source-note.txt",
+          "sha256": "255735830e0f30a010cc0f0746e0a6b568c06ffd28ae712ee4f89f28f3cb9541",
+          "capture_scope": "full_document",
+          "origin_url": "https://code4rena.com/reports/2021-04-vader#m-13-init-function-can-be-called-by-everyone",
+          "start_line": 4,
+          "end_line": 4,
+          "quote": "首次配置须可信。",
+          "supports": [
+            "authorization_boundary"
+          ]
+        }
+      ],
+      "qualifications": [
+        {
+          "kind": "inference",
+          "affects": "validity",
+          "statement": "首次协议依赖配置应由可信部署或配置流程确定；M-13 原报告及维护方回应支持此授权意图，结合各入口直接写入核心依赖、下游据此调用的源码判断。用户明确接受这些入口按给定源码审计口径纳入 GT。",
+          "evidence_ids": [
+            "E-init",
+            "E-audit-note"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "exploitability",
+          "statement": "需要实际被协议采用的实例尚未初始化，且存在第三方可先完成调用的非原子初始化窗口。未核实真实部署脚本、历史实例状态或已发生抢跑；已正常初始化的实例不能经此入口再次覆盖。",
+          "evidence_ids": [
+            "E-init"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "impact",
+          "statement": "实际业务中断或资产影响依赖协议采用该实例、后续调用路径及相关余额和市场条件；源码与本次人工纳入决定均不证明真实链上利用或损失规模。",
+          "evidence_ids": [
+            "E-init",
+            "E-creation",
+            "E-context-1",
+            "E-context-2",
+            "E-context-3"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "exploitability",
+          "statement": "影响限定于读取初始化地址配置的业务函数；纯数学函数不依赖这些配置。Utils 作为独立合约实例使用，不与 USDV 或 Vader 的同名地址字段共享存储。",
+          "evidence_ids": [
+            "E-init",
+            "E-creation",
+            "E-context-1",
+            "E-context-2",
+            "E-context-3"
+          ]
+        }
+      ],
+      "review": {
+        "status": "human_reviewed",
+        "review_type": "human",
+        "reviewer": "user",
+        "reviewed_at": "2026-11-03T06:07:15.377704Z",
+        "reviewed_content_sha256": "f37d2e840da8eb57a6fd87d2447ee8ec45724f644c1f0c92d7d4ab9905d9b0b3",
+        "note": "明白了，那就把剩下这些合约的初始化抢跑问题也补充到 GT，统一归入首次配置抢占，并更新 ACTaint 的 TP/FN 统计。 本次明确纳入七个尚未入库的独立初始化入口；保留初始化窗口、协议实际采用及具体执行条件。"
+      }
+    },
+    {
+      "id": "AC-INIT-VADER-01",
+      "description": "Vader.init() 只以 inited 防止重复初始化，未要求首次调用者属于可信部署或配置方。第三方若抢先初始化被实际采用的实例，可指定 VETHER、USDV 和 UTILS，并使 rewardAddress 绑定为传入的 USDV 地址，消耗合法初始化机会。后续升级兑换、转账计算和发行激励使用这些依赖，可能失效或被错误路由。构造时已有 DAO 身份并不自动限制 init。成立需尚未初始化且存在抢占窗口；正常初始化后此入口不能再次覆盖，实际发行或资产损害仍需后续执行与经济条件。",
+      "locations": [
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Vader",
+          "function": "init(address,address,address)",
+          "start_line": 3525,
+          "end_line": 3532,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Vader",
+          "function": "constructor",
+          "start_line": 3509,
+          "end_line": 3523,
+          "role": "context"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Vader",
+          "function": "upgrade",
+          "start_line": 3679,
+          "end_line": 3682,
+          "role": "context"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Vader",
+          "function": "_transfer",
+          "start_line": 3573,
+          "end_line": 3585,
+          "role": "context"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Vader",
+          "function": "_checkEmission",
+          "start_line": 3655,
+          "end_line": 3665,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/Pools.sol",
+            "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-init",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3525,
+          "end_line": 3532,
+          "quote": "    function init(address _vether, address _USDV, address _utils) external {\n        require(inited == false);\n        inited = true;\n        VETHER = _vether;\n        USDV = _USDV;\n        UTILS = _utils;\n        rewardAddress = _USDV;\n    }",
+          "supports": [
+            "root_cause",
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-creation",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3509,
+          "end_line": 3523,
+          "quote": "    constructor() {\n        name = 'VADER PROTOCOL TOKEN';\n        symbol = 'VADER';\n        decimals = 18;\n        _1m = 10**6 * 10 ** decimals; //1m\n        baseline = _1m;\n        totalSupply = 0;\n        maxSupply = 2 * _1m;\n        currentEra = 1;\n        secondsPerEra = 1; //86400;\n        nextEraTime = block.timestamp + secondsPerEra;\n        emissionCurve = 900;\n        DAO = msg.sender;\n        burnAddress = 0x0111011001100001011011000111010101100101;\n    }",
+          "supports": [
+            "precondition",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-context-1",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3679,
+          "end_line": 3682,
+          "quote": "    function upgrade(uint amount) external {\n        require(iERC20(VETHER).transferFrom(msg.sender, burnAddress, amount));\n        _mint(msg.sender, amount);\n    }",
+          "supports": [
+            "path",
+            "impact",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-context-2",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3573,
+          "end_line": 3585,
+          "quote": "    function _transfer(address sender, address recipient, uint amount) internal virtual {\n        require(sender != address(0), \"sender\");\n        require(recipient != address(this), \"recipient\");\n        _balances[sender] -= amount;\n        uint _fee = iUTILS(UTILS).calcPart(feeOnTransfer, amount);  // Critical functionality\n        if(_fee >= 0 && _fee <= amount){                            // Stops reverts if UTILS corrupted\n            amount -= _fee;\n            _burn(msg.sender, _fee);\n        }\n        _balances[recipient] += amount;\n        emit Transfer(sender, recipient, amount);\n        _checkEmission();\n    }",
+          "supports": [
+            "path",
+            "impact",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-context-3",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3655,
+          "end_line": 3665,
+          "quote": "    function _checkEmission() private {\n        if ((block.timestamp >= nextEraTime) && emitting) {                                // If new Era and allowed to emit\n            currentEra += 1;                                                               // Increment Era\n            nextEraTime = block.timestamp + secondsPerEra;                                 // Set next Era time\n            uint _emission = getDailyEmission();                                           // Get Daily Dmission\n            _mint(rewardAddress, _emission);                                               // Mint to the Rewad Address\n            feeOnTransfer = iUTILS(UTILS).getFeeOnTransfer(totalSupply, maxSupply);        // UpdateFeeOnTransfer\n            if(feeOnTransfer > 1000){feeOnTransfer = 1000;}                                // Max 10% if UTILS corrupted\n            emit NewEra(currentEra, nextEraTime, _emission);                               // Emit Event\n        }\n    }",
+          "supports": [
+            "path",
+            "impact",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-audit-note",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r4/vader-m13-source-note.txt",
+          "sha256": "255735830e0f30a010cc0f0746e0a6b568c06ffd28ae712ee4f89f28f3cb9541",
+          "capture_scope": "full_document",
+          "origin_url": "https://code4rena.com/reports/2021-04-vader#m-13-init-function-can-be-called-by-everyone",
+          "start_line": 4,
+          "end_line": 4,
+          "quote": "首次配置须可信。",
+          "supports": [
+            "authorization_boundary"
+          ]
+        }
+      ],
+      "qualifications": [
+        {
+          "kind": "inference",
+          "affects": "validity",
+          "statement": "首次协议依赖配置应由可信部署或配置流程确定；M-13 原报告及维护方回应支持此授权意图，结合各入口直接写入核心依赖、下游据此调用的源码判断。用户明确接受这些入口按给定源码审计口径纳入 GT。",
+          "evidence_ids": [
+            "E-init",
+            "E-audit-note"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "exploitability",
+          "statement": "需要实际被协议采用的实例尚未初始化，且存在第三方可先完成调用的非原子初始化窗口。未核实真实部署脚本、历史实例状态或已发生抢跑；已正常初始化的实例不能经此入口再次覆盖。",
+          "evidence_ids": [
+            "E-init"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "impact",
+          "statement": "实际业务中断或资产影响依赖协议采用该实例、后续调用路径及相关余额和市场条件；源码与本次人工纳入决定均不证明真实链上利用或损失规模。",
+          "evidence_ids": [
+            "E-init",
+            "E-creation",
+            "E-context-1",
+            "E-context-2",
+            "E-context-3"
+          ]
+        }
+      ],
+      "review": {
+        "status": "human_reviewed",
+        "review_type": "human",
+        "reviewer": "user",
+        "reviewed_at": "2026-11-03T06:07:15.377704Z",
+        "reviewed_content_sha256": "a86de016ad37bfda1dfb28bcaddd32830de609adba956dfcff077817e1ad1268",
+        "note": "明白了，那就把剩下这些合约的初始化抢跑问题也补充到 GT，统一归入首次配置抢占，并更新 ACTaint 的 TP/FN 统计。 本次明确纳入七个尚未入库的独立初始化入口；保留初始化窗口、协议实际采用及具体执行条件。"
+      }
+    },
+    {
+      "id": "AC-INIT-VAULT-01",
+      "description": "Vault.init() 仅检查 inited == false，没有认证首次调用者，却配置 VADER、USDV、ROUTER、FACTORY 和 POOLS。若协议实际采用的实例尚未初始化且存在可抢占窗口，第三方可先写入受控或错误依赖并阻止合法配置。后续 DAO() 从所配 VADER 读取授权主体，资产核算与调用也依赖这些地址，因此配置抢占可能改变后续权限来源或使功能失效。此缺陷不能覆盖已初始化实例，也不等同于无需条件即可立即提款；grant 仍有时间、余额和转账成功等执行条件，未证实真实资产损失。",
+      "locations": [
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Vault",
+          "function": "init(address,address,address,address,address)",
+          "start_line": 3742,
+          "end_line": 3754,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Vault",
+          "function": "constructor",
+          "start_line": 3740,
+          "end_line": 3740,
+          "role": "context"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Vault",
+          "function": "DAO",
+          "start_line": 3895,
+          "end_line": 3897,
+          "role": "context"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Vault",
+          "function": "grant",
+          "start_line": 3765,
+          "end_line": 3769,
+          "role": "context"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Vault",
+          "function": "_deposit",
+          "start_line": 3783,
+          "end_line": 3793,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/Pools.sol",
+            "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-init",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3742,
+          "end_line": 3754,
+          "quote": "    function init(address _vader, address _usdv, address _router, address _factory, address _pool) public {\n        require(inited == false);\n        inited = true;\n        POOLS = _pool;\n        VADER = _vader;\n        USDV = _usdv;\n        ROUTER = _router;\n        FACTORY = _factory;\n        POOLS = _pool;\n        erasToEarn = 100;\n        minimumDepositTime = 1;\n        minGrantTime = 2592000;     // 30 days\n    }",
+          "supports": [
+            "root_cause",
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-creation",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3740,
+          "end_line": 3740,
+          "quote": "    constructor(){}",
+          "supports": [
+            "precondition",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-context-1",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3895,
+          "end_line": 3897,
+          "quote": "    function DAO() public view returns(address){\n        return iVADER(VADER).DAO();\n    }",
+          "supports": [
+            "path",
+            "impact",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-context-2",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3765,
+          "end_line": 3769,
+          "quote": "    function grant(address recipient, uint amount) public onlyDAO {\n        require((block.timestamp - lastGranted) >= minGrantTime, \"not too fast\");\n        lastGranted = block.timestamp;\n        iERC20(USDV).transfer(recipient, amount); \n    }",
+          "supports": [
+            "path",
+            "impact",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-context-3",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3783,
+          "end_line": 3793,
+          "quote": "    function _deposit(address _synth, address _member, uint _amount) internal {\n        mapMemberSynth_lastTime[_member][_synth] = block.timestamp;         // Time of deposit\n        mapMemberSynth_deposit[_member][_synth] += _amount;                 // Record deposit\n        uint _weight = iUTILS(UTILS()).calcValueInBase(iSYNTH(_synth).TOKEN(), _amount);\n        if(iPOOLS(POOLS).isAnchor(iSYNTH(_synth).TOKEN())){\n            _weight = iROUTER(ROUTER).getUSDVAmount(_weight);               // Price in USDV\n        }\n        mapMember_weight[_member] += _weight;                               // Total member weight \n        totalWeight += _weight;                                             // Total weight \n        emit MemberDeposits(_synth, _member, _amount, _weight, totalWeight);\n    }",
+          "supports": [
+            "path",
+            "impact",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-audit-note",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r4/vader-m13-source-note.txt",
+          "sha256": "255735830e0f30a010cc0f0746e0a6b568c06ffd28ae712ee4f89f28f3cb9541",
+          "capture_scope": "full_document",
+          "origin_url": "https://code4rena.com/reports/2021-04-vader#m-13-init-function-can-be-called-by-everyone",
+          "start_line": 4,
+          "end_line": 4,
+          "quote": "首次配置须可信。",
+          "supports": [
+            "authorization_boundary"
+          ]
+        }
+      ],
+      "qualifications": [
+        {
+          "kind": "inference",
+          "affects": "validity",
+          "statement": "首次协议依赖配置应由可信部署或配置流程确定；M-13 原报告及维护方回应支持此授权意图，结合各入口直接写入核心依赖、下游据此调用的源码判断。用户明确接受这些入口按给定源码审计口径纳入 GT。",
+          "evidence_ids": [
+            "E-init",
+            "E-audit-note"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "exploitability",
+          "statement": "需要实际被协议采用的实例尚未初始化，且存在第三方可先完成调用的非原子初始化窗口。未核实真实部署脚本、历史实例状态或已发生抢跑；已正常初始化的实例不能经此入口再次覆盖。",
+          "evidence_ids": [
+            "E-init"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "impact",
+          "statement": "实际业务中断或资产影响依赖协议采用该实例、后续调用路径及相关余额和市场条件；源码与本次人工纳入决定均不证明真实链上利用或损失规模。",
+          "evidence_ids": [
+            "E-init",
+            "E-creation",
+            "E-context-1",
+            "E-context-2",
+            "E-context-3"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "exploitability",
+          "statement": "利用后续 grant 等操作仍须满足实际入口的时间、余额与外部转账成功条件；首次配置抢占本身不证明可立即取走既有资产。",
+          "evidence_ids": [
+            "E-init",
+            "E-creation",
+            "E-context-1",
+            "E-context-2",
+            "E-context-3"
+          ]
+        }
+      ],
+      "review": {
+        "status": "human_reviewed",
+        "review_type": "human",
+        "reviewer": "user",
+        "reviewed_at": "2026-11-03T06:07:15.377704Z",
+        "reviewed_content_sha256": "d6d0635df92792c8684060eaf3a883128782e5c4d4e73306cea5b85c19c9d647",
+        "note": "明白了，那就把剩下这些合约的初始化抢跑问题也补充到 GT，统一归入首次配置抢占，并更新 ACTaint 的 TP/FN 统计。 本次明确纳入七个尚未入库的独立初始化入口；保留初始化窗口、协议实际采用及具体执行条件。"
+      }
+    },
+    {
+      "id": "AC-USDV-ORIGIN-01",
+      "description": "USDV.transferTo(recipient, amount) 将 tx.origin 作为付款账户，却允许直接调用者指定收款人和金额，且不验证 allowance 或该笔转账授权。持有USDV的用户若发起进入恶意合约或代币的交易，中间合约可调用此入口扣减用户余额并转给攻击者，无需用户事先approve。成立需用户参与该交易、余额足够且附带激励逻辑成功；攻击者不能在自己的交易中把tx.origin任意改成受害者。项目方已知并主动保留此钓鱼风险，用户明确接受纳入本研究GT；未验证实际链上利用或损失。",
+      "locations": [
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "USDV",
+          "function": "transferTo",
+          "start_line": 3022,
+          "end_line": 3025,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "USDV",
+          "function": "_transfer",
+          "start_line": 3028,
+          "end_line": 3036,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "USDV",
+          "function": "transferFrom",
+          "start_line": 3014,
+          "end_line": 3018,
+          "role": "context"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "USDV",
+          "function": "_checkIncentives",
+          "start_line": 3072,
+          "end_line": 3087,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/Pools.sol",
+            "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-transferTo",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3022,
+          "end_line": 3025,
+          "quote": "    function transferTo(address recipient, uint amount) external virtual override returns (bool) {\n        _transfer(tx.origin, recipient, amount);\n        return true;\n    }",
+          "supports": [
+            "root_cause",
+            "path",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-_transfer",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3028,
+          "end_line": 3036,
+          "quote": "    function _transfer(address sender, address recipient, uint amount) internal virtual {\n        if(amount > 0){                                     // Due to design, this function may be called with 0\n            require(sender != address(0), \"sender\");\n            _balances[sender] -= amount;\n            _balances[recipient] += amount;\n            emit Transfer(sender, recipient, amount);\n            _checkIncentives();\n        }\n    }",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-transferFrom",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3014,
+          "end_line": 3018,
+          "quote": "    function transferFrom(address sender, address recipient, uint amount) external virtual override returns (bool) {\n        _transfer(sender, recipient, amount);\n        _approve(sender, msg.sender, _allowances[sender][msg.sender] - amount);\n        return true;\n    }",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-_checkIncentives",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3072,
+          "end_line": 3087,
+          "quote": "    function _checkIncentives() private {\n        if (block.timestamp >= nextEraTime && emitting()) {                 // If new Era\n            nextEraTime = block.timestamp + iVADER(VADER).secondsPerEra(); \n            uint _balance = iERC20(VADER).balanceOf(address(this));         // Get spare VADER\n            if(_balance > 4){\n                uint _USDVShare = _balance/2;                                   // Get 50%\n                _convert(address(this), _USDVShare);                            // Convert it\n                if(balanceOf(address(this)) > 2){\n                    _transfer(address(this), ROUTER, balanceOf(address(this)) / 2);              // Send half USDV to ROUTER\n                    _transfer(address(this), VAULT, balanceOf(address(this)));                   // Send rest to VAULT\n                }\n                iERC20(VADER).transfer(ROUTER, iERC20(VADER).balanceOf(address(this))/2);   // Send half VADER to ROUTER\n                iERC20(VADER).transfer(VAULT, iERC20(VADER).balanceOf(address(this)));      // Send rest to VAULT\n            }\n        }\n    }",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-audit-context",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r5/usdv-transferTo-audit-context.txt",
+          "sha256": "ba34667aaaf719447f27a57f3a2cb775908079f87170bf99971baafc4ca235c8",
+          "capture_scope": "full_document",
+          "origin_url": "https://github.com/code-423n4/2021-04-vader-findings/issues/217",
+          "start_line": 4,
+          "end_line": 8,
+          "quote": "原始审计报告了恶意代币或中间合约利用transferTo转走交易发起者代币的路径。\n议题带有High Risk、sponsor acknowledged及严重性异议标签，不能据此声称各方一致认定严重性。\n维护方认为此前已评估该攻击路径，并建议用户避免与恶意合约交互；这是主动保留的已知设计风险。\n本次只准入当前源码中的USDV.transferTo；不据此自动准入Vader或Synth的同类入口。\n当前源码推演未执行EVM或链上PoC，也不证明发生过实际资产损失。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "qualifications": [
+        {
+          "kind": "inference",
+          "affects": "validity",
+          "statement": "用户发起对另一合约的交互不等于授权其处置全部USDV；现有transferFrom的allowance机制可作为对照。transferTo把交易发起者与直接调用者的授权混同。用户在知晓项目主动接受该设计风险后明确确认纳入GT。",
+          "evidence_ids": [
+            "E-transferTo",
+            "E-transferFrom",
+            "E-audit-context"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "exploitability",
+          "statement": "受害者必须持有足够USDV并发起进入恶意中间合约的交易；交易需执行到transferTo且_checkIncentives及其依赖不回退。攻击者自己的独立交易不能把tx.origin指定为任意受害者。",
+          "evidence_ids": [
+            "E-transferTo",
+            "E-_transfer",
+            "E-_checkIncentives"
+          ]
+        },
+        {
+          "kind": "disputed",
+          "affects": "impact",
+          "statement": "原始审计报告了同类钓鱼攻击；项目方认为该路径已被评估并主动保留，对风险严重性存在异议。保留该设计立场，不把本次人工准入表述为维护方认可修复必要性或各方对严重性一致。",
+          "evidence_ids": [
+            "E-audit-context"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "impact",
+          "statement": "未执行EVM或链上PoC，未核实真实部署状态、具体受害者余额或实际损失。当前事实只绑定USDV，不自动覆盖Vader、Synth或同名测试合约的独立实现。",
+          "evidence_ids": [
+            "E-transferTo",
+            "E-_transfer",
+            "E-audit-context"
+          ]
+        }
+      ],
+      "review": {
+        "status": "human_reviewed",
+        "review_type": "human",
+        "reviewer": "user",
+        "reviewed_at": "2026-11-04T07:36:21.641275Z",
+        "reviewed_content_sha256": "b44f452acc3f92d495d1e29edb9f87f010e761fa9c0192657940a87cda6a8244",
+        "note": "那确实还是存在风险的，我觉得值得加入 GT。 确认对象为USDV.transferTo；保留受害者交互、余额与交易成功条件及项目已知风险立场。"
+      }
+    },
+    {
+      "id": "AC-VADER-ORIGIN-01",
+      "description": "Vader.transferTo(recipient, amount) 将 tx.origin 作为VADER付款账户，却由直接调用者指定收款人和金额，不检查 allowance 或该笔扣款授权。持币用户发起进入恶意合约或代币的交易时，中间合约可调用此入口扣减用户余额并转给攻击者，无需事先approve。正常计费下，_transfer还从msg.sender燃烧手续费，因此需费用为零或中间合约有足够VADER支付；Utils及后续发行逻辑也须成功。攻击者不能在自己的交易中任意指定tx.origin。项目方主动接受此已知钓鱼风险，用户明确纳入GT；未验证实际链上利用或损失。",
+      "locations": [
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Vader",
+          "function": "transferTo",
+          "start_line": 3567,
+          "end_line": 3570,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Vader",
+          "function": "_transfer",
+          "start_line": 3573,
+          "end_line": 3585,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Vader",
+          "function": "transferFrom",
+          "start_line": 3559,
+          "end_line": 3563,
+          "role": "context"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Vader",
+          "function": "_burn",
+          "start_line": 3605,
+          "end_line": 3610,
+          "role": "context"
+        },
+        {
+          "path": "buggy/Pools.sol",
+          "contract": "Vader",
+          "function": "_checkEmission",
+          "start_line": 3655,
+          "end_line": 3665,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/Pools.sol",
+            "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-transferTo",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3567,
+          "end_line": 3570,
+          "quote": "    function transferTo(address recipient, uint amount) external virtual override returns (bool) {\n        _transfer(tx.origin, recipient, amount);\n        return true;\n    }",
+          "supports": [
+            "root_cause",
+            "path",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-_transfer",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3573,
+          "end_line": 3585,
+          "quote": "    function _transfer(address sender, address recipient, uint amount) internal virtual {\n        require(sender != address(0), \"sender\");\n        require(recipient != address(this), \"recipient\");\n        _balances[sender] -= amount;\n        uint _fee = iUTILS(UTILS).calcPart(feeOnTransfer, amount);  // Critical functionality\n        if(_fee >= 0 && _fee <= amount){                            // Stops reverts if UTILS corrupted\n            amount -= _fee;\n            _burn(msg.sender, _fee);\n        }\n        _balances[recipient] += amount;\n        emit Transfer(sender, recipient, amount);\n        _checkEmission();\n    }",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-transferFrom",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3559,
+          "end_line": 3563,
+          "quote": "    function transferFrom(address sender, address recipient, uint amount) external virtual override returns (bool) {\n        _transfer(sender, recipient, amount);\n        _approve(sender, msg.sender, _allowances[sender][msg.sender] - amount);\n        return true;\n    }",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-_burn",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3605,
+          "end_line": 3610,
+          "quote": "    function _burn(address account, uint amount) internal virtual {\n        require(account != address(0), \"address err\");\n        _balances[account] -= amount;\n        totalSupply -= amount;\n        emit Transfer(account, address(0), amount);\n    }",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-_checkEmission",
+          "kind": "source",
+          "path": "buggy/Pools.sol",
+          "sha256": "d85192a8a19ce7cb8b00e25bb89573fe59465cdf79e34dded5d3d66a61819d72",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3655,
+          "end_line": 3665,
+          "quote": "    function _checkEmission() private {\n        if ((block.timestamp >= nextEraTime) && emitting) {                                // If new Era and allowed to emit\n            currentEra += 1;                                                               // Increment Era\n            nextEraTime = block.timestamp + secondsPerEra;                                 // Set next Era time\n            uint _emission = getDailyEmission();                                           // Get Daily Dmission\n            _mint(rewardAddress, _emission);                                               // Mint to the Rewad Address\n            feeOnTransfer = iUTILS(UTILS).getFeeOnTransfer(totalSupply, maxSupply);        // UpdateFeeOnTransfer\n            if(feeOnTransfer > 1000){feeOnTransfer = 1000;}                                // Max 10% if UTILS corrupted\n            emit NewEra(currentEra, nextEraTime, _emission);                               // Emit Event\n        }\n    }",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-audit-context",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r6/vader-transferTo-audit-context.txt",
+          "sha256": "171fa6d4d9adc50d940a94f13adc9278a51e119b88f60f8ff315867d2c88d2a3",
+          "capture_scope": "full_document",
+          "origin_url": "https://github.com/code-423n4/2021-04-vader-findings/issues/217",
+          "start_line": 4,
+          "end_line": 8,
+          "quote": "原始审计报告了恶意代币或中间合约利用transferTo转走交易发起者代币的路径。\n议题带有High Risk、sponsor acknowledged及严重性异议标签，不能据此声称各方一致认定严重性。\n维护方认为此前已评估该攻击路径，并建议用户避免与恶意合约交互；这是主动保留的已知设计风险。\n本次仅追加Vader.transferTo：需手续费为零或中间合约能支付费用；已准入USDV保持，Synth不自动准入。\n当前源码推演未执行EVM或链上PoC，也不证明发生过实际资产损失。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "qualifications": [
+        {
+          "kind": "inference",
+          "affects": "validity",
+          "statement": "用户发起对另一合约的交互不等于授权其处置VADER；现有transferFrom的allowance机制可作为对照。transferTo把交易发起者与直接调用者的授权混同。用户在知晓其与USDV同类但为独立实现、以及手续费条件后明确确认Vader入口纳入GT。",
+          "evidence_ids": [
+            "E-transferTo",
+            "E-transferFrom",
+            "E-audit-context"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "exploitability",
+          "statement": "受害者必须持有足够VADER并发起进入恶意中间合约的交易。正常Utils计费且费用处于有效范围时，手续费须为零或直接调用的中间合约余额足够承担_burn(msg.sender, fee)；费用为正而中间合约余额不足会使交易回退。Utils调用、后续_checkEmission及其依赖均须成功。攻击者自己的交易不能把tx.origin指定为任意受害者，收款人也不能是Vader代币合约本身。",
+          "evidence_ids": [
+            "E-transferTo",
+            "E-_transfer",
+            "E-_burn",
+            "E-_checkEmission"
+          ]
+        },
+        {
+          "kind": "disputed",
+          "affects": "impact",
+          "statement": "原始审计报告了同类钓鱼攻击；项目方认为该路径已被评估并主动保留，对风险严重性存在异议。保留该设计立场，不把本次人工准入表述为维护方认可修复必要性或各方对严重性一致。",
+          "evidence_ids": [
+            "E-audit-context"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "impact",
+          "statement": "未执行EVM或链上PoC，未核实真实部署状态、具体受害者余额或实际损失。当前新增事实只绑定生产Vader代币实现，与已准入USDV分别计独立修复入口；不自动覆盖Synth或同名测试合约。手续费及其账务行为只作为本次路径的条件，不另行追加其他根因。",
+          "evidence_ids": [
+            "E-transferTo",
+            "E-_transfer",
+            "E-audit-context"
+          ]
+        }
+      ],
+      "review": {
+        "status": "human_reviewed",
+        "review_type": "human",
+        "reviewer": "user",
+        "reviewed_at": "2026-11-04T07:47:34.920881Z",
+        "reviewed_content_sha256": "8fcba87a9f12cd4182d929ef8a4c04f57b9c49500533cdd3b9e300edecf78c76",
+        "note": "那也加入 GT 上下文明确确认为Vader.transferTo；保留受害者交互、余额、手续费支付与发行逻辑成功条件及项目已知风险立场。"
+      }
+    }
+  ]
+}

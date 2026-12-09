@@ -1,0 +1,142 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed the supplied Solidity sources for role, ownership, quorum, vault, claim, collateral and administrative authorization boundaries, using the supplied historical EVM semantics.",
+  "findings": [
+    {
+      "id": "AUTH-001",
+      "title": "Authorized pool-address updates always revert",
+      "authorization_rule": "The default administrator is explicitly permitted to update the address of an existing pool.",
+      "rule_basis": "Explicit requirement in unit_011.sol lines 49–54, implemented by updatePoolAddress and its role restriction.",
+      "locations": [
+        {
+          "file": "unit_011.sol",
+          "line": 55,
+          "evidence": "updatePoolAddress requires onlyExistingPoolId(_poolId) and onlyRole(DEFAULT_ADMIN_ROLE)."
+        },
+        {
+          "file": "unit_011.sol",
+          "line": 62,
+          "evidence": "The update calls verifyNewPool(_poolId, _newPoolAddress)."
+        },
+        {
+          "file": "unit_011.sol",
+          "line": 281,
+          "evidence": "verifyNewPool reverts whenever isExistingPoolId(_poolId) is true."
+        }
+      ],
+      "reachable_path": [
+        "An administrator calls updatePoolAddress for a registered pool with a nonzero replacement address and matching registry POOL_ID.",
+        "onlyExistingPoolId succeeds.",
+        "verifyNewPool rejects that same existing pool ID.",
+        "The transaction reverts before updating poolAddressById."
+      ],
+      "preconditions": [
+        "A pool has been registered.",
+        "The caller holds DEFAULT_ADMIN_ROLE."
+      ],
+      "impact": "The expressly supported administrative operation cannot complete for any pool ID.",
+      "counterevidence_considered": [
+        "An unregistered ID cannot bypass the contradiction because onlyExistingPoolId rejects it.",
+        "A matching replacement registry does not help because the existing-ID condition independently rejects the update.",
+        "Replacing the entire PoolUtils configuration is not completion of the promised pool-address update."
+      ],
+      "root_cause": "An insertion-only uniqueness check is reused for an operation that requires an existing resource.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-002",
+      "title": "Initial administrator is omitted from the administrator handover record",
+      "authorization_rule": "updateAdmin implements a handover that grants the new administrator and revokes the recorded previous administrator.",
+      "rule_basis": "Source-supported inference from the explicit oldAdmin lookup and revocation in unit_014.sol lines 176–182, together with the initial administrator grant.",
+      "locations": [
+        {
+          "file": "unit_014.sol",
+          "line": 85,
+          "evidence": "initialize grants DEFAULT_ADMIN_ROLE to _admin but never initializes accountsMap[ADMIN]."
+        },
+        {
+          "file": "unit_014.sol",
+          "line": 176,
+          "evidence": "updateAdmin reads oldAdmin from accountsMap[ADMIN], records the replacement, and revokes oldAdmin."
+        },
+        {
+          "file": "unit_020.sol",
+          "line": 37,
+          "evidence": "Vault initialization obtains owner from staderConfig.getAdmin() and rejects a zero owner."
+        }
+      ],
+      "reachable_path": [
+        "Initialize StaderConfig with administrator A.",
+        "A calls updateAdmin(B) as the first administrator update.",
+        "oldAdmin is zero, so B receives the role while revocation targets zero rather than A.",
+        "A retains administrative access after the handover."
+      ],
+      "preconditions": [
+        "The first updateAdmin call changes the administrator to an address different from the initial administrator.",
+        "The initial administrator has not separately renounced or had its role revoked."
+      ],
+      "impact": "The first handover fails to revoke the initial administrator. Separately, getAdmin remains zero before an updateAdmin call, causing factory-created vault initialization and dependent onboarding operations to revert.",
+      "counterevidence_considered": [
+        "AccessControl legitimately supports multiple administrators; this finding concerns the specific predecessor revocation implemented by updateAdmin, not a general single-administrator requirement.",
+        "Explicit revokeRole or renounceRole can remove A, but updateAdmin does not perform its intended predecessor revocation.",
+        "Calling updateAdmin(A) first initializes the record and avoids the subsequent handover failure; no supplied setup requires that workaround."
+      ],
+      "root_cause": "Initialization populates the administrator role but not the administrator identity record used by handover and vault ownership.",
+      "confidence": "medium"
+    },
+    {
+      "id": "AUTH-003",
+      "title": "Third parties can exhaust another user's withdrawal-request quota",
+      "authorization_rule": "A user's bounded outstanding-request capacity should not be exhaustible by another caller without that user's authorization.",
+      "rule_basis": "Source-supported inference from the explicitly per-user non-redeemed request cap and owner-only redemption. Sponsoring a withdrawal is supported, but also consumes the recipient's scarce request capacity.",
+      "locations": [
+        {
+          "file": "unit_018.sol",
+          "line": 31,
+          "evidence": "maxNonRedeemedUserRequestCount is described as an upper cap on user non-redeemed withdrawal requests."
+        },
+        {
+          "file": "unit_018.sol",
+          "line": 94,
+          "evidence": "requestWithdraw accepts an arbitrary _owner, checks that owner's quota, takes tokens from msg.sender, and appends to the owner's request list."
+        },
+        {
+          "file": "unit_018.sol",
+          "line": 164,
+          "evidence": "Only the owner can claim a request, and only after finalization."
+        }
+      ],
+      "reachable_path": [
+        "A caller funds and approves valid withdrawals naming another user as _owner.",
+        "Each successful request consumes one slot in that user's requestIdsByUserAddress.",
+        "The caller fills the remaining slots up to maxNonRedeemedUserRequestCount.",
+        "The user's own otherwise valid requestWithdraw call reverts with MaxLimitOnWithdrawRequestCountReached."
+      ],
+      "preconditions": [
+        "Withdrawals are unpaused and the attacker has sufficient ETHx and allowance.",
+        "Each sponsored request satisfies the configured amount limits.",
+        "The targeted user has not redeemed enough requests to restore capacity."
+      ],
+      "impact": "An unrelated caller can block a user's new withdrawal requests until the user can finalize and redeem unsolicited requests, and can repeat the interference.",
+      "counterevidence_considered": [
+        "The attacker spends its own tokens; this is not unauthorized token spending.",
+        "Arbitrary recipient sponsorship is a legitimate workflow, but no recipient approval protects the separate per-user quota it consumes.",
+        "The victim receives the withdrawal proceeds and can eventually recover slots, so the denial is recoverable rather than permanent.",
+        "Finalization delay and funding requirements prevent immediate unconditional cleanup."
+      ],
+      "root_cause": "A caller-selected recipient is charged a bounded authorization resource without recipient consent or a separate sponsored-request allowance.",
+      "confidence": "medium"
+    }
+  ],
+  "uncertainties": [
+    "Deployment configuration, role assignments and initialization sequencing were not supplied; actual exposure and use of administrative workarounds are unknown.",
+    "External SD token, deposit contract, Rated oracle and proof-of-reserve feed implementations are absent.",
+    "Differing pause checks do not alone establish a broader pause-policy violation.",
+    "No unprivileged path to SELFDESTRUCT was established: VaultProxy's constructor locks implementation initialization, and factory clones are initialized atomically."
+  ],
+  "coverage_limits": [
+    "Source-level review only; no tools, compilation or execution tests were used.",
+    "Assessment covers authorization and supported operation entitlements, not every accounting, economic or availability defect.",
+    "No deployment or current-exposure claims are made."
+  ]
+}

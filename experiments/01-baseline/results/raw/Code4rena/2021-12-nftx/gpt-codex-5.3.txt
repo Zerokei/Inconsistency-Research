@@ -1,0 +1,70 @@
+I found **2 access-control issues** in the provided flattened file.
+
+---
+
+### 1) `assignFees()` — `NFTXVaultFactoryUpgradeable`
+**Location:** `NFTXVaultFactoryUpgradeable.sol`, function `assignFees` (in `NFTXVaultFactoryUpgradeable` contract, around the function block right after `__NFTXVaultFactory_init`).
+
+**Why this is an access-control issue:**
+- `assignFees()` modifies critical protocol-wide fee state:
+  - `factoryMintFee`
+  - `factoryRandomRedeemFee`
+  - `factoryTargetRedeemFee`
+  - `factoryRandomSwapFee`
+  - `factoryTargetSwapFee`
+- But it has **no `onlyOwner`** (or equivalent) restriction.
+- Any external account can call it when `factoryMintFee == 0 && factoryTargetRedeemFee == 0`, and force-reset fees to hardcoded defaults.
+
+**Impact:**
+- Unauthorized party can override intended fee configuration (if those two checked fees are zero), causing governance bypass / griefing.
+
+**PoC (conceptual):**
+```solidity
+// Preconditions: owner sets mint and targetRedeem fee to 0 (or uninitialized state has 0)
+factory.setFactoryFees(0, 0, 0, 0, 0); // owner action
+
+// Attacker (any EOA, non-owner):
+factory.assignFees();
+
+// Result: fees are now forced to 0.1 / 0.05 / 0.1 / 0.05 / 0.1 ether
+assert(factory.factoryMintFee() == 0.1 ether);
+```
+
+---
+
+### 2) `assignDefaultFeatures()` — `NFTXVaultUpgradeable`
+**Location:** `NFTXVaultFactoryUpgradeable.sol`, function `assignDefaultFeatures` (in `NFTXVaultUpgradeable` contract, near `setVaultFeatures`).
+
+**Why this is an access-control issue:**
+- This function updates vault feature flags:
+  - `enableRandomSwap`
+  - `enableTargetSwap`
+- It does **not** use normal vault privilege model (`onlyPrivileged()` = manager/owner).
+- Instead, it grants special authority to a **hardcoded external address**:
+  ```solidity
+  require(msg.sender == 0xDEA9...346a, "Not dev");
+  ```
+- This is effectively a backdoor/hidden privileged role outside owner/manager governance.
+
+**Impact:**
+- If that hardcoded key is compromised or not controlled by protocol governance, attacker can alter vault operation flags without owner/manager approval.
+- Breaks expected access-control boundaries.
+
+**PoC (conceptual):**
+```solidity
+// Assume manager configured custom features.
+vault.setVaultFeatures(true, false, false, true, true); // manager
+
+// Hardcoded dev address calls:
+vault.assignDefaultFeatures();
+
+// Result: swap flags forcibly overwritten:
+// enableRandomSwap = enableRandomRedeem (false)
+// enableTargetSwap = enableTargetRedeem (false)
+```
+
+---
+
+## Summary (vulnerable functions)
+1. **`assignFees()`** (NFTXVaultFactoryUpgradeable): missing owner restriction on global fee mutation.  
+2. **`assignDefaultFeatures()`** (NFTXVaultUpgradeable): hardcoded privileged caller bypasses owner/manager model for feature mutation.

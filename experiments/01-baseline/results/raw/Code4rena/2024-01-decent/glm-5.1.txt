@@ -1,0 +1,133 @@
+## Access Control Analysis of UTB.sol
+
+After analyzing the contract, I've identified a critical access control issue in the `receiveFromBridge` function.
+
+### Vulnerability Found
+
+**Function: `receiveFromBridge` (lines ~246-253)**
+
+```solidity
+function receiveFromBridge(
+    SwapInstructions memory postBridge,
+    address target,
+    address paymentOperator,
+    bytes memory payload,
+    address payable refund
+) public {
+    _swapAndExecute(postBridge, target, paymentOperator, payload, refund);
+}
+```
+
+**Issue:** The `receiveFromBridge` function is `public` with **no access control**, meaning anyone can call it—not just registered bridge adapters.
+
+### Why This Is Critical
+
+1. **Intended Design:** This function is meant to be called exclusively by bridge adapters after they receive bridged assets from the source chain. The bridge adapter holds the bridged tokens and invokes this function to execute the post-bridge swap and payment transaction.
+
+2. **Exploitation Scenario:** An attacker can directly call `receiveFromBridge` with crafted parameters:
+   - If the UTB contract holds any ERC20 tokens (from previous operations, failed transactions, or direct transfers), an attacker could specify those tokens in `postBridge.swapPayload` and drain them
+   - The attacker can execute arbitrary transactions through the `executor` by controlling `target`, `paymentOperator`, and `payload` parameters
+   - The `refund` address can be set to the attacker's address to receive any leftover tokens
+
+3. **Inconsistency with Other Functions:** Compare with `registerBridge` and `registerSwapper` which properly restrict access with `onlyOwner`. The `receiveFromBridge` function should similarly restrict callers to only registered bridge adapters.
+
+### Proof of Concept
+
+```solidity
+// SPDX-License-Identifier: UNLICENSED
+pragma solidity ^0.8.20;
+
+// Attacker contract to demonstrate the access control issue
+contract AttackUTB {
+    address public utb;
+    
+    constructor(address _utb) {
+        utb = _utb;
+    }
+    
+    function attack(address tokenHeldByUTB, uint256 amount, address attacker) external {
+        // Craft malicious SwapInstructions to use tokens held by UTB
+        SwapParams memory maliciousSwapParams = SwapParams({
+            amountIn: amount,
+            amountOut: 0,
+            tokenIn: tokenHeldByUTB,  // Token held by UTB contract
+            tokenOut: address(0),     // Output native token
+            direction: 0,
+            path: ""
+        });
+        
+        SwapInstructions memory maliciousPostBridge = SwapInstructions({
+            swapperId: 0,  // Valid swapper ID
+            swapPayload: abi.encode(maliciousSwapParams)
+        });
+        
+        // Call receiveFromBridge without being a bridge adapter
+        // This will execute _swapAndExecute which calls performSwap
+        // performSwap with retrieveTokenIn=true will try to transferFrom msg.sender
+        // But if retrieveTokenIn were false or tokens already in contract, they could be drained
+        
+        IUTB(utb).receiveFromBridge(
+            maliciousPostBridge,
+            attacker,           // target - arbitrary execution
+            attacker,           // paymentOperator
+            "",                 // payload
+            payable(attacker)   // refund goes to attacker
+        );
+    }
+}
+
+interface IUTB {
+    function receiveFromBridge(
+        SwapInstructions memory postBridge,
+        address target,
+        address paymentOperator,
+        bytes memory payload,
+        address payable refund
+    ) external;
+}
+```
+
+### Recommended Fix
+
+Add access control to verify the caller is a registered bridge adapter:
+
+```solidity
+function receiveFromBridge(
+    SwapInstructions memory postBridge,
+    address target,
+    address paymentOperator,
+    bytes memory payload,
+    address payable refund
+) public {
+    // Verify caller is a registered bridge adapter
+    bool isRegisteredAdapter;
+    // Need to iterate or maintain a reverse mapping
+    // Better approach: maintain a mapping of valid callers
+    require(bridgeAdapters[getBridgeId(msg.sender)] == msg.sender, "Not a registered bridge adapter");
+    
+    _swapAndExecute(postBridge, target, paymentOperator, payload, refund);
+}
+```
+
+Or maintain a separate `isBridgeAdapter` mapping that gets updated in `registerBridge`:
+
+```solidity
+mapping(address => bool) public isBridgeAdapter;
+
+function registerBridge(address bridge) public onlyOwner {
+    IBridgeAdapter b = IBridgeAdapter(bridge);
+    bridgeAdapters[b.getId()] = bridge;
+    isBridgeAdapter[bridge] = true;  // Add this line
+}
+
+function receiveFromBridge(...) public {
+    require(isBridgeAdapter[msg.sender], "Not a registered bridge adapter");
+    _swapAndExecute(postBridge, target, paymentOperator, payload, refund);
+}
+```
+
+### Summary
+
+| Function | Line | Issue | Severity |
+|----------|------|-------|----------|
+| `receiveFromBridge` | ~246-253 | Missing access control - any address can call this function to execute swaps and arbitrary transactions through the executor | **High** |

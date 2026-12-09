@@ -1,0 +1,153 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "findings": [
+    {
+      "id": "M11",
+      "description": "`distributeRewards()` 允许非 operator 在余额不超过奖励阈值时触发分红，按既定比例把资金转往用户池、国库和运营者奖励收集器；其后受 `nodeRegistry` 限制的 `settleFunds()` 按当时金库余额计算节点份额，并以该份额抵扣累计罚款，不显式计入先前已发放的 operator 奖励。若有可分配奖励和累计罚款、公开分红先于退出结算，余额顺序可能改变 penalty 覆盖量并使 SD 抵押品扣罚条件触发。两次调用各自的访问约束仍有效；问题是业务结算对历史分配状态的处理，而非普通用户绕过 settleFunds 的调用者检查。具体差额取决于节点份额、罚款和奖励金额。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "罚款结算是否应将先前分发的运营奖励纳入节点可用份额，是协议财务规则；当前结算函数说明采取当前余额口径，经济正确性需结合协议罚款/奖励约定。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "statement": "是否额外触发 SD slash 取决于节点份额与罚款数额，源码展示条件但未证明具体链上金额或已发生扣罚。",
+          "affects": "impact",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/ValidatorWithdrawalVault.sol",
+          "contract": "ValidatorWithdrawalVault",
+          "function": "distributeRewards()",
+          "start_line": 1209,
+          "end_line": 1231,
+          "role": "entry_point"
+        },
+        {
+          "path": "buggy/ValidatorWithdrawalVault.sol",
+          "contract": "ValidatorWithdrawalVault",
+          "function": "settleFunds()",
+          "start_line": 1233,
+          "end_line": 1262,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/ValidatorWithdrawalVault.sol",
+          "contract": "ValidatorWithdrawalVault",
+          "function": "calculateValidatorWithdrawalShare()",
+          "start_line": 1273,
+          "end_line": 1302,
+          "role": "context"
+        },
+        {
+          "path": "buggy/ValidatorWithdrawalVault.sol",
+          "contract": "ValidatorWithdrawalVault",
+          "function": "calculateValidatorWithdrawalShare()",
+          "start_line": 1264,
+          "end_line": 1302,
+          "role": "context"
+        },
+        {
+          "path": "buggy/ValidatorWithdrawalVault.sol",
+          "contract": "ValidatorWithdrawalVault",
+          "function": "getUpdatedPenaltyAmount(uint8,uint256,IStaderConfig)",
+          "start_line": 1318,
+          "end_line": 1331,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/ValidatorWithdrawalVault.sol",
+            "sha256": "f4611306f585bb580fe54f45103fd678f5889db3db5b7e3dc40e2e6ec4d588c2"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/ValidatorWithdrawalVault.sol",
+          "sha256": "f4611306f585bb580fe54f45103fd678f5889db3db5b7e3dc40e2e6ec4d588c2",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1209,
+          "end_line": 1231,
+          "quote": "    function distributeRewards() external override {\n        uint8 poolId = VaultProxy(payable(address(this))).poolId();\n        uint256 validatorId = VaultProxy(payable(address(this))).id();\n        IStaderConfig staderConfig = VaultProxy(payable(address(this))).staderConfig();\n        uint256 totalRewards = address(this).balance;\n        if (!staderConfig.onlyOperatorRole(msg.sender) && totalRewards > staderConfig.getRewardsThreshold()) {\n            emit DistributeRewardFailed(totalRewards, staderConfig.getRewardsThreshold());\n            revert InvalidRewardAmount();\n        }\n        if (totalRewards == 0) {\n            revert NotEnoughRewardToDistribute();\n        }\n        (uint256 userShare, uint256 operatorShare, uint256 protocolShare) = IPoolUtils(staderConfig.getPoolUtils())\n            .calculateRewardShare(poolId, totalRewards);\n\n        // Distribute rewards\n        IStaderStakePoolManager(staderConfig.getStakePoolManager()).receiveWithdrawVaultUserShare{value: userShare}();\n        UtilLib.sendValue(payable(staderConfig.getStaderTreasury()), protocolShare);\n        IOperatorRewardsCollector(staderConfig.getOperatorRewardsCollector()).depositFor{value: operatorShare}(\n            getOperatorAddress(poolId, validatorId, staderConfig)\n        );\n        emit DistributedRewards(userShare, operatorShare, protocolShare);\n    }",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/ValidatorWithdrawalVault.sol",
+          "sha256": "f4611306f585bb580fe54f45103fd678f5889db3db5b7e3dc40e2e6ec4d588c2",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1233,
+          "end_line": 1262,
+          "quote": "    function settleFunds() external override {\n        uint8 poolId = VaultProxy(payable(address(this))).poolId();\n        uint256 validatorId = VaultProxy(payable(address(this))).id();\n        IStaderConfig staderConfig = VaultProxy(payable(address(this))).staderConfig();\n        address nodeRegistry = IPoolUtils(staderConfig.getPoolUtils()).getNodeRegistry(poolId);\n        if (msg.sender != nodeRegistry) {\n            revert CallerNotNodeRegistryContract();\n        }\n        (uint256 userSharePrelim, uint256 operatorShare, uint256 protocolShare) = calculateValidatorWithdrawalShare();\n\n        uint256 penaltyAmount = getUpdatedPenaltyAmount(poolId, validatorId, staderConfig);\n\n        if (operatorShare < penaltyAmount) {\n            ISDCollateral(staderConfig.getSDCollateral()).slashValidatorSD(validatorId, poolId);\n            penaltyAmount = operatorShare;\n        }\n\n        uint256 userShare = userSharePrelim + penaltyAmount;\n        operatorShare = operatorShare - penaltyAmount;\n\n        // Final settlement\n        vaultSettleStatus = true;\n        IPenalty(staderConfig.getPenaltyContract()).markValidatorSettled(poolId, validatorId);\n        IStaderStakePoolManager(staderConfig.getStakePoolManager()).receiveWithdrawVaultUserShare{value: userShare}();\n        UtilLib.sendValue(payable(staderConfig.getStaderTreasury()), protocolShare);\n        IOperatorRewardsCollector(staderConfig.getOperatorRewardsCollector()).depositFor{value: operatorShare}(\n            getOperatorAddress(poolId, validatorId, staderConfig)\n        );\n        emit SettledFunds(userShare, operatorShare, protocolShare);\n    }",
+          "supports": [
+            "root_cause",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/ValidatorWithdrawalVault.sol",
+          "sha256": "f4611306f585bb580fe54f45103fd678f5889db3db5b7e3dc40e2e6ec4d588c2",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1273,
+          "end_line": 1302,
+          "quote": "        uint8 poolId = VaultProxy(payable(address(this))).poolId();\n        IStaderConfig staderConfig = VaultProxy(payable(address(this))).staderConfig();\n        uint256 TOTAL_STAKED_ETH = staderConfig.getStakedEthPerNode();\n        uint256 collateralETH = getCollateralETH(poolId, staderConfig); // 0, incase of permissioned NOs\n        uint256 usersETH = TOTAL_STAKED_ETH - collateralETH;\n        uint256 contractBalance = address(this).balance;\n\n        uint256 totalRewards;\n\n        if (contractBalance <= usersETH) {\n            _userShare = contractBalance;\n            return (_userShare, _operatorShare, _protocolShare);\n        } else if (contractBalance <= TOTAL_STAKED_ETH) {\n            _userShare = usersETH;\n            _operatorShare = contractBalance - _userShare;\n            return (_userShare, _operatorShare, _protocolShare);\n        } else {\n            totalRewards = contractBalance - TOTAL_STAKED_ETH;\n            _operatorShare = collateralETH;\n            _userShare = usersETH;\n        }\n        if (totalRewards > 0) {\n            (uint256 userReward, uint256 operatorReward, uint256 protocolReward) = IPoolUtils(\n                staderConfig.getPoolUtils()\n            ).calculateRewardShare(poolId, totalRewards);\n            _userShare += userReward;\n            _operatorShare += operatorReward;\n            _protocolShare += protocolReward;\n        }\n    }",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "45d745f56c70099f00c54b1f6020fc10efc67ef5538f3d895244864e6a8e074f",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "distributeRewards() 按协议比例向质押用户、协议和节点运营者发放奖励；普通用户在非零余额且未超过奖励阈值时也可以触发分红。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_3",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "c8de30106189355f5e6d6921be9a17e8c0d090e9defb6595b1ca318dcea96bb0",
+        "note": "已核对公开分红阈值规则、资金转出目标、settleFunds 的 nodeRegistry 约束与 operatorShare/penalty/SD slash 顺序，以及份额计算使用当前余额。没有把“普通用户可分红”本身认定为未授权。"
+      }
+    }
+  ]
+}

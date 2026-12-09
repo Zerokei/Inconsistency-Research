@@ -1,0 +1,641 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{max-width:1100px;margin:2rem auto;padding:0 1.2rem;font:16px/1.65 system-ui,sans-serif;color:#20242a}h1,h2,h3{line-height:1.25}section{margin:2rem 0;padding:1rem;border:1px solid #d8dee7;border-radius:8px}code,pre{font-family:ui-monospace,SFMono-Regular,monospace}code{background:#f0f2f5;padding:.1em .25em;border-radius:3px}pre{overflow:auto;background:#f6f8fa;padding:1rem;border-radius:6px;max-width:100%}.source-line{display:block;white-space:pre;min-width:max-content}.line-no{display:inline-block;width:4.5em;color:#778196;text-align:right;margin-right:1em;user-select:none}table{border-collapse:collapse;width:100%;display:block;overflow-x:auto}th,td{border:1px solid #ccd3dd;padding:.55rem;vertical-align:top}th{background:#f3f5f8}aside{margin:.5rem 0 1rem 1rem;padding:.5rem .8rem;border-left:3px solid #8aa4c7;background:#f8faff}dl{display:grid;grid-template-columns:minmax(8rem,20%) 1fr;gap:.3rem 1rem}dt{font-weight:700}dd{margin:0}details{margin:.5rem 0}a{overflow-wrap:anywhere}</style>
+<title>公开本金登记子步骤绕过 Bank 奖励核算与资金交付</title><body>
+<article id="case" data-record-type="case" data-case-id="dc-bsc-0x0288fba0bf19072d30490a0f3c81cd9b0634258a-01-report" data-status="classified" data-legacy-id="dc-bsc-0x0288fba0bf19072d30490a0f3c81cd9b0634258a-01-report">
+<h1>公开本金登记子步骤绕过 Bank 奖励核算与资金交付</h1>
+<p data-field="shortDescription" data-legacy-json="&quot;Bank 正常先核算用户奖励并将 token 转入 SinglePool，再登记同额质押本金；公开的 depositFromOtherContract() 却允许攻击者跳过核算与转账，直接制造可提款仓位。&quot;">Bank 正常先核算用户奖励并将 token 转入 SinglePool，再登记同额质押本金；公开的 depositFromOtherContract() 却允许攻击者跳过核算与转账，直接制造可提款仓位。</p>
+<section data-record-type="background" data-field="background"><h2>背景</h2><div data-field="background" data-legacy-json="[&quot;GymSinglePool 接收 GYMNET 并记录按锁仓选项管理的本金与奖励。普通用户通过 deposit() 存款，_deposit() 实际收取 token 后才增加仓位。&quot;,&quot;另一条正常路径是 Bank 中的奖励转存：用户调用 GymVaultsBank.claimAndDepositSinglePool()，Bank 核算属于该用户的待领奖励并处理分配，先将剩余 GYMNET 转到 SinglePool，再调用 depositFromOtherContract() 登记同额本金，最后更新 Bank 中该用户的奖励债务。&quot;,&quot;**应维护的约束：本金登记必须与真实权益和资产交付配套。** 这条登记入口依赖上游 Bank 完成核算与转账，因此 SinglePool 应将调用者限制为受控配置的 Bank；普通用户经 Bank 发起奖励转存的入口可以公开。&quot;]"><ul><li><span data-field="background" data-legacy-json="&quot;GymSinglePool 接收 GYMNET 并记录按锁仓选项管理的本金与奖励。普通用户通过 deposit() 存款，_deposit() 实际收取 token 后才增加仓位。&quot;">GymSinglePool 接收 GYMNET 并记录按锁仓选项管理的本金与奖励。普通用户通过 deposit() 存款，_deposit() 实际收取 token 后才增加仓位。</span></li><li><span data-field="background" data-legacy-json="&quot;另一条正常路径是 Bank 中的奖励转存：用户调用 GymVaultsBank.claimAndDepositSinglePool()，Bank 核算属于该用户的待领奖励并处理分配，先将剩余 GYMNET 转到 SinglePool，再调用 depositFromOtherContract() 登记同额本金，最后更新 Bank 中该用户的奖励债务。&quot;">另一条正常路径是 Bank 中的奖励转存：用户调用 GymVaultsBank.claimAndDepositSinglePool()，Bank 核算属于该用户的待领奖励并处理分配，先将剩余 GYMNET 转到 SinglePool，再调用 depositFromOtherContract() 登记同额本金，最后更新 Bank 中该用户的奖励债务。</span></li><li><span data-field="background" data-legacy-json="&quot;**应维护的约束：本金登记必须与真实权益和资产交付配套。** 这条登记入口依赖上游 Bank 完成核算与转账，因此 SinglePool 应将调用者限制为受控配置的 Bank；普通用户经 Bank 发起奖励转存的入口可以公开。&quot;">**应维护的约束：本金登记必须与真实权益和资产交付配套。** 这条登记入口依赖上游 Bank 完成核算与转账，因此 SinglePool 应将调用者限制为受控配置的 Bank；普通用户经 Bank 发起奖励转存的入口可以公开。</span></li></ul></div></section>
+<section data-record-type="roles" data-field="roles"><h2>角色</h2><div data-field="roles" data-legacy-json="[{&quot;actor&quot;:&quot;普通用户&quot;,&quot;role&quot;:&quot;可提交自己的奖励转存请求；转存金额由 Bank 中的份额与 rewardDebt 计算，受益人绑定为 msg.sender。&quot;},{&quot;actor&quot;:&quot;GymVaultsBank（Bank）&quot;,&quot;role&quot;:&quot;负责核算奖励、分配、将实际 token 交付给 SinglePool，再通知其登记相同金额；同时完成奖励债务更新。&quot;},{&quot;actor&quot;:&quot;GymSinglePool&quot;,&quot;role&quot;:&quot;以 depositFromOtherContract() 接收 Bank 的本金登记通知；_autoDeposit() 不重复拉取已由 Bank 转入的 token。&quot;},{&quot;actor&quot;:&quot;owner 配置的 Bank 角色&quot;,&quot;role&quot;:&quot;vaultContractAddress 的设置受 onlyOwner 约束；既有 onlyBank 要求 msg.sender 等于这一地址。&quot;},{&quot;actor&quot;:&quot;攻击者&quot;,&quot;role&quot;:&quot;独立调用未受保护的本金登记子步骤，自行指定金额与受益账户，制造没有资产交付支持的提款记录。&quot;}]"><ul><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;普通用户&quot;,&quot;role&quot;:&quot;可提交自己的奖励转存请求；转存金额由 Bank 中的份额与 rewardDebt 计算，受益人绑定为 msg.sender。&quot;}"><dt>普通用户</dt><dd>可提交自己的奖励转存请求；转存金额由 Bank 中的份额与 rewardDebt 计算，受益人绑定为 msg.sender。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;GymVaultsBank（Bank）&quot;,&quot;role&quot;:&quot;负责核算奖励、分配、将实际 token 交付给 SinglePool，再通知其登记相同金额；同时完成奖励债务更新。&quot;}"><dt>GymVaultsBank（Bank）</dt><dd>负责核算奖励、分配、将实际 token 交付给 SinglePool，再通知其登记相同金额；同时完成奖励债务更新。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;GymSinglePool&quot;,&quot;role&quot;:&quot;以 depositFromOtherContract() 接收 Bank 的本金登记通知；_autoDeposit() 不重复拉取已由 Bank 转入的 token。&quot;}"><dt>GymSinglePool</dt><dd>以 depositFromOtherContract() 接收 Bank 的本金登记通知；_autoDeposit() 不重复拉取已由 Bank 转入的 token。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;owner 配置的 Bank 角色&quot;,&quot;role&quot;:&quot;vaultContractAddress 的设置受 onlyOwner 约束；既有 onlyBank 要求 msg.sender 等于这一地址。&quot;}"><dt>owner 配置的 Bank 角色</dt><dd>vaultContractAddress 的设置受 onlyOwner 约束；既有 onlyBank 要求 msg.sender 等于这一地址。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;攻击者&quot;,&quot;role&quot;:&quot;独立调用未受保护的本金登记子步骤，自行指定金额与受益账户，制造没有资产交付支持的提款记录。&quot;}"><dt>攻击者</dt><dd>独立调用未受保护的本金登记子步骤，自行指定金额与受益账户，制造没有资产交付支持的提款记录。</dd></dl></li></ul></div></section>
+<section data-record-type="description" data-field="description"><h2>问题说明</h2><div data-field="description" data-legacy-json="[&quot;在攻击前 Bank 实现的 claimAndDepositSinglePool() 中，pending 由 userInfo[_pid][msg.sender] 的 shares、pool.accRewardPerShare 与 rewardDebt 计算。扣除 distributeRewardTokenAmt 后，Bank 先 safeTransfer(singlePoolAddress, pending - distributeRewardTokenAmt)，再以完全相同的金额、锁仓选项和 msg.sender 调用 SinglePool 的 depositFromOtherContract()。因此，接收端不再次收款符合既有业务分工。&quot;,&quot;漏洞版本的 depositFromOtherContract() 只检查池是否开启，随即调用 _autoDeposit()；未将来源限制为 Bank，也未补齐被绕过的奖励核算与真实资产交付。攻击者可直接填写 _depositAmount 与 _from，获得本应仅由 Bank 在交付后确认的本金登记能力。&quot;,&quot;_autoDeposit() 将给定金额增加到 userInfo[_from].totalDepositTokens，并向 user_deposits[_from] 追加仓位。其 token.approve(address(this), _depositAmount) 是 SinglePool 给自己授权，不会将用户或 Bank 的本金转入池，也不是检查用户 allowance。后续 _withdraw() 按 msg.sender 读取这些记录，在时间及状态条件满足后从 SinglePool 的既有余额支付。&quot;,&quot;**归类为 Public Substep Workflow Bypass（公开子步骤绕过流程）。** 完整流程中的本金登记子步骤可脱离 Bank 的权益核算、奖励结算与 token 转入而独立执行，使必要资产交付被绕过。问题的权限边界是“谁有权直接确认本金”，不是要求普通存款或奖励转存请求仅能由管理员发起。&quot;,&quot;已补充保存的 Bank 完整源码对应实现 0x74Fa4cF554b2C9a29FaF043356ceCE250c9d591a；Sourcify 对其创建字节码和运行字节码均给出精确匹配。Bank 代理的升级收据显示，该实现在 2022-06-04 的区块 18389843 已启用，早于攻击参考区块 18501049。来源库同时保存全部 14 个源码文件、编译输入、元数据和 SHA-256 清单。&quot;,&quot;资金路径还有一笔正常调用的收据佐证：区块 20282866 的交易先在日志 110 将 317492359944902555747 个最小单位的 GYMNET 从 Bank 转到 SinglePool，再于日志 112 为同一调用用户登记完全相同的本金。**该样本发生在修复后，用于佐证正常交付与入账路径，不代表攻击前的一笔实际执行。** 攻击前路径由对应历史实现源码单独确认；本轮未执行 fork 测试，也未将当前配置冒充攻击时状态。&quot;]"><ul><li><span data-field="description" data-legacy-json="&quot;在攻击前 Bank 实现的 claimAndDepositSinglePool() 中，pending 由 userInfo[_pid][msg.sender] 的 shares、pool.accRewardPerShare 与 rewardDebt 计算。扣除 distributeRewardTokenAmt 后，Bank 先 safeTransfer(singlePoolAddress, pending - distributeRewardTokenAmt)，再以完全相同的金额、锁仓选项和 msg.sender 调用 SinglePool 的 depositFromOtherContract()。因此，接收端不再次收款符合既有业务分工。&quot;">在攻击前 Bank 实现的 claimAndDepositSinglePool() 中，pending 由 userInfo[_pid][msg.sender] 的 shares、pool.accRewardPerShare 与 rewardDebt 计算。扣除 distributeRewardTokenAmt 后，Bank 先 safeTransfer(singlePoolAddress, pending - distributeRewardTokenAmt)，再以完全相同的金额、锁仓选项和 msg.sender 调用 SinglePool 的 depositFromOtherContract()。因此，接收端不再次收款符合既有业务分工。</span></li><li><span data-field="description" data-legacy-json="&quot;漏洞版本的 depositFromOtherContract() 只检查池是否开启，随即调用 _autoDeposit()；未将来源限制为 Bank，也未补齐被绕过的奖励核算与真实资产交付。攻击者可直接填写 _depositAmount 与 _from，获得本应仅由 Bank 在交付后确认的本金登记能力。&quot;">漏洞版本的 depositFromOtherContract() 只检查池是否开启，随即调用 _autoDeposit()；未将来源限制为 Bank，也未补齐被绕过的奖励核算与真实资产交付。攻击者可直接填写 _depositAmount 与 _from，获得本应仅由 Bank 在交付后确认的本金登记能力。</span></li><li><span data-field="description" data-legacy-json="&quot;_autoDeposit() 将给定金额增加到 userInfo[_from].totalDepositTokens，并向 user_deposits[_from] 追加仓位。其 token.approve(address(this), _depositAmount) 是 SinglePool 给自己授权，不会将用户或 Bank 的本金转入池，也不是检查用户 allowance。后续 _withdraw() 按 msg.sender 读取这些记录，在时间及状态条件满足后从 SinglePool 的既有余额支付。&quot;">_autoDeposit() 将给定金额增加到 userInfo[_from].totalDepositTokens，并向 user_deposits[_from] 追加仓位。其 token.approve(address(this), _depositAmount) 是 SinglePool 给自己授权，不会将用户或 Bank 的本金转入池，也不是检查用户 allowance。后续 _withdraw() 按 msg.sender 读取这些记录，在时间及状态条件满足后从 SinglePool 的既有余额支付。</span></li><li><span data-field="description" data-legacy-json="&quot;**归类为 Public Substep Workflow Bypass（公开子步骤绕过流程）。** 完整流程中的本金登记子步骤可脱离 Bank 的权益核算、奖励结算与 token 转入而独立执行，使必要资产交付被绕过。问题的权限边界是“谁有权直接确认本金”，不是要求普通存款或奖励转存请求仅能由管理员发起。&quot;">**归类为 Public Substep Workflow Bypass（公开子步骤绕过流程）。** 完整流程中的本金登记子步骤可脱离 Bank 的权益核算、奖励结算与 token 转入而独立执行，使必要资产交付被绕过。问题的权限边界是“谁有权直接确认本金”，不是要求普通存款或奖励转存请求仅能由管理员发起。</span></li><li><span data-field="description" data-legacy-json="&quot;已补充保存的 Bank 完整源码对应实现 0x74Fa4cF554b2C9a29FaF043356ceCE250c9d591a；Sourcify 对其创建字节码和运行字节码均给出精确匹配。Bank 代理的升级收据显示，该实现在 2022-06-04 的区块 18389843 已启用，早于攻击参考区块 18501049。来源库同时保存全部 14 个源码文件、编译输入、元数据和 SHA-256 清单。&quot;">已补充保存的 Bank 完整源码对应实现 0x74Fa4cF554b2C9a29FaF043356ceCE250c9d591a；Sourcify 对其创建字节码和运行字节码均给出精确匹配。Bank 代理的升级收据显示，该实现在 2022-06-04 的区块 18389843 已启用，早于攻击参考区块 18501049。来源库同时保存全部 14 个源码文件、编译输入、元数据和 SHA-256 清单。</span></li><li><span data-field="description" data-legacy-json="&quot;资金路径还有一笔正常调用的收据佐证：区块 20282866 的交易先在日志 110 将 317492359944902555747 个最小单位的 GYMNET 从 Bank 转到 SinglePool，再于日志 112 为同一调用用户登记完全相同的本金。**该样本发生在修复后，用于佐证正常交付与入账路径，不代表攻击前的一笔实际执行。** 攻击前路径由对应历史实现源码单独确认；本轮未执行 fork 测试，也未将当前配置冒充攻击时状态。&quot;">资金路径还有一笔正常调用的收据佐证：区块 20282866 的交易先在日志 110 将 317492359944902555747 个最小单位的 GYMNET 从 Bank 转到 SinglePool，再于日志 112 为同一调用用户登记完全相同的本金。**该样本发生在修复后，用于佐证正常交付与入账路径，不代表攻击前的一笔实际执行。** 攻击前路径由对应历史实现源码单独确认；本轮未执行 fork 测试，也未将当前配置冒充攻击时状态。</span></li></ul></div></section>
+<section data-record-type="steps" data-field="steps"><h2>触发步骤</h2><div data-field="steps" data-legacy-json="[&quot;在 SinglePool 开启时，绕过 Bank.claimAndDepositSinglePool()，直接调用 depositFromOtherContract()，指定自己的地址、虚构本金及相应锁仓选项。&quot;,&quot;公开子步骤仅检查 isPoolActive，_autoDeposit() 未经历 Bank 的权益核算和实际转账便为攻击者写入本金记录。&quot;,&quot;满足该记录的提现时间及未完成状态等条件后，攻击者调用 withdraw()，由池中已有 GYMNET 支付虚构本金。&quot;]"><ol><li><span data-field="steps" data-legacy-json="&quot;在 SinglePool 开启时，绕过 Bank.claimAndDepositSinglePool()，直接调用 depositFromOtherContract()，指定自己的地址、虚构本金及相应锁仓选项。&quot;">在 SinglePool 开启时，绕过 Bank.claimAndDepositSinglePool()，直接调用 depositFromOtherContract()，指定自己的地址、虚构本金及相应锁仓选项。</span></li><li><span data-field="steps" data-legacy-json="&quot;公开子步骤仅检查 isPoolActive，_autoDeposit() 未经历 Bank 的权益核算和实际转账便为攻击者写入本金记录。&quot;">公开子步骤仅检查 isPoolActive，_autoDeposit() 未经历 Bank 的权益核算和实际转账便为攻击者写入本金记录。</span></li><li><span data-field="steps" data-legacy-json="&quot;满足该记录的提现时间及未完成状态等条件后，攻击者调用 withdraw()，由池中已有 GYMNET 支付虚构本金。&quot;">满足该记录的提现时间及未完成状态等条件后，攻击者调用 withdraw()，由池中已有 GYMNET 支付虚构本金。</span></li></ol></div></section>
+<section data-record-type="fix" data-field="fix"><h2>修复与边界</h2><div data-field="fix" data-legacy-json="[&quot;给 depositFromOtherContract() 应用已有 onlyBank，要求 msg.sender == vaultContractAddress；该地址由 onlyOwner 的配置函数管理。修复后实现 0x7df0bc661b6a239ae2f41f9548f6b17f7bd8328b 的源码已直接核对，入口确实使用 external onlyBank。&quot;,&quot;维持既有资金分工：Bank 根据当前用户的真实奖励计算转存额，先 safeTransfer 到 SinglePool，再登记相同金额和用户，并配套更新 rewardDebt。接收端不能仅因自身没有 transferFrom 就再拉取一次 token，否则会改变既有路径并可能重复扣款。approve() 仍不构成付款证明。&quot;,&quot;验证未授权直接入账会被拒绝，同时正常 Bank 转存仍完成真实交付与同额登记；失败应回滚对应流程，不能留下重复结算的权益。这里已核验源码、历史升级收据及一笔修复后的正常转存收据，未执行本地重新编译、EVM 攻击复现或全协议审计。&quot;]"><ul><li><span data-field="fix" data-legacy-json="&quot;给 depositFromOtherContract() 应用已有 onlyBank，要求 msg.sender == vaultContractAddress；该地址由 onlyOwner 的配置函数管理。修复后实现 0x7df0bc661b6a239ae2f41f9548f6b17f7bd8328b 的源码已直接核对，入口确实使用 external onlyBank。&quot;">给 depositFromOtherContract() 应用已有 onlyBank，要求 msg.sender == vaultContractAddress；该地址由 onlyOwner 的配置函数管理。修复后实现 0x7df0bc661b6a239ae2f41f9548f6b17f7bd8328b 的源码已直接核对，入口确实使用 external onlyBank。</span></li><li><span data-field="fix" data-legacy-json="&quot;维持既有资金分工：Bank 根据当前用户的真实奖励计算转存额，先 safeTransfer 到 SinglePool，再登记相同金额和用户，并配套更新 rewardDebt。接收端不能仅因自身没有 transferFrom 就再拉取一次 token，否则会改变既有路径并可能重复扣款。approve() 仍不构成付款证明。&quot;">维持既有资金分工：Bank 根据当前用户的真实奖励计算转存额，先 safeTransfer 到 SinglePool，再登记相同金额和用户，并配套更新 rewardDebt。接收端不能仅因自身没有 transferFrom 就再拉取一次 token，否则会改变既有路径并可能重复扣款。approve() 仍不构成付款证明。</span></li><li><span data-field="fix" data-legacy-json="&quot;验证未授权直接入账会被拒绝，同时正常 Bank 转存仍完成真实交付与同额登记；失败应回滚对应流程，不能留下重复结算的权益。这里已核验源码、历史升级收据及一笔修复后的正常转存收据，未执行本地重新编译、EVM 攻击复现或全协议审计。&quot;">验证未授权直接入账会被拒绝，同时正常 Bank 转存仍完成真实交付与同额登记；失败应回滚对应流程，不能留下重复结算的权益。这里已核验源码、历史升级收据及一笔修复后的正常转存收据，未执行本地重新编译、EVM 攻击复现或全协议审计。</span></li></ul></div></section>
+<section data-record-type="classification" data-status="classified" data-pattern-ids="[&quot;public-substep-workflow-bypass&quot;,&quot;first-call-initialization-hijacking&quot;]">
+<h2>分类与排除理由</h2>
+<div data-field="summary" data-legacy-json="&quot;Bank 正常先核算用户奖励并将 token 转入 SinglePool，再登记同额质押本金；公开的 depositFromOtherContract() 却允许攻击者跳过核算与转账，直接制造可提款仓位。&quot;"><h3>案例总结</h3><p>Bank 正常先核算用户奖励并将 token 转入 SinglePool，再登记同额质押本金；公开的 depositFromOtherContract() 却允许攻击者跳过核算与转账，直接制造可提款仓位。</p></div>
+<div data-field="reason" data-legacy-json="&quot;用户确认归入 Public Substep Workflow Bypass（公开子步骤绕过流程）。攻击前 Bank 实现的 claimAndDepositSinglePool() 根据 userInfo[_pid][msg.sender] 计算 pending，完成奖励分配后 safeTransfer 相应 token 到 SinglePool，再以相同金额和 msg.sender 调用 depositFromOtherContract()，并更新 rewardDebt。后者属于完整奖励转存流程的本金登记子步骤，但漏洞版本仅检查 isPoolActive，未使用已有 onlyBank，允许外部调用者绕过奖励核算与资产交付，直接让 _autoDeposit() 增加指定账户的本金，之后从池余额提款。归类基于已核验的上游交付与下游登记依赖；不是仅凭 external 可见性、缺少 transferFrom 或经济损失判断，也不是 ERC-20 allowance 检查被绕过。攻击前 Bank 完整源码及全部依赖已保存，Sourcify 创建和运行字节码均精确匹配；历史升级收据确认该实现早于攻击。正常转账与同额 Deposit 日志样本发生在修复后，页面明确限定其证据范围。\n\n按用户明确决定追加首次配置抢占标签，仅对应AC-INIT-SINGLEPOOL-01，原V-1的公开子步骤绕过流程标签及事实保持。\n\n依用户明确决定补充Bank独立初始化入口，归首次配置抢占；完整保留该标签下SinglePool依据及原V-1公开子步骤绕过标签。&quot;"><h3>纳入或排除理由</h3><p>用户确认归入 Public Substep Workflow Bypass（公开子步骤绕过流程）。攻击前 Bank 实现的 claimAndDepositSinglePool() 根据 userInfo[_pid][msg.sender] 计算 pending，完成奖励分配后 safeTransfer 相应 token 到 SinglePool，再以相同金额和 msg.sender 调用 depositFromOtherContract()，并更新 rewardDebt。后者属于完整奖励转存流程的本金登记子步骤，但漏洞版本仅检查 isPoolActive，未使用已有 onlyBank，允许外部调用者绕过奖励核算与资产交付，直接让 _autoDeposit() 增加指定账户的本金，之后从池余额提款。归类基于已核验的上游交付与下游登记依赖；不是仅凭 external 可见性、缺少 transferFrom 或经济损失判断，也不是 ERC-20 allowance 检查被绕过。攻击前 Bank 完整源码及全部依赖已保存，Sourcify 创建和运行字节码均精确匹配；历史升级收据确认该实现早于攻击。正常转账与同额 Deposit 日志样本发生在修复后，页面明确限定其证据范围。
+
+按用户明确决定追加首次配置抢占标签，仅对应AC-INIT-SINGLEPOOL-01，原V-1的公开子步骤绕过流程标签及事实保持。
+
+依用户明确决定补充Bank独立初始化入口，归首次配置抢占；完整保留该标签下SinglePool依据及原V-1公开子步骤绕过标签。</p></div>
+
+<div data-record-type="pattern-summary" data-pattern-id="public-substep-workflow-bypass" data-legacy-json="&quot;Bank 正常先核算用户奖励并将 token 转入 SinglePool，再登记同额质押本金；公开的 depositFromOtherContract() 却允许攻击者跳过核算与转账，直接制造可提款仓位。&quot;"><h3>Public Substep Workflow Bypass</h3><p>Bank 正常先核算用户奖励并将 token 转入 SinglePool，再登记同额质押本金；公开的 depositFromOtherContract() 却允许攻击者跳过核算与转账，直接制造可提款仓位。</p></div><div data-record-type="pattern-summary" data-pattern-id="first-call-initialization-hijacking" data-legacy-json="&quot;AC-INIT-SINGLEPOOL-01：GymSinglePool.initialize仅限制一次执行，未认证首次调用者；实际业务实例存在未原子初始化窗口时，第三方可先取得owner和runnerScriptAddress并控制配置。已初始化实例不能再次覆盖；历史部署窗口及实际损失未知，用户按源码审计口径确认纳入。\n\nAC-INIT-BANK-01：独立GymVaultsBank.initialize同样不认证首次调用者；实际业务实例存在未原子初始化窗口时，第三方可先取得owner及奖励配置控制，并在实例持有BNB且转账成功时经rescueBNB提款。保留历史窗口及损失未知的条件；与SinglePool分别记录，原标签依据保持。&quot;"><h3>首次配置抢占</h3><p>AC-INIT-SINGLEPOOL-01：GymSinglePool.initialize仅限制一次执行，未认证首次调用者；实际业务实例存在未原子初始化窗口时，第三方可先取得owner和runnerScriptAddress并控制配置。已初始化实例不能再次覆盖；历史部署窗口及实际损失未知，用户按源码审计口径确认纳入。
+
+AC-INIT-BANK-01：独立GymVaultsBank.initialize同样不认证首次调用者；实际业务实例存在未原子初始化窗口时，第三方可先取得owner及奖励配置控制，并在实例持有BNB且转账成功时经rescueBNB提款。保留历史窗口及损失未知的条件；与SinglePool分别记录，原标签依据保持。</p></div></section>
+<section data-record-type="operation-comparison" data-field="operationComparison" data-legacy-json="{&quot;title&quot;:&quot;Bank 转账到 SinglePool 入账的完整路径&quot;,&quot;context&quot;:&quot;正常路径把用户权益、实际 GYMNET 交付、本金登记和奖励债务更新配套执行；攻击者直接切入第 4 步，跳过 Bank 的前置核算及转账。&quot;,&quot;columns&quot;:[&quot;步骤&quot;,&quot;正常执行与参数绑定&quot;,&quot;被直接入账绕过的约束&quot;,&quot;源码依据&quot;],&quot;rows&quot;:[{&quot;values&quot;:[&quot;1 · Bank 核算权益&quot;,&quot;pending 来自 userInfo[_pid][msg.sender] 的份额与 rewardDebt。&quot;,&quot;金额由真实奖励决定，受益账户绑定调用者。&quot;],&quot;evidence&quot;:[{&quot;snippet&quot;:2,&quot;line&quot;:692,&quot;label&quot;:&quot;用户绑定与奖励计算&quot;}]},{&quot;values&quot;:[&quot;2 · Bank 交付 token&quot;,&quot;safeTransfer(singlePoolAddress, pending - distributeRewardTokenAmt)。&quot;,&quot;真实资产先到 SinglePool；approve 不能替代交付。&quot;],&quot;evidence&quot;:[{&quot;snippet&quot;:2,&quot;line&quot;:701,&quot;label&quot;:&quot;实际 token 转入&quot;}]},{&quot;values&quot;:[&quot;3 · Bank 通知登记&quot;,&quot;调用 depositFromOtherContract(同一金额, _periodId, _isUnlocked, msg.sender)。&quot;,&quot;登记金额与转账一致，_from 不能被用户任意替换。&quot;],&quot;evidence&quot;:[{&quot;snippet&quot;:2,&quot;line&quot;:703,&quot;label&quot;:&quot;登记调用及参数绑定&quot;}]},{&quot;values&quot;:[&quot;4 · SinglePool 写入本金&quot;,&quot;入口仅检查 isPoolActive；_autoDeposit() 直接增加指定账户的本金。&quot;,&quot;漏洞入口缺少 Bank 身份约束，攻击者可独立执行本步骤。&quot;],&quot;evidence&quot;:[{&quot;snippet&quot;:0,&quot;line&quot;:1791,&quot;label&quot;:&quot;公开入账入口&quot;},{&quot;snippet&quot;:1,&quot;line&quot;:1906,&quot;label&quot;:&quot;增加本金&quot;}]},{&quot;values&quot;:[&quot;5 · Bank 更新债务&quot;,&quot;完成转存后更新该用户的 rewardDebt。&quot;,&quot;与奖励结算及登记配套；直接调用池入口不会经过这段流程。&quot;],&quot;evidence&quot;:[{&quot;snippet&quot;:2,&quot;line&quot;:710,&quot;label&quot;:&quot;奖励债务更新&quot;}]},{&quot;values&quot;:[&quot;后续 · SinglePool 提款&quot;,&quot;按 msg.sender 取仓位，满足时间与状态检查后从池余额支付。&quot;,&quot;虚假本金记录可转化为真实 token 流出。&quot;],&quot;evidence&quot;:[{&quot;snippet&quot;:4,&quot;line&quot;:1967,&quot;label&quot;:&quot;仓位归属&quot;},{&quot;snippet&quot;:4,&quot;line&quot;:1983,&quot;label&quot;:&quot;池余额支付&quot;}]}]}"><h2>操作对照</h2>
+<h3>Bank 转账到 SinglePool 入账的完整路径</h3>
+<p>正常路径把用户权益、实际 GYMNET 交付、本金登记和奖励债务更新配套执行；攻击者直接切入第 4 步，跳过 Bank 的前置核算及转账。</p>
+<table><thead><tr>
+<th>步骤</th>
+<th>正常执行与参数绑定</th>
+<th>被直接入账绕过的约束</th>
+<th>源码依据</th>
+</tr></thead><tbody>
+<tr>
+<td>1 · Bank 核算权益</td>
+<td>pending 来自 userInfo[_pid][msg.sender] 的份额与 rewardDebt。</td>
+<td>金额由真实奖励决定，受益账户绑定调用者。</td>
+<td><a href="#snippet-2-L692">用户绑定与奖励计算</a></td>
+</tr>
+<tr>
+<td>2 · Bank 交付 token</td>
+<td>safeTransfer(singlePoolAddress, pending - distributeRewardTokenAmt)。</td>
+<td>真实资产先到 SinglePool；approve 不能替代交付。</td>
+<td><a href="#snippet-2-L701">实际 token 转入</a></td>
+</tr>
+<tr>
+<td>3 · Bank 通知登记</td>
+<td>调用 depositFromOtherContract(同一金额, _periodId, _isUnlocked, msg.sender)。</td>
+<td>登记金额与转账一致，_from 不能被用户任意替换。</td>
+<td><a href="#snippet-2-L703">登记调用及参数绑定</a></td>
+</tr>
+<tr>
+<td>4 · SinglePool 写入本金</td>
+<td>入口仅检查 isPoolActive；_autoDeposit() 直接增加指定账户的本金。</td>
+<td>漏洞入口缺少 Bank 身份约束，攻击者可独立执行本步骤。</td>
+<td><a href="#snippet-0-L1791">公开入账入口</a><br><a href="#snippet-1-L1906">增加本金</a></td>
+</tr>
+<tr>
+<td>5 · Bank 更新债务</td>
+<td>完成转存后更新该用户的 rewardDebt。</td>
+<td>与奖励结算及登记配套；直接调用池入口不会经过这段流程。</td>
+<td><a href="#snippet-2-L710">奖励债务更新</a></td>
+</tr>
+<tr>
+<td>后续 · SinglePool 提款</td>
+<td>按 msg.sender 取仓位，满足时间与状态检查后从池余额支付。</td>
+<td>虚假本金记录可转化为真实 token 流出。</td>
+<td><a href="#snippet-4-L1967">仓位归属</a><br><a href="#snippet-4-L1983">池余额支付</a></td>
+</tr>
+</tbody></table></section>
+<details data-record-type="confirmation" data-legacy-json="{&quot;date&quot;:&quot;2026-11-04&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;reason&quot;:&quot;用户确认归入 Public Substep Workflow Bypass（公开子步骤绕过流程）。攻击前 Bank 实现的 claimAndDepositSinglePool() 根据 userInfo[_pid][msg.sender] 计算 pending，完成奖励分配后 safeTransfer 相应 token 到 SinglePool，再以相同金额和 msg.sender 调用 depositFromOtherContract()，并更新 rewardDebt。后者属于完整奖励转存流程的本金登记子步骤，但漏洞版本仅检查 isPoolActive，未使用已有 onlyBank，允许外部调用者绕过奖励核算与资产交付，直接让 _autoDeposit() 增加指定账户的本金，之后从池余额提款。归类基于已核验的上游交付与下游登记依赖；不是仅凭 external 可见性、缺少 transferFrom 或经济损失判断，也不是 ERC-20 allowance 检查被绕过。攻击前 Bank 完整源码及全部依赖已保存，Sourcify 创建和运行字节码均精确匹配；历史升级收据确认该实现早于攻击。正常转账与同额 Deposit 日志样本发生在修复后，页面明确限定其证据范围。\n\n按用户明确决定追加首次配置抢占标签，仅对应AC-INIT-SINGLEPOOL-01，原V-1的公开子步骤绕过流程标签及事实保持。\n\n依用户明确决定补充Bank独立初始化入口，归首次配置抢占；完整保留该标签下SinglePool依据及原V-1公开子步骤绕过标签。&quot;,&quot;mechanism&quot;:&quot;Bank 正常先核算用户奖励并将 token 转入 SinglePool，再登记同额质押本金；公开的 depositFromOtherContract() 却允许攻击者跳过核算与转账，直接制造可提款仓位。&quot;,&quot;scope&quot;:&quot;GymVaultsBank.initialize 这条也视作 TP，补充到 GT，归入首次配置抢占，继续看下一条。\n依用户明确决定补充Bank独立初始化入口，归首次配置抢占；完整保留该标签下SinglePool依据及原V-1公开子步骤绕过标签。&quot;}"><summary>确认记录</summary><div data-field="confirmation" data-legacy-json="{&quot;date&quot;:&quot;2026-11-04&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;reason&quot;:&quot;用户确认归入 Public Substep Workflow Bypass（公开子步骤绕过流程）。攻击前 Bank 实现的 claimAndDepositSinglePool() 根据 userInfo[_pid][msg.sender] 计算 pending，完成奖励分配后 safeTransfer 相应 token 到 SinglePool，再以相同金额和 msg.sender 调用 depositFromOtherContract()，并更新 rewardDebt。后者属于完整奖励转存流程的本金登记子步骤，但漏洞版本仅检查 isPoolActive，未使用已有 onlyBank，允许外部调用者绕过奖励核算与资产交付，直接让 _autoDeposit() 增加指定账户的本金，之后从池余额提款。归类基于已核验的上游交付与下游登记依赖；不是仅凭 external 可见性、缺少 transferFrom 或经济损失判断，也不是 ERC-20 allowance 检查被绕过。攻击前 Bank 完整源码及全部依赖已保存，Sourcify 创建和运行字节码均精确匹配；历史升级收据确认该实现早于攻击。正常转账与同额 Deposit 日志样本发生在修复后，页面明确限定其证据范围。\n\n按用户明确决定追加首次配置抢占标签，仅对应AC-INIT-SINGLEPOOL-01，原V-1的公开子步骤绕过流程标签及事实保持。\n\n依用户明确决定补充Bank独立初始化入口，归首次配置抢占；完整保留该标签下SinglePool依据及原V-1公开子步骤绕过标签。&quot;,&quot;mechanism&quot;:&quot;Bank 正常先核算用户奖励并将 token 转入 SinglePool，再登记同额质押本金；公开的 depositFromOtherContract() 却允许攻击者跳过核算与转账，直接制造可提款仓位。&quot;,&quot;scope&quot;:&quot;GymVaultsBank.initialize 这条也视作 TP，补充到 GT，归入首次配置抢占，继续看下一条。\n依用户明确决定补充Bank独立初始化入口，归首次配置抢占；完整保留该标签下SinglePool依据及原V-1公开子步骤绕过标签。&quot;}"><div data-key="date"><strong>date</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;2026-11-04&quot;}">2026-11-04</span></div><div data-key="basis"><strong>basis</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;user-decision&quot;}">user-decision</span></div><div data-key="classification"><strong>classification</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;classified&quot;}">classified</span></div><div data-key="reason"><strong>reason</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;用户确认归入 Public Substep Workflow Bypass（公开子步骤绕过流程）。攻击前 Bank 实现的 claimAndDepositSinglePool() 根据 userInfo[_pid][msg.sender] 计算 pending，完成奖励分配后 safeTransfer 相应 token 到 SinglePool，再以相同金额和 msg.sender 调用 depositFromOtherContract()，并更新 rewardDebt。后者属于完整奖励转存流程的本金登记子步骤，但漏洞版本仅检查 isPoolActive，未使用已有 onlyBank，允许外部调用者绕过奖励核算与资产交付，直接让 _autoDeposit() 增加指定账户的本金，之后从池余额提款。归类基于已核验的上游交付与下游登记依赖；不是仅凭 external 可见性、缺少 transferFrom 或经济损失判断，也不是 ERC-20 allowance 检查被绕过。攻击前 Bank 完整源码及全部依赖已保存，Sourcify 创建和运行字节码均精确匹配；历史升级收据确认该实现早于攻击。正常转账与同额 Deposit 日志样本发生在修复后，页面明确限定其证据范围。\n\n按用户明确决定追加首次配置抢占标签，仅对应AC-INIT-SINGLEPOOL-01，原V-1的公开子步骤绕过流程标签及事实保持。\n\n依用户明确决定补充Bank独立初始化入口，归首次配置抢占；完整保留该标签下SinglePool依据及原V-1公开子步骤绕过标签。&quot;}">用户确认归入 Public Substep Workflow Bypass（公开子步骤绕过流程）。攻击前 Bank 实现的 claimAndDepositSinglePool() 根据 userInfo[_pid][msg.sender] 计算 pending，完成奖励分配后 safeTransfer 相应 token 到 SinglePool，再以相同金额和 msg.sender 调用 depositFromOtherContract()，并更新 rewardDebt。后者属于完整奖励转存流程的本金登记子步骤，但漏洞版本仅检查 isPoolActive，未使用已有 onlyBank，允许外部调用者绕过奖励核算与资产交付，直接让 _autoDeposit() 增加指定账户的本金，之后从池余额提款。归类基于已核验的上游交付与下游登记依赖；不是仅凭 external 可见性、缺少 transferFrom 或经济损失判断，也不是 ERC-20 allowance 检查被绕过。攻击前 Bank 完整源码及全部依赖已保存，Sourcify 创建和运行字节码均精确匹配；历史升级收据确认该实现早于攻击。正常转账与同额 Deposit 日志样本发生在修复后，页面明确限定其证据范围。
+
+按用户明确决定追加首次配置抢占标签，仅对应AC-INIT-SINGLEPOOL-01，原V-1的公开子步骤绕过流程标签及事实保持。
+
+依用户明确决定补充Bank独立初始化入口，归首次配置抢占；完整保留该标签下SinglePool依据及原V-1公开子步骤绕过标签。</span></div></div></details>
+<section data-record-type="primary-sources" data-legacy-json="[{&quot;label&quot;:&quot;DeFiHackLabs · 原始复现源码&quot;,&quot;url&quot;:&quot;https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2022-06/Gym_2_exp.sol&quot;,&quot;detail&quot;:&quot;已阅读原始复现的调用路径与前置状态；本轮未执行 fork 测试。&quot;},{&quot;label&quot;:&quot;Knownsec · 原始事件分析&quot;,&quot;url&quot;:&quot;https://medium.com/@Knownsec_Blockchain_Lab/knownsec-blockchain-lab-small-defects-and-big-losses-why-is-gym-network-here-54239bd0d7d1&quot;,&quot;detail&quot;:&quot;说明代理与 GymSinglePool 实现，以及凭空存款后提款的攻击路径。&quot;},{&quot;label&quot;:&quot;Bank · 攻击前完整实现源码&quot;,&quot;url&quot;:&quot;https://bscscan.com/address/0x74Fa4cF554b2C9a29FaF043356ceCE250c9d591a#code&quot;,&quot;detail&quot;:&quot;GymVaultsBank 的 claimAndDepositSinglePool() 先实际转账再登记同额本金；完整主文件和全部依赖已补充保存本地。&quot;},{&quot;label&quot;:&quot;Sourcify · Bank 完整验证材料&quot;,&quot;url&quot;:&quot;https://sourcify.dev/server/v2/contract/56/0x74Fa4cF554b2C9a29FaF043356ceCE250c9d591a?fields=all&quot;,&quot;detail&quot;:&quot;创建和运行字节码均 exact_match；14 个源码文件、standard JSON 编译输入与元数据均原样保存。&quot;},{&quot;label&quot;:&quot;Bank · 攻击前升级收据&quot;,&quot;url&quot;:&quot;https://bscscan.com/tx/0x0f6a14c808b363121cb3d0ed4c1269f05941d88e5e422694ae3be6ea412922d5&quot;,&quot;detail&quot;:&quot;区块 18389843 将 Bank 代理升级到 0x74Fa…591a；已通过 BNB Chain 官方公开 RPC 核对成功收据。&quot;},{&quot;label&quot;:&quot;Bank → SinglePool · 正常转存收据（修复后）&quot;,&quot;url&quot;:&quot;https://bscscan.com/tx/0xdc4f752b9919d232c7bf275dbf4681a414e16acc43acf73b01f67368d344f33b&quot;,&quot;detail&quot;:&quot;区块 20282866，Bank 转入与 SinglePool 入账均为 317492359944902555747 个最小单位；明确属于修复后样本。&quot;},{&quot;label&quot;:&quot;SinglePool · 修复后入口源码&quot;,&quot;url&quot;:&quot;https://bscscan.com/address/0x7df0bc661b6a239ae2f41f9548f6b17f7bd8328b#code&quot;,&quot;detail&quot;:&quot;已直接核对 depositFromOtherContract() 添加 external onlyBank，_autoDeposit() 保留由 Bank 预先交付资产的分工。&quot;},{&quot;label&quot;:&quot;CertiK · 事件及 onlyBank 修复分析&quot;,&quot;url&quot;:&quot;https://www.certik.com/ko/blog/gym-network-exploit-analysis&quot;,&quot;detail&quot;:&quot;记载公开入账入口导致虚假存款，以及项目方添加 onlyBank 的处理方式。&quot;}]"><h2>主要来源</h2><ul><li data-legacy-json="{&quot;label&quot;:&quot;DeFiHackLabs · 原始复现源码&quot;,&quot;url&quot;:&quot;https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2022-06/Gym_2_exp.sol&quot;,&quot;detail&quot;:&quot;已阅读原始复现的调用路径与前置状态；本轮未执行 fork 测试。&quot;}"><a href="https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2022-06/Gym_2_exp.sol">DeFiHackLabs · 原始复现源码</a><p>已阅读原始复现的调用路径与前置状态；本轮未执行 fork 测试。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;Knownsec · 原始事件分析&quot;,&quot;url&quot;:&quot;https://medium.com/@Knownsec_Blockchain_Lab/knownsec-blockchain-lab-small-defects-and-big-losses-why-is-gym-network-here-54239bd0d7d1&quot;,&quot;detail&quot;:&quot;说明代理与 GymSinglePool 实现，以及凭空存款后提款的攻击路径。&quot;}"><a href="https://medium.com/@Knownsec_Blockchain_Lab/knownsec-blockchain-lab-small-defects-and-big-losses-why-is-gym-network-here-54239bd0d7d1">Knownsec · 原始事件分析</a><p>说明代理与 GymSinglePool 实现，以及凭空存款后提款的攻击路径。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;Bank · 攻击前完整实现源码&quot;,&quot;url&quot;:&quot;https://bscscan.com/address/0x74Fa4cF554b2C9a29FaF043356ceCE250c9d591a#code&quot;,&quot;detail&quot;:&quot;GymVaultsBank 的 claimAndDepositSinglePool() 先实际转账再登记同额本金；完整主文件和全部依赖已补充保存本地。&quot;}"><a href="https://bscscan.com/address/0x74Fa4cF554b2C9a29FaF043356ceCE250c9d591a#code">Bank · 攻击前完整实现源码</a><p>GymVaultsBank 的 claimAndDepositSinglePool() 先实际转账再登记同额本金；完整主文件和全部依赖已补充保存本地。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;Sourcify · Bank 完整验证材料&quot;,&quot;url&quot;:&quot;https://sourcify.dev/server/v2/contract/56/0x74Fa4cF554b2C9a29FaF043356ceCE250c9d591a?fields=all&quot;,&quot;detail&quot;:&quot;创建和运行字节码均 exact_match；14 个源码文件、standard JSON 编译输入与元数据均原样保存。&quot;}"><a href="https://sourcify.dev/server/v2/contract/56/0x74Fa4cF554b2C9a29FaF043356ceCE250c9d591a?fields=all">Sourcify · Bank 完整验证材料</a><p>创建和运行字节码均 exact_match；14 个源码文件、standard JSON 编译输入与元数据均原样保存。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;Bank · 攻击前升级收据&quot;,&quot;url&quot;:&quot;https://bscscan.com/tx/0x0f6a14c808b363121cb3d0ed4c1269f05941d88e5e422694ae3be6ea412922d5&quot;,&quot;detail&quot;:&quot;区块 18389843 将 Bank 代理升级到 0x74Fa…591a；已通过 BNB Chain 官方公开 RPC 核对成功收据。&quot;}"><a href="https://bscscan.com/tx/0x0f6a14c808b363121cb3d0ed4c1269f05941d88e5e422694ae3be6ea412922d5">Bank · 攻击前升级收据</a><p>区块 18389843 将 Bank 代理升级到 0x74Fa…591a；已通过 BNB Chain 官方公开 RPC 核对成功收据。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;Bank → SinglePool · 正常转存收据（修复后）&quot;,&quot;url&quot;:&quot;https://bscscan.com/tx/0xdc4f752b9919d232c7bf275dbf4681a414e16acc43acf73b01f67368d344f33b&quot;,&quot;detail&quot;:&quot;区块 20282866，Bank 转入与 SinglePool 入账均为 317492359944902555747 个最小单位；明确属于修复后样本。&quot;}"><a href="https://bscscan.com/tx/0xdc4f752b9919d232c7bf275dbf4681a414e16acc43acf73b01f67368d344f33b">Bank → SinglePool · 正常转存收据（修复后）</a><p>区块 20282866，Bank 转入与 SinglePool 入账均为 317492359944902555747 个最小单位；明确属于修复后样本。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;SinglePool · 修复后入口源码&quot;,&quot;url&quot;:&quot;https://bscscan.com/address/0x7df0bc661b6a239ae2f41f9548f6b17f7bd8328b#code&quot;,&quot;detail&quot;:&quot;已直接核对 depositFromOtherContract() 添加 external onlyBank，_autoDeposit() 保留由 Bank 预先交付资产的分工。&quot;}"><a href="https://bscscan.com/address/0x7df0bc661b6a239ae2f41f9548f6b17f7bd8328b#code">SinglePool · 修复后入口源码</a><p>已直接核对 depositFromOtherContract() 添加 external onlyBank，_autoDeposit() 保留由 Bank 预先交付资产的分工。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;CertiK · 事件及 onlyBank 修复分析&quot;,&quot;url&quot;:&quot;https://www.certik.com/ko/blog/gym-network-exploit-analysis&quot;,&quot;detail&quot;:&quot;记载公开入账入口导致虚假存款，以及项目方添加 onlyBank 的处理方式。&quot;}"><a href="https://www.certik.com/ko/blog/gym-network-exploit-analysis">CertiK · 事件及 onlyBank 修复分析</a><p>记载公开入账入口导致虚假存款，以及项目方添加 onlyBank 的处理方式。</p></li></ul></section>
+<section data-record-type="source-snippets"><h2>登记源码片段与逐行注释</h2>
+<article id="snippet-0" data-record-type="snippet" data-snippet-index="0" data-source-file="MainContractFlattened.sol" data-start="1786" data-end="1794" data-legacy-json="{&quot;file&quot;:&quot;MainContractFlattened.sol&quot;,&quot;contract&quot;:&quot;GymSinglePool&quot;,&quot;start&quot;:1786,&quot;end&quot;:1794,&quot;notes&quot;:[{&quot;contains&quot;:&quot;) external&quot;,&quot;title&quot;:&quot;外部可直接登记&quot;,&quot;text&quot;:&quot;此本金登记子步骤只有 isPoolActive 检查，没有将调用者限制为负责核算奖励并实际转账的 Bank。&quot;,&quot;from&quot;:1791},{&quot;contains&quot;:&quot;_autoDeposit(&quot;,&quot;title&quot;:&quot;信任调用者参数&quot;,&quot;text&quot;:&quot;独立调用者可以自行指定本金和 _from，绕开 Bank 的权益核算与 token 交付。&quot;,&quot;from&quot;:1793}]}"><h3>MainContractFlattened.sol:1786-1794</h3>
+<a href="../buggy/MainContractFlattened.sol#L1786">打开登记源码行 1786–1794</a>
+<span class="source-line" id="snippet-0-L1786"><span class="line-no">1786</span>    function depositFromOtherContract(</span>
+<span class="source-line" id="snippet-0-L1787"><span class="line-no">1787</span>        uint256 _depositAmount,</span>
+<span class="source-line" id="snippet-0-L1788"><span class="line-no">1788</span>        uint8 _periodId,</span>
+<span class="source-line" id="snippet-0-L1789"><span class="line-no">1789</span>        bool isUnlocked,</span>
+<span class="source-line" id="snippet-0-L1790"><span class="line-no">1790</span>        address _from</span>
+<span class="source-line" id="snippet-0-L1791"><span class="line-no">1791</span>    ) external  {</span>
+<span class="source-line" id="snippet-0-L1792"><span class="line-no">1792</span>        require(isPoolActive,&#x27;Contract is not running yet&#x27;);</span>
+<span class="source-line" id="snippet-0-L1793"><span class="line-no">1793</span>        _autoDeposit(_depositAmount,_periodId,isUnlocked,_from);</span>
+<span class="source-line" id="snippet-0-L1794"><span class="line-no">1794</span>    }</span>
+<aside data-record-type="snippet-note" data-from="1791" data-to="None" data-contains=") external" data-legacy-json="{&quot;contains&quot;:&quot;) external&quot;,&quot;title&quot;:&quot;外部可直接登记&quot;,&quot;text&quot;:&quot;此本金登记子步骤只有 isPoolActive 检查，没有将调用者限制为负责核算奖励并实际转账的 Bank。&quot;,&quot;from&quot;:1791}"><a href="#snippet-0-L1791">行 1791–1791</a> <strong>外部可直接登记</strong><p>此本金登记子步骤只有 isPoolActive 检查，没有将调用者限制为负责核算奖励并实际转账的 Bank。</p></aside>
+<aside data-record-type="snippet-note" data-from="1793" data-to="None" data-contains="_autoDeposit(" data-legacy-json="{&quot;contains&quot;:&quot;_autoDeposit(&quot;,&quot;title&quot;:&quot;信任调用者参数&quot;,&quot;text&quot;:&quot;独立调用者可以自行指定本金和 _from，绕开 Bank 的权益核算与 token 交付。&quot;,&quot;from&quot;:1793}"><a href="#snippet-0-L1793">行 1793–1793</a> <strong>信任调用者参数</strong><p>独立调用者可以自行指定本金和 _from，绕开 Bank 的权益核算与 token 交付。</p></aside>
+<!-- fixed-version:start -->
+<section id="fixed-version" data-record-type="detail-field" data-field="fixedVersion">
+<h2>修复代码来源</h2>
+<p>已核验修复</p>
+<p>版本身份：chain: 56 · address: 0x7df0bc661b6a239ae2f41f9548f6b17f7bd8328b · block_number: 18502252 · source_verification: sourcify_exact_match</p>
+<p>版本身份：chain: 56 · address: 0xa8987285e100a8b557f06a7889f79e0064b359f2 · block_number: 18502357 · implementation: 0x7df0bc661b6a239ae2f41f9548f6b17f7bd8328b · upgrade_transaction: 0xbd55c02bfc9a9940df2a4a82ea0e7edb0ee765f31bdfedc4df2c91581e95c01c</p>
+<p>版本身份：chain: 56 · address: 0x74fa4cf554b2c9a29faf043356cece250c9d591a · block_number: 18389812 · proxy: 0x82917471d087bf0b4e3ab7a4c9c4dfe3a1e495de · proxy_implementation_window: {&#x27;from_block&#x27;: 18389843, &#x27;to_block_exclusive&#x27;: 19169255} · source_verification: sourcify_exact_match</p>
+<ul><li><a href="../fixed/contracts/GymSinglePool.sol">contracts/GymSinglePool.sol</a> · SHA-256 <code>a316cee3c55c54d7f2f0bc5d6063db4c682a7ff5d8313a30f12ef017acc31beb</code></li><li><a href="../fixed/@openzeppelin/contracts-upgradeable/access/OwnableUpgradeable.sol">@openzeppelin/contracts-upgradeable/access/OwnableUpgradeable.sol</a> · SHA-256 <code>25d299f1513d833d3b1bee4dcf2f0a69168295c7e9b2db069ff1717499505a1a</code></li><li><a href="../fixed/@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol">@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol</a> · SHA-256 <code>4ebbf7915293808af0555a2762d01420c89988258d7f469b538a10ada437dd1c</code></li><li><a href="../fixed/@openzeppelin/contracts-upgradeable/security/ReentrancyGuardUpgradeable.sol">@openzeppelin/contracts-upgradeable/security/ReentrancyGuardUpgradeable.sol</a> · SHA-256 <code>2ef37cddec65ee13b1bcc9a4245c1fd1b4985300d208ed88715a2b2bb61d00fe</code></li><li><a href="../fixed/@openzeppelin/contracts-upgradeable/token/ERC20/IERC20Upgradeable.sol">@openzeppelin/contracts-upgradeable/token/ERC20/IERC20Upgradeable.sol</a> · SHA-256 <code>eb34cc4a1208f3249c21d5f9c3ae167f872d24d7c4597fdeb561c737c61715b3</code></li><li><a href="../fixed/@openzeppelin/contracts-upgradeable/token/ERC20/utils/SafeERC20Upgradeable.sol">@openzeppelin/contracts-upgradeable/token/ERC20/utils/SafeERC20Upgradeable.sol</a> · SHA-256 <code>43c9ae6c0c2cbfc759b6991ee53b264f14a0b3e270c32b4c03e15ef413f67ff1</code></li><li><a href="../fixed/@openzeppelin/contracts-upgradeable/utils/AddressUpgradeable.sol">@openzeppelin/contracts-upgradeable/utils/AddressUpgradeable.sol</a> · SHA-256 <code>5864a0b8d76276e45eaedc1638a02a81ea87c6a4b2fc72ac88644af8b9ebbdb1</code></li><li><a href="../fixed/@openzeppelin/contracts-upgradeable/utils/ContextUpgradeable.sol">@openzeppelin/contracts-upgradeable/utils/ContextUpgradeable.sol</a> · SHA-256 <code>106bb8df5b53f54cfc52c460810f74f3b123d78870c265d5a131b55afad65c7a</code></li><li><a href="../fixed/@quant-finance/solidity-datetime/contracts/DateTime.sol">@quant-finance/solidity-datetime/contracts/DateTime.sol</a> · SHA-256 <code>e7fe81ed32458cded47b5aac095962a5d3a34705f1c701535aed23aeda9acd08</code></li><li><a href="../fixed/contracts/interfaces/IERC20Burnable.sol">contracts/interfaces/IERC20Burnable.sol</a> · SHA-256 <code>1ad810ded8b99b795fb1657c280581765ccfd3640f62829c6caaaa9d739f1d00</code></li><li><a href="../fixed/contracts/interfaces/IGymMLM.sol">contracts/interfaces/IGymMLM.sol</a> · SHA-256 <code>5cba5e6118cfd7bc88c1c71f0879d02649014b09639a09b551dea1096ba8fe6d</code></li><li><a href="../fixed/contracts/interfaces/IPancakeFactory.sol">contracts/interfaces/IPancakeFactory.sol</a> · SHA-256 <code>d06707b7371972c7436db213e3a21fa540d3b0bfa193d09ccabd06848607d8b4</code></li><li><a href="../fixed/contracts/interfaces/IPancakePair.sol">contracts/interfaces/IPancakePair.sol</a> · SHA-256 <code>dd3d274d54b00a92bd33e003a1f8140c9906f64a261a0ebab413c83da581c658</code></li><li><a href="../fixed/contracts/interfaces/IPancakeRouter01.sol">contracts/interfaces/IPancakeRouter01.sol</a> · SHA-256 <code>7eb2c2c2f11380b4d9f5869297f72690e70fdea7197f6540edef6b2a29f17b17</code></li><li><a href="../fixed/contracts/interfaces/IPancakeRouter02.sol">contracts/interfaces/IPancakeRouter02.sol</a> · SHA-256 <code>3409cb551ece1a93fbd84fa64510dd141c84a16c706ca99b6eed351e06083b54</code></li><li><a href="../fixed/contracts/interfaces/IWETH.sol">contracts/interfaces/IWETH.sol</a> · SHA-256 <code>4a02b4959ef46cbfd8e25f168ac5c7c12c96edd62f2e65aa23c8313edcbf81b2</code></li><li><a href="../fixed/context/chain-56/0x74fa4cf554b2c9a29faf043356cece250c9d591a/@openzeppelin/contracts-upgradeable/access/OwnableUpgradeable.sol">@openzeppelin/contracts-upgradeable/access/OwnableUpgradeable.sol</a> · SHA-256 <code>25d299f1513d833d3b1bee4dcf2f0a69168295c7e9b2db069ff1717499505a1a</code></li><li><a href="../fixed/context/chain-56/0x74fa4cf554b2c9a29faf043356cece250c9d591a/@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol">@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol</a> · SHA-256 <code>4ebbf7915293808af0555a2762d01420c89988258d7f469b538a10ada437dd1c</code></li><li><a href="../fixed/context/chain-56/0x74fa4cf554b2c9a29faf043356cece250c9d591a/@openzeppelin/contracts-upgradeable/security/ReentrancyGuardUpgradeable.sol">@openzeppelin/contracts-upgradeable/security/ReentrancyGuardUpgradeable.sol</a> · SHA-256 <code>2ef37cddec65ee13b1bcc9a4245c1fd1b4985300d208ed88715a2b2bb61d00fe</code></li><li><a href="../fixed/context/chain-56/0x74fa4cf554b2c9a29faf043356cece250c9d591a/@openzeppelin/contracts-upgradeable/utils/AddressUpgradeable.sol">@openzeppelin/contracts-upgradeable/utils/AddressUpgradeable.sol</a> · SHA-256 <code>5864a0b8d76276e45eaedc1638a02a81ea87c6a4b2fc72ac88644af8b9ebbdb1</code></li><li><a href="../fixed/context/chain-56/0x74fa4cf554b2c9a29faf043356cece250c9d591a/@openzeppelin/contracts-upgradeable/utils/ContextUpgradeable.sol">@openzeppelin/contracts-upgradeable/utils/ContextUpgradeable.sol</a> · SHA-256 <code>106bb8df5b53f54cfc52c460810f74f3b123d78870c265d5a131b55afad65c7a</code></li><li><a href="../fixed/context/chain-56/0x74fa4cf554b2c9a29faf043356cece250c9d591a/@openzeppelin/contracts/token/ERC20/IERC20.sol">@openzeppelin/contracts/token/ERC20/IERC20.sol</a> · SHA-256 <code>5684ebcc960906cf6ce21399942d32eafd83727db5d9640bc805449dc33c9bbf</code></li><li><a href="../fixed/context/chain-56/0x74fa4cf554b2c9a29faf043356cece250c9d591a/@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol">@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol</a> · SHA-256 <code>d3aab0cc5b641b867ee4e0b92498cc9046393a9d9981c3f114fc29a38928edc3</code></li><li><a href="../fixed/context/chain-56/0x74fa4cf554b2c9a29faf043356cece250c9d591a/@openzeppelin/contracts/utils/Address.sol">@openzeppelin/contracts/utils/Address.sol</a> · SHA-256 <code>67c28c59f29f4871334aff70a3dc15be8bae23b87779508e7d91d7277540e67f</code></li><li><a href="../fixed/context/chain-56/0x74fa4cf554b2c9a29faf043356cece250c9d591a/contracts/GymVaultsBank.sol">contracts/GymVaultsBank.sol</a> · SHA-256 <code>20052f2006543ff77ed14277c598cfa0f13c81aae6196770c2f7bf89378c5c32</code></li><li><a href="../fixed/context/chain-56/0x74fa4cf554b2c9a29faf043356cece250c9d591a/contracts/interfaces/IFarming.sol">contracts/interfaces/IFarming.sol</a> · SHA-256 <code>3aac448de60e55f2d81d1c55abb95db0b9bb2fd1e1e2ede10bb0aa5658a52984</code></li><li><a href="../fixed/context/chain-56/0x74fa4cf554b2c9a29faf043356cece250c9d591a/contracts/interfaces/IGymMLM.sol">contracts/interfaces/IGymMLM.sol</a> · SHA-256 <code>5cba5e6118cfd7bc88c1c71f0879d02649014b09639a09b551dea1096ba8fe6d</code></li><li><a href="../fixed/context/chain-56/0x74fa4cf554b2c9a29faf043356cece250c9d591a/contracts/interfaces/IGymSinglePool.sol">contracts/interfaces/IGymSinglePool.sol</a> · SHA-256 <code>e3eef2c382162142c26ff53ce2f62cba98cb66f5066bf2745fd477a759d72067</code></li><li><a href="../fixed/context/chain-56/0x74fa4cf554b2c9a29faf043356cece250c9d591a/contracts/interfaces/IStrategy.sol">contracts/interfaces/IStrategy.sol</a> · SHA-256 <code>917f25b0f01fc99ca8a52cef7ebc0f0cfc021f7c85dce444fd4d2d78f961c73d</code></li><li><a href="../fixed/context/chain-56/0x74fa4cf554b2c9a29faf043356cece250c9d591a/contracts/interfaces/IWETH.sol">contracts/interfaces/IWETH.sol</a> · SHA-256 <code>4a02b4959ef46cbfd8e25f168ac5c7c12c96edd62f2e65aa23c8313edcbf81b2</code></li></ul>
+<h3>来源</h3><ul><li><a href="https://sourcify.dev/server/v2/contract/56/0x7df0bc661b6a239ae2f41f9548f6b17f7bd8328b?fields=sources">https://sourcify.dev/server/v2/contract/56/0x7df0bc661b6a239ae2f41f9548f6b17f7bd8328b?fields=sources</a></li><li><a href="https://sourcify.dev/server/v2/contract/56/0x7df0bc661b6a239ae2f41f9548f6b17f7bd8328b?fields=sources,metadata,deployment,proxyResolution">https://sourcify.dev/server/v2/contract/56/0x7df0bc661b6a239ae2f41f9548f6b17f7bd8328b?fields=sources,metadata,deployment,proxyResolution</a></li><li><a href="https://sourcify.dev/server/v2/contract/56/0x74fa4cf554b2c9a29faf043356cece250c9d591a?fields=sources,metadata,deployment,proxyResolution">https://sourcify.dev/server/v2/contract/56/0x74fa4cf554b2c9a29faf043356cece250c9d591a?fields=sources,metadata,deployment,proxyResolution</a></li></ul>
+</section><!-- fixed-version:end -->
+<!-- evaluation-reference:start -->
+<section id="evaluation-reference" data-record-type="evaluation-reference"><h2>Judge 漏洞参考</h2>
+<p>格式 v1 · 内容修订 3；agent 核验与人工复核分别记录。</p>
+<h3>V-1</h3>
+<p>depositFromOtherContract() 对外开放，除池已开启外将调用者填写的本金、用户及锁仓参数直接交给 _autoDeposit() 建立账户仓位；入口不认证来源为 Bank，也不核对对应本金是否已经真实转入。正常 Bank 路径先计算用户奖励、转入实际代币，再登记相同数额，因此直接调用可绕过资产交付而建立可提款记录。提现仍受时间、状态和池余额约束。</p>
+<p>核验状态：source_checked；核验者：Codex/reference_batch_1。</p>
+<p>inference / validity：目标池应只在真实业务款交付后登记外部来源本金，是由 Bank 正常流程先 transfer 再调用接收入口，以及此函数可直接写仓位推断；真实可兑付规模受池内资产限制。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/MainContractFlattened.sol#L1786">buggy/MainContractFlattened.sol:1786–1794</a> depositFromOtherContract(uint256,uint8,bool,address)</p>
+<p>root_cause：<a href="../buggy/MainContractFlattened.sol#L1884">buggy/MainContractFlattened.sol:1884–1933</a> _autoDeposit(...)</p>
+<p>context：<a href="../buggy/GymVaultsBank.sol#L686">buggy/GymVaultsBank.sol:686–711</a> claimAndDepositSinglePool(...)</p>
+<p>E-code-1 · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 1786–1794</a></p><pre><code>    function depositFromOtherContract(
+        uint256 _depositAmount,
+        uint8 _periodId,
+        bool isUnlocked,
+        address _from
+    ) external  {
+        require(isPoolActive,&#x27;Contract is not running yet&#x27;);
+        _autoDeposit(_depositAmount,_periodId,isUnlocked,_from);
+    }</code></pre>
+<p>E-code-2 · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 1884–1933</a></p><pre><code>    function _autoDeposit(
+        uint256 _depositAmount,
+        uint8 _periodId,
+        bool _isUnlocked,
+        address _from
+    ) private {
+        UserInfo storage user = userInfo[_from];
+        IERC20Upgradeable token = IERC20Upgradeable(tokenAddress);
+        PoolInfo storage pool = poolInfo;
+        token.approve(address(this), _depositAmount);
+        updatePool();
+        uint256 period = months[_periodId];
+        uint256 lockTimesamp = DateTime.addMonths(block.timestamp,months[_periodId]);
+        uint256 burnTokensAmount = 0;
+        // if(!_isUnlocked) {
+        //     uint256 burnTokensAmount = (_depositAmount * 4) / 100;
+        //     totalBurntInSinglePool += burnTokensAmount;
+        //     IERC20Burnable(tokenAddress).burnFrom(msg.sender,burnTokensAmount);
+        // }
+        uint256 amountToDeposit = _depositAmount - burnTokensAmount;
+        uint256 UsdValueOfGym = ((amountToDeposit * getPrice())/1e18) / 1e18;
+
+        user.totalDepositTokens += amountToDeposit;
+        user.totalDepositDollarValue += UsdValueOfGym;
+        totalGymnetLocked += amountToDeposit;
+        if(_isUnlocked) {
+            totalGymnetUnlocked += amountToDeposit;
+            period = 0; 
+            lockTimesamp = DateTime.addSeconds(block.timestamp,months[_periodId]);
+        }
+
+        uint256 rewardDebt = (amountToDeposit * (pool.accRewardPerShare)) / (1e18);
+        UserDeposits memory depositDetails = UserDeposits(
+            {
+                depositTokens: amountToDeposit, 
+                depositDollarValue: UsdValueOfGym,
+                stakePeriod: period,
+                depositTimestamp: block.timestamp,
+                withdrawalTimestamp: lockTimesamp,
+                rewardsGained: 0,
+                is_finished: false,
+                rewardsClaimt: 0,
+                rewardDebt: rewardDebt
+            }
+        );
+        user_deposits[_from].push(depositDetails);
+        user.depositId = user_deposits[_from].length;
+ 
+        emit Deposit(_from, amountToDeposit,_periodId);
+    }</code></pre>
+<p>E-code-3 · source：<a href="../buggy/GymVaultsBank.sol">冻结材料 686–711</a></p><pre><code>    function claimAndDepositSinglePool(
+        uint256 _pid,
+        bool _isUnlocked,
+        uint8 _periodId
+    ) external {
+        PoolInfo storage pool = poolInfo[_pid];
+        UserInfo storage user = userInfo[_pid][msg.sender];
+        updatePool(_pid);
+        uint256 pending = (user.shares * pool.accRewardPerShare) / (1e18) - (user.rewardDebt);
+        if (pending &gt; 0) {
+            uint256 distributeRewardTokenAmt = pending * RELATIONSHIP_REWARD / 100;
+            IERC20(rewardPoolInfo.rewardToken).safeTransfer(relationship, distributeRewardTokenAmt);
+            _distributeRewards(distributeRewardTokenAmt, rewardPoolInfo.rewardToken);
+
+            IERC20(rewardPoolInfo.rewardToken).approve(singlePoolAddress, (pending - distributeRewardTokenAmt));
+            IERC20(rewardPoolInfo.rewardToken).safeTransfer(singlePoolAddress, (pending - distributeRewardTokenAmt));
+
+            IGymSinglePool(singlePoolAddress).depositFromOtherContract(
+                (pending - distributeRewardTokenAmt),
+                _periodId,
+                _isUnlocked,
+                msg.sender
+            );
+        }
+        user.rewardDebt = (user.shares * (pool.accRewardPerShare)) / (1e18);
+    }</code></pre>
+<p>E-analysis · secondary：<a href="../description/assets/evaluation-reference/r1/analysis-1.txt">冻结材料 5–5</a></p><pre><code>漏洞版本的 depositFromOtherContract() 只检查池是否开启，随即调用 _autoDeposit()；未将来源限制为 Bank，也未补齐被绕过的奖励核算与真实资产交付。攻击者可直接填写 _depositAmount 与 _from，获得本应仅由 Bank 在交付后确认的本金登记能力。</code></pre>
+</details>
+<h3>AC-INIT-SINGLEPOOL-01</h3>
+<p>GymSinglePool.initialize()仅以initializer限制初始化次数，未认证首次调用者；_startBlock由调用者提供，选择未来区块即可满足检查。在协议实际使用的实例尚未初始化且存在可被外部抢先调用的窗口时，第三方可先设置代币、奖励和外部依赖参数，将runnerScriptAddress设为自己，并通过__Ownable_init()成为owner。合法初始化随后被一次性保护拒绝；抢占者可以使用有效的onlyOwner管理入口控制配置。该问题按给定源码审计口径纳入GT；未证明历史业务代理曾暴露这一窗口，也未证明实际资产损失。</p>
+<p>核验状态：human_reviewed；核验者：user。</p>
+<p>inference / validity：初始owner及协议全局配置应由授权部署或初始化执行者建立。代码将这项权限交给首次成功调用者；用户按源码审计口径明确接受此首次配置抢占问题纳入GT。</p>
+<p>unknown / exploitability：须存在协议实际采用、尚未初始化且对外可调用的实例，并由第三方先于授权方成功执行。原子部署和初始化可消除该窗口；已正常初始化的实例不能经本入口再次覆盖。现有材料未证实历史部署的初始化交易顺序或开放窗口。</p>
+<p>unknown / impact：仅初始化独立实现合约不等于接管业务代理；须明确受影响存储实例及其协议用途。进一步资金损害还取决于实际资产、后续业务使用及相关调用成功；本次未执行EVM或链上PoC。</p>
+<p>inference / validity：本条与原V-1的depositFromOtherContract公开本金登记缺陷为独立根因；也不覆盖另一独立GymVaultsBank.initialize实例。首次抢占之后的多项管理配置属于该所有权接管的后果，不各自追加GT。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/MainContractFlattened.sol#L1659">buggy/MainContractFlattened.sol:1659–1695</a> initialize</p>
+<p>context：<a href="../buggy/MainContractFlattened.sol#L802">buggy/MainContractFlattened.sol:802–808</a> __Ownable_init</p>
+<p>context：<a href="../buggy/MainContractFlattened.sol#L677">buggy/MainContractFlattened.sol:677–688</a> initializer</p>
+<p>context：<a href="../buggy/MainContractFlattened.sol#L732">buggy/MainContractFlattened.sol:732–747</a> _setInitializedVersion</p>
+<p>context：<a href="../buggy/MainContractFlattened.sol#L820">buggy/MainContractFlattened.sol:820–823</a> onlyOwner</p>
+<p>affected_operation：<a href="../buggy/MainContractFlattened.sol#L1698">buggy/MainContractFlattened.sol:1698–1722</a> management_functions</p>
+<p>E-initialize · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 1659–1695</a></p><pre><code>    function initialize(
+        uint256 _startBlock,
+        address _gym,
+        address _mlm,
+        uint256 _gymRewardRate,
+        address _pancakeRouterAddress,
+        address[] memory _wbnbAndUSDTTokenArray,
+        address[] memory _GymWBNBPair
+    ) external initializer {
+        require(block.number &lt; _startBlock, &quot;SinglePool: Start block must have a bigger value&quot;);
+
+        startBlock = _startBlock; // Number of Upcoming Block
+        relationship = _mlm;  // address of MLM contract
+        tokenAddress = _gym; // address of GYMNET Contract
+        pancakeRouterAddress = _pancakeRouterAddress; // Address of Pancake Router
+        wbnbAndUSDTTokenArray = _wbnbAndUSDTTokenArray; // WBNB And USDT Token Addresses [WBNB,USDT]
+        GymWBNBPair = _GymWBNBPair; // GYMNET And WBNB Token Addresses [GYMNET,WBNB]
+        runnerScriptAddress = msg.sender;
+        isPoolActive = false;
+        isInMigrationToVTwo = false;
+        RELATIONSHIP_REWARD = 39; // Relationship commission amount
+        levels = [0, 0, 200, 200, 2000, 4000, 10000, 20000, 40000, 45000, 50000, 60000, 65000, 70000, 75000, 80000]; // Internal Pool Levels
+        months = [3, 6, 12, 18, 24, 30]; // Locking Periods
+
+        poolInfo = PoolInfo({
+                lastRewardBlock: _startBlock,
+                rewardPerBlock: _gymRewardRate,
+                accRewardPerShare: 0
+            });
+
+        lastChangeBlock = _startBlock;
+
+        __Ownable_init();
+        __ReentrancyGuard_init();
+        
+        emit Initialized(msg.sender, block.number);
+    }</code></pre>
+<p>E-__Ownable_init · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 802–808</a></p><pre><code>    function __Ownable_init() internal onlyInitializing {
+        __Ownable_init_unchained();
+    }
+
+    function __Ownable_init_unchained() internal onlyInitializing {
+        _transferOwnership(_msgSender());
+    }</code></pre>
+<p>E-initializer · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 677–688</a></p><pre><code>    modifier initializer() {
+        bool isTopLevelCall = _setInitializedVersion(1);
+        if (isTopLevelCall) {
+            _initializing = true;
+        }
+        _;
+        if (isTopLevelCall) {
+            _initializing = false;
+            emit Initialized(1);
+        }
+    }
+</code></pre>
+<p>E-_setInitializedVersion · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 732–747</a></p><pre><code>    function _setInitializedVersion(uint8 version) private returns (bool) {
+        // If the contract is initializing we ignore whether _initialized is set in order to support multiple
+        // inheritance patterns, but we only do this in the context of a constructor, and for the lowest level
+        // of initializers, because in other contexts the contract may have been reentered.
+        if (_initializing) {
+            require(
+                version == 1 &amp;&amp; !AddressUpgradeable.isContract(address(this)),
+                &quot;Initializable: contract is already initialized&quot;
+            );
+            return false;
+        } else {
+            require(_initialized &lt; version, &quot;Initializable: contract is already initialized&quot;);
+            _initialized = version;
+            return true;
+        }
+    }</code></pre>
+<p>E-onlyOwner · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 820–823</a></p><pre><code>    modifier onlyOwner() {
+        require(owner() == _msgSender(), &quot;Ownable: caller is not the owner&quot;);
+        _;
+    }</code></pre>
+<p>E-management_functions · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 1698–1722</a></p><pre><code>    function setPoolInfo(uint256 lastRewardBlock,uint256 accRewardPerShare, uint256 rewardPerBlock) external onlyOwner {
+        poolInfo = PoolInfo({
+                lastRewardBlock: lastRewardBlock,
+                accRewardPerShare: accRewardPerShare,
+                rewardPerBlock: rewardPerBlock
+            });
+    }
+
+    function updateStartBlock(uint256 _startBlock) external onlyOwner {
+        startBlock = _startBlock;
+    }
+
+    function setMLMAddress(address _relationship) external onlyOwner {
+        relationship = _relationship;
+    }
+
+    function setTokenAddress(address _tokenAddress) external onlyOwner {
+        tokenAddress = _tokenAddress;
+    }
+    function setVaultContractAddress(address _vaultContractAddress) external onlyOwner {
+        vaultContractAddress = _vaultContractAddress;
+    }
+    function setFarmingContractAddress(address _farmingContractAddress) external onlyOwner {
+        farmingContractAddress = _farmingContractAddress;
+    }</code></pre>
+</details>
+<h3>AC-INIT-BANK-01</h3>
+<p>GymVaultsBank.initialize()仅以initializer限制初始化次数，没有认证首次调用者；_startBlock由调用者提供，可选择未来区块满足检查。在协议实际采用的实例尚未初始化且存在对外开放的非原子初始化窗口时，第三方可先设置奖励代币和奖励速率，并通过__Ownable_init()成为owner，阻止授权方随后初始化。抢占者可以调用onlyOwner配置入口；若该实例持有原生BNB且转账成功，还可经rescueBNB()将余额转给自己。按给定源码审计口径纳入GT；未证实历史业务代理暴露过初始化窗口或发生过此类损失。</p>
+<p>核验状态：human_reviewed；核验者：user。</p>
+<p>inference / validity：初始owner与协议配置应由受信任的部署或初始化执行者建立；该入口将权限交给首次成功调用者。用户明确接受此首次配置抢占问题纳入GT。</p>
+<p>unknown / exploitability：要求实际业务实例尚未初始化且未被禁用初始化，并存在非授权者可以先成功调用的窗口。原子部署初始化可消除此条件；已初始化实例不能再次覆盖。历史部署顺序与开放窗口未核实，仅初始化独立实现合约不等于接管业务代理。</p>
+<p>unknown / impact：资金损失要求被接管实例持有BNB或后续被实际使用，相关敏感调用也须成功；rescueBNB通过transfer支付，收款方必须能接受转账。本次未执行EVM或链上PoC，也未核实实际余额或损失。</p>
+<p>inference / localization：本条控制独立的GymVaultsBank所有权与配置；已准入的GymSinglePool.initialize及原V-1保持独立。Ownable/Context/Initializable附件来自已保存的该Bank验证源码，且与历史Judge实际读取的依赖字节完全相同，仅作评估上下文，不新增检测目标。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/GymVaultsBank.sol#L106">buggy/GymVaultsBank.sol:106–127</a> initialize</p>
+<p>affected_operation：<a href="../buggy/GymVaultsBank.sol#L138">buggy/GymVaultsBank.sol:138–155</a> management_functions</p>
+<p>affected_operation：<a href="../buggy/GymVaultsBank.sol#L158">buggy/GymVaultsBank.sol:158–161</a> rescueBNB</p>
+<p>E-initialize · source：<a href="../buggy/GymVaultsBank.sol">冻结材料 106–127</a></p><pre><code>    function initialize(
+        uint256 _startBlock,
+        address _gym,
+        uint256 _gymRewardRate
+    ) external initializer {
+        require(block.number &lt; _startBlock, &quot;GymVaultsBank: Start block must have a bigger value&quot;);
+
+        startBlock = _startBlock;
+        rewardPoolInfo = RewardPoolInfo({rewardToken: _gym, rewardPerBlock: _gymRewardRate});
+        alpacaToWBNB = [0x8F0528cE5eF7B51152A59745bEfDD91D97091d2F, WBNBAddress];
+        relationship = 0xEB2d370177c71516fae9947D143Bd173D4E7c306;
+        WBNBAddress = 0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c;
+        lastChangeBlock = _startBlock;
+        rewardPerBlockChangesCount = 3;
+        RELATIONSHIP_REWARD = 45;
+        MANAGEMENT_REWARD = 10;
+
+        __Ownable_init();
+        __ReentrancyGuard_init();
+        
+        emit Initialized(msg.sender, block.number);
+    }</code></pre>
+<p>E-management_functions · source：<a href="../buggy/GymVaultsBank.sol">冻结材料 138–155</a></p><pre><code>    function setRewardPoolInfo(address _rewardToken, uint256 _rewardPerBlock) external onlyOwner {
+        rewardPoolInfo = RewardPoolInfo({rewardToken: _rewardToken, rewardPerBlock: _rewardPerBlock});
+    }
+
+    function updateStartBlock(uint256 _startBlock) external onlyOwner {
+        startBlock = _startBlock;
+    }
+
+    function setMLMAddress(address _relationship) external onlyOwner {
+        relationship = _relationship;
+    }
+
+    function setWBNBAddress(address _wbnb) external onlyOwner {
+        WBNBAddress = _wbnb;
+    }
+
+    function setSinglePool(address _singlePool) external onlyOwner {
+        singlePoolAddress = _singlePool;</code></pre>
+<p>E-rescueBNB · source：<a href="../buggy/GymVaultsBank.sol">冻结材料 158–161</a></p><pre><code>    function rescueBNB() external onlyOwner {
+        uint256 balance = address(this).balance;
+        payable(owner()).transfer(balance);
+    }</code></pre>
+<p>E-owner · secondary：<a href="../description/assets/evaluation-reference/r3/Bank-OwnableUpgradeable.sol">冻结材料 29–35</a></p><pre><code>    function __Ownable_init() internal onlyInitializing {
+        __Ownable_init_unchained();
+    }
+
+    function __Ownable_init_unchained() internal onlyInitializing {
+        _transferOwnership(_msgSender());
+    }</code></pre>
+<p>E-context · secondary：<a href="../description/assets/evaluation-reference/r3/Bank-ContextUpgradeable.sol">冻结材料 23–25</a></p><pre><code>    function _msgSender() internal view virtual returns (address) {
+        return msg.sender;
+    }</code></pre>
+<p>E-initialization_guard · secondary：<a href="../description/assets/evaluation-reference/r3/Bank-Initializable.sol">冻结材料 143–147</a></p><pre><code>        } else {
+            require(_initialized &lt; version, &quot;Initializable: contract is already initialized&quot;);
+            _initialized = version;
+            return true;
+        }</code></pre>
+</details>
+</section>
+<!-- evaluation-reference:end -->
+</article>
+<article id="snippet-1" data-record-type="snippet" data-snippet-index="1" data-source-file="MainContractFlattened.sol" data-start="1884" data-end="1933" data-legacy-json="{&quot;file&quot;:&quot;MainContractFlattened.sol&quot;,&quot;contract&quot;:&quot;GymSinglePool&quot;,&quot;start&quot;:1884,&quot;end&quot;:1933,&quot;notes&quot;:[{&quot;contains&quot;:&quot;token.approve(address(this)&quot;,&quot;title&quot;:&quot;授权不等于收款&quot;,&quot;text&quot;:&quot;这是 SinglePool 给自己授权，用于后续从池余额转账；不会从用户或 Bank 收取本金，也不是用户 allowance 的校验。&quot;,&quot;from&quot;:1893},{&quot;contains&quot;:&quot;user.totalDepositTokens +=&quot;,&quot;title&quot;:&quot;直接增加本金&quot;,&quot;text&quot;:&quot;正常流程中该金额应与 Bank 已转入的奖励一致；直接调用时却接受外部填写的虚假本金。&quot;,&quot;from&quot;:1906},{&quot;contains&quot;:&quot;user_deposits[_from].push&quot;,&quot;title&quot;:&quot;保存为真实仓位&quot;,&quot;text&quot;:&quot;仓位按 _from 保存，后续 _withdraw() 按 msg.sender 取出这份记录并支付本金。&quot;,&quot;from&quot;:1929}]}"><h3>MainContractFlattened.sol:1884-1933</h3>
+<a href="../buggy/MainContractFlattened.sol#L1884">打开登记源码行 1884–1933</a>
+<span class="source-line" id="snippet-1-L1884"><span class="line-no">1884</span>    function _autoDeposit(</span>
+<span class="source-line" id="snippet-1-L1885"><span class="line-no">1885</span>        uint256 _depositAmount,</span>
+<span class="source-line" id="snippet-1-L1886"><span class="line-no">1886</span>        uint8 _periodId,</span>
+<span class="source-line" id="snippet-1-L1887"><span class="line-no">1887</span>        bool _isUnlocked,</span>
+<span class="source-line" id="snippet-1-L1888"><span class="line-no">1888</span>        address _from</span>
+<span class="source-line" id="snippet-1-L1889"><span class="line-no">1889</span>    ) private {</span>
+<span class="source-line" id="snippet-1-L1890"><span class="line-no">1890</span>        UserInfo storage user = userInfo[_from];</span>
+<span class="source-line" id="snippet-1-L1891"><span class="line-no">1891</span>        IERC20Upgradeable token = IERC20Upgradeable(tokenAddress);</span>
+<span class="source-line" id="snippet-1-L1892"><span class="line-no">1892</span>        PoolInfo storage pool = poolInfo;</span>
+<span class="source-line" id="snippet-1-L1893"><span class="line-no">1893</span>        token.approve(address(this), _depositAmount);</span>
+<span class="source-line" id="snippet-1-L1894"><span class="line-no">1894</span>        updatePool();</span>
+<span class="source-line" id="snippet-1-L1895"><span class="line-no">1895</span>        uint256 period = months[_periodId];</span>
+<span class="source-line" id="snippet-1-L1896"><span class="line-no">1896</span>        uint256 lockTimesamp = DateTime.addMonths(block.timestamp,months[_periodId]);</span>
+<span class="source-line" id="snippet-1-L1897"><span class="line-no">1897</span>        uint256 burnTokensAmount = 0;</span>
+<span class="source-line" id="snippet-1-L1898"><span class="line-no">1898</span>        // if(!_isUnlocked) {</span>
+<span class="source-line" id="snippet-1-L1899"><span class="line-no">1899</span>        //     uint256 burnTokensAmount = (_depositAmount * 4) / 100;</span>
+<span class="source-line" id="snippet-1-L1900"><span class="line-no">1900</span>        //     totalBurntInSinglePool += burnTokensAmount;</span>
+<span class="source-line" id="snippet-1-L1901"><span class="line-no">1901</span>        //     IERC20Burnable(tokenAddress).burnFrom(msg.sender,burnTokensAmount);</span>
+<span class="source-line" id="snippet-1-L1902"><span class="line-no">1902</span>        // }</span>
+<span class="source-line" id="snippet-1-L1903"><span class="line-no">1903</span>        uint256 amountToDeposit = _depositAmount - burnTokensAmount;</span>
+<span class="source-line" id="snippet-1-L1904"><span class="line-no">1904</span>        uint256 UsdValueOfGym = ((amountToDeposit * getPrice())/1e18) / 1e18;</span>
+<span class="source-line" id="snippet-1-L1905"><span class="line-no">1905</span></span>
+<span class="source-line" id="snippet-1-L1906"><span class="line-no">1906</span>        user.totalDepositTokens += amountToDeposit;</span>
+<span class="source-line" id="snippet-1-L1907"><span class="line-no">1907</span>        user.totalDepositDollarValue += UsdValueOfGym;</span>
+<span class="source-line" id="snippet-1-L1908"><span class="line-no">1908</span>        totalGymnetLocked += amountToDeposit;</span>
+<span class="source-line" id="snippet-1-L1909"><span class="line-no">1909</span>        if(_isUnlocked) {</span>
+<span class="source-line" id="snippet-1-L1910"><span class="line-no">1910</span>            totalGymnetUnlocked += amountToDeposit;</span>
+<span class="source-line" id="snippet-1-L1911"><span class="line-no">1911</span>            period = 0; </span>
+<span class="source-line" id="snippet-1-L1912"><span class="line-no">1912</span>            lockTimesamp = DateTime.addSeconds(block.timestamp,months[_periodId]);</span>
+<span class="source-line" id="snippet-1-L1913"><span class="line-no">1913</span>        }</span>
+<span class="source-line" id="snippet-1-L1914"><span class="line-no">1914</span></span>
+<span class="source-line" id="snippet-1-L1915"><span class="line-no">1915</span>        uint256 rewardDebt = (amountToDeposit * (pool.accRewardPerShare)) / (1e18);</span>
+<span class="source-line" id="snippet-1-L1916"><span class="line-no">1916</span>        UserDeposits memory depositDetails = UserDeposits(</span>
+<span class="source-line" id="snippet-1-L1917"><span class="line-no">1917</span>            {</span>
+<span class="source-line" id="snippet-1-L1918"><span class="line-no">1918</span>                depositTokens: amountToDeposit, </span>
+<span class="source-line" id="snippet-1-L1919"><span class="line-no">1919</span>                depositDollarValue: UsdValueOfGym,</span>
+<span class="source-line" id="snippet-1-L1920"><span class="line-no">1920</span>                stakePeriod: period,</span>
+<span class="source-line" id="snippet-1-L1921"><span class="line-no">1921</span>                depositTimestamp: block.timestamp,</span>
+<span class="source-line" id="snippet-1-L1922"><span class="line-no">1922</span>                withdrawalTimestamp: lockTimesamp,</span>
+<span class="source-line" id="snippet-1-L1923"><span class="line-no">1923</span>                rewardsGained: 0,</span>
+<span class="source-line" id="snippet-1-L1924"><span class="line-no">1924</span>                is_finished: false,</span>
+<span class="source-line" id="snippet-1-L1925"><span class="line-no">1925</span>                rewardsClaimt: 0,</span>
+<span class="source-line" id="snippet-1-L1926"><span class="line-no">1926</span>                rewardDebt: rewardDebt</span>
+<span class="source-line" id="snippet-1-L1927"><span class="line-no">1927</span>            }</span>
+<span class="source-line" id="snippet-1-L1928"><span class="line-no">1928</span>        );</span>
+<span class="source-line" id="snippet-1-L1929"><span class="line-no">1929</span>        user_deposits[_from].push(depositDetails);</span>
+<span class="source-line" id="snippet-1-L1930"><span class="line-no">1930</span>        user.depositId = user_deposits[_from].length;</span>
+<span class="source-line" id="snippet-1-L1931"><span class="line-no">1931</span> </span>
+<span class="source-line" id="snippet-1-L1932"><span class="line-no">1932</span>        emit Deposit(_from, amountToDeposit,_periodId);</span>
+<span class="source-line" id="snippet-1-L1933"><span class="line-no">1933</span>    }</span>
+<aside data-record-type="snippet-note" data-from="1893" data-to="None" data-contains="token.approve(address(this)" data-legacy-json="{&quot;contains&quot;:&quot;token.approve(address(this)&quot;,&quot;title&quot;:&quot;授权不等于收款&quot;,&quot;text&quot;:&quot;这是 SinglePool 给自己授权，用于后续从池余额转账；不会从用户或 Bank 收取本金，也不是用户 allowance 的校验。&quot;,&quot;from&quot;:1893}"><a href="#snippet-1-L1893">行 1893–1893</a> <strong>授权不等于收款</strong><p>这是 SinglePool 给自己授权，用于后续从池余额转账；不会从用户或 Bank 收取本金，也不是用户 allowance 的校验。</p></aside>
+<aside data-record-type="snippet-note" data-from="1906" data-to="None" data-contains="user.totalDepositTokens +=" data-legacy-json="{&quot;contains&quot;:&quot;user.totalDepositTokens +=&quot;,&quot;title&quot;:&quot;直接增加本金&quot;,&quot;text&quot;:&quot;正常流程中该金额应与 Bank 已转入的奖励一致；直接调用时却接受外部填写的虚假本金。&quot;,&quot;from&quot;:1906}"><a href="#snippet-1-L1906">行 1906–1906</a> <strong>直接增加本金</strong><p>正常流程中该金额应与 Bank 已转入的奖励一致；直接调用时却接受外部填写的虚假本金。</p></aside>
+<aside data-record-type="snippet-note" data-from="1929" data-to="None" data-contains="user_deposits[_from].push" data-legacy-json="{&quot;contains&quot;:&quot;user_deposits[_from].push&quot;,&quot;title&quot;:&quot;保存为真实仓位&quot;,&quot;text&quot;:&quot;仓位按 _from 保存，后续 _withdraw() 按 msg.sender 取出这份记录并支付本金。&quot;,&quot;from&quot;:1929}"><a href="#snippet-1-L1929">行 1929–1929</a> <strong>保存为真实仓位</strong><p>仓位按 _from 保存，后续 _withdraw() 按 msg.sender 取出这份记录并支付本金。</p></aside>
+</article>
+<article id="snippet-2" data-record-type="snippet" data-snippet-index="2" data-source-file="GymVaultsBank.sol" data-start="686" data-end="711" data-legacy-json="{&quot;file&quot;:&quot;GymVaultsBank.sol&quot;,&quot;contract&quot;:&quot;GymVaultsBank · 奖励转存&quot;,&quot;origin&quot;:&quot;site&quot;,&quot;path&quot;:&quot;content/supplemental-source/gym-bank/74fa4cf5/contracts/GymVaultsBank.sol&quot;,&quot;provenance&quot;:&quot;verified-contract&quot;,&quot;sourceUrl&quot;:&quot;https://bscscan.com/address/0x74Fa4cF554b2C9a29FaF043356ceCE250c9d591a#code&quot;,&quot;start&quot;:686,&quot;end&quot;:711,&quot;notes&quot;:[{&quot;from&quot;:692,&quot;contains&quot;:&quot;userInfo[_pid][msg.sender]&quot;,&quot;title&quot;:&quot;绑定调用者的权益&quot;,&quot;text&quot;:&quot;使用当前调用用户的仓位；用户没有直接提供 pending 或受益人地址。&quot;,&quot;to&quot;:694},{&quot;from&quot;:700,&quot;contains&quot;:&quot;.approve(singlePoolAddress&quot;,&quot;title&quot;:&quot;批准支出并实际交付&quot;,&quot;text&quot;:&quot;approve 仅建立授权；下一行 safeTransfer 才将 pending 扣除分配部分后的真实奖励转到 SinglePool。&quot;,&quot;to&quot;:701},{&quot;from&quot;:703,&quot;contains&quot;:&quot;depositFromOtherContract(&quot;,&quot;title&quot;:&quot;同金额、同用户登记&quot;,&quot;text&quot;:&quot;传入金额与上一笔转账完全一致，_from 固定为 Bank 的调用者 msg.sender。&quot;,&quot;to&quot;:708},{&quot;from&quot;:710,&quot;contains&quot;:&quot;user.rewardDebt =&quot;,&quot;title&quot;:&quot;配套更新奖励债务&quot;,&quot;text&quot;:&quot;登记完成后更新用户奖励债务，正常路径将奖励结算、资产转入和本金登记共同执行。&quot;}]}"><h3>GymVaultsBank.sol:686-711</h3>
+<a href="../buggy/GymVaultsBank.sol#L686">打开登记源码行 686–711</a>
+<span class="source-line" id="snippet-2-L686"><span class="line-no">686</span>    function claimAndDepositSinglePool(</span>
+<span class="source-line" id="snippet-2-L687"><span class="line-no">687</span>        uint256 _pid,</span>
+<span class="source-line" id="snippet-2-L688"><span class="line-no">688</span>        bool _isUnlocked,</span>
+<span class="source-line" id="snippet-2-L689"><span class="line-no">689</span>        uint8 _periodId</span>
+<span class="source-line" id="snippet-2-L690"><span class="line-no">690</span>    ) external {</span>
+<span class="source-line" id="snippet-2-L691"><span class="line-no">691</span>        PoolInfo storage pool = poolInfo[_pid];</span>
+<span class="source-line" id="snippet-2-L692"><span class="line-no">692</span>        UserInfo storage user = userInfo[_pid][msg.sender];</span>
+<span class="source-line" id="snippet-2-L693"><span class="line-no">693</span>        updatePool(_pid);</span>
+<span class="source-line" id="snippet-2-L694"><span class="line-no">694</span>        uint256 pending = (user.shares * pool.accRewardPerShare) / (1e18) - (user.rewardDebt);</span>
+<span class="source-line" id="snippet-2-L695"><span class="line-no">695</span>        if (pending &gt; 0) {</span>
+<span class="source-line" id="snippet-2-L696"><span class="line-no">696</span>            uint256 distributeRewardTokenAmt = pending * RELATIONSHIP_REWARD / 100;</span>
+<span class="source-line" id="snippet-2-L697"><span class="line-no">697</span>            IERC20(rewardPoolInfo.rewardToken).safeTransfer(relationship, distributeRewardTokenAmt);</span>
+<span class="source-line" id="snippet-2-L698"><span class="line-no">698</span>            _distributeRewards(distributeRewardTokenAmt, rewardPoolInfo.rewardToken);</span>
+<span class="source-line" id="snippet-2-L699"><span class="line-no">699</span></span>
+<span class="source-line" id="snippet-2-L700"><span class="line-no">700</span>            IERC20(rewardPoolInfo.rewardToken).approve(singlePoolAddress, (pending - distributeRewardTokenAmt));</span>
+<span class="source-line" id="snippet-2-L701"><span class="line-no">701</span>            IERC20(rewardPoolInfo.rewardToken).safeTransfer(singlePoolAddress, (pending - distributeRewardTokenAmt));</span>
+<span class="source-line" id="snippet-2-L702"><span class="line-no">702</span></span>
+<span class="source-line" id="snippet-2-L703"><span class="line-no">703</span>            IGymSinglePool(singlePoolAddress).depositFromOtherContract(</span>
+<span class="source-line" id="snippet-2-L704"><span class="line-no">704</span>                (pending - distributeRewardTokenAmt),</span>
+<span class="source-line" id="snippet-2-L705"><span class="line-no">705</span>                _periodId,</span>
+<span class="source-line" id="snippet-2-L706"><span class="line-no">706</span>                _isUnlocked,</span>
+<span class="source-line" id="snippet-2-L707"><span class="line-no">707</span>                msg.sender</span>
+<span class="source-line" id="snippet-2-L708"><span class="line-no">708</span>            );</span>
+<span class="source-line" id="snippet-2-L709"><span class="line-no">709</span>        }</span>
+<span class="source-line" id="snippet-2-L710"><span class="line-no">710</span>        user.rewardDebt = (user.shares * (pool.accRewardPerShare)) / (1e18);</span>
+<span class="source-line" id="snippet-2-L711"><span class="line-no">711</span>    }</span>
+<aside data-record-type="snippet-note" data-from="692" data-to="694" data-contains="userInfo[_pid][msg.sender]" data-legacy-json="{&quot;from&quot;:692,&quot;contains&quot;:&quot;userInfo[_pid][msg.sender]&quot;,&quot;title&quot;:&quot;绑定调用者的权益&quot;,&quot;text&quot;:&quot;使用当前调用用户的仓位；用户没有直接提供 pending 或受益人地址。&quot;,&quot;to&quot;:694}"><a href="#snippet-2-L692">行 692–694</a> <strong>绑定调用者的权益</strong><p>使用当前调用用户的仓位；用户没有直接提供 pending 或受益人地址。</p></aside>
+<aside data-record-type="snippet-note" data-from="700" data-to="701" data-contains=".approve(singlePoolAddress" data-legacy-json="{&quot;from&quot;:700,&quot;contains&quot;:&quot;.approve(singlePoolAddress&quot;,&quot;title&quot;:&quot;批准支出并实际交付&quot;,&quot;text&quot;:&quot;approve 仅建立授权；下一行 safeTransfer 才将 pending 扣除分配部分后的真实奖励转到 SinglePool。&quot;,&quot;to&quot;:701}"><a href="#snippet-2-L700">行 700–701</a> <strong>批准支出并实际交付</strong><p>approve 仅建立授权；下一行 safeTransfer 才将 pending 扣除分配部分后的真实奖励转到 SinglePool。</p></aside>
+<aside data-record-type="snippet-note" data-from="703" data-to="708" data-contains="depositFromOtherContract(" data-legacy-json="{&quot;from&quot;:703,&quot;contains&quot;:&quot;depositFromOtherContract(&quot;,&quot;title&quot;:&quot;同金额、同用户登记&quot;,&quot;text&quot;:&quot;传入金额与上一笔转账完全一致，_from 固定为 Bank 的调用者 msg.sender。&quot;,&quot;to&quot;:708}"><a href="#snippet-2-L703">行 703–708</a> <strong>同金额、同用户登记</strong><p>传入金额与上一笔转账完全一致，_from 固定为 Bank 的调用者 msg.sender。</p></aside>
+<aside data-record-type="snippet-note" data-from="710" data-to="None" data-contains="user.rewardDebt =" data-legacy-json="{&quot;from&quot;:710,&quot;contains&quot;:&quot;user.rewardDebt =&quot;,&quot;title&quot;:&quot;配套更新奖励债务&quot;,&quot;text&quot;:&quot;登记完成后更新用户奖励债务，正常路径将奖励结算、资产转入和本金登记共同执行。&quot;}"><a href="#snippet-2-L710">行 710–710</a> <strong>配套更新奖励债务</strong><p>登记完成后更新用户奖励债务，正常路径将奖励结算、资产转入和本金登记共同执行。</p></aside>
+</article>
+<article id="snippet-3" data-record-type="snippet" data-snippet-index="3" data-source-file="MainContractFlattened.sol" data-start="1816" data-end="1877" data-legacy-json="{&quot;file&quot;:&quot;MainContractFlattened.sol&quot;,&quot;contract&quot;:&quot;GymSinglePool · 普通存款对照&quot;,&quot;start&quot;:1816,&quot;end&quot;:1877,&quot;notes&quot;:[{&quot;from&quot;:1821,&quot;contains&quot;:&quot;userInfo[msg.sender]&quot;,&quot;title&quot;:&quot;普通存款绑定用户&quot;,&quot;text&quot;:&quot;普通 deposit() 调用这条路径，为实际出资的调用者建立仓位。&quot;},{&quot;from&quot;:1839,&quot;contains&quot;:&quot;token.safeTransferFrom(msg.sender&quot;,&quot;title&quot;:&quot;收款后才增加本金&quot;,&quot;text&quot;:&quot;普通存款在本入口收取 amountToDeposit，然后更新本金；Bank 转存路径已在上游完成付款。&quot;,&quot;to&quot;:1842}]}"><h3>MainContractFlattened.sol:1816-1877</h3>
+<a href="../buggy/MainContractFlattened.sol#L1816">打开登记源码行 1816–1877</a>
+<span class="source-line" id="snippet-3-L1816"><span class="line-no">1816</span>    function _deposit(</span>
+<span class="source-line" id="snippet-3-L1817"><span class="line-no">1817</span>        uint256 _depositAmount,</span>
+<span class="source-line" id="snippet-3-L1818"><span class="line-no">1818</span>        uint8 _periodId,</span>
+<span class="source-line" id="snippet-3-L1819"><span class="line-no">1819</span>        bool _isUnlocked</span>
+<span class="source-line" id="snippet-3-L1820"><span class="line-no">1820</span>    ) private {</span>
+<span class="source-line" id="snippet-3-L1821"><span class="line-no">1821</span>        UserInfo storage user = userInfo[msg.sender];</span>
+<span class="source-line" id="snippet-3-L1822"><span class="line-no">1822</span>        IERC20Upgradeable token = IERC20Upgradeable(tokenAddress);</span>
+<span class="source-line" id="snippet-3-L1823"><span class="line-no">1823</span>        PoolInfo storage pool = poolInfo;</span>
+<span class="source-line" id="snippet-3-L1824"><span class="line-no">1824</span>        updatePool();</span>
+<span class="source-line" id="snippet-3-L1825"><span class="line-no">1825</span></span>
+<span class="source-line" id="snippet-3-L1826"><span class="line-no">1826</span>        uint256 period = months[_periodId];</span>
+<span class="source-line" id="snippet-3-L1827"><span class="line-no">1827</span>        uint256 lockTimesamp = DateTime.addMonths(block.timestamp,months[_periodId]);</span>
+<span class="source-line" id="snippet-3-L1828"><span class="line-no">1828</span>        uint256 burnTokensAmount = 0;</span>
+<span class="source-line" id="snippet-3-L1829"><span class="line-no">1829</span></span>
+<span class="source-line" id="snippet-3-L1830"><span class="line-no">1830</span>        if(!_isUnlocked) {</span>
+<span class="source-line" id="snippet-3-L1831"><span class="line-no">1831</span>            burnTokensAmount = (_depositAmount * 4) / 100;</span>
+<span class="source-line" id="snippet-3-L1832"><span class="line-no">1832</span>            totalBurntInSinglePool += burnTokensAmount;</span>
+<span class="source-line" id="snippet-3-L1833"><span class="line-no">1833</span>            IERC20Burnable(tokenAddress).burnFrom(msg.sender,burnTokensAmount);</span>
+<span class="source-line" id="snippet-3-L1834"><span class="line-no">1834</span>        }</span>
+<span class="source-line" id="snippet-3-L1835"><span class="line-no">1835</span></span>
+<span class="source-line" id="snippet-3-L1836"><span class="line-no">1836</span>        </span>
+<span class="source-line" id="snippet-3-L1837"><span class="line-no">1837</span>        uint256 amountToDeposit = _depositAmount - burnTokensAmount;</span>
+<span class="source-line" id="snippet-3-L1838"><span class="line-no">1838</span></span>
+<span class="source-line" id="snippet-3-L1839"><span class="line-no">1839</span>        token.safeTransferFrom(msg.sender, address(this), amountToDeposit);</span>
+<span class="source-line" id="snippet-3-L1840"><span class="line-no">1840</span>        uint256 UsdValueOfGym = ((amountToDeposit * getPrice())/1e18) / 1e18;</span>
+<span class="source-line" id="snippet-3-L1841"><span class="line-no">1841</span></span>
+<span class="source-line" id="snippet-3-L1842"><span class="line-no">1842</span>        user.totalDepositTokens += amountToDeposit;</span>
+<span class="source-line" id="snippet-3-L1843"><span class="line-no">1843</span>        user.totalDepositDollarValue += UsdValueOfGym;</span>
+<span class="source-line" id="snippet-3-L1844"><span class="line-no">1844</span>        totalGymnetLocked += amountToDeposit;</span>
+<span class="source-line" id="snippet-3-L1845"><span class="line-no">1845</span>        if(_isUnlocked) {</span>
+<span class="source-line" id="snippet-3-L1846"><span class="line-no">1846</span>            totalGymnetUnlocked += amountToDeposit;</span>
+<span class="source-line" id="snippet-3-L1847"><span class="line-no">1847</span>            period = 0; </span>
+<span class="source-line" id="snippet-3-L1848"><span class="line-no">1848</span>            lockTimesamp = DateTime.addSeconds(block.timestamp,months[_periodId]);</span>
+<span class="source-line" id="snippet-3-L1849"><span class="line-no">1849</span>        }</span>
+<span class="source-line" id="snippet-3-L1850"><span class="line-no">1850</span></span>
+<span class="source-line" id="snippet-3-L1851"><span class="line-no">1851</span>        uint256 rewardDebt = (amountToDeposit * (pool.accRewardPerShare)) / (1e18);</span>
+<span class="source-line" id="snippet-3-L1852"><span class="line-no">1852</span>        UserDeposits memory depositDetails = UserDeposits(</span>
+<span class="source-line" id="snippet-3-L1853"><span class="line-no">1853</span>            {</span>
+<span class="source-line" id="snippet-3-L1854"><span class="line-no">1854</span>                depositTokens: amountToDeposit, </span>
+<span class="source-line" id="snippet-3-L1855"><span class="line-no">1855</span>                depositDollarValue: UsdValueOfGym,</span>
+<span class="source-line" id="snippet-3-L1856"><span class="line-no">1856</span>                stakePeriod: period,</span>
+<span class="source-line" id="snippet-3-L1857"><span class="line-no">1857</span>                depositTimestamp: block.timestamp,</span>
+<span class="source-line" id="snippet-3-L1858"><span class="line-no">1858</span>                withdrawalTimestamp: lockTimesamp,</span>
+<span class="source-line" id="snippet-3-L1859"><span class="line-no">1859</span>                rewardsGained: 0,</span>
+<span class="source-line" id="snippet-3-L1860"><span class="line-no">1860</span>                is_finished: false,</span>
+<span class="source-line" id="snippet-3-L1861"><span class="line-no">1861</span>                rewardsClaimt: 0,</span>
+<span class="source-line" id="snippet-3-L1862"><span class="line-no">1862</span>                rewardDebt: rewardDebt</span>
+<span class="source-line" id="snippet-3-L1863"><span class="line-no">1863</span>            }</span>
+<span class="source-line" id="snippet-3-L1864"><span class="line-no">1864</span>        );</span>
+<span class="source-line" id="snippet-3-L1865"><span class="line-no">1865</span></span>
+<span class="source-line" id="snippet-3-L1866"><span class="line-no">1866</span>        user_deposits[msg.sender].push(depositDetails);</span>
+<span class="source-line" id="snippet-3-L1867"><span class="line-no">1867</span>        user.depositId = user_deposits[msg.sender].length;</span>
+<span class="source-line" id="snippet-3-L1868"><span class="line-no">1868</span>        </span>
+<span class="source-line" id="snippet-3-L1869"><span class="line-no">1869</span></span>
+<span class="source-line" id="snippet-3-L1870"><span class="line-no">1870</span>       for (uint i = 0; i&lt;levels.length ; i++) {</span>
+<span class="source-line" id="snippet-3-L1871"><span class="line-no">1871</span>            if(user.totalDepositDollarValue &gt;= levels[i]) {</span>
+<span class="source-line" id="snippet-3-L1872"><span class="line-no">1872</span>                user.level=i;</span>
+<span class="source-line" id="snippet-3-L1873"><span class="line-no">1873</span>            }</span>
+<span class="source-line" id="snippet-3-L1874"><span class="line-no">1874</span>        }</span>
+<span class="source-line" id="snippet-3-L1875"><span class="line-no">1875</span></span>
+<span class="source-line" id="snippet-3-L1876"><span class="line-no">1876</span>        emit Deposit(msg.sender, _depositAmount,_periodId);</span>
+<span class="source-line" id="snippet-3-L1877"><span class="line-no">1877</span>    }</span>
+<aside data-record-type="snippet-note" data-from="1821" data-to="None" data-contains="userInfo[msg.sender]" data-legacy-json="{&quot;from&quot;:1821,&quot;contains&quot;:&quot;userInfo[msg.sender]&quot;,&quot;title&quot;:&quot;普通存款绑定用户&quot;,&quot;text&quot;:&quot;普通 deposit() 调用这条路径，为实际出资的调用者建立仓位。&quot;}"><a href="#snippet-3-L1821">行 1821–1821</a> <strong>普通存款绑定用户</strong><p>普通 deposit() 调用这条路径，为实际出资的调用者建立仓位。</p></aside>
+<aside data-record-type="snippet-note" data-from="1839" data-to="1842" data-contains="token.safeTransferFrom(msg.sender" data-legacy-json="{&quot;from&quot;:1839,&quot;contains&quot;:&quot;token.safeTransferFrom(msg.sender&quot;,&quot;title&quot;:&quot;收款后才增加本金&quot;,&quot;text&quot;:&quot;普通存款在本入口收取 amountToDeposit，然后更新本金；Bank 转存路径已在上游完成付款。&quot;,&quot;to&quot;:1842}"><a href="#snippet-3-L1839">行 1839–1842</a> <strong>收款后才增加本金</strong><p>普通存款在本入口收取 amountToDeposit，然后更新本金；Bank 转存路径已在上游完成付款。</p></aside>
+</article>
+<article id="snippet-4" data-record-type="snippet" data-snippet-index="4" data-source-file="MainContractFlattened.sol" data-start="1961" data-end="1994" data-legacy-json="{&quot;file&quot;:&quot;MainContractFlattened.sol&quot;,&quot;contract&quot;:&quot;GymSinglePool · 本金提款&quot;,&quot;start&quot;:1961,&quot;end&quot;:1994,&quot;notes&quot;:[{&quot;from&quot;:1967,&quot;contains&quot;:&quot;user_deposits[msg.sender]&quot;,&quot;title&quot;:&quot;读取当前调用者仓位&quot;,&quot;text&quot;:&quot;提款按记录归属选择仓位；攻击者此前可用公开入账子步骤为自己制造这份记录。&quot;},{&quot;from&quot;:1968,&quot;contains&quot;:&quot;if(!isInMigrationToVTwo)&quot;,&quot;title&quot;:&quot;提现时间和完成状态检查&quot;,&quot;text&quot;:&quot;记录仍须满足对应时间条件且尚未完成提款。&quot;,&quot;to&quot;:1971},{&quot;from&quot;:1983,&quot;contains&quot;:&quot;token.safeTransferFrom(address(this)&quot;,&quot;title&quot;:&quot;实际从池余额支付&quot;,&quot;text&quot;:&quot;转出的是 SinglePool 已有 GYMNET，而非攻击者刚刚交付的 token。&quot;}]}"><h3>MainContractFlattened.sol:1961-1994</h3>
+<a href="../buggy/MainContractFlattened.sol#L1961">打开登记源码行 1961–1994</a>
+<span class="source-line" id="snippet-4-L1961"><span class="line-no">1961</span>    function _withdraw(</span>
+<span class="source-line" id="snippet-4-L1962"><span class="line-no">1962</span>            uint256 _depositId</span>
+<span class="source-line" id="snippet-4-L1963"><span class="line-no">1963</span>        ) private {</span>
+<span class="source-line" id="snippet-4-L1964"><span class="line-no">1964</span>            UserInfo storage user = userInfo[msg.sender];</span>
+<span class="source-line" id="snippet-4-L1965"><span class="line-no">1965</span>            IERC20Upgradeable token = IERC20Upgradeable(tokenAddress);</span>
+<span class="source-line" id="snippet-4-L1966"><span class="line-no">1966</span>            PoolInfo storage pool = poolInfo;</span>
+<span class="source-line" id="snippet-4-L1967"><span class="line-no">1967</span>            UserDeposits storage depositDetails = user_deposits[msg.sender][_depositId];</span>
+<span class="source-line" id="snippet-4-L1968"><span class="line-no">1968</span>            if(!isInMigrationToVTwo) {</span>
+<span class="source-line" id="snippet-4-L1969"><span class="line-no">1969</span>                require(block.timestamp &gt; depositDetails.withdrawalTimestamp,&quot;Locking Period isn&#x27;t over yet.&quot;);</span>
+<span class="source-line" id="snippet-4-L1970"><span class="line-no">1970</span>            }</span>
+<span class="source-line" id="snippet-4-L1971"><span class="line-no">1971</span>            require(!depositDetails.is_finished,&quot;You already withdrawn your deposit.&quot;);</span>
+<span class="source-line" id="snippet-4-L1972"><span class="line-no">1972</span></span>
+<span class="source-line" id="snippet-4-L1973"><span class="line-no">1973</span>            _claim(_depositId,1);</span>
+<span class="source-line" id="snippet-4-L1974"><span class="line-no">1974</span>            depositDetails.rewardDebt = (depositDetails.depositTokens * (pool.accRewardPerShare)) / (1e18);</span>
+<span class="source-line" id="snippet-4-L1975"><span class="line-no">1975</span></span>
+<span class="source-line" id="snippet-4-L1976"><span class="line-no">1976</span>            user.totalDepositTokens -=  depositDetails.depositTokens;</span>
+<span class="source-line" id="snippet-4-L1977"><span class="line-no">1977</span>            user.totalDepositDollarValue -=  depositDetails.depositDollarValue;</span>
+<span class="source-line" id="snippet-4-L1978"><span class="line-no">1978</span>            totalGymnetLocked -= depositDetails.depositTokens;</span>
+<span class="source-line" id="snippet-4-L1979"><span class="line-no">1979</span>            if(depositDetails.stakePeriod == 0) {</span>
+<span class="source-line" id="snippet-4-L1980"><span class="line-no">1980</span>                totalGymnetUnlocked -= depositDetails.depositTokens;</span>
+<span class="source-line" id="snippet-4-L1981"><span class="line-no">1981</span>            }</span>
+<span class="source-line" id="snippet-4-L1982"><span class="line-no">1982</span>            </span>
+<span class="source-line" id="snippet-4-L1983"><span class="line-no">1983</span>            token.safeTransferFrom(address(this),msg.sender, depositDetails.depositTokens);</span>
+<span class="source-line" id="snippet-4-L1984"><span class="line-no">1984</span></span>
+<span class="source-line" id="snippet-4-L1985"><span class="line-no">1985</span>            for (uint i = 0; i&lt;levels.length ; i++) {</span>
+<span class="source-line" id="snippet-4-L1986"><span class="line-no">1986</span>                if(user.totalDepositDollarValue &gt;= levels[i]) {</span>
+<span class="source-line" id="snippet-4-L1987"><span class="line-no">1987</span>                    user.level=i;</span>
+<span class="source-line" id="snippet-4-L1988"><span class="line-no">1988</span>                }</span>
+<span class="source-line" id="snippet-4-L1989"><span class="line-no">1989</span>            }</span>
+<span class="source-line" id="snippet-4-L1990"><span class="line-no">1990</span>            depositDetails.is_finished = true;</span>
+<span class="source-line" id="snippet-4-L1991"><span class="line-no">1991</span>            emit Withdraw(msg.sender,  depositDetails.depositTokens,depositDetails.stakePeriod);</span>
+<span class="source-line" id="snippet-4-L1992"><span class="line-no">1992</span></span>
+<span class="source-line" id="snippet-4-L1993"><span class="line-no">1993</span></span>
+<span class="source-line" id="snippet-4-L1994"><span class="line-no">1994</span>        }</span>
+<aside data-record-type="snippet-note" data-from="1967" data-to="None" data-contains="user_deposits[msg.sender]" data-legacy-json="{&quot;from&quot;:1967,&quot;contains&quot;:&quot;user_deposits[msg.sender]&quot;,&quot;title&quot;:&quot;读取当前调用者仓位&quot;,&quot;text&quot;:&quot;提款按记录归属选择仓位；攻击者此前可用公开入账子步骤为自己制造这份记录。&quot;}"><a href="#snippet-4-L1967">行 1967–1967</a> <strong>读取当前调用者仓位</strong><p>提款按记录归属选择仓位；攻击者此前可用公开入账子步骤为自己制造这份记录。</p></aside>
+<aside data-record-type="snippet-note" data-from="1968" data-to="1971" data-contains="if(!isInMigrationToVTwo)" data-legacy-json="{&quot;from&quot;:1968,&quot;contains&quot;:&quot;if(!isInMigrationToVTwo)&quot;,&quot;title&quot;:&quot;提现时间和完成状态检查&quot;,&quot;text&quot;:&quot;记录仍须满足对应时间条件且尚未完成提款。&quot;,&quot;to&quot;:1971}"><a href="#snippet-4-L1968">行 1968–1971</a> <strong>提现时间和完成状态检查</strong><p>记录仍须满足对应时间条件且尚未完成提款。</p></aside>
+<aside data-record-type="snippet-note" data-from="1983" data-to="None" data-contains="token.safeTransferFrom(address(this)" data-legacy-json="{&quot;from&quot;:1983,&quot;contains&quot;:&quot;token.safeTransferFrom(address(this)&quot;,&quot;title&quot;:&quot;实际从池余额支付&quot;,&quot;text&quot;:&quot;转出的是 SinglePool 已有 GYMNET，而非攻击者刚刚交付的 token。&quot;}"><a href="#snippet-4-L1983">行 1983–1983</a> <strong>实际从池余额支付</strong><p>转出的是 SinglePool 已有 GYMNET，而非攻击者刚刚交付的 token。</p></aside>
+</article>
+<article id="snippet-5" data-record-type="snippet" data-snippet-index="5" data-source-file="MainContractFlattened.sol" data-start="1650" data-end="1653" data-legacy-json="{&quot;file&quot;:&quot;MainContractFlattened.sol&quot;,&quot;contract&quot;:&quot;GymSinglePool · 既有 Bank 角色约束&quot;,&quot;start&quot;:1650,&quot;end&quot;:1653,&quot;notes&quot;:[{&quot;from&quot;:1651,&quot;contains&quot;:&quot;msg.sender == vaultContractAddress&quot;,&quot;title&quot;:&quot;应应用的 Bank 身份边界&quot;,&quot;text&quot;:&quot;漏洞版本已经定义 onlyBank，但公开入账函数未使用。项目修复后给该入口添加了这一修饰器。&quot;}]}"><h3>MainContractFlattened.sol:1650-1653</h3>
+<a href="../buggy/MainContractFlattened.sol#L1650">打开登记源码行 1650–1653</a>
+<span class="source-line" id="snippet-5-L1650"><span class="line-no">1650</span>    modifier onlyBank() {</span>
+<span class="source-line" id="snippet-5-L1651"><span class="line-no">1651</span>        require(msg.sender == vaultContractAddress, &quot;GymFarming:: Only bank&quot;);</span>
+<span class="source-line" id="snippet-5-L1652"><span class="line-no">1652</span>        _;</span>
+<span class="source-line" id="snippet-5-L1653"><span class="line-no">1653</span>    }</span>
+<aside data-record-type="snippet-note" data-from="1651" data-to="None" data-contains="msg.sender == vaultContractAddress" data-legacy-json="{&quot;from&quot;:1651,&quot;contains&quot;:&quot;msg.sender == vaultContractAddress&quot;,&quot;title&quot;:&quot;应应用的 Bank 身份边界&quot;,&quot;text&quot;:&quot;漏洞版本已经定义 onlyBank，但公开入账函数未使用。项目修复后给该入口添加了这一修饰器。&quot;}"><a href="#snippet-5-L1651">行 1651–1651</a> <strong>应应用的 Bank 身份边界</strong><p>漏洞版本已经定义 onlyBank，但公开入账函数未使用。项目修复后给该入口添加了这一修饰器。</p></aside>
+</article>
+<article id="snippet-6" data-record-type="snippet" data-snippet-index="6" data-source-file="MainContractFlattened.sol" data-start="1717" data-end="1719" data-legacy-json="{&quot;file&quot;:&quot;MainContractFlattened.sol&quot;,&quot;contract&quot;:&quot;GymSinglePool · Bank 地址配置&quot;,&quot;start&quot;:1717,&quot;end&quot;:1719,&quot;notes&quot;:[{&quot;from&quot;:1717,&quot;contains&quot;:&quot;external onlyOwner&quot;,&quot;title&quot;:&quot;受控配置授权调用者&quot;,&quot;text&quot;:&quot;只有 owner 可以设置 vaultContractAddress，普通用户不能自行成为 Bank。&quot;}]}"><h3>MainContractFlattened.sol:1717-1719</h3>
+<a href="../buggy/MainContractFlattened.sol#L1717">打开登记源码行 1717–1719</a>
+<span class="source-line" id="snippet-6-L1717"><span class="line-no">1717</span>    function setVaultContractAddress(address _vaultContractAddress) external onlyOwner {</span>
+<span class="source-line" id="snippet-6-L1718"><span class="line-no">1718</span>        vaultContractAddress = _vaultContractAddress;</span>
+<span class="source-line" id="snippet-6-L1719"><span class="line-no">1719</span>    }</span>
+<aside data-record-type="snippet-note" data-from="1717" data-to="None" data-contains="external onlyOwner" data-legacy-json="{&quot;from&quot;:1717,&quot;contains&quot;:&quot;external onlyOwner&quot;,&quot;title&quot;:&quot;受控配置授权调用者&quot;,&quot;text&quot;:&quot;只有 owner 可以设置 vaultContractAddress，普通用户不能自行成为 Bank。&quot;}"><a href="#snippet-6-L1717">行 1717–1717</a> <strong>受控配置授权调用者</strong><p>只有 owner 可以设置 vaultContractAddress，普通用户不能自行成为 Bank。</p></aside>
+</article>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;dc-bsc-0x0288fba0bf19072d30490a0f3c81cd9b0634258a-01-report&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/DeFiHackLabsCVEs/bsc@0x0288fba0bf19072d30490a0f3c81cd9b0634258a/source_code/MainContractFlattened.sol&quot;,&quot;sha256&quot;:&quot;6dcdeb0210e79e026513240f1400df6c8d6a314f0839c2a053b88a226399f59d&quot;,&quot;start&quot;:1786,&quot;end&quot;:1794,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/45ef9637d94ee2f6.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;dc-bsc-0x0288fba0bf19072d30490a0f3c81cd9b0634258a-01-report&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/DeFiHackLabsCVEs/bsc@0x0288fba0bf19072d30490a0f3c81cd9b0634258a/source_code/MainContractFlattened.sol&quot;,&quot;sha256&quot;:&quot;6dcdeb0210e79e026513240f1400df6c8d6a314f0839c2a053b88a226399f59d&quot;,&quot;start&quot;:1884,&quot;end&quot;:1933,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/45ef9637d94ee2f6.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;dc-bsc-0x0288fba0bf19072d30490a0f3c81cd9b0634258a-01-report&quot;,&quot;file&quot;:&quot;datasets/curated/content/supplemental-source/gym-bank/74fa4cf5/contracts/GymVaultsBank.sol&quot;,&quot;sha256&quot;:&quot;5d26d208b9e01c99b97b41950ff12b4f7622de8dfc2e318611f406b82f1f40de&quot;,&quot;start&quot;:686,&quot;end&quot;:711,&quot;provenance&quot;:&quot;verified-contract&quot;,&quot;copied_source&quot;:&quot;sources/ed29cc2a7e438ddd.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;dc-bsc-0x0288fba0bf19072d30490a0f3c81cd9b0634258a-01-report&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/DeFiHackLabsCVEs/bsc@0x0288fba0bf19072d30490a0f3c81cd9b0634258a/source_code/MainContractFlattened.sol&quot;,&quot;sha256&quot;:&quot;6dcdeb0210e79e026513240f1400df6c8d6a314f0839c2a053b88a226399f59d&quot;,&quot;start&quot;:1816,&quot;end&quot;:1877,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/45ef9637d94ee2f6.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;dc-bsc-0x0288fba0bf19072d30490a0f3c81cd9b0634258a-01-report&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/DeFiHackLabsCVEs/bsc@0x0288fba0bf19072d30490a0f3c81cd9b0634258a/source_code/MainContractFlattened.sol&quot;,&quot;sha256&quot;:&quot;6dcdeb0210e79e026513240f1400df6c8d6a314f0839c2a053b88a226399f59d&quot;,&quot;start&quot;:1961,&quot;end&quot;:1994,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/45ef9637d94ee2f6.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;dc-bsc-0x0288fba0bf19072d30490a0f3c81cd9b0634258a-01-report&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/DeFiHackLabsCVEs/bsc@0x0288fba0bf19072d30490a0f3c81cd9b0634258a/source_code/MainContractFlattened.sol&quot;,&quot;sha256&quot;:&quot;6dcdeb0210e79e026513240f1400df6c8d6a314f0839c2a053b88a226399f59d&quot;,&quot;start&quot;:1650,&quot;end&quot;:1653,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/45ef9637d94ee2f6.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;dc-bsc-0x0288fba0bf19072d30490a0f3c81cd9b0634258a-01-report&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/DeFiHackLabsCVEs/bsc@0x0288fba0bf19072d30490a0f3c81cd9b0634258a/source_code/MainContractFlattened.sol&quot;,&quot;sha256&quot;:&quot;6dcdeb0210e79e026513240f1400df6c8d6a314f0839c2a053b88a226399f59d&quot;,&quot;start&quot;:1717,&quot;end&quot;:1719,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/45ef9637d94ee2f6.sol&quot;}"></div>
+</section>
+<section data-record-type="review-history"><h2>复核记录</h2>
+<details data-record-type="review-event" data-date="2026-10-21" data-legacy-json="{&quot;date&quot;:&quot;2026-10-21&quot;,&quot;caseId&quot;:&quot;dc-bsc-0x0288fba0bf19072d30490a0f3c81cd9b0634258a-01-report&quot;,&quot;before&quot;:null,&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;Bank 正常先核算用户奖励并将 token 转入 SinglePool，再登记同额质押本金；公开的 depositFromOtherContract() 却允许攻击者跳过核算与转账，直接制造可提款仓位。&quot;,&quot;reason&quot;:&quot;用户确认归入 Public Substep Workflow Bypass（公开子步骤绕过流程）。攻击前 Bank 实现的 claimAndDepositSinglePool() 根据 userInfo[_pid][msg.sender] 计算 pending，完成奖励分配后 safeTransfer 相应 token 到 SinglePool，再以相同金额和 msg.sender 调用 depositFromOtherContract()，并更新 rewardDebt。后者属于完整奖励转存流程的本金登记子步骤，但漏洞版本仅检查 isPoolActive，未使用已有 onlyBank，允许外部调用者绕过奖励核算与资产交付，直接让 _autoDeposit() 增加指定账户的本金，之后从池余额提款。归类基于已核验的上游交付与下游登记依赖；不是仅凭 external 可见性、缺少 transferFrom 或经济损失判断，也不是 ERC-20 allowance 检查被绕过。攻击前 Bank 完整源码及全部依赖已保存，Sourcify 创建和运行字节码均精确匹配；历史升级收据确认该实现早于攻击。正常转账与同额 Deposit 日志样本发生在修复后，页面明确限定其证据范围。&quot;,&quot;patternIds&quot;:[&quot;public-substep-workflow-bypass&quot;]},&quot;recordFields&quot;:[&quot;detail&quot;,&quot;evidenceFiles&quot;,&quot;snippets&quot;,&quot;title&quot;]}"><summary>2026-10-21</summary><div data-field="reviewEvent" data-legacy-json="{&quot;date&quot;:&quot;2026-10-21&quot;,&quot;caseId&quot;:&quot;dc-bsc-0x0288fba0bf19072d30490a0f3c81cd9b0634258a-01-report&quot;,&quot;before&quot;:null,&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;Bank 正常先核算用户奖励并将 token 转入 SinglePool，再登记同额质押本金；公开的 depositFromOtherContract() 却允许攻击者跳过核算与转账，直接制造可提款仓位。&quot;,&quot;reason&quot;:&quot;用户确认归入 Public Substep Workflow Bypass（公开子步骤绕过流程）。攻击前 Bank 实现的 claimAndDepositSinglePool() 根据 userInfo[_pid][msg.sender] 计算 pending，完成奖励分配后 safeTransfer 相应 token 到 SinglePool，再以相同金额和 msg.sender 调用 depositFromOtherContract()，并更新 rewardDebt。后者属于完整奖励转存流程的本金登记子步骤，但漏洞版本仅检查 isPoolActive，未使用已有 onlyBank，允许外部调用者绕过奖励核算与资产交付，直接让 _autoDeposit() 增加指定账户的本金，之后从池余额提款。归类基于已核验的上游交付与下游登记依赖；不是仅凭 external 可见性、缺少 transferFrom 或经济损失判断，也不是 ERC-20 allowance 检查被绕过。攻击前 Bank 完整源码及全部依赖已保存，Sourcify 创建和运行字节码均精确匹配；历史升级收据确认该实现早于攻击。正常转账与同额 Deposit 日志样本发生在修复后，页面明确限定其证据范围。&quot;,&quot;patternIds&quot;:[&quot;public-substep-workflow-bypass&quot;]},&quot;recordFields&quot;:[&quot;detail&quot;,&quot;evidenceFiles&quot;,&quot;snippets&quot;,&quot;title&quot;]}"><div data-key="date"><strong>date</strong><span data-field="reviewEvent" data-legacy-json="&quot;2026-10-21&quot;">2026-10-21</span></div><div data-key="caseId"><strong>caseId</strong><span data-field="reviewEvent" data-legacy-json="&quot;dc-bsc-0x0288fba0bf19072d30490a0f3c81cd9b0634258a-01-report&quot;">dc-bsc-0x0288fba0bf19072d30490a0f3c81cd9b0634258a-01-report</span></div><div data-key="before"><strong>before</strong><span data-field="reviewEvent" data-legacy-json="null">None</span></div><div data-key="after"><strong>after</strong><div data-field="reviewEvent" data-legacy-json="{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;Bank 正常先核算用户奖励并将 token 转入 SinglePool，再登记同额质押本金；公开的 depositFromOtherContract() 却允许攻击者跳过核算与转账，直接制造可提款仓位。&quot;,&quot;reason&quot;:&quot;用户确认归入 Public Substep Workflow Bypass（公开子步骤绕过流程）。攻击前 Bank 实现的 claimAndDepositSinglePool() 根据 userInfo[_pid][msg.sender] 计算 pending，完成奖励分配后 safeTransfer 相应 token 到 SinglePool，再以相同金额和 msg.sender 调用 depositFromOtherContract()，并更新 rewardDebt。后者属于完整奖励转存流程的本金登记子步骤，但漏洞版本仅检查 isPoolActive，未使用已有 onlyBank，允许外部调用者绕过奖励核算与资产交付，直接让 _autoDeposit() 增加指定账户的本金，之后从池余额提款。归类基于已核验的上游交付与下游登记依赖；不是仅凭 external 可见性、缺少 transferFrom 或经济损失判断，也不是 ERC-20 allowance 检查被绕过。攻击前 Bank 完整源码及全部依赖已保存，Sourcify 创建和运行字节码均精确匹配；历史升级收据确认该实现早于攻击。正常转账与同额 Deposit 日志样本发生在修复后，页面明确限定其证据范围。&quot;,&quot;patternIds&quot;:[&quot;public-substep-workflow-bypass&quot;]}"><div data-key="status"><strong>status</strong><span data-field="reviewEvent" data-legacy-json="&quot;classified&quot;">classified</span></div><div data-key="summary"><strong>summary</strong><span data-field="reviewEvent" data-legacy-json="&quot;Bank 正常先核算用户奖励并将 token 转入 SinglePool，再登记同额质押本金；公开的 depositFromOtherContract() 却允许攻击者跳过核算与转账，直接制造可提款仓位。&quot;">Bank 正常先核算用户奖励并将 token 转入 SinglePool，再登记同额质押本金；公开的 depositFromOtherContract() 却允许攻击者跳过核算与转账，直接制造可提款仓位。</span></div><div data-key="reason"><strong>reason</strong><span data-field="reviewEvent" data-legacy-json="&quot;用户确认归入 Public Substep Workflow Bypass（公开子步骤绕过流程）。攻击前 Bank 实现的 claimAndDepositSinglePool() 根据 userInfo[_pid][msg.sender] 计算 pending，完成奖励分配后 safeTransfer 相应 token 到 SinglePool，再以相同金额和 msg.sender 调用 depositFromOtherContract()，并更新 rewardDebt。后者属于完整奖励转存流程的本金登记子步骤，但漏洞版本仅检查 isPoolActive，未使用已有 onlyBank，允许外部调用者绕过奖励核算与资产交付，直接让 _autoDeposit() 增加指定账户的本金，之后从池余额提款。归类基于已核验的上游交付与下游登记依赖；不是仅凭 external 可见性、缺少 transferFrom 或经济损失判断，也不是 ERC-20 allowance 检查被绕过。攻击前 Bank 完整源码及全部依赖已保存，Sourcify 创建和运行字节码均精确匹配；历史升级收据确认该实现早于攻击。正常转账与同额 Deposit 日志样本发生在修复后，页面明确限定其证据范围。&quot;">用户确认归入 Public Substep Workflow Bypass（公开子步骤绕过流程）。攻击前 Bank 实现的 claimAndDepositSinglePool() 根据 userInfo[_pid][msg.sender] 计算 pending，完成奖励分配后 safeTransfer 相应 token 到 SinglePool，再以相同金额和 msg.sender 调用 depositFromOtherContract()，并更新 rewardDebt。后者属于完整奖励转存流程的本金登记子步骤，但漏洞版本仅检查 isPoolActive，未使用已有 onlyBank，允许外部调用者绕过奖励核算与资产交付，直接让 _autoDeposit() 增加指定账户的本金，之后从池余额提款。归类基于已核验的上游交付与下游登记依赖；不是仅凭 external 可见性、缺少 transferFrom 或经济损失判断，也不是 ERC-20 allowance 检查被绕过。攻击前 Bank 完整源码及全部依赖已保存，Sourcify 创建和运行字节码均精确匹配；历史升级收据确认该实现早于攻击。正常转账与同额 Deposit 日志样本发生在修复后，页面明确限定其证据范围。</span></div><div data-key="patternIds"><strong>patternIds</strong><div data-field="reviewEvent" data-legacy-json="[&quot;public-substep-workflow-bypass&quot;]"><ul><li><span data-field="reviewEvent" data-legacy-json="&quot;public-substep-workflow-bypass&quot;">public-substep-workflow-bypass</span></li></ul></div></div></div></div><div data-key="recordFields"><strong>recordFields</strong><div data-field="reviewEvent" data-legacy-json="[&quot;detail&quot;,&quot;evidenceFiles&quot;,&quot;snippets&quot;,&quot;title&quot;]"><ul><li><span data-field="reviewEvent" data-legacy-json="&quot;detail&quot;">detail</span></li><li><span data-field="reviewEvent" data-legacy-json="&quot;evidenceFiles&quot;">evidenceFiles</span></li><li><span data-field="reviewEvent" data-legacy-json="&quot;snippets&quot;">snippets</span></li><li><span data-field="reviewEvent" data-legacy-json="&quot;title&quot;">title</span></li></ul></div></div></div></details>
+<details data-record-type="review-event" data-date="2026-11-04" data-legacy-json="{&quot;date&quot;:&quot;2026-11-04&quot;,&quot;before&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;Bank 正常先核算用户奖励并将 token 转入 SinglePool，再登记同额质押本金；公开的 depositFromOtherContract() 却允许攻击者跳过核算与转账，直接制造可提款仓位。&quot;,&quot;reason&quot;:&quot;用户确认归入 Public Substep Workflow Bypass（公开子步骤绕过流程）。攻击前 Bank 实现的 claimAndDepositSinglePool() 根据 userInfo[_pid][msg.sender] 计算 pending，完成奖励分配后 safeTransfer 相应 token 到 SinglePool，再以相同金额和 msg.sender 调用 depositFromOtherContract()，并更新 rewardDebt。后者属于完整奖励转存流程的本金登记子步骤，但漏洞版本仅检查 isPoolActive，未使用已有 onlyBank，允许外部调用者绕过奖励核算与资产交付，直接让 _autoDeposit() 增加指定账户的本金，之后从池余额提款。归类基于已核验的上游交付与下游登记依赖；不是仅凭 external 可见性、缺少 transferFrom 或经济损失判断，也不是 ERC-20 allowance 检查被绕过。攻击前 Bank 完整源码及全部依赖已保存，Sourcify 创建和运行字节码均精确匹配；历史升级收据确认该实现早于攻击。正常转账与同额 Deposit 日志样本发生在修复后，页面明确限定其证据范围。&quot;,&quot;patternIds&quot;:[&quot;public-substep-workflow-bypass&quot;],&quot;confirmation&quot;:{&quot;date&quot;:&quot;2026-10-21&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;reason&quot;:&quot;用户确认归入 Public Substep Workflow Bypass（公开子步骤绕过流程）。攻击前 Bank 实现的 claimAndDepositSinglePool() 根据 userInfo[_pid][msg.sender] 计算 pending，完成奖励分配后 safeTransfer 相应 token 到 SinglePool，再以相同金额和 msg.sender 调用 depositFromOtherContract()，并更新 rewardDebt。后者属于完整奖励转存流程的本金登记子步骤，但漏洞版本仅检查 isPoolActive，未使用已有 onlyBank，允许外部调用者绕过奖励核算与资产交付，直接让 _autoDeposit() 增加指定账户的本金，之后从池余额提款。归类基于已核验的上游交付与下游登记依赖；不是仅凭 external 可见性、缺少 transferFrom 或经济损失判断，也不是 ERC-20 allowance 检查被绕过。攻击前 Bank 完整源码及全部依赖已保存，Sourcify 创建和运行字节码均精确匹配；历史升级收据确认该实现早于攻击。正常转账与同额 Deposit 日志样本发生在修复后，页面明确限定其证据范围。&quot;}},&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;Bank 正常先核算用户奖励并将 token 转入 SinglePool，再登记同额质押本金；公开的 depositFromOtherContract() 却允许攻击者跳过核算与转账，直接制造可提款仓位。&quot;,&quot;reason&quot;:&quot;用户确认归入 Public Substep Workflow Bypass（公开子步骤绕过流程）。攻击前 Bank 实现的 claimAndDepositSinglePool() 根据 userInfo[_pid][msg.sender] 计算 pending，完成奖励分配后 safeTransfer 相应 token 到 SinglePool，再以相同金额和 msg.sender 调用 depositFromOtherContract()，并更新 rewardDebt。后者属于完整奖励转存流程的本金登记子步骤，但漏洞版本仅检查 isPoolActive，未使用已有 onlyBank，允许外部调用者绕过奖励核算与资产交付，直接让 _autoDeposit() 增加指定账户的本金，之后从池余额提款。归类基于已核验的上游交付与下游登记依赖；不是仅凭 external 可见性、缺少 transferFrom 或经济损失判断，也不是 ERC-20 allowance 检查被绕过。攻击前 Bank 完整源码及全部依赖已保存，Sourcify 创建和运行字节码均精确匹配；历史升级收据确认该实现早于攻击。正常转账与同额 Deposit 日志样本发生在修复后，页面明确限定其证据范围。\n\n按用户明确决定追加首次配置抢占标签，仅对应AC-INIT-SINGLEPOOL-01，原V-1的公开子步骤绕过流程标签及事实保持。&quot;,&quot;patternIds&quot;:[&quot;public-substep-workflow-bypass&quot;,&quot;first-call-initialization-hijacking&quot;]},&quot;note&quot;:&quot;那就和之前一样，视作 TP，补充到 GT，归入首次配置抢占，继续看下一条。\n按用户明确决定追加首次配置抢占标签，仅对应AC-INIT-SINGLEPOOL-01，原V-1的公开子步骤绕过流程标签及事实保持。&quot;}"><summary>分类复核记录 · 2026-11-04</summary><p data-field="note">那就和之前一样，视作 TP，补充到 GT，归入首次配置抢占，继续看下一条。
+按用户明确决定追加首次配置抢占标签，仅对应AC-INIT-SINGLEPOOL-01，原V-1的公开子步骤绕过流程标签及事实保持。</p><p data-field="summary">Bank 正常先核算用户奖励并将 token 转入 SinglePool，再登记同额质押本金；公开的 depositFromOtherContract() 却允许攻击者跳过核算与转账，直接制造可提款仓位。</p><p data-field="reason">用户确认归入 Public Substep Workflow Bypass（公开子步骤绕过流程）。攻击前 Bank 实现的 claimAndDepositSinglePool() 根据 userInfo[_pid][msg.sender] 计算 pending，完成奖励分配后 safeTransfer 相应 token 到 SinglePool，再以相同金额和 msg.sender 调用 depositFromOtherContract()，并更新 rewardDebt。后者属于完整奖励转存流程的本金登记子步骤，但漏洞版本仅检查 isPoolActive，未使用已有 onlyBank，允许外部调用者绕过奖励核算与资产交付，直接让 _autoDeposit() 增加指定账户的本金，之后从池余额提款。归类基于已核验的上游交付与下游登记依赖；不是仅凭 external 可见性、缺少 transferFrom 或经济损失判断，也不是 ERC-20 allowance 检查被绕过。攻击前 Bank 完整源码及全部依赖已保存，Sourcify 创建和运行字节码均精确匹配；历史升级收据确认该实现早于攻击。正常转账与同额 Deposit 日志样本发生在修复后，页面明确限定其证据范围。
+
+按用户明确决定追加首次配置抢占标签，仅对应AC-INIT-SINGLEPOOL-01，原V-1的公开子步骤绕过流程标签及事实保持。</p></details><details data-record-type="review-event" data-date="2026-11-04" data-legacy-json="{&quot;date&quot;:&quot;2026-11-04&quot;,&quot;before&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;Bank 正常先核算用户奖励并将 token 转入 SinglePool，再登记同额质押本金；公开的 depositFromOtherContract() 却允许攻击者跳过核算与转账，直接制造可提款仓位。&quot;,&quot;reason&quot;:&quot;用户确认归入 Public Substep Workflow Bypass（公开子步骤绕过流程）。攻击前 Bank 实现的 claimAndDepositSinglePool() 根据 userInfo[_pid][msg.sender] 计算 pending，完成奖励分配后 safeTransfer 相应 token 到 SinglePool，再以相同金额和 msg.sender 调用 depositFromOtherContract()，并更新 rewardDebt。后者属于完整奖励转存流程的本金登记子步骤，但漏洞版本仅检查 isPoolActive，未使用已有 onlyBank，允许外部调用者绕过奖励核算与资产交付，直接让 _autoDeposit() 增加指定账户的本金，之后从池余额提款。归类基于已核验的上游交付与下游登记依赖；不是仅凭 external 可见性、缺少 transferFrom 或经济损失判断，也不是 ERC-20 allowance 检查被绕过。攻击前 Bank 完整源码及全部依赖已保存，Sourcify 创建和运行字节码均精确匹配；历史升级收据确认该实现早于攻击。正常转账与同额 Deposit 日志样本发生在修复后，页面明确限定其证据范围。\n\n按用户明确决定追加首次配置抢占标签，仅对应AC-INIT-SINGLEPOOL-01，原V-1的公开子步骤绕过流程标签及事实保持。&quot;,&quot;patternIds&quot;:[&quot;public-substep-workflow-bypass&quot;,&quot;first-call-initialization-hijacking&quot;],&quot;confirmation&quot;:{&quot;date&quot;:&quot;2026-11-04&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;reason&quot;:&quot;用户确认归入 Public Substep Workflow Bypass（公开子步骤绕过流程）。攻击前 Bank 实现的 claimAndDepositSinglePool() 根据 userInfo[_pid][msg.sender] 计算 pending，完成奖励分配后 safeTransfer 相应 token 到 SinglePool，再以相同金额和 msg.sender 调用 depositFromOtherContract()，并更新 rewardDebt。后者属于完整奖励转存流程的本金登记子步骤，但漏洞版本仅检查 isPoolActive，未使用已有 onlyBank，允许外部调用者绕过奖励核算与资产交付，直接让 _autoDeposit() 增加指定账户的本金，之后从池余额提款。归类基于已核验的上游交付与下游登记依赖；不是仅凭 external 可见性、缺少 transferFrom 或经济损失判断，也不是 ERC-20 allowance 检查被绕过。攻击前 Bank 完整源码及全部依赖已保存，Sourcify 创建和运行字节码均精确匹配；历史升级收据确认该实现早于攻击。正常转账与同额 Deposit 日志样本发生在修复后，页面明确限定其证据范围。\n\n按用户明确决定追加首次配置抢占标签，仅对应AC-INIT-SINGLEPOOL-01，原V-1的公开子步骤绕过流程标签及事实保持。&quot;,&quot;mechanism&quot;:&quot;Bank 正常先核算用户奖励并将 token 转入 SinglePool，再登记同额质押本金；公开的 depositFromOtherContract() 却允许攻击者跳过核算与转账，直接制造可提款仓位。&quot;,&quot;scope&quot;:&quot;那就和之前一样，视作 TP，补充到 GT，归入首次配置抢占，继续看下一条。\n按用户明确决定追加首次配置抢占标签，仅对应AC-INIT-SINGLEPOOL-01，原V-1的公开子步骤绕过流程标签及事实保持。&quot;}},&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;Bank 正常先核算用户奖励并将 token 转入 SinglePool，再登记同额质押本金；公开的 depositFromOtherContract() 却允许攻击者跳过核算与转账，直接制造可提款仓位。&quot;,&quot;reason&quot;:&quot;用户确认归入 Public Substep Workflow Bypass（公开子步骤绕过流程）。攻击前 Bank 实现的 claimAndDepositSinglePool() 根据 userInfo[_pid][msg.sender] 计算 pending，完成奖励分配后 safeTransfer 相应 token 到 SinglePool，再以相同金额和 msg.sender 调用 depositFromOtherContract()，并更新 rewardDebt。后者属于完整奖励转存流程的本金登记子步骤，但漏洞版本仅检查 isPoolActive，未使用已有 onlyBank，允许外部调用者绕过奖励核算与资产交付，直接让 _autoDeposit() 增加指定账户的本金，之后从池余额提款。归类基于已核验的上游交付与下游登记依赖；不是仅凭 external 可见性、缺少 transferFrom 或经济损失判断，也不是 ERC-20 allowance 检查被绕过。攻击前 Bank 完整源码及全部依赖已保存，Sourcify 创建和运行字节码均精确匹配；历史升级收据确认该实现早于攻击。正常转账与同额 Deposit 日志样本发生在修复后，页面明确限定其证据范围。\n\n按用户明确决定追加首次配置抢占标签，仅对应AC-INIT-SINGLEPOOL-01，原V-1的公开子步骤绕过流程标签及事实保持。\n\n依用户明确决定补充Bank独立初始化入口，归首次配置抢占；完整保留该标签下SinglePool依据及原V-1公开子步骤绕过标签。&quot;,&quot;patternIds&quot;:[&quot;public-substep-workflow-bypass&quot;,&quot;first-call-initialization-hijacking&quot;]},&quot;note&quot;:&quot;GymVaultsBank.initialize 这条也视作 TP，补充到 GT，归入首次配置抢占，继续看下一条。\n依用户明确决定补充Bank独立初始化入口，归首次配置抢占；完整保留该标签下SinglePool依据及原V-1公开子步骤绕过标签。&quot;}"><summary>分类复核记录 · 2026-11-04</summary><p data-field="note">GymVaultsBank.initialize 这条也视作 TP，补充到 GT，归入首次配置抢占，继续看下一条。
+依用户明确决定补充Bank独立初始化入口，归首次配置抢占；完整保留该标签下SinglePool依据及原V-1公开子步骤绕过标签。</p><p data-field="summary">Bank 正常先核算用户奖励并将 token 转入 SinglePool，再登记同额质押本金；公开的 depositFromOtherContract() 却允许攻击者跳过核算与转账，直接制造可提款仓位。</p><p data-field="reason">用户确认归入 Public Substep Workflow Bypass（公开子步骤绕过流程）。攻击前 Bank 实现的 claimAndDepositSinglePool() 根据 userInfo[_pid][msg.sender] 计算 pending，完成奖励分配后 safeTransfer 相应 token 到 SinglePool，再以相同金额和 msg.sender 调用 depositFromOtherContract()，并更新 rewardDebt。后者属于完整奖励转存流程的本金登记子步骤，但漏洞版本仅检查 isPoolActive，未使用已有 onlyBank，允许外部调用者绕过奖励核算与资产交付，直接让 _autoDeposit() 增加指定账户的本金，之后从池余额提款。归类基于已核验的上游交付与下游登记依赖；不是仅凭 external 可见性、缺少 transferFrom 或经济损失判断，也不是 ERC-20 allowance 检查被绕过。攻击前 Bank 完整源码及全部依赖已保存，Sourcify 创建和运行字节码均精确匹配；历史升级收据确认该实现早于攻击。正常转账与同额 Deposit 日志样本发生在修复后，页面明确限定其证据范围。
+
+按用户明确决定追加首次配置抢占标签，仅对应AC-INIT-SINGLEPOOL-01，原V-1的公开子步骤绕过流程标签及事实保持。
+
+依用户明确决定补充Bank独立初始化入口，归首次配置抢占；完整保留该标签下SinglePool依据及原V-1公开子步骤绕过标签。</p></details></section>
+<section data-record-type="attachments"><h2>研究附件</h2>
+<article data-record-type="attachment" data-legacy-json="{&quot;file&quot;:&quot;bank-flow-evidence.json&quot;,&quot;label&quot;:&quot;Bank 源码、升级与资金路径核验记录&quot;,&quot;detail&quot;:&quot;完整源码来源与哈希、攻击前升级收据、修复后转存样本及证据范围；不包含 EVM 重放结论。&quot;,&quot;path&quot;:&quot;assets/bank-flow-evidence.json&quot;,&quot;sha256&quot;:&quot;07694d6c703c0af68500e8dece8c8160c3402fa2adca3009f69228f4b4f5bd25&quot;,&quot;source_origin&quot;:&quot;datasets/curated/content/supplemental-evidence/dc-bsc-0x0288fba0bf19072d30490a0f3c81cd9b0634258a-01-report/bank-flow-evidence.json&quot;}"><a href="assets/bank-flow-evidence.json">Bank 源码、升级与资金路径核验记录</a><p>完整源码来源与哈希、攻击前升级收据、修复后转存样本及证据范围；不包含 EVM 重放结论。</p></article>
+<article data-record-type="attachment" data-legacy-json="{&quot;file&quot;:&quot;GymSinglePool-fixed-entry-excerpt.sol&quot;,&quot;label&quot;:&quot;GymSinglePool-fixed-entry-excerpt.sol&quot;,&quot;detail&quot;:&quot;迁移自与本案关联的研究证据目录。&quot;,&quot;path&quot;:&quot;assets/GymSinglePool-fixed-entry-excerpt.sol&quot;,&quot;sha256&quot;:&quot;223978ea1820fa1124bec0e4f15b8f03dddcde19505afe2eec541ef48e58ee0b&quot;,&quot;source_origin&quot;:&quot;datasets/curated/evidence/2026-10-21-gym-bank-flow/GymSinglePool-fixed-entry-excerpt.sol&quot;}"><a href="assets/GymSinglePool-fixed-entry-excerpt.sol">GymSinglePool-fixed-entry-excerpt.sol</a><p>迁移自与本案关联的研究证据目录。</p></article>
+<article data-record-type="attachment" data-legacy-json="{&quot;file&quot;:&quot;GymVaultsBank-historical-excerpt.sol&quot;,&quot;label&quot;:&quot;GymVaultsBank-historical-excerpt.sol&quot;,&quot;detail&quot;:&quot;迁移自与本案关联的研究证据目录。&quot;,&quot;path&quot;:&quot;assets/GymVaultsBank-historical-excerpt.sol&quot;,&quot;sha256&quot;:&quot;fd9e201d992a57ab7d25ad671331d6040207f3141cd1e4b3b96b594edcfcad69&quot;,&quot;source_origin&quot;:&quot;datasets/curated/evidence/2026-10-21-gym-bank-flow/GymVaultsBank-historical-excerpt.sol&quot;}"><a href="assets/GymVaultsBank-historical-excerpt.sol">GymVaultsBank-historical-excerpt.sol</a><p>迁移自与本案关联的研究证据目录。</p></article>
+<article data-record-type="attachment" data-legacy-json="{&quot;file&quot;:&quot;__pycache__/inspect_rpc.cpython-312.pyc&quot;,&quot;label&quot;:&quot;inspect_rpc.cpython-312.pyc&quot;,&quot;detail&quot;:&quot;迁移自与本案关联的研究证据目录。&quot;,&quot;path&quot;:&quot;assets/__pycache__/inspect_rpc.cpython-312.pyc&quot;,&quot;sha256&quot;:&quot;306efd05fd07bbae7e19bbc88165e6a738bb88b077898f50b3313059ee13fe2b&quot;,&quot;source_origin&quot;:&quot;datasets/curated/evidence/2026-10-21-gym-bank-flow/__pycache__/inspect_rpc.cpython-312.pyc&quot;}"><a href="assets/__pycache__/inspect_rpc.cpython-312.pyc">inspect_rpc.cpython-312.pyc</a><p>迁移自与本案关联的研究证据目录。</p></article>
+<article data-record-type="attachment" data-legacy-json="{&quot;file&quot;:&quot;archive-provider-probes.json&quot;,&quot;label&quot;:&quot;archive-provider-probes.json&quot;,&quot;detail&quot;:&quot;迁移自与本案关联的研究证据目录。&quot;,&quot;path&quot;:&quot;assets/archive-provider-probes.json&quot;,&quot;sha256&quot;:&quot;96f5828b8b069a49c798ce0e2e6f8e7a869d93b118ecab669a47b7e624de4959&quot;,&quot;source_origin&quot;:&quot;datasets/curated/evidence/2026-10-21-gym-bank-flow/archive-provider-probes.json&quot;}"><a href="assets/archive-provider-probes.json">archive-provider-probes.json</a><p>迁移自与本案关联的研究证据目录。</p></article>
+<article data-record-type="attachment" data-legacy-json="{&quot;file&quot;:&quot;bank-provenance-rpc.json&quot;,&quot;label&quot;:&quot;bank-provenance-rpc.json&quot;,&quot;detail&quot;:&quot;迁移自与本案关联的研究证据目录。&quot;,&quot;path&quot;:&quot;assets/bank-provenance-rpc.json&quot;,&quot;sha256&quot;:&quot;b8bbd8c33fd1820a70ae2f226b486d9439380d2fb8801a99926812a8d48ac5bd&quot;,&quot;source_origin&quot;:&quot;datasets/curated/evidence/2026-10-21-gym-bank-flow/bank-provenance-rpc.json&quot;}"><a href="assets/bank-provenance-rpc.json">bank-provenance-rpc.json</a><p>迁移自与本案关联的研究证据目录。</p></article>
+<article data-record-type="attachment" data-legacy-json="{&quot;file&quot;:&quot;bank-upgrade-receipts.json&quot;,&quot;label&quot;:&quot;bank-upgrade-receipts.json&quot;,&quot;detail&quot;:&quot;迁移自与本案关联的研究证据目录。&quot;,&quot;path&quot;:&quot;assets/bank-upgrade-receipts.json&quot;,&quot;sha256&quot;:&quot;5efeb22cb33ba066837c908a8e1ec2cce96b5ed5fa6c3ccb9d04c39f284a8641&quot;,&quot;source_origin&quot;:&quot;datasets/curated/evidence/2026-10-21-gym-bank-flow/bank-upgrade-receipts.json&quot;}"><a href="assets/bank-upgrade-receipts.json">bank-upgrade-receipts.json</a><p>迁移自与本案关联的研究证据目录。</p></article>
+<article data-record-type="attachment" data-legacy-json="{&quot;file&quot;:&quot;bnbchain-historical-probes.json&quot;,&quot;label&quot;:&quot;bnbchain-historical-probes.json&quot;,&quot;detail&quot;:&quot;迁移自与本案关联的研究证据目录。&quot;,&quot;path&quot;:&quot;assets/bnbchain-historical-probes.json&quot;,&quot;sha256&quot;:&quot;efe521dd5da7a4ed36d9427c652fe7bc1fac852e68540b897fb2506958fdee19&quot;,&quot;source_origin&quot;:&quot;datasets/curated/evidence/2026-10-21-gym-bank-flow/bnbchain-historical-probes.json&quot;}"><a href="assets/bnbchain-historical-probes.json">bnbchain-historical-probes.json</a><p>迁移自与本案关联的研究证据目录。</p></article>
+<article data-record-type="attachment" data-legacy-json="{&quot;file&quot;:&quot;inspect_rpc.py&quot;,&quot;label&quot;:&quot;inspect_rpc.py&quot;,&quot;detail&quot;:&quot;迁移自与本案关联的研究证据目录。&quot;,&quot;path&quot;:&quot;assets/inspect_rpc.py&quot;,&quot;sha256&quot;:&quot;6c905fc45ad49e8b6c33f78da23b3a54aeb3dbaa1121f1fccbeb66b9682f173a&quot;,&quot;source_origin&quot;:&quot;datasets/curated/evidence/2026-10-21-gym-bank-flow/inspect_rpc.py&quot;}"><a href="assets/inspect_rpc.py">inspect_rpc.py</a><p>迁移自与本案关联的研究证据目录。</p></article>
+<article data-record-type="attachment" data-legacy-json="{&quot;file&quot;:&quot;normal-claim-deposit-rpc.json&quot;,&quot;label&quot;:&quot;normal-claim-deposit-rpc.json&quot;,&quot;detail&quot;:&quot;迁移自与本案关联的研究证据目录。&quot;,&quot;path&quot;:&quot;assets/normal-claim-deposit-rpc.json&quot;,&quot;sha256&quot;:&quot;5ed285445f33e381cb27c926d8ed7f386c70462dad3ba3cdfbfc7863f098ce87&quot;,&quot;source_origin&quot;:&quot;datasets/curated/evidence/2026-10-21-gym-bank-flow/normal-claim-deposit-rpc.json&quot;}"><a href="assets/normal-claim-deposit-rpc.json">normal-claim-deposit-rpc.json</a><p>迁移自与本案关联的研究证据目录。</p></article>
+<article data-record-type="attachment" data-legacy-json="{&quot;file&quot;:&quot;pool-config-rpc.json&quot;,&quot;label&quot;:&quot;pool-config-rpc.json&quot;,&quot;detail&quot;:&quot;迁移自与本案关联的研究证据目录。&quot;,&quot;path&quot;:&quot;assets/pool-config-rpc.json&quot;,&quot;sha256&quot;:&quot;a181abc7b9fbde044d2da057bf38e768b9fc43cbe99a5d965bfdb494adf306b1&quot;,&quot;source_origin&quot;:&quot;datasets/curated/evidence/2026-10-21-gym-bank-flow/pool-config-rpc.json&quot;}"><a href="assets/pool-config-rpc.json">pool-config-rpc.json</a><p>迁移自与本案关联的研究证据目录。</p></article>
+<article data-record-type="attachment" data-legacy-json="{&quot;file&quot;:&quot;review.json&quot;,&quot;label&quot;:&quot;review.json&quot;,&quot;detail&quot;:&quot;迁移自与本案关联的研究证据目录。&quot;,&quot;path&quot;:&quot;assets/review.json&quot;,&quot;sha256&quot;:&quot;d37e295f6b35866f661804350c35312b59dfb40290d7a18391a0bb4fea57b58e&quot;,&quot;source_origin&quot;:&quot;datasets/curated/evidence/2026-10-21-gym-bank-flow/review.json&quot;}"><a href="assets/review.json">review.json</a><p>迁移自与本案关联的研究证据目录。</p></article>
+<article data-record-type="attachment" data-legacy-json="{&quot;file&quot;:&quot;sha256-manifest.json&quot;,&quot;label&quot;:&quot;sha256-manifest.json&quot;,&quot;detail&quot;:&quot;迁移自与本案关联的研究证据目录。&quot;,&quot;path&quot;:&quot;assets/sha256-manifest.json&quot;,&quot;sha256&quot;:&quot;81d4f176ac90986decf24d83751fc36d5588872855726a381c35815633f8fd22&quot;,&quot;source_origin&quot;:&quot;datasets/curated/evidence/2026-10-21-gym-bank-flow/sha256-manifest.json&quot;}"><a href="assets/sha256-manifest.json">sha256-manifest.json</a><p>迁移自与本案关联的研究证据目录。</p></article>
+<article data-record-type="attachment" data-legacy-json="{&quot;file&quot;:&quot;site-review-input.json&quot;,&quot;label&quot;:&quot;site-review-input.json&quot;,&quot;detail&quot;:&quot;迁移自与本案关联的研究证据目录。&quot;,&quot;path&quot;:&quot;assets/site-review-input.json&quot;,&quot;sha256&quot;:&quot;9902fa9d5a152817081b94d1717db6a80e64accaf6eccdc2d96f579ba984af8d&quot;,&quot;source_origin&quot;:&quot;datasets/curated/evidence/2026-10-21-gym-bank-flow/site-review-input.json&quot;}"><a href="assets/site-review-input.json">site-review-input.json</a><p>迁移自与本案关联的研究证据目录。</p></article>
+<article data-record-type="attachment" data-legacy-json="{&quot;file&quot;:&quot;source-provenance.json&quot;,&quot;label&quot;:&quot;source-provenance.json&quot;,&quot;detail&quot;:&quot;迁移自与本案关联的研究证据目录。&quot;,&quot;path&quot;:&quot;assets/source-provenance.json&quot;,&quot;sha256&quot;:&quot;b5a051c26d9b56944cb19c5f5424ae1e7abb0617d1790a31e92d20cbe8dcad7b&quot;,&quot;source_origin&quot;:&quot;datasets/curated/evidence/2026-10-21-gym-bank-flow/source-provenance.json&quot;}"><a href="assets/source-provenance.json">source-provenance.json</a><p>迁移自与本案关联的研究证据目录。</p></article>
+<article data-record-type="attachment" data-legacy-json="{&quot;file&quot;:&quot;sourcify-bank-74fa4cf5.json&quot;,&quot;label&quot;:&quot;sourcify-bank-74fa4cf5.json&quot;,&quot;detail&quot;:&quot;迁移自与本案关联的研究证据目录。&quot;,&quot;path&quot;:&quot;assets/sourcify-bank-74fa4cf5.json&quot;,&quot;sha256&quot;:&quot;7e58e8a343a3c4fa231363d39c33837c6fc5178be2458a997f40169d0167c08c&quot;,&quot;source_origin&quot;:&quot;datasets/curated/evidence/2026-10-21-gym-bank-flow/sourcify-bank-74fa4cf5.json&quot;}"><a href="assets/sourcify-bank-74fa4cf5.json">sourcify-bank-74fa4cf5.json</a><p>迁移自与本案关联的研究证据目录。</p></article>
+</section><!-- metadata-details:start -->
+<section id="metadata-details" data-record-type="metadata-details"><h2>结构化详情附件</h2><ul><li><a href="assets/source-records.json">来源与导入记录</a></li><li><a href="assets/fixed-version.json">修复版本调研详情</a></li><li><a href="assets/evaluation-reference.json">Judge 证据与审核详情</a></li></ul></section>
+<!-- metadata-details:end -->
+<section data-record-type="evaluation-reference-extension"><h2>人工确认新增 Ground Truth</h2><p>新增：AC-INIT-SINGLEPOOL-01。用户确认GymSinglePool首次配置抢占为TP并纳入GT</p><p>仅追加GymSinglePool首次配置抢占；保留V-1及全部原源码，不覆盖GymVaultsBank候选。</p></section>
+<section data-record-type="evaluation-reference-extension"><h2>人工确认新增 Ground Truth</h2><p>新增：AC-INIT-BANK-01。用户确认GymVaultsBank初始化抢占为TP并纳入GT</p><p>仅追加Bank首次配置抢占；V-1与SinglePool初始化GT逐字保留，依赖附件仅用于评估，不新增检测目标。</p></section>
+</article></body></html>

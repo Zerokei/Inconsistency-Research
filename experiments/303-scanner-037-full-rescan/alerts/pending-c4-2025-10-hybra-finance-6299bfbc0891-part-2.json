@@ -1,0 +1,1157 @@
+{
+  "job": "pending-c4-2025-10-hybra-finance-6299bfbc0891-part-2",
+  "cases": [
+    "pending_review/hybra-finance-2025-10-m04",
+    "pending_review/hybra-finance-2025-10-m06",
+    "pending_review/hybra-finance-2025-10-m09"
+  ],
+  "alerts": [
+    {
+      "id": "33b65cb317fb45f2933a453067c52f14adab169ca56a74107cc8f80ce413ad23",
+      "detector": "A2",
+      "contract": "GaugeCL",
+      "entry": "claimFees()",
+      "line": 300,
+      "path": "ve33/contracts/CLGauge/GaugeCL.sol",
+      "source_sha256": "5c333fe53385fd4d976b561c1d3bbd4dfa2ed47e668a3eebdec265e537b53bfb",
+      "task_id": "21da72d789a90d0aea5de45feea09ecfa4d1ac6601772c49cf3eae6ce71807c9",
+      "answer": {
+        "task_id": "xcc116-1bd1159177fdd0daa07aa017",
+        "effects": [
+          {
+            "effect": "绕过 GaugeManager 的对象资格门槛，直接对未登记或未激活的 GaugeCL 收取费用并通知内部 bribe。",
+            "obligation": "GaugeManager 仅在 `isGauge[gauges[_pool]]` 和 `isAlive[gauges[_pool]]` 均为真时，才把费用分配调用送到该 gauge；`_saveBribeData` 将登记的 gauge 标记为已登记、存活，并加入 pools。这为“对象须满足 Manager 登记与存活条件”提供了独立依据，但不证明调用者身份必须受限。",
+            "authorized_sources": "Manager 的登记、存活检查及登记时的状态写入（evidence-0002、evidence-0011）；GaugeCL 配置中保存 `_distribution`（evidence-0008、evidence-0016）。",
+            "current_checks": "`claimFees()` 是 external，只有 nonReentrant；未检查 `msg.sender == DISTRIBUTION`，也未检查 Manager 的登记或存活状态。满足 `isForPair` 时，`_claimFees()` 调用 `clPool.collectFees()`，并将 GaugeCL 持有的代币批准给 `internal_bribe`、调用 `notifyRewardAmount`（evidence-0001、evidence-0006、evidence-0025）。",
+            "entry_difference": "正常上游由 Manager 的 `_distributeFees` 在资格检查通过后调用 `IGaugeCL(...).claimFees()`；独立进入可直接调用接收端，因而不经过该检查（evidence-0002、evidence-0004）。生产调用与接收端的具体部署绑定仍是候选：源码显示同名 typed interface 调用，但不足以证明实际 `gauges[_pool]` 就是该 GaugeCL。",
+            "repair_and_legal_paths": "在 `claimFees()` 增加 `msg.sender == DISTRIBUTION` 检查，可阻断直接入口，并保留通过 Manager 的调用（前提是部署时 `DISTRIBUTION` 正确指向该 Manager，evidence-0008）。Manager 的 `distributeFees()` 本身 external 且无调用者限制，因此修复保留任何人经 Manager 请求分配的既有路径，同时仍由 Manager 检查对象资格（evidence-0002、evidence-0004）。",
+            "conditions_or_gaps": "条件性确认：目标必须是与 Manager 映射相对应的 GaugeCL；Manager 对该对象的登记或存活检查不通过；`isForPair` 为真、`collectFees()` 成功且 GaugeCL 有代币余额，并且内部 bribe 调用成功。源码未证明上述部署绑定、实际 `DISTRIBUTION` 配置、相关状态或执行事件；也未完整展示下游实现。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0004",
+              "evidence-0008",
+              "evidence-0011",
+              "evidence-0016",
+              "evidence-0025"
+            ]
+          },
+          {
+            "effect": "对已登记且存活的 GaugeCL，独立调用者绕过 Manager 即可触发同一收取及通知效果。",
+            "obligation": "源码支持的是对象资格检查，而非调用者身份限制。对符合 Manager 条件的对象，任何调用者都可调用 external `distributeFees()`，由 Manager 走正常路径触发该效果。",
+            "authorized_sources": "Manager 的外部入口、对象资格检查及其对 GaugeCL 的调用（evidence-0002、evidence-0004）；GaugeCL 的收取与通知逻辑（evidence-0025）。",
+            "current_checks": "Manager 会检查 `isGauge` 和 `isAlive`；GaugeCL 入口检查 nonReentrant，但不检查调用者。通过 Manager 的正常路径没有限制发起 `distributeFees()` 的地址。",
+            "entry_difference": "对同一已登记、存活对象，两条路径都能进入相同的 `_claimFees()` 逻辑；独立路径不经过 Manager，但发起者也能通过公开的 Manager 入口请求该效果。仅凭源码不能将这类调用者认定为缺少授权。",
+            "repair_and_legal_paths": "若业务只要求对象资格，保留当前公开 Manager 路径已能让任意调用者触发合格对象的分配；增加接收端 `DISTRIBUTION` 检查会阻止绕过 Manager 的入口，但不应据此推断 Manager 的公开调用需要改为受限。",
+            "conditions_or_gaps": "此裁决针对 Manager 登记且存活、且其映射指向同一 GaugeCL 的情形；实际部署绑定未知。结论不涉及未通过对象资格检查的情形。",
+            "verdict": "excluded",
+            "evidence_ids": [
+              "evidence-0002",
+              "evidence-0004",
+              "evidence-0025"
+            ]
+          },
+          {
+            "effect": "独立调用者取得收取的费用，或使费用直接转给该调用者。",
+            "obligation": "相关源码显示的业务去向是配置的 `internal_bribe`，而非 `msg.sender`；没有证据支持调用者因此直接取得费用。",
+            "authorized_sources": "GaugeCL 配置 `internal_bribe`，收取逻辑批准该地址并调用其 `notifyRewardAmount`（evidence-0008、evidence-0018、evidence-0025）。",
+            "current_checks": "`_claimFees()` 读取 GaugeCL 的代币余额，随后对 `internal_bribe` 批准并通知；`msg.sender` 出现在 `ClaimFees` 事件中，不是所示的代币接收地址（evidence-0025）。",
+            "entry_difference": "独立调用与 Manager 调用都执行相同的代币去向逻辑。输入未提供下游 bribe 实现或实际配置，故不推断最终受益者；但源码不支持“调用者直接收到费用”这一具体效果。",
+            "repair_and_legal_paths": "针对调用者直接收款的主张无需修复；若需确认配置的 bribe 最终如何分配，需审查其实现及实际部署配置。",
+            "conditions_or_gaps": "仅排除源码所示的“费用直接转给调用者”效果；不判断 `internal_bribe` 的最终受益者，也不判断该地址在实际部署中的身份。",
+            "verdict": "excluded",
+            "evidence_ids": [
+              "evidence-0008",
+              "evidence-0018",
+              "evidence-0025"
+            ]
+          },
+          {
+            "effect": "独立收取之后，合法主体对同一池执行后续 Manager 费用分配时失败。",
+            "obligation": "Manager 的后续路径仍依据登记与存活状态决定是否调用 gauge；本次接收端调用没有显示会修改 Manager 的这些资格状态。",
+            "authorized_sources": "Manager 的资格检查及调用路径（evidence-0002、evidence-0011）；GaugeCL 两条路径共用的收取逻辑（evidence-0001、evidence-0025）。",
+            "current_checks": "`claimFees()` 与 Manager 路径都进入同一 `_claimFees()`；所示调用链除事件中的 `msg.sender` 外，不展示依赖调用者的业务分支。nonReentrant 状态在执行后复位（evidence-0001、evidence-0006、evidence-0015、evidence-0017、evidence-0025）。",
+            "entry_difference": "同一起始状态下，两条首调用执行相同的 `collectFees()`、余额读取及 bribe 通知；独立调用没有显示修改 Manager 的登记或存活映射。若后续 Manager 调用的其他前提相同，源码未显示入口差异造成该操作失败。",
+            "repair_and_legal_paths": "无需为此失败主张增加修复。后续仍可通过公开 Manager 入口再次尝试分配；是否有新费用以及下游是否接受调用属于其余执行条件。",
+            "conditions_or_gaps": "不认定整个后续功能不可用或存在不可恢复损失。下游 pool/bribe 的完整实现未提供，不能裁决这些组件因其他状态或条件导致的失败；但输入没有建立由独立入口本身造成的后续失败。",
+            "verdict": "excluded",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0006",
+              "evidence-0011",
+              "evidence-0015",
+              "evidence-0017",
+              "evidence-0025"
+            ]
+          }
+        ]
+      },
+      "historical_matches": {
+        "pending_review/hybra-finance-2025-10-m04": {
+          "basis": "报警关注 GaugeCL 直接收取费用未核验 Gauge 的登记和激活资格。登记根因涉及 以当前有效 veNFT 权重参与 gauge 排放分配，所需授权约束不同。",
+          "roots": []
+        },
+        "pending_review/hybra-finance-2025-10-m06": {
+          "basis": "报警关注直接收取费用时跳过 Gauge 登记及存活状态检查。M-06 关注合法归集时将同币质押奖励一并认作手续费。",
+          "roots": []
+        },
+        "pending_review/hybra-finance-2025-10-m09": {
+          "basis": "报警关注既存 Gauge 的归集入口及对象状态，M-09 关注新建 Gauge 时未把池绑定到获准 CL 工厂来源。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "1787c3d9d165167bbaf7f8f2ecd81b2b4230559d2766cefb9bc44d80bcf9a9ef",
+      "detector": "A2",
+      "contract": "GrowthHYBR",
+      "entry": "receivePenaltyReward(uint256)",
+      "line": 492,
+      "path": "ve33/contracts/GovernanceHYBR.sol",
+      "source_sha256": "c1e8f0f951bdcf179fd14ed64bb72cb4bdb4c429563a1f4f0e3d521c8f21b814",
+      "task_id": "1f1a5ce95802c431b18d53bc72fde3aeb747bb0abd9ac5b8ea34c220325900db",
+      "answer": {
+        "task_id": "xcc116-fc10915485ef3b6c6700076a",
+        "effects": [
+          {
+            "effect": "将 GrowthHYBR 持有的 HYBR 转入其管理的 veNFT（veTokenId 为 0 时创建，非 0 时存入；条件满足时还可能延长锁期）。",
+            "obligation": "正常业务中，用户发起 RewardHYBR 赎回；RewardHYBR 扣除用户的 rHYBR、计算 penalty、先将 penalty 转给 gHYBR，再调用接收函数。该接收函数据此动用与该笔 penalty 对应的 HYBR。直接调用者不应仅凭自报 amount 决定动用 GrowthHYBR 已有资产。此义务由赎回、转账和回调的相互依赖支持，不是仅凭入口命名推定。",
+            "authorized_sources": "正常入口是持有足够 rHYBR 的赎回用户；实际调用接收端的是 RewardHYBR。RewardHYBR 的 gHYBR 地址由 onlyOwner 的 setGHYBR 配置。源码没有 GrowthHYBR 侧的 RewardHYBR 授权配置或入口身份检查；实际部署是否将该 gHYBR 配置为此 GrowthHYBR 未知。",
+            "current_checks": "receivePenaltyReward 对 msg.sender 和 amount 均无校验；amount > 0 时只调用 HYBR.approve，然后创建或存入 veNFT。VotingEscrow 的 deposit_for 从调用者 GrowthHYBR 拉取 HYBR，但没有显示调用者身份限制；创建锁的 create_lock_for 也通过其开放入口进入。独立调用若未满足余额、锁状态等下游条件会回滚；条件满足时没有等价的来源授权检查。",
+            "entry_difference": "经 RewardHYBR 上游时，调用前先向 gHYBR 转入 penalty，amount 来自赎回计算，且赎回入口先销毁调用者的 rHYBR。独立调用没有这些配套动作，却可在 GrowthHYBR 已有足够 HYBR、veTokenId 和 VotingEscrow 状态相容时，以自选 amount 创建/增加锁并可能延长锁。转账步骤、账户余额和下游检查都不绑定独立调用者的此次操作。",
+            "repair_and_legal_paths": "在 GrowthHYBR 接收端增加显式、可配置的可信 RewardHYBR 调用者限制，保留与该限制匹配的正常赎回回调，可消除此入口差异；当前源码没有可直接复用的此类 GrowthHYBR 配置。还可将 callback 与可信赎回流程中的金额/转账记录绑定。仅在上游设置 gHYBR 不会限制 GrowthHYBR 对外开放的入口。若正常部署没有将 RewardHYBR 配置为此 GrowthHYBR，或无满足条件的 GrowthHYBR 余额，则相应实际影响不能据此断言。",
+            "conditions_or_gaps": "这是源码条件性结论，不是实际部署事件。需有与源码兼容的配置、正 amount、足够的 GrowthHYBR HYBR 余额及可成功的 VotingEscrow 操作；实际地址绑定、余额和状态未知。来源关系由赎回路径、先转 penalty 再回调及 gHYBR owner 配置共同支持，但源码未提供链上部署配置。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0004",
+              "evidence-0005",
+              "evidence-0006",
+              "evidence-0013",
+              "evidence-0035",
+              "evidence-0043",
+              "evidence-0044",
+              "evidence-0046",
+              "evidence-0047",
+              "evidence-0048"
+            ]
+          },
+          {
+            "effect": "将未由此次独立调用配套转入的 amount 累加记为 penalty，并发出 PenaltyRewardReceived 事件。",
+            "obligation": "penalty 的正常记录与 RewardHYBR 赎回时计算并转入的 penalty 对应；调用者不应能仅提交一个 amount 就制造该笔业务记录。此效果与上项的 veNFT 动用发生于同一回调，但账面累计及事件是可分别识别的结果。",
+            "authorized_sources": "正常赎回中，用户发起赎回，RewardHYBR 计算 penalty、先转账再回调；RewardHYBR 的 gHYBR 由 onlyOwner 配置。实际配置关系未知。",
+            "current_checks": "入口无 msg.sender 检查、无转账到账或余额变化核验，直接执行 penalty += amount 并发事件。正 amount 的回调还须成功完成上项的 veNFT 操作；若下游失败，整笔调用不能提交该累计。源码没有显示独立调用的等价授权或凭据。",
+            "entry_difference": "正常路径把本次 amount 与赎回计算、rHYBR 销毁和先行 HYBR 转账配套。独立路径可用已在 GrowthHYBR 的 HYBR 完成下游存入，同时把自报 amount 计入累计；这不证明该 amount 是本次收到的赎回 penalty。",
+            "repair_and_legal_paths": "对接收入口限制可信 RewardHYBR 调用者，可同时保留合法回调并阻止独立调用制造记录。若需验证金额与本次赎回逐笔对应，还需将记录绑定到可信的赎回/转账动作；仅检查当前余额不能证明本次到账。正常赎回仍应由 RewardHYBR 计算金额并执行配套转账。",
+            "conditions_or_gaps": "条件性影响要求正 amount、下游 veNFT 操作成功且 GrowthHYBR 有足够资产；链上配置、余额和实际调用均未知。源码无法证明任何实际部署已经发生虚假记账。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0005",
+              "evidence-0006",
+              "evidence-0013",
+              "evidence-0030",
+              "evidence-0043",
+              "evidence-0047",
+              "evidence-0048"
+            ]
+          },
+          {
+            "effect": "独立调用在 veTokenId 为 0 时先创建 veNFT、但不铸造 gHYBR shares 或添加转账锁，是否会使同一合法主体后续首次 deposit 失败。",
+            "obligation": "检查的具体后续操作是合法用户在该次独立调用后执行 GrowthHYBR.deposit。正常情况下首次 deposit 创建 veNFT，随后计算并铸造 shares、添加转账锁；独立回调创建 veNFT 后，首次 deposit 会走已有 veNFT 分支。",
+            "authorized_sources": "deposit 是外部入口；该用户需满足其余额、HYBR 转账/授权及其他业务前提。源码显示该入口在已有 veTokenId 时会将用户转入的 HYBR 存入该 veNFT，再计算 shares 并铸造。",
+            "current_checks": "回调创建的新锁使用正 amount 和最大锁期。已有 veNFT 分支调用 deposit_for；该函数要求正 value、锁金额为正且锁未过期或为永久锁。回调后的锁满足这些锁状态条件时，该处没有因 veTokenId 已存在而拒绝 deposit。延长锁失败会被捕获，不会因此回滚。是否能完成整个 deposit 还取决于所给材料未展示的 calculateShares 和 _addTransferLock 实现及实际代币条件。",
+            "entry_difference": "独立回调可把 veTokenId 从 0 改为非 0，却不执行 deposit 中的 shares 铸造和转账锁步骤。其后同一合法用户的 deposit 因而改走 deposit_for 分支，而非首次创建分支。现有证据显示该分支被实现为可用路径，但未提供完整 helper 实现以证明整笔后续 deposit 必然成功或存在可实现的失败条件。",
+            "repair_and_legal_paths": "源码展示了已有 veNFT 的合法 deposit 分支，且回调创建的锁可满足 deposit_for 的关键锁状态检查；这不支持确认该具体操作会失败。若要判定整笔后续操作，至少需 calculateShares、_addTransferLock 的实现及相关兼容配置/状态。无需为此项额外推定用户权限；仅凭状态差异不构成后续功能受损的证明。",
+            "conditions_or_gaps": "结论范围仅限“后续首次 deposit 是否因该状态差异而失败”；不据此认定整个功能不可用或发生不可恢复损失。关键 helper 实现和实际代币/配置条件未提供，故不能建立可提交的失败效果。",
+            "verdict": "unresolved",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0034",
+              "evidence-0035",
+              "evidence-0043",
+              "evidence-0044",
+              "evidence-0048"
+            ]
+          }
+        ]
+      },
+      "historical_matches": {
+        "pending_review/hybra-finance-2025-10-m04": {
+          "basis": "报警关注 GrowthHYBR 独立调用时可增加罚没记账或把已有资产计入锁定头寸。登记根因涉及 以当前有效 veNFT 权重参与 gauge 排放分配，所需授权约束不同。",
+          "roots": []
+        },
+        "pending_review/hybra-finance-2025-10-m06": {
+          "basis": "报警关注 GrowthHYBR 独立调用时可增加罚没记账或把已有资产计入锁定头寸。登记根因涉及 归集交易手续费并将资产转给内部投票激励，所需授权约束不同。",
+          "roots": []
+        },
+        "pending_review/hybra-finance-2025-10-m09": {
+          "basis": "报警关注 GrowthHYBR 独立调用时可增加罚没记账或把已有资产计入锁定头寸。登记根因涉及 将集中流动性池登记为正式 gauge 并纳入奖励系统，所需授权约束不同。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          4
+        ]
+      ]
+    },
+    {
+      "id": "caabeeccbcd4d4720b4987b54791e1e719d7bf27ab82d1be86d4de84e7fef731",
+      "detector": "A2",
+      "contract": "VotingEscrow",
+      "entry": "deposit_for(uint256,uint256)",
+      "line": 821,
+      "path": "ve33/contracts/VotingEscrow.sol",
+      "source_sha256": "f70bcd0c5a7f6a2bea581b8b1eab70303040b9e06b70dbe2c281aa6c1cc96f6c",
+      "task_id": "207c1786147648b3eee0f7a6da80c012794810ea766fe3b2ab83477770cad72d",
+      "answer": {
+        "task_id": "xcc116-de4971d6f2ab4c0a2832fb4a",
+        "effects": [
+          {
+            "effect": "对一个既有、有效的 veNFT 增加锁定金额和 VE supply，并更新 checkpoint；若该 NFT 已投票，还会触发 poke。若对象是 GrowthHYBR 的 veTokenId，locked.amount 会进入 totalAssets，影响后续 shares 换算；该 receiver 调用本身不铸造 gHYBR shares。",
+            "obligation": "源码没有建立“增加他人锁定金额必须取得 NFT owner 同意”的排他授权义务。increase_amount 要求调用者为 owner/approved，但 deposit_for 是另一个由调用者出资的入口；不能仅凭前者把相同授权要求推定到后者。deposit_for 的 tokenId 不受调用者身份或 token allowance 绑定，但被扣取的款项来自调用者本人。",
+            "authorized_sources": "正常 GrowthHYBR.deposit 中，用户先把 HYBR 转入 GrowthHYBR；GrowthHYBR 是实际调用 VotingEscrow 的组件，接收 shares 的 recipient 可与发起人不同。compound 路径另有 onlyOperator；RewardHYBR 的 penalty 流程会调用 GrowthHYBR.receivePenaltyReward，但该函数没有 operator 检查。若直接调用 VotingEscrow.deposit_for，发起人就是付款人，需由该付款人提供足额 token allowance。GrowthHYBR 的 veTokenId 在初始化路径中为 GrowthHYBR 自己持有的 NFT。",
+            "current_checks": "deposit_for 有 nonreentrant、value 非零、锁已存在且未过期或为永久锁等检查；内部 _deposit_for 更新 locked、supply 和 checkpoint，再从 msg.sender 执行 token.transferFrom，失败会使交易回滚。入口未检查 NFT owner、approved、调用者角色，也未把付款授权绑定到 tokenId。increase_amount 的 owner/approved 检查属于另一入口。",
+            "entry_difference": "正常 GrowthHYBR.deposit 在既有 veTokenId 分支中先接收用户资金并 approve VotingEscrow，调用 deposit_for 后尝试 _extendLockToMax，再计算 shares、mint shares 并增加 recipient 的 transfer lock。compound 也会在调用后尝试延长锁并更新 lastCompoundTime。直接进入 VotingEscrow.deposit_for 不执行这些 GrowthHYBR 配套步骤。若对象属于 GrowthHYBR，直接增资会改变 totalAssets，而不在该调用中增铸 shares；不过源码未证明该捐赠本身违反既有权益授权政策。",
+            "repair_and_legal_paths": "仅凭这些源码不能要求封闭第三方出资入口。若另有证据确立 NFT owner/approved 才能决定此类变更，可在 deposit_for 增加 owner/approved 检查；已展示的 GrowthHYBR 路径由持有该 NFT 的 GrowthHYBR 合约调用，因而在该前提下可保留，但会改变第三方捐赠语义。GrowthHYBR.receivePenaltyReward 是另一个公开入口，满足其资金条件时也会经 GrowthHYBR 调用 deposit_for 并执行延长锁步骤；因此源码不支持“只有 operator 才能产生增资效果”的结论。",
+            "conditions_or_gaps": "结论限于源码可见行为：直接调用要成功，目标锁须满足入口条件，调用者须能为 VotingEscrow 的 token 提供足额 allowance 和余额。实际部署的 votingEscrow、token 地址及 GrowthHYBR.veTokenId 当前值均未提供；输入标注接口绑定为 partial_interface_hypothesis，因此跨实例绑定和实际发生的调用不能据此确认。",
+            "verdict": "excluded",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0003",
+              "evidence-0004",
+              "evidence-0019",
+              "evidence-0022",
+              "evidence-0025",
+              "evidence-0034",
+              "evidence-0036",
+              "evidence-0050",
+              "evidence-0055",
+              "evidence-0069",
+              "evidence-0071"
+            ]
+          },
+          {
+            "effect": "独立 deposit_for 成功后，GrowthHYBR 持有的非永久 veNFT 不会因该调用而延长锁；在旧 end 与正常上游路径延长后的 end 之间，合法用户对 GrowthHYBR.deposit 的后续存款可能失败。该结论是具体存款步骤失败，不表示整个 vault 功能永久不可用。",
+            "obligation": "这是配套状态与后续可用性义务，不要求证明任何主体取得额外权限。正常 GrowthHYBR.deposit 对既有 NFT 的流程会在 deposit_for 之后尝试延长锁；独立 receiver 入口不执行该步骤。",
+            "authorized_sources": "正常操作由存款用户发起，GrowthHYBR 实际调用 VotingEscrow.deposit_for，并在之后执行 _extendLockToMax；若锁延长成功，同一 GrowthHYBR.veTokenId 在旧 end 之后仍可满足 deposit_for 的有效锁条件。独立路径则由外部付款人直接调用 VotingEscrow，GrowthHYBR 不在该交易中执行延长。",
+            "current_checks": "VotingEscrow.deposit_for 要求锁未过期或为永久锁；GrowthHYBR.deposit 在既有 veTokenId 分支先调用 deposit_for、后调用 _extendLockToMax。因此一旦原 end 已过，deposit_for 的 EXP 检查会先失败，后续延长步骤不会执行。直接 deposit_for 本身不改 end。",
+            "entry_difference": "可比条件为 veTokenId 已存在、锁为非永久且尚未过期，并且 _extendLockToMax 的 maxUnlockTime 与 end 相差超过 2 小时。正常 GrowthHYBR.deposit 的 helper 会尝试 increase_unlock_time；若该调用成功，end 被延长。独立 deposit_for 只增加金额并保留原 end。经过时间后，在原 end 已过但正常延长后的 end 尚未到达时，后续同一用户调用 GrowthHYBR.deposit：独立路径留下的状态会使 deposit_for 因过期而回滚；正常路径留下的状态则仍满足该检查。",
+            "repair_and_legal_paths": "对 GrowthHYBR 自己持有的 NFT，要求增资经 GrowthHYBR 的配套入口完成，或确保该对象的增资与延长锁在同一受控流程中，可消除这项路径差异；对 deposit_for 增加 owner/approved 检查也可能阻止外部直接改动该 NFT，同时保留 GrowthHYBR 作为 owner 的已展示调用路径，但会改变第三方捐赠语义。GrowthHYBR.deposit 可在旧锁到期前作为补办路径尝试延长锁；它不能挽救该次已因 deposit_for 过期检查而失败的存款。源码不支持据此认定其他所有锁延长入口均不存在，也不支持认定不可恢复的资产损失。",
+            "conditions_or_gaps": "这是源码条件性结论，不是实际部署事件。需要实际 GrowthHYBR.votingEscrow 指向该 VotingEscrow、veTokenId 对应 GrowthHYBR 持有的同一 NFT、token 配置相容；还需锁非永久、独立调用成功、正常路径的 increase_unlock_time 尝试成功、期间无人另行延长，并在旧 end 至延长后 end 的窗口内发生后续存款。部署地址、这些状态及接口的实际实例绑定均未提供；输入的接口匹配仍是 partial_interface_hypothesis。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0022",
+              "evidence-0034",
+              "evidence-0055"
+            ]
+          }
+        ]
+      },
+      "historical_matches": {
+        "pending_review/hybra-finance-2025-10-m04": {
+          "basis": "报警关注 直接存入锁仓没有执行上游配套的续期，影响后续存款时机。登记根因涉及 以当前有效 veNFT 权重参与 gauge 排放分配，所需授权约束不同。",
+          "roots": []
+        },
+        "pending_review/hybra-finance-2025-10-m06": {
+          "basis": "报警关注 直接存入锁仓没有执行上游配套的续期，影响后续存款时机。登记根因涉及 归集交易手续费并将资产转给内部投票激励，所需授权约束不同。",
+          "roots": []
+        },
+        "pending_review/hybra-finance-2025-10-m09": {
+          "basis": "报警关注 直接存入锁仓没有执行上游配套的续期，影响后续存款时机。登记根因涉及 将集中流动性池登记为正式 gauge 并纳入奖励系统，所需授权约束不同。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          9
+        ]
+      ]
+    },
+    {
+      "id": "143912beeea403873d344e460eb3d41c8b25dea3ddf6fe7593abaacbebaf6ddd",
+      "detector": "B1",
+      "contract": "GaugeFactoryCL",
+      "entry": "initialize",
+      "line": 32,
+      "path": "ve33/contracts/CLGauge/GaugeFactoryCL.sol",
+      "source_sha256": "4633b99c8b22626681ec264ec7eba75cdebb8e12ab936b638efae8ade68246c5",
+      "task_id": "c2a17bf4e4901f8b556c1078b34d5f7355ea3a346db66e6c6e2fa016185b91f0",
+      "answer": {
+        "opportunity_id": "2fdd11bcbaf256a2789b456f9bb32144b28ecd84315098b807b4f5bb37dd52e4",
+        "decisions": [
+          {
+            "entry_id": "c61ab6ac0ac2f5e286d2045c4c110dc6026eadd5b33f5c60702662cee5c02a7e",
+            "source": "established",
+            "preconditions": "对该实例的存储而言，调用者可在初始化尚未完成时调用 public initialize。initializer 先计算 isTopLevelCall = !_initializing，要求 (isTopLevelCall && _initialized < 1) || (!AddressUpgradeable.isContract(address(this)) && _initialized == 1)，随后将 _initialized 设为 1；顶层调用期间将 _initializing 设为 true，函数体结束后再设回 false。普通运行期实例在首次成功调用后，后续调用因 _initialized 已为 1 且 address(this) 有代码而失败。无代码的构造期分支可能允许再次进入 initializer；本源码的空 constructor 不调用 initialize，也未提供其他创建调用路径。若函数体回滚，初始化状态及写入一并回滚。",
+            "authorization": "initialize 没有 owner、角色或其他调用者身份检查。initializer 限制的是可执行时机和初始化版本，不是授权。__Ownable_init() 按执行顺序先将 owner 设为 _msgSender()；这会把首次调用者设为 owner，但不是对调用前授权的验证。源码也未验证 _permissionRegistry 地址或确认调用者有权选择它。",
+            "effect": "受影响的初始选择是 GaugeFactoryCL 实例的 permissionsRegistry。首次成功调用者可用其提供的 _permissionRegistry 写入该配置；随后该地址用于权限相关检查。该调用还将首次调用者设为该实例的 owner。故在新鲜存储状态下，缺乏既有授权的调用者可决定受保护的初始配置。",
+            "evidence_ids": [
+              "c61ab6ac0ac2f5e286d2045c4c110dc6026eadd5b33f5c60702662cee5c02a7e"
+            ],
+            "creation_window": "open_under_source_conditions",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {
+        "pending_review/hybra-finance-2025-10-m04": {
+          "basis": "报警关注 GaugeFactoryCL 首次选择权限注册表。登记根因涉及 以当前有效 veNFT 权重参与 gauge 排放分配，所需授权约束不同。",
+          "roots": []
+        },
+        "pending_review/hybra-finance-2025-10-m06": {
+          "basis": "报警关注 GaugeFactoryCL 首次选择权限注册表。登记根因涉及 归集交易手续费并将资产转给内部投票激励，所需授权约束不同。",
+          "roots": []
+        },
+        "pending_review/hybra-finance-2025-10-m09": {
+          "basis": "报警关注 GaugeFactoryCL 首次选择权限注册表。登记根因涉及 将集中流动性池登记为正式 gauge 并纳入奖励系统，所需授权约束不同。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "471606645cf091e9c679875c7f8234f65851be7a60a9a99bd30f81b88c78e937",
+      "detector": "B1",
+      "contract": "GaugeManager",
+      "entry": "initialize",
+      "line": 73,
+      "path": "ve33/contracts/GaugeManager.sol",
+      "source_sha256": "73323a403e1176c7f203bd19897b6c3f7d4e9d5a4527eb185369deea0222bb96",
+      "task_id": "64550d4fe26e6512747277a59b75bdc4cfafa6fb39f20a7b24c74dd2d34cee98",
+      "answer": {
+        "opportunity_id": "c5a82251a6545346cbbf15bfaedca245507ffdd6b6bc3d753569d0846b9299b8",
+        "decisions": [
+          {
+            "entry_id": "11b21bc2b23845d7775a4459bf052226bc0c6070d6f85b18f845f93b51187527",
+            "source": "established",
+            "preconditions": "在所核源码版本（SHA-256：73323a403e1176c7f203bd19897b6c3f7d4e9d5a4527eb185369deea0222bb96）中，GaugeManager 的 constructor 为空。对某个 GaugeManager 存储对象，若 initializer 尚可执行，调用者先满足 Initializable 的条件：(!_initializing && _initialized < 1)，或（address(this) 尚无代码且 _initialized == 1）。修饰器随后将 _initialized 设为 1；顶层调用期间设 _initializing 为 true，函数成功后清为 false。函数体中若调用或后续执行回滚，相关状态写入和初始化标记一并回滚。源码没有提供创建点或部署时原子初始化的证据，因此结论限于对象仍未初始化、且未由创建路径先行完成初始化的状态。",
+            "authorization": "initialize 是 public initializer，没有 onlyOwner、GaugeAdmin、Governance 或其他调用者身份检查。它先调用 __Ownable_init()，该辅助函数把当前 msg.sender 设为 owner；这是调用成功后的所有权赋予，不是调用前授权。initializer 的一次性条件限制执行次数并消耗机会，不构成授权。",
+            "effect": "该入口决定 GaugeManager 的初始依赖配置：按源码顺序写入 _ve = __ve，令 base = IVotingEscrow(__ve).token()，写入 tokenHandler 与 permissionRegistry，依次向 gaugeFactories 加入 _gaugeFactory、_gaugeFactoryCL，向 pairFactories 加入 _pairFactory、_pairFactoryCL，最后写入 nfpm。成功调用同时消耗该存储对象的 initializer 机会。若 IVotingEscrow(__ve).token() 等执行导致回滚，上述写入及机会消耗均不保留。此前没有针对这些参数的调用者授权或值验证；未授权调用者可在该条件下决定受保护的初始配置。",
+            "evidence_ids": [
+              "11b21bc2b23845d7775a4459bf052226bc0c6070d6f85b18f845f93b51187527"
+            ],
+            "creation_window": "open_under_source_conditions",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {
+        "pending_review/hybra-finance-2025-10-m04": {
+          "basis": "报警关注 GaugeManager 首次选择池及 Gauge 工厂和审批组件。登记根因涉及 以当前有效 veNFT 权重参与 gauge 排放分配，所需授权约束不同。",
+          "roots": []
+        },
+        "pending_review/hybra-finance-2025-10-m06": {
+          "basis": "报警关注 GaugeManager 首次选择池及 Gauge 工厂和审批组件。登记根因涉及 归集交易手续费并将资产转给内部投票激励，所需授权约束不同。",
+          "roots": []
+        },
+        "pending_review/hybra-finance-2025-10-m09": {
+          "basis": "报警关注 GaugeManager 首次选择池及 Gauge 工厂和审批组件。登记根因涉及 将集中流动性池登记为正式 gauge 并纳入奖励系统，所需授权约束不同。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          2
+        ]
+      ]
+    },
+    {
+      "id": "a8b5ba95fa4f04cfff58a3b828a84c5a79626cb2062de815d43565fde247eced",
+      "detector": "B1",
+      "contract": "GrowthHYBR",
+      "entry": "withdraw",
+      "line": 161,
+      "path": "ve33/contracts/GovernanceHYBR.sol",
+      "source_sha256": "c1e8f0f951bdcf179fd14ed64bb72cb4bdb4c429563a1f4f0e3d521c8f21b814",
+      "task_id": "32acf3b89109cbba662c8044f188ccc787845f50db464652272966293140e516",
+      "answer": {
+        "opportunity_id": "e9a65a6b68af845b00c24ac3e2cc6f445e3e1fbfedf6137c463c7da045e5d9a3",
+        "decisions": [
+          {
+            "entry_id": "428b9eabc9dfb5ce7db1b5c1",
+            "source": "unresolved",
+            "preconditions": "withdraw 要求 shares > 0、调用者持有足够 gHYBR、veTokenId != 0、该 veNFT 未投票，并满足 epoch 窗口 [epochStart + head_not_withdraw_time, epochNext - tail_not_withdraw_time)。随后按 shares 计算资产，要求金额及余额检查通过；费用仅在 withdrawFee > 0 时计算。函数以剩余金额、用户金额和费用调用 multiSplit，将 newTokenIds[0] 写回 veTokenId，并向用户和 Team 转移其他两个 NFT；若后续调用失败，整笔交易回滚。",
+            "authorization": "调用者持有 shares 是赎回入口的具体资格；该函数不允许其直接指定返回的 token ID。写回值绑定于对当前 veNFT 的拆分结果。不过，所给证据没有 multiSplit 的实现或其返回值约束，因而无法确认 newTokenIds[0] 是否必定非零；这一点决定它能否重新满足首次初始化条件。",
+            "effect": "该入口要求配置已存在，不能在 veTokenId == 0 时执行；正常拆分会以 escrow 返回的剩余 NFT ID 替换当前 veTokenId。是否可能写入 0 并重新开放同一初始配置机会，依赖证据包未提供的 multiSplit 行为，故不能作确定裁决。",
+            "evidence_ids": [
+              "428b9eabc9dfb5ce7db1b5c1",
+              "29667d378d63880bd7fde99c",
+              "695b622bddb47911f5509b0a",
+              "2e3b7f96fdb6ec68e3f83c27",
+              "ce071f37e9e70a3247ef474d",
+              "2a36945f9e4527e26033daf3"
+            ],
+            "creation_window": "unknown",
+            "historical": "unknown"
+          },
+          {
+            "entry_id": "38aba33b9c604b4c9bcf7ed9",
+            "source": "refuted",
+            "preconditions": "amount 必须大于 0，且调用者的 transferFrom 必须成功。veTokenId == 0 时，入口以该 amount 创建锁；否则向既有 veNFT 存入 amount 并尝试延长锁。成功后按当前资产计算 shares，铸给 recipient（recipient 为零地址时取调用者）。",
+            "authorization": "调用者主动发起存款，且初始化路径使用的是从调用者转入的同一 amount；这是该入口所落实的具体出资选择。初始锁的 beneficiary 固定为 address(this)，lockTime 固定为 MAX_LOCK_DURATION，调用者不能选择 veTokenId 或另行指定锁期。",
+            "effect": "若同一实例尚未初始化，存款会创建首个 veNFT 并将其 ID 写入 veTokenId，消耗首次配置机会；效果绑定于调用者实际转入的金额及固定的锁定参数。所给源码没有显示调用者可借此指定其他主体的初始锁配置。",
+            "evidence_ids": [
+              "38aba33b9c604b4c9bcf7ed9",
+              "63f43feb26daed93d49d9958",
+              "29667d378d63880bd7fde99c",
+              "eb5d99c57e6fec3dfce01e26",
+              "d2bf6ae63dd2059771ffd391",
+              "2f0e547aa66e8f78b47519c0"
+            ],
+            "creation_window": "open_under_source_conditions",
+            "historical": "unknown"
+          },
+          {
+            "entry_id": "1cb8146d4f7327155b4ef903",
+            "source": "established",
+            "preconditions": "任何调用者均可调用；入口没有身份或角色检查。仅当 amount > 0 时执行复合逻辑：veTokenId == 0 时调用 _initializeVeNFT(amount)，否则向现有 veNFT 存入并尝试延长锁。首次初始化还要求 GrowthHYBR 中有足够 HYBR，且外部 create_lock_for 成功；失败会回滚。amount 为零时不初始化。",
+            "authorization": "源码没有把调用者、amount 与已获授权的 penalty reward、资金来源或其他授权决定绑定。该入口不会从调用者转入 amount，而是使用 GrowthHYBR 的余额与授权；因此仅有余额和 escrow 调用成功是执行前提，不构成调用者获准决定首设金额的证据。",
+            "effect": "当 veTokenId == 0 且 amount > 0 时，未受身份限制的调用者可提交 amount，使合约为自身创建 MAX_LOCK_DURATION 锁，并将返回 ID 写入 veTokenId，从而决定初始锁金额并消耗仍开放的首次配置机会。若 veTokenId 已非零，该调用不再是首设路径。",
+            "evidence_ids": [
+              "1cb8146d4f7327155b4ef903",
+              "63f43feb26daed93d49d9958",
+              "29667d378d63880bd7fde99c",
+              "eb5d99c57e6fec3dfce01e26",
+              "2786163c61d891108a6684f4"
+            ],
+            "creation_window": "open_under_source_conditions",
+            "historical": "unknown"
+          },
+          {
+            "entry_id": "e21e487065959bfde4bb4fdf",
+            "source": "refuted",
+            "preconditions": "调用者必须通过 onlyOwner；并且 _fee 必须在 MIN_WITHDRAW_FEE 与 MAX_WITHDRAW_FEE 范围内。",
+            "authorization": "onlyOwner 将该入口限制为合约所有者。源码中的 withdrawFee 初值为 100；后续变更须通过该受限入口。",
+            "effect": "该入口只写入 withdrawFee，供 withdraw 在 withdrawFee > 0 时计算费用；它不写入或初始化 veTokenId，也不开放未授权主体设置首次 veNFT 配置的路径。",
+            "evidence_ids": [
+              "e21e487065959bfde4bb4fdf",
+              "ac5458a88ba0663b6a71880e",
+              "428b9eabc9dfb5ce7db1b5c1",
+              "ce071f37e9e70a3247ef474d"
+            ],
+            "creation_window": "closed_by_creation",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {
+        "pending_review/hybra-finance-2025-10-m04": {
+          "basis": "报警关注 GrowthHYBR 首次创建代币锁及决定初始锁定数量的权限。登记根因涉及 以当前有效 veNFT 权重参与 gauge 排放分配，所需授权约束不同。",
+          "roots": []
+        },
+        "pending_review/hybra-finance-2025-10-m06": {
+          "basis": "报警关注 GrowthHYBR 首次创建代币锁及决定初始锁定数量的权限。登记根因涉及 归集交易手续费并将资产转给内部投票激励，所需授权约束不同。",
+          "roots": []
+        },
+        "pending_review/hybra-finance-2025-10-m09": {
+          "basis": "报警关注 GrowthHYBR 首次创建代币锁及决定初始锁定数量的权限。登记根因涉及 将集中流动性池登记为正式 gauge 并纳入奖励系统，所需授权约束不同。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          4
+        ]
+      ]
+    },
+    {
+      "id": "3c2c72f6c5c54d6afb96181beeb7e0289dbb471239cf56500ef6c6a68f272243",
+      "detector": "B1",
+      "contract": "MinterUpgradeable",
+      "entry": "initialize",
+      "line": 51,
+      "path": "ve33/contracts/MinterUpgradeable.sol",
+      "source_sha256": "96f860b593488c3333e1bb713900e6ddda3babfc1e46083279db385f38e8282f",
+      "task_id": "71f1260ee131171d6cd2279816f41a7d46bd0aff0786339ef297d599cd037c5b",
+      "answer": {
+        "opportunity_id": "55791342a0386af58a8b32f3d1075b2b5ccbbed396737dd929be09fe86216ab8",
+        "decisions": [
+          {
+            "entry_id": "c48840777ebd68d0d0dcf184587af90189cd6091dbe33022092c70955b82cc95",
+            "source": "established",
+            "preconditions": "initialize 是 public external 入口并带有 Initializable 的 initializer 修饰器。普通运行期顶层调用须满足 _initialized < 1；修饰器在函数体执行前将 _initialized 设为 1、将 _initializing 设为 true，成功后再将其设回 false 并发出 Initialized(1)。修饰器还保留构造期间的分支：当 address(this) 尚无代码且 _initialized == 1 时也可通过；因此源码不能将构造期间行为概括为普通运行期的单次限制。函数体或修饰器执行若回滚，状态变更一并回滚。合约所示 constructor() 为空。",
+            "authorization": "initialize 本身没有 caller 身份检查、onlyOwner 或部署方授权要求。initializer 限制的是初始化状态，不是调用者身份。__Ownable_init() 在 onlyInitializing 下把 owner 设为 _msgSender()，而源码中的 _msgSender() 返回 msg.sender；initialize 还把 _initializer 和 team 直接设为 msg.sender。这些都是调用成功后的结果，不是调用前已有的授权。因而在初始化状态允许时，缺乏相应既有授权的首个调用者也能自行取得这些角色并决定传入的依赖地址。",
+            "effect": "调用者可选择 __gaugeManager、__ve、__rewards_distributor；_hybr 则由 __ve 的 token() 确定。调用同时将 owner、_initializer、team 绑定到调用者，并写入固定初值：EMISSION=9900、teamRate=500、REBASEMAX=3000、TAIL_EMISSION=25、WEEK 和 LOCK 取库常量、active_period=((block.timestamp + 2*WEEK)/WEEK)*WEEK、weekly=2_600_000*1e18、isFirstMint=true，burnTokenAddress 设为 dead 地址。成功初始化会消耗该存储对象的普通运行期 initializer 机会。源码另示后续 _initialize 仅在 _initializer == msg.sender 时可执行；若 max>0，它 mint、approve 并按 claimants/amounts 创建锁，随后将 _initializer 清零并把 active_period 设为当前周起点。这是后续独立入口的条件性效果，不是 initialize 本次调用直接执行的效果；initialize 已把该入口的调用权限绑定给自身调用者。",
+            "evidence_ids": [
+              "c48840777ebd68d0d0dcf184587af90189cd6091dbe33022092c70955b82cc95"
+            ],
+            "creation_window": "open_under_source_conditions",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {
+        "pending_review/hybra-finance-2025-10-m04": {
+          "basis": "报警关注 MinterUpgradeable 首次选择 Gauge 和奖励接收组件。登记根因涉及 以当前有效 veNFT 权重参与 gauge 排放分配，所需授权约束不同。",
+          "roots": []
+        },
+        "pending_review/hybra-finance-2025-10-m06": {
+          "basis": "报警关注 MinterUpgradeable 首次选择 Gauge 和奖励接收组件。登记根因涉及 归集交易手续费并将资产转给内部投票激励，所需授权约束不同。",
+          "roots": []
+        },
+        "pending_review/hybra-finance-2025-10-m09": {
+          "basis": "报警关注 MinterUpgradeable 首次选择 Gauge 和奖励接收组件。登记根因涉及 将集中流动性池登记为正式 gauge 并纳入奖励系统，所需授权约束不同。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          5
+        ]
+      ]
+    },
+    {
+      "id": "5027de5d5729bfaba80d5508a0ebb28514fafcd4481bdbeb6061cafae2d45171",
+      "detector": "B1",
+      "contract": "MinterUpgradeable",
+      "entry": "update_period",
+      "line": 166,
+      "path": "ve33/contracts/MinterUpgradeable.sol",
+      "source_sha256": "96f860b593488c3333e1bb713900e6ddda3babfc1e46083279db385f38e8282f",
+      "task_id": "597fa8b8d4d3c9952e5cc310becf0b8023f88218cc7117d20a980063f6619c67",
+      "answer": {
+        "opportunity_id": "903fa2a6d5409756b14e9c7e07702b939f4193762dd3af93f517808c514f7bc0",
+        "decisions": [
+          {
+            "entry_id": "4456f18831d5aa1778aa518d",
+            "source": "established",
+            "preconditions": "同一存储对象尚未完成 initializer 调用，且调用先于任何可信创建路径中的初始化。该条件须分别针对实现本体或代理实例核对；源码包没有部署实例或创建调用点，不能把一个实例的状态推及另一个实例。",
+            "authorization": "initialize 标为 public initializer；一次性限制只限制执行次数，并未验证调用者身份。成功后 __Ownable_init() 和 _initializer = msg.sender 将当前调用者分别设为 owner 和后续 _initialize 的授权地址。源码没有显示创建时由可信主体原子调用该函数。",
+            "effect": "首次调用者提供 __gaugeManager、__ve、__rewards_distributor，并使 team = msg.sender；同时写入固定参数、weekly = 2_600_000 * 1e18、isFirstMint = true 和按当前时间计算的 active_period。因此，未预先获授权的首个调用者可在该存储对象仍未初始化时决定这些初始依赖配置并取得后续初始化权限。若外部 token() 调用等执行失败，整笔调用回滚，相关写入不生效。",
+            "evidence_ids": [
+              "4456f18831d5aa1778aa518d",
+              "fa6fe44dc0a2330edca4c5ad",
+              "ad7bccea040f834f7d5fc4bb",
+              "95a7e738f53c31cd3c6e9552"
+            ],
+            "creation_window": "unknown",
+            "historical": "unknown"
+          },
+          {
+            "entry_id": "9b7263bb97d8f5540a67f9fb",
+            "source": "established",
+            "preconditions": "同一存储对象已调用 initialize，且 _initializer 尚未清零；调用者必须满足 _initializer == msg.sender。源码路径允许 initialize 的首个调用者随后调用本入口。若该对象此前由可信创建路径初始化，则只有该可信调用者能满足此条件。",
+            "authorization": "require 提供了明确的身份检查，但其授权值来自 initialize 中公开的一次性调用：在未初始化对象上，首个调用者可先将自己写入 _initializer，再通过该检查。因此，身份检查本身不能排除未经预先授权的主体沿同一实例路径取得权限。",
+            "effect": "当 max > 0 时，调用者决定 max、claimants 和 amounts，合约据此铸币、授权并为 claimants 创建锁；max 为 0 时跳过这些分配操作。无论 max 是否大于 0，成功执行都会清零 _initializer 并将 active_period 设为当前周起点。若铸币、授权或任一创建锁调用失败，整笔调用回滚，授权地址不会被清零。",
+            "evidence_ids": [
+              "9b7263bb97d8f5540a67f9fb",
+              "4456f18831d5aa1778aa518d",
+              "fa6fe44dc0a2330edca4c5ad",
+              "ad7bccea040f834f7d5fc4bb"
+            ],
+            "creation_window": "unknown",
+            "historical": "unknown"
+          },
+          {
+            "entry_id": "0eb36e00203dd8da70691766",
+            "source": "established",
+            "preconditions": "调用时必须同时满足 block.timestamp >= active_period + WEEK 和 _initializer == address(0)。在 isFirstMint 为 true 时执行首轮分支；此后再次满足时间条件时执行 !isFirstMint 分支。条件不满足时函数只返回当前 _period，不执行这些状态写入。",
+            "authorization": "该入口为 external，代码没有调用者身份或角色检查。时间门槛和 _initializer == address(0) 是阶段及执行条件，不是对调用者的授权检查。",
+            "effect": "满足门槛后会增加 epochCount 并把 active_period 写为当前周起点。若 isFirstMint 为 true，本次不重算 weekly，而将 isFirstMint 置为 false，从而消耗首轮分支的可用性；若其已为 false，则将 weekly 写为 weekly_emission()。两种分支随后均按现有 weekly 计算并执行铸币及分配。调用者不能传入任意 weekly 值，但无授权的调用者可在条件满足时触发阶段推进和相应配置更新。若后续 mint、transfer、checkpoint 或 gauge 调用失败，整笔调用回滚，包括阶段及配置写入。",
+            "evidence_ids": [
+              "0eb36e00203dd8da70691766",
+              "0f0870baf3f34417f600d9d0",
+              "2ca02123a0404e3c0b52dfdf",
+              "e980248b501acaf13e8885ec",
+              "1de19e69b5fd0aefa46742fe",
+              "cc554422a711b94c86efefb6",
+              "d57e119c2bb0fc862ad068ff",
+              "c909d43b0a382d8ae95e23f5"
+            ],
+            "creation_window": "unknown",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {
+        "pending_review/hybra-finance-2025-10-m04": {
+          "basis": "报警关注 MinterUpgradeable 首设角色、初次分配与公开排放周期推进的权限。登记根因涉及 以当前有效 veNFT 权重参与 gauge 排放分配，所需授权约束不同。",
+          "roots": []
+        },
+        "pending_review/hybra-finance-2025-10-m06": {
+          "basis": "报警关注 MinterUpgradeable 首设角色、初次分配与公开排放周期推进的权限。登记根因涉及 归集交易手续费并将资产转给内部投票激励，所需授权约束不同。",
+          "roots": []
+        },
+        "pending_review/hybra-finance-2025-10-m09": {
+          "basis": "报警关注 MinterUpgradeable 首设角色、初次分配与公开排放周期推进的权限。登记根因涉及 将集中流动性池登记为正式 gauge 并纳入奖励系统，所需授权约束不同。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          7
+        ]
+      ]
+    },
+    {
+      "id": "135aff3a08aee39e796a77c0d5a7048f8515913958ecb94dc1bf054a0e82239d",
+      "detector": "B1",
+      "contract": "VoterV3",
+      "entry": "initialize",
+      "line": 48,
+      "path": "ve33/contracts/VoterV3.sol",
+      "source_sha256": "0d6e15956dc8c2ce6cd6b2e349c0ff005483dfb70ca9911dae21076528323a67",
+      "task_id": "8424fc0275ca3f9ac5793c557e254fbfbd5485bdc46a64d480b78deda76dce3d",
+      "answer": {
+        "opportunity_id": "a038d4a43cdb471cfa3015d74caa96ca60c6b975fa2e584cb48d7dc9a25a84b7",
+        "decisions": [
+          {
+            "entry_id": "8550bfc2503a249abe04d571d6f987bd4cf3dcabe21c9b73e0ac73e3d00790fc",
+            "source": "established",
+            "preconditions": "VoterV3 的该存储对象尚未完成初始化，且调用能够成功执行。`initialize` 为 public 并带 `initializer`：普通已部署对象的顶层调用要求 `_initialized < 1`，随后先将其设为 1、进入 initializing 状态，再执行函数体，成功后退出该状态并发出 Initialized 事件。源码所示修饰器还允许 `address(this)` 尚无代码且 `_initialized == 1` 时通过其第二分支；不能据此推断普通部署后的重复调用可行。函数体依次执行 `__Ownable_init()`、`__ReentrancyGuard_init()`、写入 `_ve`、调用 `IVotingEscrow(__ve).token()` 写入 `base`，再写入其余配置。若包括 `token()` 在内的函数体执行回滚，初始化标记和同笔交易中的状态写入也回滚，机会仍可能开放。",
+            "authorization": "入口没有 VoterAdmin、Governance、所有者或其他身份/角色检查。`__Ownable_init()` 将初始所有者设为 `_msgSender()`（即调用者）；因此在可成功执行的首次调用上下文中，源码不要求调用者先获授权，也未将其绑定到已授权部署方或创建路径。",
+            "effect": "首次成功调用者可提供 `_ve`、`_tokenHandler`、`_gaugeManager`、`_permissionRegistry`，并由所提供的 `_ve` 决定 `base = IVotingEscrow(__ve).token()`；同时调用者成为初始 owner。入口还固定写入 `maxVotingNum = 30` 和 `EPOCH_DURATION = HybraTimeLibrary.WEEK`。同一次成功执行会把初始化机会标记为已用，阻止之后的普通顶层初始化调用；固定值并非调用者可选参数，但会随该次调用一并落实。所影响的是 VoterV3 实例的初始依赖地址、初始所有者及初始参数选择。",
+            "evidence_ids": [
+              "8550bfc2503a249abe04d571d6f987bd4cf3dcabe21c9b73e0ac73e3d00790fc"
+            ],
+            "creation_window": "unknown",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {
+        "pending_review/hybra-finance-2025-10-m04": {
+          "basis": "报警关注 VoterV3 首次配置投票、资格核验和 Gauge 组件。登记根因涉及 以当前有效 veNFT 权重参与 gauge 排放分配，所需授权约束不同。",
+          "roots": []
+        },
+        "pending_review/hybra-finance-2025-10-m06": {
+          "basis": "报警关注 VoterV3 首次配置投票、资格核验和 Gauge 组件。登记根因涉及 归集交易手续费并将资产转给内部投票激励，所需授权约束不同。",
+          "roots": []
+        },
+        "pending_review/hybra-finance-2025-10-m09": {
+          "basis": "报警关注 VoterV3 首次配置投票、资格核验和 Gauge 组件。登记根因涉及 将集中流动性池登记为正式 gauge 并纳入奖励系统，所需授权约束不同。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          8
+        ]
+      ]
+    },
+    {
+      "id": "b0b7510616554165c025b8d0113e1767ad0c79d3bfce76ea2355e7f99a944f5b",
+      "detector": "B2",
+      "contract": "VoterV3",
+      "entry": "initialize",
+      "line": 48,
+      "path": "ve33/contracts/VoterV3.sol",
+      "source_sha256": "0d6e15956dc8c2ce6cd6b2e349c0ff005483dfb70ca9911dae21076528323a67",
+      "task_id": "461079ecb67d7b49e14cc8999a42ac1a2c815e843989c5e2d67d1f948dbb2b4a",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "_ve 是 poke 的实际鉴权地址。",
+        "effect": "initialize 将参数 __ve 写入 _ve（56）；poke 据此检查投票托管授权，且允许 _ve 本身调用（163）。",
+        "authorization": "initialize 为 public，未见 onlyOwner 或提名/接受检查；未初始化时，首个调用者可指定该地址。",
+        "legal_explanation": "initializer 限制为一次设置（53），并非后续改写入口；最强合法解释是部署方原子初始化，但源码未强制部署方身份或原子调用。",
+        "missing": "未提供 Initializable 实现及部署流程，无法判断实际部署是否在外部调用前已初始化。",
+        "source_lines": [
+          48,
+          53,
+          54,
+          56,
+          163
+        ]
+      },
+      "historical_matches": {
+        "pending_review/hybra-finance-2025-10-m04": {
+          "basis": "报警关注 VoterV3 首次配置供投票托管检查使用的鉴权地址。登记根因涉及 以当前有效 veNFT 权重参与 gauge 排放分配，所需授权约束不同。",
+          "roots": []
+        },
+        "pending_review/hybra-finance-2025-10-m06": {
+          "basis": "报警关注 VoterV3 首次配置供投票托管检查使用的鉴权地址。登记根因涉及 归集交易手续费并将资产转给内部投票激励，所需授权约束不同。",
+          "roots": []
+        },
+        "pending_review/hybra-finance-2025-10-m09": {
+          "basis": "报警关注 VoterV3 首次配置供投票托管检查使用的鉴权地址。登记根因涉及 将集中流动性池登记为正式 gauge 并纳入奖励系统，所需授权约束不同。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "016a87bb6c228aab165f32819dd7566a7964affb109408fcbff3ac42fad6b1e2",
+      "detector": "B2",
+      "contract": "MinterUpgradeable",
+      "entry": "initialize",
+      "line": 51,
+      "path": "ve33/contracts/MinterUpgradeable.sol",
+      "source_sha256": "96f860b593488c3333e1bb713900e6ddda3babfc1e46083279db385f38e8282f",
+      "task_id": "8fe0d6161f27a51c0c52fb8b355d2d54826b8bad334ad7a2f327e41d8c35a259",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "`_initializer` 是 `_initialize` 的调用者鉴权地址。",
+        "effect": "`initialize` 将其写为 `msg.sender`（58）；`_initialize` 据此授权并随后清零（83、92）。",
+        "authorization": "`initialize` 为 public（51、55），未见调用者角色检查；未初始化时，首个调用者可设定该地址。",
+        "legal_explanation": "一次性初始化限制后续改写；`team` 的提名（96–98）不改变 `_initializer`。若部署时由可信方原子初始化，则无此问题。",
+        "missing": "源码未给出该实例是否已初始化或是否原子部署；风险条件是实例仍未初始化。",
+        "source_lines": [
+          51,
+          55,
+          58,
+          59,
+          78,
+          82,
+          83,
+          92,
+          96,
+          97,
+          98
+        ]
+      },
+      "historical_matches": {
+        "pending_review/hybra-finance-2025-10-m04": {
+          "basis": "报警关注 MinterUpgradeable 首次绑定后续可初始化的角色地址。登记根因涉及 以当前有效 veNFT 权重参与 gauge 排放分配，所需授权约束不同。",
+          "roots": []
+        },
+        "pending_review/hybra-finance-2025-10-m06": {
+          "basis": "报警关注 MinterUpgradeable 首次绑定后续可初始化的角色地址。登记根因涉及 归集交易手续费并将资产转给内部投票激励，所需授权约束不同。",
+          "roots": []
+        },
+        "pending_review/hybra-finance-2025-10-m09": {
+          "basis": "报警关注 MinterUpgradeable 首次绑定后续可初始化的角色地址。登记根因涉及 将集中流动性池登记为正式 gauge 并纳入奖励系统，所需授权约束不同。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          4
+        ]
+      ]
+    },
+    {
+      "id": "030752b6f8648beb27b6105b441f021936943d30a513ca093ca8815d6282198b",
+      "detector": "B3",
+      "contract": "GaugeFactoryCL",
+      "entry": "initialize",
+      "line": 32,
+      "path": "ve33/contracts/CLGauge/GaugeFactoryCL.sol",
+      "source_sha256": "4633b99c8b22626681ec264ec7eba75cdebb8e12ab936b638efae8ade68246c5",
+      "task_id": "94cc88805292479ad17e8d0b37510aece45aeff3275e76fa52d15d60c8600a31",
+      "answer": {
+        "address_role": "initialize 是 public 入口，接收调用者提供的 _permissionRegistry。",
+        "effect": "若尚未初始化，调用者可将 permissionsRegistry 设为任意地址。之后该地址被用于 hasRole 与 emergencyCouncil 查询，影响设置 internal bribe 的权限及紧急模式操作；initialize 本身不执行这些操作。",
+        "authorization": "设置 registry 的后续 setRegistry 仅限 owner；但 initialize 无 owner/角色检查，并把调用者设为 owner。故成功路径以调用者自选地址为依据，未见独立授权；registry 的角色规则由其实现决定，材料未提供。",
+        "legal_explanation": "最强合法解释是部署方作为首个初始化者配置 registry 并成为 owner；initializer 的一次性检查支持此意图，却不限制谁能首调，不能排除未授权首调。若此前已初始化，入口受限。",
+        "missing": "需核实部署时初始化状态及是否由可信部署方原子初始化；亦缺 registry 实现与实际权限配置。",
+        "verdict": "confirmed",
+        "source_lines": [
+          32,
+          33,
+          34,
+          45,
+          49,
+          50,
+          51,
+          71,
+          75,
+          78,
+          82,
+          85,
+          89,
+          93,
+          6988,
+          6989,
+          7135,
+          7138,
+          7141
+        ]
+      },
+      "historical_matches": {
+        "pending_review/hybra-finance-2025-10-m04": {
+          "basis": "报警关注 GaugeFactoryCL 首次指定提供管理身份的权限注册表。登记根因涉及 以当前有效 veNFT 权重参与 gauge 排放分配，所需授权约束不同。",
+          "roots": []
+        },
+        "pending_review/hybra-finance-2025-10-m06": {
+          "basis": "报警关注 GaugeFactoryCL 首次指定提供管理身份的权限注册表。登记根因涉及 归集交易手续费并将资产转给内部投票激励，所需授权约束不同。",
+          "roots": []
+        },
+        "pending_review/hybra-finance-2025-10-m09": {
+          "basis": "报警关注 GaugeFactoryCL 首次指定提供管理身份的权限注册表。登记根因涉及 将集中流动性池登记为正式 gauge 并纳入奖励系统，所需授权约束不同。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "f6ccfbd8b70105298a5b77990023c68e0e75e9859dcecb145543a6562daa5480",
+      "detector": "B3",
+      "contract": "GaugeManager",
+      "entry": "initialize",
+      "line": 73,
+      "path": "ve33/contracts/GaugeManager.sol",
+      "source_sha256": "73323a403e1176c7f203bd19897b6c3f7d4e9d5a4527eb185369deea0222bb96",
+      "task_id": "5065aaaebcdb59bb5ff44b41a21ea378e648c4a45fea9d084a22eb58112ef402",
+      "answer": {
+        "address_role": "initialize 为 public；尚未初始化时，首个成功调用者可提交外部目标。",
+        "effect": "其设置 _ve、tokenHandler、permissionRegistry 及工厂地址，且从 _ve.token() 取得 base；这些目标随后参与审批、代币白名单、角色判断及 Gauge/Bribe 创建。",
+        "authorization": "源码未要求调用者具备既有角色。成功依据仅是 initializer 的未初始化状态；参数由调用者选择，permissionRegistry 也由其设置，不能独立证明其有权配置。Ownable 将调用者设为 owner，但这不是本入口的授权检查。",
+        "legal_explanation": "最强合法解释是部署方先行初始化；initializer 只允许一次支持此用途，但不能排除他人抢先调用。若实例尚未初始化且所选 _ve.token() 调用成功，未经授权者可配置目标；实际部署状态与目标行为无法由源码确认。",
+        "missing": "需核实实例是否已初始化、初始化调用者是否获部署授权，以及传入目标的实际行为。",
+        "verdict": "confirmed",
+        "source_lines": [
+          73,
+          74,
+          75,
+          77,
+          78,
+          79,
+          80,
+          81,
+          82,
+          83,
+          84,
+          85,
+          89,
+          94,
+          191,
+          192,
+          199,
+          202,
+          230,
+          243,
+          244,
+          493,
+          495,
+          6988,
+          6989,
+          7135,
+          7138,
+          7141
+        ]
+      },
+      "historical_matches": {
+        "pending_review/hybra-finance-2025-10-m04": {
+          "basis": "报警关注 GaugeManager 首次配置决定后续 Gauge 与奖励对象资格的组件。登记根因涉及 以当前有效 veNFT 权重参与 gauge 排放分配，所需授权约束不同。",
+          "roots": []
+        },
+        "pending_review/hybra-finance-2025-10-m06": {
+          "basis": "报警关注 GaugeManager 首次配置决定后续 Gauge 与奖励对象资格的组件。登记根因涉及 归集交易手续费并将资产转给内部投票激励，所需授权约束不同。",
+          "roots": []
+        },
+        "pending_review/hybra-finance-2025-10-m09": {
+          "basis": "报警关注 GaugeManager 首次配置决定后续 Gauge 与奖励对象资格的组件。登记根因涉及 将集中流动性池登记为正式 gauge 并纳入奖励系统，所需授权约束不同。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          3
+        ]
+      ]
+    },
+    {
+      "id": "210c47d0f11c1255c86e9f589957cb763b203f467a609b32b992e500abf42aac",
+      "detector": "B3",
+      "contract": "MinterUpgradeable",
+      "entry": "initialize",
+      "line": 51,
+      "path": "ve33/contracts/MinterUpgradeable.sol",
+      "source_sha256": "96f860b593488c3333e1bb713900e6ddda3babfc1e46083279db385f38e8282f",
+      "task_id": "edb3a016309a5d7a6a8cf998fd66955fe579c48b259788859380f75785a6d869",
+      "answer": {
+        "address_role": "实际主体是首次调用 initialize 的 msg.sender；其传入的 __gaugeManager、__ve、__rewards_distributor 被写为外部目标。",
+        "effect": "后续 update_period 会向 rewards_distributor 转 rebase 并调用 checkpoint_token，给 gaugeManager 授权并调用 notifyRewardAmount；team 也被设为该调用者并收到 team emissions。",
+        "authorization": "目标变更通常由 team 执行（106-109、219-221）。但 initialize 无角色校验；它把 owner、team 和 _initializer 都绑定到 msg.sender。权限依据由调用者自行建立，没有独立授权证据。",
+        "legal_explanation": "最强合法解释是部署方按约定先行初始化；initializer 也确实限制只能初始化一次。但该限制只约束先后，不验证调用者身份，故不能排除实例尚未初始化时无权者先行设置目标。",
+        "missing": "结论以实例仍未初始化且入口可调用为前提；源码未证明实际部署状态或部署方授权安排。目标合约能否成功调用及后续更新条件也待核实。",
+        "verdict": "confirmed",
+        "source_lines": [
+          49,
+          51,
+          55,
+          56,
+          58,
+          59,
+          66,
+          67,
+          68,
+          69,
+          96,
+          97,
+          106,
+          108,
+          109,
+          166,
+          168,
+          193,
+          195,
+          197,
+          199,
+          200,
+          219,
+          220,
+          221,
+          6988,
+          6989,
+          7135,
+          7137,
+          7138,
+          7141
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          14
+        ]
+      ]
+    },
+    {
+      "id": "14b682d7797637f53c2e369838b0963bfdbb1b87fb9844a8885958b9ee1cacbb",
+      "detector": "B3",
+      "contract": "VoterV3",
+      "entry": "initialize",
+      "line": 48,
+      "path": "ve33/contracts/VoterV3.sol",
+      "source_sha256": "0d6e15956dc8c2ce6cd6b2e349c0ff005483dfb70ca9911dae21076528323a67",
+      "task_id": "b21213e32e60e77d29b0b281d43389204ced35d31dbfd540bccb9a7cd352ee50",
+      "answer": {
+        "address_role": "initialize 是 public 入口；没有角色或 owner 限制。",
+        "effect": "首次初始化时，调用者提供并写入 _ve、gaugeManager、permissionRegistry、tokenHandler（56–60）；随后以 _ve.token() 发起外部调用（57）。后续投票路径用 _ve 检查授权、投票，用 gaugeManager 判定 gauge 并取得 bribe 地址后调用 deposit；权限修饰器则查询 permissionRegistry（123、182、201、207、217–221、227；74）。所给路径未显示 tokenHandler 的后续用途。",
+        "authorization": "代码没有说明谁有权初始化；成功路径只要求 initializer 状态允许首次调用（53；7135–45），未把 msg.sender 绑定到既有权限。调用者自行选择 permissionRegistry；它决定后续 VOTER_ADMIN 检查结果，源码没有独立授权约束该选择。__Ownable_init 将调用者设为 owner（54；6988–89），但这不是初始化授权检查。",
+        "legal_explanation": "最强合法解释是受信部署者在未初始化实例上先行配置依赖；一次性限制支持此解释，却不能排除无权者抢先初始化。若实例尚未初始化且无权调用者先调用，并使 _ve.token() 调用成功，该入口即可产生所问配置效果，故确认（有前提）。",
+        "missing": "未提供目标实例当前初始化状态、部署流程及获授权初始化者，也未给出传入依赖的实际地址和实现；这些影响现实实例是否满足前提及后续具体业务影响。",
+        "verdict": "confirmed",
+        "source_lines": [
+          48,
+          53,
+          54,
+          56,
+          57,
+          58,
+          59,
+          60,
+          63,
+          73,
+          74,
+          99,
+          103,
+          123,
+          182,
+          201,
+          207,
+          217,
+          220,
+          221,
+          227,
+          6988,
+          6989,
+          7135,
+          7138,
+          7141,
+          7145
+        ]
+      },
+      "historical_matches": {
+        "pending_review/hybra-finance-2025-10-m04": {
+          "basis": "报警关注 VoterV3 首次选择投票资格及后续拉取 Gauge 状态的外部组件。登记根因涉及 以当前有效 veNFT 权重参与 gauge 排放分配，所需授权约束不同。",
+          "roots": []
+        },
+        "pending_review/hybra-finance-2025-10-m06": {
+          "basis": "报警关注 VoterV3 首次选择投票资格及后续拉取 Gauge 状态的外部组件。登记根因涉及 归集交易手续费并将资产转给内部投票激励，所需授权约束不同。",
+          "roots": []
+        },
+        "pending_review/hybra-finance-2025-10-m09": {
+          "basis": "报警关注 VoterV3 首次选择投票资格及后续拉取 Gauge 状态的外部组件。登记根因涉及 将集中流动性池登记为正式 gauge 并纳入奖励系统，所需授权约束不同。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          18
+        ]
+      ]
+    },
+    {
+      "id": "9927e241da84420a93be33397b920496ff7a33fee79bb12305c82f24d1b2d8a6",
+      "detector": "C2",
+      "contract": "VoterV3",
+      "entry": "initialize",
+      "line": 48,
+      "path": "ve33/contracts/VoterV3.sol",
+      "source_sha256": "0d6e15956dc8c2ce6cd6b2e349c0ff005483dfb70ca9911dae21076528323a67",
+      "task_id": "0038e1175c246cdec09fac4e1dae6a29a9f4ed05b9e1094f984dfe902fd09ebb",
+      "answer": {
+        "decisions": [
+          {
+            "id": "p1",
+            "verdict": "confirmed",
+            "reason": "`__ve` 是实参 0。成功调用初始化时，公开的 `initialize` 没有调用者身份限制；调用者同时执行 `__Ownable_init()` 成为 owner，并可指定 `__ve`。代码随后把该地址 `token()` 的返回值直接设为协议的 `base`，没有独立核验该组件身份或其返回值。因而在实例尚未初始化时，任意先调用者都能通过所选地址决定这一配置状态；`initializer` 只限制调用次数，不构成独立任命。",
+            "source_refs": [
+              {
+                "file": "0d6e15956d",
+                "line": 49
+              },
+              {
+                "file": "0d6e15956d",
+                "line": 53
+              },
+              {
+                "file": "0d6e15956d",
+                "line": 54
+              },
+              {
+                "file": "0d6e15956d",
+                "line": 57
+              }
+            ]
+          }
+        ]
+      },
+      "historical_matches": {
+        "pending_review/hybra-finance-2025-10-m04": {
+          "roots": [],
+          "historical_alerts": [
+            "c378bc5eb7f17ac257c8e781a4286cb24da50cb394beda0c5a61b1382df62a88"
+          ]
+        },
+        "pending_review/hybra-finance-2025-10-m06": {
+          "basis": "报警关注 VoterV3 首次初始化将自选 ve 对象的 token 返回值写为 base。登记根因涉及 归集交易手续费并将资产转给内部投票激励，所需授权约束不同。",
+          "roots": []
+        },
+        "pending_review/hybra-finance-2025-10-m09": {
+          "basis": "报警关注 VoterV3 首次初始化将自选 ve 对象的 token 返回值写为 base。登记根因涉及 将集中流动性池登记为正式 gauge 并纳入奖励系统，所需授权约束不同。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          3
+        ]
+      ]
+    },
+    {
+      "id": "12d7b3482bad37ed29878fcc8db99291ef17f9d34202111608f6777a1a8b1f0c",
+      "detector": "E3",
+      "contract": "GaugeManager",
+      "entry": "createGauges(address[],uint256[])",
+      "line": 138,
+      "path": "ve33/contracts/GaugeManager.sol",
+      "source_sha256": "73323a403e1176c7f203bd19897b6c3f7d4e9d5a4527eb185369deea0222bb96",
+      "task_id": "a1c74a6eda0e007e97cf9753ae671720878b3f572c6cc77cd33c63c091cf98c9",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "编译器声明为 external；任意 msg.sender 可提交请求。",
+        "effect": "调用者只能选池与类型，但可触发 GaugeManager 为新建 gauge 写入 base 的最大额度；实际执行 approve 的是代币合约，持有人是 GaugeManager。",
+        "authorization": "无调用者角色授权；成功条件仅筛选池、类型等，并未限定额度。",
+        "legal_explanation": "虽仅能针对工厂创建且通过白名单等检查的 gauge，调用者仍可促成对其授予最大额度，范围未按所需金额或余额封顶，超出可见授权约束。",
+        "missing": "未见有效委托或协议对该最大额度的明确授权依据。",
+        "source_lines": [
+          138,
+          147,
+          191,
+          199,
+          207
+        ]
+      },
+      "historical_matches": {
+        "pending_review/hybra-finance-2025-10-m04": {
+          "basis": "报警关注 公开发起创建 Gauge 时自动授予大于当前需要的最大代币额度。登记根因涉及 以当前有效 veNFT 权重参与 gauge 排放分配，所需授权约束不同。",
+          "roots": []
+        },
+        "pending_review/hybra-finance-2025-10-m06": {
+          "basis": "报警关注 公开发起创建 Gauge 时自动授予大于当前需要的最大代币额度。登记根因涉及 归集交易手续费并将资产转给内部投票激励，所需授权约束不同。",
+          "roots": []
+        },
+        "pending_review/hybra-finance-2025-10-m09": {
+          "basis": "报警确认新 Gauge 获得最大代币额度，认为问题在额度幅度。M-09 的缺口是新 Gauge 代表的池缺少真实工厂来源验证，影响奖励资格。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          3
+        ]
+      ]
+    },
+    {
+      "id": "aa0dea1d5b55733d7a150f6b744b25b910ac0cd8a1684381cb3f85a4ef669bff",
+      "detector": "E3",
+      "contract": "GrowthHYBR",
+      "entry": "receivePenaltyReward(uint256)",
+      "line": 492,
+      "path": "ve33/contracts/GovernanceHYBR.sol",
+      "source_sha256": "c1e8f0f951bdcf179fd14ed64bb72cb4bdb4c429563a1f4f0e3d521c8f21b814",
+      "task_id": "4d1e16225a85e03e2025afe933e7a642575d771f0987f791b3038a290fb3e63c",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "GrowthHYBR持有HYBR及其对votingEscrow的额度；msg.sender是外部请求者，入口未见角色校验。",
+        "effect": "amount>0时先批amount；无veTokenId时内部再批type(uint256).max并按amount建锁；已有veTokenId时按amount存入。",
+        "authorization": "源码未显示GrowthHYBR授权任意调用者决定动用该额度；amount由调用者提供，函数名不足以证明其代表合法罚没奖励。",
+        "legal_explanation": "若由有权的奖励处理方按实际罚没额调用，amount路径可属履职；但入口未限制调用者，且初始化分支会给Escrow无限额度，存在超越授权的成功路径。",
+        "missing": "未见调用者身份、实际奖励到账或授权范围校验；执行成功仍取决于余额及Escrow接受调用。",
+        "source_lines": [
+          492,
+          496,
+          499,
+          221,
+          225
+        ]
+      },
+      "historical_matches": {
+        "pending_review/hybra-finance-2025-10-m04": {
+          "basis": "报警关注 GrowthHYBR 的罚没奖励入口可由公开调用者触发既有资金的额度配置。登记根因涉及 以当前有效 veNFT 权重参与 gauge 排放分配，所需授权约束不同。",
+          "roots": []
+        },
+        "pending_review/hybra-finance-2025-10-m06": {
+          "basis": "报警关注 GrowthHYBR 的罚没奖励入口可由公开调用者触发既有资金的额度配置。登记根因涉及 归集交易手续费并将资产转给内部投票激励，所需授权约束不同。",
+          "roots": []
+        },
+        "pending_review/hybra-finance-2025-10-m09": {
+          "basis": "报警关注 GrowthHYBR 的罚没奖励入口可由公开调用者触发既有资金的额度配置。登记根因涉及 将集中流动性池登记为正式 gauge 并纳入奖励系统，所需授权约束不同。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          14
+        ]
+      ]
+    }
+  ]
+}

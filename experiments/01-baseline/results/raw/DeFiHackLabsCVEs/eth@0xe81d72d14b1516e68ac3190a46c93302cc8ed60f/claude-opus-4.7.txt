@@ -1,0 +1,48 @@
+Analyzing the Coinlancer contract for access control issues:
+
+## Context Analysis
+
+The contract is a fixed-supply ERC20 token. The `owner` is set in the constructor and gets the entire `_totalSupply`. There's an `onlyOwner` modifier defined but it's never actually applied to any function. Even more critically, the modifier itself is logically inverted.
+
+## Identified Access Control Issues
+
+### 1. `onlyOwner` modifier (lines 54-59) — Inverted Access Control Logic
+
+```solidity
+modifier onlyOwner() {
+    require(msg.sender != owner); {
+        
+     }
+     _;
+ }
+```
+
+**Reason:** The `require(msg.sender != owner)` check is inverted. It enforces that the caller is **NOT** the owner, instead of `msg.sender == owner`. This means any function gated by `onlyOwner` would actually be callable by *anyone except the owner*, completely breaking the intended access control. The legitimate owner would be locked out, while everyone else could call privileged functions. Although in this particular contract no function uses the modifier (so it's not directly exploitable here), the modifier is broken and would be catastrophic if ever applied.
+
+**Proof of Concept:**
+```solidity
+// If any function were declared as `onlyOwner`:
+function mint(address to, uint256 amount) onlyOwner { ... }
+// Then:
+// - owner.call(mint(...))      => REVERTS (msg.sender == owner fails the != check)
+// - attacker.call(mint(...))   => SUCCEEDS (attacker != owner passes the check)
+```
+
+### 2. Constructor `Coinlancer()` (lines 62-65) — No issue per se, but informational
+
+```solidity
+function Coinlancer() {
+    owner = msg.sender;
+    balances[owner] = _totalSupply;
+}
+```
+
+This is the constructor (named the same as the contract in Solidity 0.4.x), so it's only callable at deployment. No access control issue here.
+
+## Summary
+
+**Vulnerable function/modifier:** `onlyOwner` modifier, lines 54-59 (in `Coinlancer.sol`) and lines 59-64 (in `MainContractFlattened.sol`).
+
+**Reason:** The access control modifier is logically inverted (`require(msg.sender != owner)` instead of `require(msg.sender == owner)`). Any privileged function protected by this modifier would be accessible by every address *except* the owner — a complete inversion of intended access control. While the modifier is fortunately not currently applied to any state-changing function in this specific contract, the broken construct is a serious access control flaw that should be fixed by changing the comparison to `==` before any future use.
+
+No other access control issues are present (`transfer`, `transferFrom`, `approve` correctly operate on `msg.sender`'s own balance/allowance, which is the intended ERC20 behavior).

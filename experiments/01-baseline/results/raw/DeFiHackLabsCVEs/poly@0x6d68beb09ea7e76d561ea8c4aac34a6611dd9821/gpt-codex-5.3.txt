@@ -1,0 +1,64 @@
+I found **2 access-control issues** in the provided contracts.
+
+---
+
+### 1) `delegateCallSwap(bytes memory data)` — **unrestricted arbitrary delegatecall entrypoint**  
+**File:** `leveragedPool.sol` (same code in `MainContractFlattened.sol`)  
+**Function line:** around the `delegateCallSwap` declaration (near mid-late `leveragedPool` contract, ~lines 1080–1088 in the standalone file)
+
+**Why this is an access control issue:**
+- The function is `public` and has **no modifier** (`onlyOwner`, `onlyOrigin`, etc.).
+- It performs:
+  ```solidity
+  (bool success, bytes memory returnData) = phxSwapLib.delegatecall(data);
+  ```
+- So **any external caller** can force the pool to execute arbitrary callable logic in `phxSwapLib` in the pool’s storage/balance context.
+- This bypasses normal guarded flows (`_buy`, `_sell`, `_rebalance`) and their checks (`notHalted`, deadline, minAmount/slippage logic, etc.).
+
+**PoC (conceptual):**
+1. Attacker reads pool token balances.
+2. Attacker calls:
+   ```solidity
+   pool.delegateCallSwap(
+     abi.encodeWithSignature(
+       "swap(address,address,address,uint256)",
+       pool.swapRouter(),      // or another router param expected by lib function
+       tokenIn,
+       tokenOut,
+       IERC20(tokenIn).balanceOf(address(pool))
+     )
+   );
+   ```
+3. The pool executes swap-lib logic via `delegatecall` without authorization, moving/restructuring pool assets.
+4. Attacker can then trade against the distorted pool state for profit or grief pool solvency.
+
+---
+
+### 2) `initialize()` — **anyone can consume initializer (initialization front-run / DoS of init step)**  
+**Files:**  
+- `leveragedPool.sol` (`leveragedPool.initialize()`)  
+- `versionUpdater.sol` (`versionUpdater.initialize()` is also public and unrestricted except version checks)
+
+**Function line:** near start of `leveragedPool` contract (`initialize` around ~line 900+ in standalone file; base initialize in `versionUpdater` around its declaration)
+
+**Why this is an access control issue:**
+- `leveragedPool.initialize()` is `public` and has no privileged modifier.
+- It calls `versionUpdater.initialize()` which uses `initializer`; first caller permanently consumes initialization slot.
+- Result: **any account can call it first**, blocking intended admin-controlled initialization flow.
+
+**PoC:**
+1. Deploy `leveragedPool`.
+2. Before operator/admin setup tx, attacker calls:
+   ```solidity
+   pool.initialize();
+   ```
+3. `initialized` becomes true in `initializable`; subsequent intended initialize calls revert with:
+   `"Contract instance has already been initialized"`.
+
+Even if current initialize body is small, this is still an access-control weakness and dangerous for upgrade/init patterns.
+
+---
+
+## Summary of vulnerable functions
+1. **`delegateCallSwap(bytes)`** (in `leveragedPool`) — unrestricted privileged delegatecall surface.  
+2. **`initialize()`** (in `leveragedPool`, and underlying `versionUpdater.initialize()`) — unrestricted initializer callable by arbitrary user.

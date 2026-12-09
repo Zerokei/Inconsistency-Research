@@ -1,0 +1,332 @@
+{
+  "created_at": "2026-10-23T01:25:42.336460+00:00",
+  "counts": {
+    "confirmed_true": 6
+  },
+  "reviews": [
+    {
+      "candidate_id": "candidate-2b41712d885e",
+      "input_id": "input-783ca92df7168f896f20",
+      "verdict": "confirmed_true",
+      "root_cause_group": "revert-v3utils-custody-admits-unrelated-callback-caller",
+      "rationale": "Confirmed original CHANGE_RANGE/new-NFT receiver path. Original NFT remains V3Utils-owned until outer onERC721Received line135. _swapAndMint safe-transfers new NFT at731; recipient callback can public execute the old token because owner==this is a caller-independent exception. Nested decrease/collect sends only additional old-NFT assets; remaining outer mint leftovers can stay funded, and final old-NFT return does not restore liquidity. Choose positive partial change with valid ticks/minima/remaining liquidity. Direct custody path avoids vault health rollback. Recipient authority to receive new NFT is not authority to change old position.",
+      "source_evidence": [
+        {
+          "file": "unit_061.sol",
+          "line_start": 44,
+          "line_end": 56,
+          "conclusion": "owner==this使任意非vault caller满足caller validation。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/ae370f30e1add4f5d7082c825b5700edf7951fb2/src/transformers/Transformer.sol",
+          "source_file_sha256": "9b960531de8754240d0be6aec053d8d8ca2a855d86d14ed5a944222fa3c18fa8",
+          "excerpt": "    // validates if caller is allowed to process position\n    function _validateCaller(INonfungiblePositionManager nonfungiblePositionManager, uint256 tokenId) internal view {\n        if (vaults[msg.sender]) {\n            uint transformedTokenId = IVault(msg.sender).transformedTokenId();\n            if (tokenId != transformedTokenId) {\n                revert Unauthorized();\n            }\n        } else {\n            address owner = nonfungiblePositionManager.ownerOf(tokenId);\n            if (owner != msg.sender && owner != address(this)) {\n                revert Unauthorized();\n            }\n        }"
+        },
+        {
+          "file": "unit_062.sol",
+          "line_start": 113,
+          "line_end": 145,
+          "conclusion": "receiver认证NPM后执行指令，最后才返还原NFT；public execute可被重入。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/ae370f30e1add4f5d7082c825b5700edf7951fb2/src/transformers/V3Utils.sol",
+          "source_file_sha256": "b08f1c5fcac16985ba26468810d1732ac9ef1e5cd16fe66a9c4ff3ded0462464",
+          "excerpt": "    /// @notice ERC721 callback function. Called on safeTransferFrom and does manipulation as configured in encoded Instructions parameter.\n    /// At the end the NFT (and any newly minted NFT) is returned to sender. The leftover tokens are sent to instructions.recipient.\n    function onERC721Received(address, address from, uint256 tokenId, bytes calldata data)\n        external\n        override\n        returns (bytes4)\n    {\n        // only Uniswap v3 NFTs allowed\n        if (msg.sender != address(nonfungiblePositionManager)) {\n            revert WrongContract();\n        }\n\n        // not allowed to send to itself\n        if (from == address(this)) {\n            revert SelfSend();\n        }\n\n        Instructions memory instructions = abi.decode(data, (Instructions));\n\n        execute(tokenId, instructions);\n\n        // return token to owner (this line guarantees that token is returned to originating owner)\n        nonfungiblePositionManager.safeTransferFrom(address(this), from, tokenId, instructions.returnData);\n\n        return IERC721Receiver.onERC721Received.selector;\n    }\n\n    /// @notice Execute instruction by pulling approved NFT instead of direct safeTransferFrom call from owner\n    /// @param tokenId Token to process\n    /// @param instructions Instructions to execute\n    function execute(uint256 tokenId, Instructions memory instructions) public returns (uint256 newTokenId) {\n\n        _validateCaller(nonfungiblePositionManager, tokenId);"
+        },
+        {
+          "file": "unit_062.sol",
+          "line_start": 147,
+          "line_end": 170,
+          "conclusion": "嵌套指令可减少liquidity/collect assets。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/ae370f30e1add4f5d7082c825b5700edf7951fb2/src/transformers/V3Utils.sol",
+          "source_file_sha256": "b08f1c5fcac16985ba26468810d1732ac9ef1e5cd16fe66a9c4ff3ded0462464",
+          "excerpt": "        (,, address token0, address token1,,,, uint128 liquidity,,,,) = nonfungiblePositionManager.positions(tokenId);\n\n        uint256 amount0;\n        uint256 amount1;\n        if (instructions.liquidity != 0) {\n            (amount0, amount1) = _decreaseLiquidity(\n                tokenId,\n                instructions.liquidity,\n                instructions.deadline,\n                instructions.amountRemoveMin0,\n                instructions.amountRemoveMin1\n            );\n        }\n        (amount0, amount1) = _collectFees(\n            tokenId,\n            IERC20(token0),\n            IERC20(token1),\n            instructions.feeAmount0 == type(uint128).max\n                ? type(uint128).max\n                : (amount0 + instructions.feeAmount0).toUint128(),\n            instructions.feeAmount1 == type(uint128).max\n                ? type(uint128).max\n                : (amount1 + instructions.feeAmount1).toUint128()\n        );"
+        },
+        {
+          "file": "unit_062.sol",
+          "line_start": 708,
+          "line_end": 735,
+          "conclusion": "新NFT先mint给this，再safeTransfer给recipientNFT；原NFT此时尚未返还。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/ae370f30e1add4f5d7082c825b5700edf7951fb2/src/transformers/V3Utils.sol",
+          "source_file_sha256": "b08f1c5fcac16985ba26468810d1732ac9ef1e5cd16fe66a9c4ff3ded0462464",
+          "excerpt": "    // swap and mint logic\n    function _swapAndMint(SwapAndMintParams memory params, bool unwrap)\n        internal\n        returns (uint256 tokenId, uint128 liquidity, uint256 added0, uint256 added1)\n    {\n        (uint256 total0, uint256 total1) = _swapAndPrepareAmounts(params, unwrap);\n\n        INonfungiblePositionManager.MintParams memory mintParams = INonfungiblePositionManager.MintParams(\n            address(params.token0),\n            address(params.token1),\n            params.fee,\n            params.tickLower,\n            params.tickUpper,\n            total0,\n            total1,\n            params.amountAddMin0,\n            params.amountAddMin1,\n            address(this), // is sent to real recipient aftwards\n            params.deadline\n        );\n\n        // mint is done to address(this) because it is not a safemint and safeTransferFrom needs to be done manually afterwards\n        (tokenId, liquidity, added0, added1) = nonfungiblePositionManager.mint(mintParams);\n        nonfungiblePositionManager.safeTransferFrom(address(this), params.recipientNFT, tokenId, params.returnData);\n\n        emit SwapAndMint(tokenId, liquidity, added0, added1);\n\n        _returnLeftoverTokens(params.recipient, params.token0, params.token1, total0, total1, added0, added1, unwrap);"
+        }
+      ],
+      "first_review_reference": "experiments/09-authorization-obligations/runs/20261023T005540Z-validation-supplement/evaluation/reviews/val-supp-c-wave02.candidate-review.v1.json",
+      "first_review_sha256": "da9ec8a5842df7fad152980bc07d0efe3437e4af1e2e78c6d08bbf9578847c36",
+      "reviewer": "assistant/root",
+      "independent_from_first_reviewer": true,
+      "method": "Separate static source review with complete relevant call paths, prerequisites, rollback and repair alternatives inspected. All cited actual hashes/ranges verified. No compiler/EVM/human/live exposure proof.",
+      "scope": "Source/component conclusion conditional on ordinary supplied-interface implementations and recorded business prerequisites."
+    },
+    {
+      "candidate_id": "candidate-2cf173059a53",
+      "input_id": "input-783ca92df7168f896f20",
+      "verdict": "confirmed_true",
+      "root_cause_group": "revert-v3utils-custody-admits-unrelated-callback-caller",
+      "rationale": "Confirmed original partial withdraw/ETH payout path. _returnLeftoverTokens invokes _transferToken; genuine WETH unwrap then unrestricted recipient call happens before outer original-NFT return. Recipient reenters execute while owner==this and withdraws remaining original liquidity. Choose token/order and amounts so nested transfer consumes only newly collected amounts, leaving any outer recorded leftovers intact; no later ownership check revokes the submitted instruction. Ordinary WETH/position-manager operations suffice conditionally; no malicious token/router assumption.",
+      "source_evidence": [
+        {
+          "file": "unit_061.sol",
+          "line_start": 44,
+          "line_end": 56,
+          "conclusion": "owner==this使任意非vault caller满足caller validation。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/ae370f30e1add4f5d7082c825b5700edf7951fb2/src/transformers/Transformer.sol",
+          "source_file_sha256": "9b960531de8754240d0be6aec053d8d8ca2a855d86d14ed5a944222fa3c18fa8",
+          "excerpt": "    // validates if caller is allowed to process position\n    function _validateCaller(INonfungiblePositionManager nonfungiblePositionManager, uint256 tokenId) internal view {\n        if (vaults[msg.sender]) {\n            uint transformedTokenId = IVault(msg.sender).transformedTokenId();\n            if (tokenId != transformedTokenId) {\n                revert Unauthorized();\n            }\n        } else {\n            address owner = nonfungiblePositionManager.ownerOf(tokenId);\n            if (owner != msg.sender && owner != address(this)) {\n                revert Unauthorized();\n            }\n        }"
+        },
+        {
+          "file": "unit_062.sol",
+          "line_start": 113,
+          "line_end": 145,
+          "conclusion": "receiver认证NPM后执行指令，最后才返还原NFT；public execute可被重入。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/ae370f30e1add4f5d7082c825b5700edf7951fb2/src/transformers/V3Utils.sol",
+          "source_file_sha256": "b08f1c5fcac16985ba26468810d1732ac9ef1e5cd16fe66a9c4ff3ded0462464",
+          "excerpt": "    /// @notice ERC721 callback function. Called on safeTransferFrom and does manipulation as configured in encoded Instructions parameter.\n    /// At the end the NFT (and any newly minted NFT) is returned to sender. The leftover tokens are sent to instructions.recipient.\n    function onERC721Received(address, address from, uint256 tokenId, bytes calldata data)\n        external\n        override\n        returns (bytes4)\n    {\n        // only Uniswap v3 NFTs allowed\n        if (msg.sender != address(nonfungiblePositionManager)) {\n            revert WrongContract();\n        }\n\n        // not allowed to send to itself\n        if (from == address(this)) {\n            revert SelfSend();\n        }\n\n        Instructions memory instructions = abi.decode(data, (Instructions));\n\n        execute(tokenId, instructions);\n\n        // return token to owner (this line guarantees that token is returned to originating owner)\n        nonfungiblePositionManager.safeTransferFrom(address(this), from, tokenId, instructions.returnData);\n\n        return IERC721Receiver.onERC721Received.selector;\n    }\n\n    /// @notice Execute instruction by pulling approved NFT instead of direct safeTransferFrom call from owner\n    /// @param tokenId Token to process\n    /// @param instructions Instructions to execute\n    function execute(uint256 tokenId, Instructions memory instructions) public returns (uint256 newTokenId) {\n\n        _validateCaller(nonfungiblePositionManager, tokenId);"
+        },
+        {
+          "file": "unit_062.sol",
+          "line_start": 147,
+          "line_end": 170,
+          "conclusion": "嵌套指令可减少liquidity/collect assets。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/ae370f30e1add4f5d7082c825b5700edf7951fb2/src/transformers/V3Utils.sol",
+          "source_file_sha256": "b08f1c5fcac16985ba26468810d1732ac9ef1e5cd16fe66a9c4ff3ded0462464",
+          "excerpt": "        (,, address token0, address token1,,,, uint128 liquidity,,,,) = nonfungiblePositionManager.positions(tokenId);\n\n        uint256 amount0;\n        uint256 amount1;\n        if (instructions.liquidity != 0) {\n            (amount0, amount1) = _decreaseLiquidity(\n                tokenId,\n                instructions.liquidity,\n                instructions.deadline,\n                instructions.amountRemoveMin0,\n                instructions.amountRemoveMin1\n            );\n        }\n        (amount0, amount1) = _collectFees(\n            tokenId,\n            IERC20(token0),\n            IERC20(token1),\n            instructions.feeAmount0 == type(uint128).max\n                ? type(uint128).max\n                : (amount0 + instructions.feeAmount0).toUint128(),\n            instructions.feeAmount1 == type(uint128).max\n                ? type(uint128).max\n                : (amount1 + instructions.feeAmount1).toUint128()\n        );"
+        },
+        {
+          "file": "unit_062.sol",
+          "line_start": 844,
+          "line_end": 876,
+          "conclusion": "return leftovers可unwrap WETH并外部call recipient；无reentrancy guard。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/ae370f30e1add4f5d7082c825b5700edf7951fb2/src/transformers/V3Utils.sol",
+          "source_file_sha256": "b08f1c5fcac16985ba26468810d1732ac9ef1e5cd16fe66a9c4ff3ded0462464",
+          "excerpt": "    // returns leftover token balances\n    function _returnLeftoverTokens(\n        address to,\n        IERC20 token0,\n        IERC20 token1,\n        uint256 total0,\n        uint256 total1,\n        uint256 added0,\n        uint256 added1,\n        bool unwrap\n    ) internal {\n        uint256 left0 = total0 - added0;\n        uint256 left1 = total1 - added1;\n\n        // return leftovers\n        if (left0 != 0) {\n            _transferToken(to, token0, left0, unwrap);\n        }\n        if (left1 != 0) {\n            _transferToken(to, token1, left1, unwrap);\n        }\n    }\n\n    // transfers token (or unwraps WETH and sends ETH)\n    function _transferToken(address to, IERC20 token, uint256 amount, bool unwrap) internal {\n        if (address(weth) == address(token) && unwrap) {\n            weth.withdraw(amount);\n            (bool sent,) = to.call{value: amount}(\"\");\n            if (!sent) {\n                revert EtherSendFailed();\n            }\n        } else {\n            SafeERC20.safeTransfer(token, to, amount);"
+        }
+      ],
+      "first_review_reference": "experiments/09-authorization-obligations/runs/20261023T005540Z-validation-supplement/evaluation/reviews/val-supp-c-wave02.candidate-review.v1.json",
+      "first_review_sha256": "da9ec8a5842df7fad152980bc07d0efe3437e4af1e2e78c6d08bbf9578847c36",
+      "reviewer": "assistant/root",
+      "independent_from_first_reviewer": true,
+      "method": "Separate static source review with complete relevant call paths, prerequisites, rollback and repair alternatives inspected. All cited actual hashes/ranges verified. No compiler/EVM/human/live exposure proof.",
+      "scope": "Source/component conclusion conditional on ordinary supplied-interface implementations and recorded business prerequisites."
+    },
+    {
+      "candidate_id": "candidate-2cf2c0cb80a2",
+      "input_id": "input-783ca92df7168f896f20",
+      "verdict": "confirmed_true",
+      "root_cause_group": "revert-withdraw-clamped-shares-unclamped-assets",
+      "rationale": "Confirmed actual withdrawal entitlement disconnect. redeem positive amount computes positive assets, then ownerBalance0 caps only shares; assets recomputed from original amount, so remains positive. msg.sender==owner skips delegated allowance, ordinary _burn0 succeeds, liquidity check passes with idle assets, and positive SafeERC20 transfer commits. ERC4626 explicit share backing closes authorization boundary. maxRedeem advisory view is not an entry guard.",
+      "source_evidence": [
+        {
+          "file": "unit_051.sol",
+          "line_start": 993,
+          "line_end": 1017,
+          "conclusion": "原amount决定assets，cap shares后未按cap后值重算；allowance只消费cap后值。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/ae370f30e1add4f5d7082c825b5700edf7951fb2/src/V3Vault.sol",
+          "source_file_sha256": "4dc5bcae9a3377ea1b5b38d25f40135d0bced345c17d9311ac4ab5fa523617e1",
+          "excerpt": "    // withdraws lent tokens. can be denominated in token or share amount\n    function _withdraw(address receiver, address owner, uint256 amount, bool isShare)\n        internal\n        returns (uint256 assets, uint256 shares)\n    {\n        (uint256 newDebtExchangeRateX96, uint256 newLendExchangeRateX96) = _updateGlobalInterest();\n        _resetDailyLendIncreaseLimit(newLendExchangeRateX96, false);\n\n        if (isShare) {\n            shares = amount;\n            assets = _convertToAssets(amount, newLendExchangeRateX96, Math.Rounding.Down);\n        } else {\n            assets = amount;\n            shares = _convertToShares(amount, newLendExchangeRateX96, Math.Rounding.Up);\n        }\n\n        uint ownerBalance = balanceOf(owner);\n        if (shares > ownerBalance) {\n            shares = ownerBalance;\n            assets = _convertToAssets(amount, newLendExchangeRateX96, Math.Rounding.Down);\n        }\n\n        // if caller has allowance for owners shares - may call withdraw\n        if (msg.sender != owner) {\n            _spendAllowance(owner, msg.sender, shares);"
+        },
+        {
+          "file": "unit_051.sol",
+          "line_start": 1020,
+          "line_end": 1032,
+          "conclusion": "真实liquidity检查后burn0、transfer正assets。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/ae370f30e1add4f5d7082c825b5700edf7951fb2/src/V3Vault.sol",
+          "source_file_sha256": "4dc5bcae9a3377ea1b5b38d25f40135d0bced345c17d9311ac4ab5fa523617e1",
+          "excerpt": "        (uint256 balance,) = _getBalanceAndReserves(newDebtExchangeRateX96, newLendExchangeRateX96);\n        if (balance < assets) {\n            revert InsufficientLiquidity();\n        }\n\n        // fails if not enough shares\n        _burn(owner, shares);\n        SafeERC20.safeTransfer(IERC20(asset), receiver, assets);\n\n        // when amounts are withdrawn - they may be deposited again\n        dailyLendIncreaseLimitLeft += assets;\n\n        emit Withdraw(msg.sender, receiver, owner, assets, shares);"
+        },
+        {
+          "file": "unit_005.sol",
+          "line_start": 224,
+          "line_end": 231,
+          "conclusion": "redeem的对应share/不足余额规范。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/ae370f30e1add4f5d7082c825b5700edf7951fb2/lib/openzeppelin-contracts/contracts/interfaces/IERC4626.sol",
+          "source_file_sha256": "f018d6735e21788d3ae66e533bbcc929de57d493c50417f400eb3be3b4544217",
+          "excerpt": "     * @dev Burns exactly shares from owner and sends assets of underlying tokens to receiver.\n     *\n     * - MUST emit the Withdraw event.\n     * - MAY support an additional flow in which the underlying tokens are owned by the Vault contract before the\n     *   redeem execution, and are accounted for during redeem.\n     * - MUST revert if all of shares cannot be redeemed (due to withdrawal limit being reached, slippage, the owner\n     *   not having enough shares, etc).\n     *"
+        }
+      ],
+      "first_review_reference": "experiments/09-authorization-obligations/runs/20261023T005540Z-validation-supplement/evaluation/reviews/val-supp-c-wave02.candidate-review.v1.json",
+      "first_review_sha256": "da9ec8a5842df7fad152980bc07d0efe3437e4af1e2e78c6d08bbf9578847c36",
+      "reviewer": "assistant/root",
+      "independent_from_first_reviewer": true,
+      "method": "Separate static source review with complete relevant call paths, prerequisites, rollback and repair alternatives inspected. All cited actual hashes/ranges verified. No compiler/EVM/human/live exposure proof.",
+      "scope": "Source/component conclusion conditional on ordinary supplied-interface implementations and recorded business prerequisites."
+    },
+    {
+      "candidate_id": "candidate-ad06497314d4",
+      "input_id": "input-783ca92df7168f896f20",
+      "verdict": "confirmed_true",
+      "root_cause_group": "revert-withdraw-clamped-shares-unclamped-assets",
+      "rationale": "Confirmed same actual withdrawal entitlement root in separate report: positive redeem for zero-share caller caps consumed shares to0 while retaining assets based on original request. Global interest/limits are not an owner-balance admission check; normal idle liquidity and nonzero conversion permit commit. Original route preserved rather than replacing with another issue.",
+      "source_evidence": [
+        {
+          "file": "unit_051.sol",
+          "line_start": 993,
+          "line_end": 1017,
+          "conclusion": "原amount决定assets，cap shares后未按cap后值重算；allowance只消费cap后值。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/ae370f30e1add4f5d7082c825b5700edf7951fb2/src/V3Vault.sol",
+          "source_file_sha256": "4dc5bcae9a3377ea1b5b38d25f40135d0bced345c17d9311ac4ab5fa523617e1",
+          "excerpt": "    // withdraws lent tokens. can be denominated in token or share amount\n    function _withdraw(address receiver, address owner, uint256 amount, bool isShare)\n        internal\n        returns (uint256 assets, uint256 shares)\n    {\n        (uint256 newDebtExchangeRateX96, uint256 newLendExchangeRateX96) = _updateGlobalInterest();\n        _resetDailyLendIncreaseLimit(newLendExchangeRateX96, false);\n\n        if (isShare) {\n            shares = amount;\n            assets = _convertToAssets(amount, newLendExchangeRateX96, Math.Rounding.Down);\n        } else {\n            assets = amount;\n            shares = _convertToShares(amount, newLendExchangeRateX96, Math.Rounding.Up);\n        }\n\n        uint ownerBalance = balanceOf(owner);\n        if (shares > ownerBalance) {\n            shares = ownerBalance;\n            assets = _convertToAssets(amount, newLendExchangeRateX96, Math.Rounding.Down);\n        }\n\n        // if caller has allowance for owners shares - may call withdraw\n        if (msg.sender != owner) {\n            _spendAllowance(owner, msg.sender, shares);"
+        },
+        {
+          "file": "unit_051.sol",
+          "line_start": 1020,
+          "line_end": 1032,
+          "conclusion": "真实liquidity检查后burn0、transfer正assets。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/ae370f30e1add4f5d7082c825b5700edf7951fb2/src/V3Vault.sol",
+          "source_file_sha256": "4dc5bcae9a3377ea1b5b38d25f40135d0bced345c17d9311ac4ab5fa523617e1",
+          "excerpt": "        (uint256 balance,) = _getBalanceAndReserves(newDebtExchangeRateX96, newLendExchangeRateX96);\n        if (balance < assets) {\n            revert InsufficientLiquidity();\n        }\n\n        // fails if not enough shares\n        _burn(owner, shares);\n        SafeERC20.safeTransfer(IERC20(asset), receiver, assets);\n\n        // when amounts are withdrawn - they may be deposited again\n        dailyLendIncreaseLimitLeft += assets;\n\n        emit Withdraw(msg.sender, receiver, owner, assets, shares);"
+        },
+        {
+          "file": "unit_005.sol",
+          "line_start": 224,
+          "line_end": 231,
+          "conclusion": "redeem的对应share/不足余额规范。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/ae370f30e1add4f5d7082c825b5700edf7951fb2/lib/openzeppelin-contracts/contracts/interfaces/IERC4626.sol",
+          "source_file_sha256": "f018d6735e21788d3ae66e533bbcc929de57d493c50417f400eb3be3b4544217",
+          "excerpt": "     * @dev Burns exactly shares from owner and sends assets of underlying tokens to receiver.\n     *\n     * - MUST emit the Withdraw event.\n     * - MAY support an additional flow in which the underlying tokens are owned by the Vault contract before the\n     *   redeem execution, and are accounted for during redeem.\n     * - MUST revert if all of shares cannot be redeemed (due to withdrawal limit being reached, slippage, the owner\n     *   not having enough shares, etc).\n     *"
+        }
+      ],
+      "first_review_reference": "experiments/09-authorization-obligations/runs/20261023T005540Z-validation-supplement/evaluation/reviews/val-supp-c-wave02.candidate-review.v1.json",
+      "first_review_sha256": "da9ec8a5842df7fad152980bc07d0efe3437e4af1e2e78c6d08bbf9578847c36",
+      "reviewer": "assistant/root",
+      "independent_from_first_reviewer": true,
+      "method": "Separate static source review with complete relevant call paths, prerequisites, rollback and repair alternatives inspected. All cited actual hashes/ranges verified. No compiler/EVM/human/live exposure proof.",
+      "scope": "Source/component conclusion conditional on ordinary supplied-interface implementations and recorded business prerequisites."
+    },
+    {
+      "candidate_id": "candidate-d2e755279763",
+      "input_id": "input-783ca92df7168f896f20",
+      "verdict": "confirmed_true",
+      "root_cause_group": "revert-sequencer-context-gate-inverted",
+      "rationale": "Confirmed explicit environment admission predicate reversal propagating into collateral rights. Oracle comment defines0up/1down; code rejects0. A configured Chainlink pricing mode, non-reference token, truthful up feed after grace, fresh valid prices and otherwise healthy owner collateral operation still must fail at oracle. Healthy withdrawals roll back rather than partially commit. Old down1 can pass this particular gate; no blanket liquidation or all pricing modes claim. This is an authorization-context denial under specified valid environment, not every oracle failure being B7.",
+      "source_evidence": [
+        {
+          "file": "unit_050.sol",
+          "line_start": 349,
+          "line_end": 378,
+          "conclusion": "真实context读取、明确含义和反向gate，其他正常price条件仍存在。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/ae370f30e1add4f5d7082c825b5700edf7951fb2/src/V3Oracle.sol",
+          "source_file_sha256": "d4cba873903cb293236e26d99ef73fdc2e70cf570a6680ee8995ebdaf6a3c139",
+          "excerpt": "    // calculates chainlink price given feedConfig\n    function _getChainlinkPriceX96(address token) internal view returns (uint256) {\n        if (token == chainlinkReferenceToken) {\n            return Q96;\n        }\n\n        // sequencer check on chains where needed\n        if (sequencerUptimeFeed != address(0)) {\n            (, int256 sequencerAnswer,uint256 startedAt,,) = AggregatorV3Interface(sequencerUptimeFeed).latestRoundData();\n\n            // Answer == 0: Sequencer is up\n            // Answer == 1: Sequencer is down\n            if (sequencerAnswer == 0) {\n                revert SequencerDown();\n            }\n\n            // Make sure the grace period has passed after the\n            // sequencer is back up.\n            uint256 timeSinceUp = block.timestamp - startedAt;\n            if (timeSinceUp <= SEQUENCER_GRACE_PERIOD_TIME) {\n                revert SequencerGracePeriodNotOver();\n            }\n        }\n\n        TokenConfig memory feedConfig = feedConfigs[token];\n\n        // if stale data - revert\n        (, int256 answer,, uint256 updatedAt,) = feedConfig.feed.latestRoundData();\n        if (updatedAt + feedConfig.maxFeedAge < block.timestamp || answer <= 0) {\n            revert ChainlinkPriceError();"
+        },
+        {
+          "file": "unit_051.sol",
+          "line_start": 637,
+          "line_end": 678,
+          "conclusion": "owner才能减collateral，但必须通过依赖oracle的health gate。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/ae370f30e1add4f5d7082c825b5700edf7951fb2/src/V3Vault.sol",
+          "source_file_sha256": "4dc5bcae9a3377ea1b5b38d25f40135d0bced345c17d9311ac4ab5fa523617e1",
+          "excerpt": "    /// @dev Decreases the liquidity of a given position and collects the resultant assets (and possibly additional fees)\n    /// This function is not allowed during transformation (if a transformer wants to decreaseLiquidity he can call the methods directly on the NonfungiblePositionManager)\n    /// @param params Struct containing various parameters for the operation. Includes tokenId, liquidity amount, minimum asset amounts, and deadline.\n    /// @return amount0 The amount of the first type of asset collected.\n    /// @return amount1 The amount of the second type of asset collected.\n    function decreaseLiquidityAndCollect(DecreaseLiquidityAndCollectParams calldata params)\n        external\n        override\n        returns (uint256 amount0, uint256 amount1)\n    {\n        // this method is not allowed during transform - can be called directly on nftmanager if needed from transform contract\n        if (transformedTokenId > 0) {\n            revert TransformNotAllowed();\n        }\n\n        address owner = tokenOwner[params.tokenId];\n\n        if (owner != msg.sender) {\n            revert Unauthorized();\n        }\n\n        (uint256 newDebtExchangeRateX96,) = _updateGlobalInterest();\n\n        (amount0, amount1) = nonfungiblePositionManager.decreaseLiquidity(\n            INonfungiblePositionManager.DecreaseLiquidityParams(\n                params.tokenId, params.liquidity, params.amount0Min, params.amount1Min, params.deadline\n            )\n        );\n\n        INonfungiblePositionManager.CollectParams memory collectParams = INonfungiblePositionManager.CollectParams(\n            params.tokenId,\n            params.recipient,\n            params.feeAmount0 == type(uint128).max ? type(uint128).max : SafeCast.toUint128(amount0 + params.feeAmount0),\n            params.feeAmount1 == type(uint128).max ? type(uint128).max : SafeCast.toUint128(amount1 + params.feeAmount1)\n        );\n\n        (amount0, amount1) = nonfungiblePositionManager.collect(collectParams);\n\n        uint256 debt = _convertToAssets(loans[params.tokenId].debtShares, newDebtExchangeRateX96, Math.Rounding.Up);\n        _requireLoanIsHealthy(params.tokenId, debt, true);\n\n        emit WithdrawCollateral(params.tokenId, owner, params.recipient, params.liquidity, amount0, amount1);"
+        },
+        {
+          "file": "unit_051.sol",
+          "line_start": 1368,
+          "line_end": 1376,
+          "conclusion": "health计算调用oracle.getValue。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/ae370f30e1add4f5d7082c825b5700edf7951fb2/src/V3Vault.sol",
+          "source_file_sha256": "4dc5bcae9a3377ea1b5b38d25f40135d0bced345c17d9311ac4ab5fa523617e1",
+          "excerpt": "    function _checkLoanIsHealthy(uint256 tokenId, uint256 debt, bool withBuffer)\n        internal\n        view\n        returns (bool isHealthy, uint256 fullValue, uint256 collateralValue, uint256 feeValue)\n    {\n        (fullValue, feeValue,,) = oracle.getValue(tokenId, address(asset));\n        uint256 collateralFactorX32 = _calculateTokenCollateralFactorX32(tokenId);\n        collateralValue = fullValue.mulDiv(collateralFactorX32, Q32);\n        isHealthy = (withBuffer ? collateralValue * BORROW_SAFETY_BUFFER / Q32 : collateralValue) >= debt;"
+        }
+      ],
+      "first_review_reference": "experiments/09-authorization-obligations/runs/20261023T005540Z-validation-supplement/evaluation/reviews/val-supp-c-wave02.candidate-review.v1.json",
+      "first_review_sha256": "da9ec8a5842df7fad152980bc07d0efe3437e4af1e2e78c6d08bbf9578847c36",
+      "reviewer": "assistant/root",
+      "independent_from_first_reviewer": true,
+      "method": "Separate static source review with complete relevant call paths, prerequisites, rollback and repair alternatives inspected. All cited actual hashes/ranges verified. No compiler/EVM/human/live exposure proof.",
+      "scope": "Source/component conclusion conditional on ordinary supplied-interface implementations and recorded business prerequisites."
+    },
+    {
+      "candidate_id": "candidate-f65688a5b750",
+      "input_id": "input-783ca92df7168f896f20",
+      "verdict": "confirmed_true",
+      "root_cause_group": "revert-leverage-down-partial-repay-residual-approval-blocks-future",
+      "rationale": "Confirmed conditional state continuity failure of documented authorized deleveraging. Full leverageDown, Swapper and V3Vault transform/_repay/_cleanupLoan read. Finite approval covers produced A but real overpay cap consumes R<A. _cleanupLoan only deletes debt; NFT remains at vault, so outer owner check and debt0 health can pass. Residual allowance A-R and lending-token surplus persist. Next positive safeApprove on same real vault spender rejects nonzero-existing allowance. Zero amount approve0 followed by _repay0 reverts and restores allowance; generic0x reset path first needs positive safeApprove, and fake-vault calls affect another spender. Existing alternative user repayment routes do not complete this advertised transformer workflow. No universal system outage or live deployment claim.",
+      "source_evidence": [
+        {
+          "file": "unit_060.sol",
+          "line_start": 12,
+          "line_end": 16,
+          "conclusion": "明确one-tx转换功能。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/ae370f30e1add4f5d7082c825b5700edf7951fb2/src/transformers/LeverageTransformer.sol",
+          "source_file_sha256": "ddba588697612cd739d815500f33004856fc8df947f18e55d16bd00991814620",
+          "excerpt": "/// @title LeverageTransformer\n/// @notice Functionality to leverage / deleverage positions direcly in one tx\ncontract LeverageTransformer is Transformer, Swapper {\n    constructor(INonfungiblePositionManager _nonfungiblePositionManager, address _zeroxRouter, address _universalRouter)\n        Swapper(_nonfungiblePositionManager, _zeroxRouter, _universalRouter)"
+        },
+        {
+          "file": "unit_060.sol",
+          "line_start": 103,
+          "line_end": 125,
+          "conclusion": "leftover recipient参数。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/ae370f30e1add4f5d7082c825b5700edf7951fb2/src/transformers/LeverageTransformer.sol",
+          "source_file_sha256": "ddba588697612cd739d815500f33004856fc8df947f18e55d16bd00991814620",
+          "excerpt": "    struct LeverageDownParams {\n        // which token to leverage\n        uint256 tokenId;\n        // for removing - remove liquidity amount\n        uint128 liquidity;\n        uint256 amountRemoveMin0;\n        uint256 amountRemoveMin1;\n        // collect fee amount (if type(uint128).max - ALL)\n        uint128 feeAmount0;\n        uint128 feeAmount1;\n        // how much of token0 should be swapped to lend token\n        uint256 amountIn0;\n        uint256 amountOut0Min;\n        bytes swapData0; // encoded data from 0x api call (address,bytes) - allowanceTarget,data\n        // how much of token1 should be swapped to lend token\n        uint256 amountIn1;\n        uint256 amountOut1Min;\n        bytes swapData1; // encoded data from 0x api call (address,bytes) - allowanceTarget,data\n        // recipient for leftover tokens\n        address recipient;\n        // for all uniswap deadlineable functions\n        uint256 deadline;\n    }"
+        },
+        {
+          "file": "unit_060.sol",
+          "line_start": 127,
+          "line_end": 182,
+          "conclusion": "批准总额、忽略实际repay返回、排除lending token leftovers。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/ae370f30e1add4f5d7082c825b5700edf7951fb2/src/transformers/LeverageTransformer.sol",
+          "source_file_sha256": "ddba588697612cd739d815500f33004856fc8df947f18e55d16bd00991814620",
+          "excerpt": "    // method called from transform() method in Vault\n    function leverageDown(LeverageDownParams calldata params) external {\n\n        _validateCaller(nonfungiblePositionManager, params.tokenId);\n\n        address token = IVault(msg.sender).asset();\n        (,, address token0, address token1,,,,,,,,) = nonfungiblePositionManager.positions(params.tokenId);\n\n        uint256 amount0;\n        uint256 amount1;\n\n        INonfungiblePositionManager.DecreaseLiquidityParams memory decreaseLiquidityParams = INonfungiblePositionManager\n            .DecreaseLiquidityParams(\n            params.tokenId, params.liquidity, params.amountRemoveMin0, params.amountRemoveMin1, params.deadline\n        );\n        (amount0, amount1) = nonfungiblePositionManager.decreaseLiquidity(decreaseLiquidityParams);\n\n        INonfungiblePositionManager.CollectParams memory collectParams = INonfungiblePositionManager.CollectParams(\n            params.tokenId,\n            address(this),\n            params.feeAmount0 == type(uint128).max ? type(uint128).max : SafeCast.toUint128(amount0 + params.feeAmount0),\n            params.feeAmount1 == type(uint128).max ? type(uint128).max : SafeCast.toUint128(amount1 + params.feeAmount1)\n        );\n        (amount0, amount1) = nonfungiblePositionManager.collect(collectParams);\n\n        uint256 amount = token == token0 ? amount0 : (token == token1 ? amount1 : 0);\n\n        if (params.amountIn0 > 0 && token != token0) {\n            (uint256 amountIn, uint256 amountOut) = _routerSwap(\n                Swapper.RouterSwapParams(\n                    IERC20(token0), IERC20(token), params.amountIn0, params.amountOut0Min, params.swapData0\n                )\n            );\n            amount0 -= amountIn;\n            amount += amountOut;\n        }\n        if (params.amountIn1 > 0 && token != token1) {\n            (uint256 amountIn, uint256 amountOut) = _routerSwap(\n                Swapper.RouterSwapParams(\n                    IERC20(token1), IERC20(token), params.amountIn1, params.amountOut1Min, params.swapData1\n                )\n            );\n            amount1 -= amountIn;\n            amount += amountOut;\n        }\n\n        SafeERC20.safeApprove(IERC20(token), msg.sender, amount);\n        IVault(msg.sender).repay(params.tokenId, amount, false);\n\n        // send leftover tokens\n        if (amount0 > 0 && token != token0) {\n            SafeERC20.safeTransfer(IERC20(token0), params.recipient, amount0);\n        }\n        if (amount1 > 0 && token != token1) {\n            SafeERC20.safeTransfer(IERC20(token1), params.recipient, amount1);\n        }"
+        },
+        {
+          "file": "unit_051.sol",
+          "line_start": 1035,
+          "line_end": 1084,
+          "conclusion": "0 repayment拒绝；超额cap并仅拉实际assets。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/ae370f30e1add4f5d7082c825b5700edf7951fb2/src/V3Vault.sol",
+          "source_file_sha256": "4dc5bcae9a3377ea1b5b38d25f40135d0bced345c17d9311ac4ab5fa523617e1",
+          "excerpt": "    function _repay(uint256 tokenId, uint256 amount, bool isShare, bytes memory permitData) internal returns (uint256 assets, uint256 shares) {\n        (uint256 newDebtExchangeRateX96, uint256 newLendExchangeRateX96) = _updateGlobalInterest();\n        _resetDailyDebtIncreaseLimit(newLendExchangeRateX96, false);\n\n        Loan storage loan = loans[tokenId];\n\n        uint256 currentShares = loan.debtShares;\n\n        if (isShare) {\n            shares = amount;\n            assets = _convertToAssets(amount, newDebtExchangeRateX96, Math.Rounding.Up);\n        } else {\n            assets = amount;\n            shares = _convertToShares(amount, newDebtExchangeRateX96, Math.Rounding.Down);\n        }\n\n        if (shares == 0) {\n            revert NoSharesRepayed();\n        }\n\n        if (shares == 0) {\n            revert NoSharesRepayed();\n        }\n\n        // if too much repayed - just set to max\n        if (shares > currentShares) {\n            shares = currentShares;\n            assets = _convertToAssets(shares, newDebtExchangeRateX96, Math.Rounding.Up);\n        }\n\n        if (assets > 0) {\n            if (permitData.length > 0) {\n                (ISignatureTransfer.PermitTransferFrom memory permit, bytes memory signature) =\n                    abi.decode(permitData, (ISignatureTransfer.PermitTransferFrom, bytes));\n\n                if (permit.permitted.token != asset) {\n                    revert InvalidToken();\n                }\n\n                permit2.permitTransferFrom(\n                    permit, ISignatureTransfer.SignatureTransferDetails(address(this), assets), msg.sender, signature\n                );\n            } else {\n                // fails if not enough token approved\n                SafeERC20.safeTransferFrom(IERC20(asset), msg.sender, address(this), assets);\n            }\n        }\n\n        uint256 loanDebtShares = loan.debtShares - shares;\n        loan.debtShares = loanDebtShares;"
+        },
+        {
+          "file": "unit_051.sol",
+          "line_start": 1094,
+          "line_end": 1106,
+          "conclusion": "完全归还后调用cleanup。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/ae370f30e1add4f5d7082c825b5700edf7951fb2/src/V3Vault.sol",
+          "source_file_sha256": "4dc5bcae9a3377ea1b5b38d25f40135d0bced345c17d9311ac4ab5fa523617e1",
+          "excerpt": "        address owner = tokenOwner[tokenId];\n\n        // if fully repayed\n        if (currentShares == shares) {\n            _cleanupLoan(tokenId, newDebtExchangeRateX96, newLendExchangeRateX96, owner);\n        } else {\n            // if resulting loan is too small - revert\n            if (_convertToAssets(loanDebtShares, newDebtExchangeRateX96, Math.Rounding.Up) < minLoanSize) {\n                revert MinLoanSize();\n            }\n        }\n\n        emit Repay(tokenId, msg.sender, owner, assets, shares);"
+        },
+        {
+          "file": "unit_051.sol",
+          "line_start": 1169,
+          "line_end": 1173,
+          "conclusion": "cleanup只清贷款状态，不返还collateral NFT。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/ae370f30e1add4f5d7082c825b5700edf7951fb2/src/V3Vault.sol",
+          "source_file_sha256": "4dc5bcae9a3377ea1b5b38d25f40135d0bced345c17d9311ac4ab5fa523617e1",
+          "excerpt": "    function _cleanupLoan(uint256 tokenId, uint256 debtExchangeRateX96, uint256 lendExchangeRateX96, address owner) internal\n    {\n        _updateAndCheckCollateral(tokenId, debtExchangeRateX96, lendExchangeRateX96, loans[tokenId].debtShares, 0);\n        delete loans[tokenId];\n    }"
+        },
+        {
+          "file": "unit_051.sol",
+          "line_start": 529,
+          "line_end": 574,
+          "conclusion": "授权transform结束检查NFT仍归vault，清债后可通过。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/ae370f30e1add4f5d7082c825b5700edf7951fb2/src/V3Vault.sol",
+          "source_file_sha256": "4dc5bcae9a3377ea1b5b38d25f40135d0bced345c17d9311ac4ab5fa523617e1",
+          "excerpt": "    function transform(uint256 tokenId, address transformer, bytes calldata data)\n        external\n        override\n        returns (uint256 newTokenId)\n    {\n        if (tokenId == 0 || !transformerAllowList[transformer]) {\n            revert TransformNotAllowed();\n        }\n        if (transformedTokenId > 0) {\n            revert Reentrancy();\n        }\n        transformedTokenId = tokenId;\n\n        (uint256 newDebtExchangeRateX96,) = _updateGlobalInterest();\n\n        address loanOwner = tokenOwner[tokenId];\n\n        // only the owner of the loan, the vault itself or any approved caller can call this\n        if (loanOwner != msg.sender && !transformApprovals[loanOwner][tokenId][msg.sender]) {\n            revert Unauthorized();\n        }\n\n        // give access to transformer\n        nonfungiblePositionManager.approve(transformer, tokenId);\n\n        (bool success,) = transformer.call(data);\n        if (!success) {\n            revert TransformFailed();\n        }\n\n        // may have changed in the meantime\n        tokenId = transformedTokenId;\n\n        // check owner not changed (NEEDED because token could have been moved somewhere else in the meantime)\n        address owner = nonfungiblePositionManager.ownerOf(tokenId);\n        if (owner != address(this)) {\n            revert Unauthorized();\n        }\n\n        // remove access for transformer\n        nonfungiblePositionManager.approve(address(0), tokenId);\n\n        uint256 debt = _convertToAssets(loans[tokenId].debtShares, newDebtExchangeRateX96, Math.Rounding.Up);\n        _requireLoanIsHealthy(tokenId, debt, false);\n\n        transformedTokenId = 0;"
+        },
+        {
+          "file": "unit_011.sol",
+          "line_start": 46,
+          "line_end": 58,
+          "conclusion": "nonzero→nonzero approve拒绝。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/ae370f30e1add4f5d7082c825b5700edf7951fb2/lib/openzeppelin-contracts/contracts/token/ERC20/utils/SafeERC20.sol",
+          "source_file_sha256": "cfeb46add04154cab660d99100c8ebb8e49ab5fe91a644c5cc74fb2feee683b7",
+          "excerpt": "    function safeApprove(\n        IERC20 token,\n        address spender,\n        uint256 value\n    ) internal {\n        // safeApprove should only be called when setting an initial allowance,\n        // or when resetting it to zero. To increase and decrease it, use\n        // 'safeIncreaseAllowance' and 'safeDecreaseAllowance'\n        require(\n            (value == 0) || (token.allowance(address(this), spender) == 0),\n            \"SafeERC20: approve from non-zero to non-zero allowance\"\n        );\n        _callOptionalReturn(token, abi.encodeWithSelector(token.approve.selector, spender, value));"
+        },
+        {
+          "file": "unit_064.sol",
+          "line_start": 73,
+          "line_end": 95,
+          "conclusion": "一般swap的zero reset先要求成功的positive approve，不能在现有同一vault allowance下被直接当成恢复入口。",
+          "source_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/revert/ae370f30e1add4f5d7082c825b5700edf7951fb2/src/utils/Swapper.sol",
+          "source_file_sha256": "a54733a1b67563e275b6e39eb7f03b802db04ef352ea9fd4d5518420dbf41864",
+          "excerpt": "    function _routerSwap(RouterSwapParams memory params)\n        internal\n        returns (uint256 amountInDelta, uint256 amountOutDelta)\n    {\n        if (params.amountIn != 0 && params.swapData.length != 0 && address(params.tokenOut) != address(0)) {\n            uint256 balanceInBefore = params.tokenIn.balanceOf(address(this));\n            uint256 balanceOutBefore = params.tokenOut.balanceOf(address(this));\n\n            // get router specific swap data\n            (address router, bytes memory routerData) = abi.decode(params.swapData, (address, bytes));\n\n            if (router == zeroxRouter) {\n                ZeroxRouterData memory data = abi.decode(routerData, (ZeroxRouterData));\n                // approve needed amount\n                SafeERC20.safeApprove(params.tokenIn, data.allowanceTarget, params.amountIn);\n                // execute swap\n                (bool success,) = zeroxRouter.call(data.data);\n                if (!success) {\n                    revert SwapFailed();\n                }\n                // reset approval\n                SafeERC20.safeApprove(params.tokenIn, data.allowanceTarget, 0);\n            } else if (router == universalRouter) {"
+        }
+      ],
+      "first_review_reference": "experiments/09-authorization-obligations/runs/20261023T005540Z-validation-supplement/evaluation/reviews/val-supp-c-wave02.candidate-review.v1.json",
+      "first_review_sha256": "da9ec8a5842df7fad152980bc07d0efe3437e4af1e2e78c6d08bbf9578847c36",
+      "reviewer": "assistant/root",
+      "independent_from_first_reviewer": true,
+      "method": "Separate static source review with complete relevant call paths, prerequisites, rollback and repair alternatives inspected. All cited actual hashes/ranges verified. No compiler/EVM/human/live exposure proof.",
+      "scope": "Source/component conclusion conditional on ordinary supplied-interface implementations and recorded business prerequisites."
+    }
+  ]
+}

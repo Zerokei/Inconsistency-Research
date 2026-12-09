@@ -1,0 +1,101 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed both supplied, substantively equivalent sources for ownership, administrative controls, token transfers, allowances, callbacks, and membership-discount eligibility. Duplicate manifestations are merged.",
+  "findings": [
+    {
+      "id": "AUTH-001",
+      "title": "Any caller can replace the owner and acquire administrative authority",
+      "authorization_rule": "Administrative authority belongs to the initialized owner and must not be obtainable by an unrelated caller without authorization.",
+      "rule_basis": "Source-supported inference from constructor initialization of owner and the onlyOwner modifier protecting administrative operations.",
+      "locations": [
+        {
+          "file": "unit_001.sol",
+          "line": 33,
+          "evidence": "setOwner assigns owner = _owner without an authorization check."
+        },
+        {
+          "file": "unit_002.sol",
+          "line": 37,
+          "evidence": "The equivalent unrestricted ownership setter is inherited by IDXM."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 37,
+          "evidence": "onlyOwner checks msg.sender == owner; administrative operations rely on this mutable value."
+        }
+      ],
+      "reachable_path": [
+        "An unrelated caller invokes inherited setOwner with their own address.",
+        "The owner assignment commits without checking the previous owner.",
+        "The caller invokes setExportFee, setHoldingPeriod, unlockToken, or other onlyOwner operations and passes their ownership checks."
+      ],
+      "preconditions": [
+        "None for replacing owner.",
+        "Individual administrative operations retain their business prerequisites."
+      ],
+      "impact": "Anyone can acquire administrative powers, change fee and holding-period policy, unlock transfers, and permanently lock balance uploads.",
+      "counterevidence_considered": [
+        "The onlyOwner modifier protects downstream operations but trusts the unrestricted owner value.",
+        "Solidity 0.4.19 makes the setter public when visibility is omitted.",
+        "Balance-upload restrictions and the protected export-fee sentinel remain effective; takeover does not bypass those separate restrictions."
+      ],
+      "root_cause": "B4: the ownership-transfer entry point entirely lacks an authorization decision, allowing corruption of the authority trusted by subsequent gates.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-002",
+      "title": "Export-fee addresses receive membership discounts despite explicit exclusion",
+      "authorization_rule": "Addresses with an export fee configured against them are ineligible for the IDXM membership discount.",
+      "rule_basis": "Explicit feeFor documentation states that the discount does not work for addresses with an import or export fee configured.",
+      "locations": [
+        {
+          "file": "unit_001.sol",
+          "line": 205,
+          "evidence": "The documented policy excludes addresses with import or export fees from IDXM discounts."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 218,
+          "evidence": "The discount branch checks the recipient's balance and holding history but never checks exportFee[to]."
+        },
+        {
+          "file": "unit_002.sol",
+          "line": 209,
+          "evidence": "The equivalent source repeats the explicit discount exclusion."
+        },
+        {
+          "file": "unit_002.sol",
+          "line": 222,
+          "evidence": "The equivalent discount branch also omits the recipient's export-fee eligibility condition."
+        }
+      ],
+      "reachable_path": [
+        "An address has a nonzero exportFee configured and holds matured IDXM.",
+        "A caller invokes feeFor with that address as to and a from address carrying a nonzero export fee.",
+        "feeFor applies the recipient's membership discount despite its exclusion; a matured balance of at least singleIDXMQty returns zero."
+      ],
+      "preconditions": [
+        "exportFee[to] is nonzero.",
+        "The recipient has matured IDXM eligible under the holding calculation.",
+        "exportFee[from] and the queried amount are positive."
+      ],
+      "impact": "The public fee calculator grants an explicitly excluded address a partial or full fee exemption. Actual undercollection by an external consumer is not established by the supplied source.",
+      "counterevidence_considered": [
+        "The source export fee determines the base charge but does not establish recipient eligibility.",
+        "Holding-period checks constrain maturity, not the documented export-fee exclusion.",
+        "Administrative fee configuration is legitimate; the defect is the calculator's subsequent eligibility decision."
+      ],
+      "root_cause": "B3: membership-discount admission omits an explicitly documented disqualifying condition.",
+      "confidence": "high"
+    }
+  ],
+  "uncertainties": [
+    "The documentation describes import fees, but no import-fee configuration or external fee consumer is supplied.",
+    "Zero-value transfers can refresh a sub-threshold recipient's holding timestamp, potentially postponing maturation. The source does not clearly specify whether maturity must survive unsolicited receipts, so this is not reported as an independent authorization violation."
+  ],
+  "coverage_limits": [
+    "Source-only review; no tools or execution tests were used.",
+    "Deployment state and external receiveApproval implementations were not supplied.",
+    "Findings do not establish realized external fee losses or prove the absence of other defects."
+  ]
+}

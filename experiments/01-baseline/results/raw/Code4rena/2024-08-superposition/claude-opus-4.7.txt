@@ -1,0 +1,98 @@
+# Access Control Audit: OwnershipNFTs.sol
+
+## Analysis
+
+The `OwnershipNFTs` contract is a wrapper that provides an ERC-721 interface for positions tracked in the Seawater AMM contract. Let me examine each function for access control issues.
+
+### Key Functions Analysis:
+
+1. **`_requireAuthorised`** - Checks if `msg.sender` is the owner, an operator, or the approved address.
+2. **`_transfer`** - Calls `_requireAuthorised` then transfers the position.
+3. **`approve`** - Allows setting approval for a token.
+
+### Vulnerability Found: `approve` Function
+
+Looking at the `approve` function (around line ~510-513):
+
+```solidity
+function approve(address _approved, uint256 _tokenId) external payable {
+    _requireAuthorised(msg.sender, _tokenId);
+    getApproved[_tokenId] = _approved;
+}
+```
+
+It calls `_requireAuthorised(msg.sender, _tokenId)`. Let's trace through `_requireAuthorised` with `_from = msg.sender`:
+
+```solidity
+function _requireAuthorised(address _from, uint256 _tokenId) internal view {
+    bool isAllowed =
+        msg.sender == _from ||                          // ALWAYS TRUE when _from == msg.sender
+        isApprovedForAll[_from][msg.sender] ||
+        msg.sender == getApproved[_tokenId];
+    require(isAllowed, "not allowed");
+    require(ownerOf(_tokenId) == _from, "_from is not the owner!");
+}
+```
+
+When called as `_requireAuthorised(msg.sender, _tokenId)`:
+- The first check `msg.sender == _from` is **always true** (since `_from = msg.sender`).
+- The second check requires `ownerOf(_tokenId) == msg.sender`.
+
+This means **only the actual owner can call `approve`**. However, per the ERC-721 spec:
+
+> "Throws unless `msg.sender` is the current NFT owner, **or an authorized operator** of the current owner."
+
+An operator authorized via `setApprovalForAll` should also be able to call `approve`, but this implementation will revert because:
+- `ownerOf(_tokenId) == _from` becomes `ownerOf(_tokenId) == msg.sender`, which is false for operators.
+
+### More Critical Issue: Approve allows hijacking
+
+Wait — let me re-examine. Since `_from = msg.sender` is passed in, and `_requireAuthorised` then checks `ownerOf(_tokenId) == _from`, this means the function reverts unless `msg.sender` is the **actual owner**. 
+
+But the spec requires operators (those approved via `setApprovalForAll`) to also be able to call `approve`. By passing `msg.sender` instead of the owner, the contract **incorrectly excludes operators**.
+
+### The Real Bug: Incorrect parameter in `_requireAuthorised` call
+
+The `approve` function should pass the actual owner (not `msg.sender`) to `_requireAuthorised`:
+
+```solidity
+function approve(address _approved, uint256 _tokenId) external payable {
+    _requireAuthorised(ownerOf(_tokenId), _tokenId);  // Should pass the owner
+    getApproved[_tokenId] = _approved;
+}
+```
+
+## Proof of Concept
+
+```solidity
+// Setup: Alice owns tokenId=1. Alice calls setApprovalForAll(Bob, true).
+// Per ERC-721 spec, Bob (as an operator) should be able to call approve(Charlie, 1).
+
+// Attempt: Bob calls approve(Charlie, 1)
+// In _requireAuthorised(Bob, 1):
+//   - isAllowed = (msg.sender == Bob) == true ✓
+//   - But then: require(ownerOf(1) == Bob) - FAILS because Alice owns it!
+// Transaction REVERTS with "_from is not the owner!"
+```
+
+## Output
+
+**1. Function `approve` (defined at the line `function approve(address _approved, uint256 _tokenId) external payable`) has an access control issue.**
+
+**Reason:** The `approve` function calls `_requireAuthorised(msg.sender, _tokenId)`, passing `msg.sender` as the `_from` parameter. This causes two problems:
+
+- **Spec violation / DoS for operators**: The ERC-721 standard requires that an authorized operator (someone approved via `setApprovalForAll`) be able to call `approve` on behalf of an owner. However, because `_requireAuthorised` ends with `require(ownerOf(_tokenId) == _from)` and `_from` is `msg.sender`, only the actual owner can pass this check. Operators and per-token approved spenders are wrongly blocked.
+
+- The correct implementation should derive the owner via `ownerOf(_tokenId)` and pass that into `_requireAuthorised` so the operator/approved-spender branches of the authorization check are properly evaluated:
+
+```solidity
+function approve(address _approved, uint256 _tokenId) external payable {
+    address owner = ownerOf(_tokenId);
+    _requireAuthorised(owner, _tokenId);
+    getApproved[_tokenId] = _approved;
+}
+```
+
+Note: While the existing code is overly *restrictive* (not overly permissive), it still constitutes an access-control logic bug because the standard's authorization model is not faithfully enforced — operators that should have rights (and could be relied on by integrating contracts) are denied them, while the contract's per-token `getApproved` flow is also unusable (a per-token approved spender cannot re-approve, even though `_requireAuthorised`'s `msg.sender == getApproved[_tokenId]` clause was clearly intended to allow this path).
+
+No other function in this contract presents an access control issue: `transferFrom`/`safeTransferFrom` correctly pass `_from` (the owner) into `_requireAuthorised`, `setApprovalForAll` correctly only modifies the caller's own approvals, and view functions are appropriately unrestricted.

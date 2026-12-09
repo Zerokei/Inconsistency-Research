@@ -1,0 +1,46 @@
+### Access Control Issue Found
+
+1. **Function `owned()`**  
+   - **ERCDDAToken.sol:** lines **15-17**  
+   - **MainContractFlattened.sol:** lines **19-21**  
+   - **Issue:** Missing access control on ownership assignment (`owner = msg.sender`).
+
+#### Why this is vulnerable
+`owned()` is a **public** function that can be called by **any address at any time**, and it directly overwrites `owner`.
+
+This creates a full privilege-escalation path:
+- attacker calls `owned()`
+- attacker becomes `owner`
+- attacker can then call all `onlyOwner` functions:
+  - `mintToken(...)` (mint arbitrary tokens)
+  - `freezeAccount(...)` (freeze/unfreeze any account)
+  - `burn(...)` (burn from owner balance under attacker control)
+
+So the `onlyOwner` protections are effectively bypassable due to unrestricted owner takeover.
+
+---
+
+### Proof of Concept (PoC)
+
+Assume deployer is `Alice`, attacker is `Bob`.
+
+1. `Alice` deploys `ERCDDAToken`  
+   - `owner = Alice`
+2. `Bob` calls:
+   ```solidity
+   token.owned();
+   ```
+3. Now:
+   - `owner == Bob`
+4. `Bob` can execute privileged functions, e.g.:
+   ```solidity
+   token.mintToken(Bob, 1_000_000);
+   token.freezeAccount(Alice, true);
+   ```
+
+This confirms a critical access control failure.
+
+---
+
+### Recommendation
+Remove `owned()` entirely, or restrict it with `onlyOwner` and use a proper ownership-transfer pattern (`transferOwnership(newOwner)` with checks/events).

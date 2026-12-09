@@ -1,0 +1,136 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "findings": [
+    {
+      "id": "H-19",
+      "description": "多链 `twTAP` 实例都可调用 `participate()`，函数转入 TAP 并从本链 `mintedTWTap` 计数器分配新 tokenId，但没有限制 `block.chainid == HOST_CHAIN_ID`。因此，非主链用户可在其独立计数器上铸造与主链未来新仓位相同的编号；通过正常 ONFT 路径跨至主链后，接收逻辑会在编号尚不存在时铸造该 tokenId，却不会同步主链计数器。随后主链 `participate()` 再次尝试同一编号而回滚，造成新仓位创建持续受阻。成立需攻击者能推进编号并完成受信远端 NFT 跨链；LayerZero endpoint 和 trusted remote 检查仍有效，本缺陷是本地新建入口缺少执行链限制。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "主链为新治理锁仓仓位的唯一编号分配者，其他链只承接跨链表示；该链角色约束需要结合部署配置中的 HOST_CHAIN_ID 设计。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "statement": "具体多链实例配置、攻击者推进目标编号的成本及跨链执行结果依赖链上状态与可信桥配置。",
+          "affects": "exploitability",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/TwTAP.sol",
+          "contract": "twTAP",
+          "function": "participate(address,uint256,uint256)",
+          "start_line": 6228,
+          "end_line": 6324,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/TwTAP.sol",
+          "contract": "ONFT721",
+          "function": "_creditTo(uint16,address,uint256)",
+          "start_line": 6027,
+          "end_line": 6034,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/TwTAP.sol",
+          "contract": "LzApp",
+          "function": "lzReceive(uint16,bytes,uint64,bytes)",
+          "start_line": 4606,
+          "end_line": 4615,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/TwTAP.sol",
+            "sha256": "c52d91b270914f0fbe1152b2aa1fc0e13975405a0ca3db4fda7fd2260b00effa"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/TwTAP.sol",
+          "sha256": "c52d91b270914f0fbe1152b2aa1fc0e13975405a0ca3db4fda7fd2260b00effa",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 6228,
+          "end_line": 6324,
+          "quote": "    function participate(\n        address _participant,\n        uint256 _amount,\n        uint256 _duration\n    ) external returns (uint256 tokenId) {\n        require(_duration >= EPOCH_DURATION, \"twTAP: Lock not a week\");\n\n        // Transfer TAP to this contract\n        tapOFT.transferFrom(msg.sender, address(this), _amount);\n\n        // Copy to memory\n        TWAMLPool memory pool = twAML;\n\n        uint256 magnitude = computeMagnitude(_duration, pool.cumulative);\n        bool divergenceForce;\n        uint256 multiplier = computeTarget(\n            dMIN,\n            dMAX,\n            magnitude,\n            pool.cumulative\n        );\n\n        // Calculate twAML voting weight\n        bool hasVotingPower = _amount >=\n            computeMinWeight(pool.totalDeposited, MIN_WEIGHT_FACTOR);\n        if (hasVotingPower) {\n            pool.totalParticipants++; // Save participation\n            pool.averageMagnitude =\n                (pool.averageMagnitude + magnitude) /\n                pool.totalParticipants; // compute new average magnitude\n\n            // Compute and save new cumulative\n            divergenceForce = _duration > pool.cumulative;\n\n            if (divergenceForce) {\n                pool.cumulative += pool.averageMagnitude;\n            } else {\n                // TODO: Strongly suspect this is never less. Prove it.\n                if (pool.cumulative > pool.averageMagnitude) {\n                    pool.cumulative -= pool.averageMagnitude;\n                } else {\n                    pool.cumulative = 0;\n                }\n            }\n\n            // Save new weight\n            pool.totalDeposited += _amount;\n\n            twAML = pool; // Save twAML participation\n            emit AMLDivergence(\n                pool.cumulative,\n                pool.averageMagnitude,\n                pool.totalParticipants\n            );\n        }\n\n        // Mint twTAP position\n        tokenId = ++mintedTWTap;\n        _safeMint(_participant, tokenId);\n\n        uint256 expiry = block.timestamp + _duration;\n        require(expiry < type(uint56).max, \"twTAP: too long\");\n        // Eligibility starts NEXT week, and lasts until the week that the lock\n        // expires. This is guaranteed to be at least one week later by the\n        // check on `_duration`.\n        // If a user locks right before the current week ends, and have a\n        // duration slightly over one week, straddling the two starting points,\n        // then that user is eligible for the rewards during both weeks; the\n        // price for this maneuver is a lower multiplier, and loss of voting\n        // power in the DAO after the lock expires.\n        uint256 w0 = currentWeek();\n        uint256 w1 = (expiry - creation) / EPOCH_DURATION;\n\n        // Save twAML participation\n        // Casts are safe: see struct definition\n        uint256 votes = _amount * multiplier;\n        participants[tokenId] = Participation({\n            averageMagnitude: pool.averageMagnitude,\n            hasVotingPower: hasVotingPower,\n            divergenceForce: divergenceForce,\n            tapReleased: false,\n            expiry: uint56(expiry),\n            tapAmount: uint88(_amount),\n            multiplier: uint24(multiplier),\n            lastInactive: uint40(w0),\n            lastActive: uint40(w1)\n        });\n\n        // w0 + 1 = lastInactive + 1 = first active\n        // w1 + 1 = lastActive + 1 = first inactive\n        // Cast is safe: `votes` is the product of a uint88 and a uint24\n        weekTotals[w0 + 1].netActiveVotes += int256(votes);\n        weekTotals[w1 + 1].netActiveVotes -= int256(votes);\n\n        emit Participate(_participant, _amount, multiplier);\n        // TODO: Mint event?\n    }",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/TwTAP.sol",
+          "sha256": "c52d91b270914f0fbe1152b2aa1fc0e13975405a0ca3db4fda7fd2260b00effa",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 6027,
+          "end_line": 6034,
+          "quote": "    function _creditTo(uint16, address _toAddress, uint _tokenId) internal virtual override {\n        require(!_exists(_tokenId) || (_exists(_tokenId) && ERC721.ownerOf(_tokenId) == address(this)));\n        if (!_exists(_tokenId)) {\n            _safeMint(_toAddress, _tokenId);\n        } else {\n            _transfer(address(this), _toAddress, _tokenId);\n        }\n    }",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/TwTAP.sol",
+          "sha256": "c52d91b270914f0fbe1152b2aa1fc0e13975405a0ca3db4fda7fd2260b00effa",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 4606,
+          "end_line": 4615,
+          "quote": "    function lzReceive(uint16 _srcChainId, bytes calldata _srcAddress, uint64 _nonce, bytes calldata _payload) public virtual override {\n        // lzReceive must be called by the endpoint for security\n        require(_msgSender() == address(lzEndpoint), \"LzApp: invalid endpoint caller\");\n\n        bytes memory trustedRemote = trustedRemoteLookup[_srcChainId];\n        // if will still block the message pathway from (srcChainId, srcAddress). should not receive message from untrusted remote.\n        require(_srcAddress.length == trustedRemote.length && trustedRemote.length > 0 && keccak256(_srcAddress) == keccak256(trustedRemote), \"LzApp: invalid source sending contract\");\n\n        _blockingLzReceive(_srcChainId, _srcAddress, _nonce, _payload);\n    }",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "0b9efe39a7e7ed47f1ef3eac2fe4a7b10c09e5b6e3256f6353e9592974e52bb9",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "新的治理锁仓仓位应在指定 HOST_CHAIN_ID 创建，NFT 可以通过跨链转移在其他链表示。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_3",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "241c0d747366ed249123118dc8626a73de0d2b562232c2386135e3c4504f9321",
+        "note": "已核对 participate 的本链编号铸造流程、_creditTo 接收时仅按消息 ID 铸造/转移以及 lzReceive 的合法 endpoint/trusted remote 检查。没有把跨链身份混淆误作根因。"
+      }
+    }
+  ]
+}

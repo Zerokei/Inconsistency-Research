@@ -1,0 +1,107 @@
+You have **multiple critical access-control issues**, all stemming from a broken `Security` base contract plus one completely unprotected admin setter.
+
+## Root cause (critical)
+
+1. **`Security.onlyOwner` (FeeSplitter.sol, ~lines 8–11)**
+   ```solidity
+   modifier onlyOwner() {
+       msg.sender == owner;
+       _;
+   }
+   ```
+   **Issue:** No `require(...)`. The expression is evaluated and discarded.  
+   **Impact:** Any caller passes `onlyOwner`.
+
+2. **`Security.onlyManager` (FeeSplitter.sol, ~lines 13–16)**
+   ```solidity
+   modifier onlyManager() {
+       managers[msg.sender] == true;
+       _;
+   }
+   ```
+   **Issue:** Same bug (no `require`).  
+   **Impact:** Any caller passes `onlyManager`.
+
+Because these modifiers are broken, all functions relying on them are effectively public.
+
+---
+
+## Vulnerable functions (access control)
+
+### In `Security`
+3. **`setManager(address,bool)` (~lines 23–25)**  
+   Intended owner-only, but callable by anyone due to broken `onlyOwner`.
+
+4. **`transferOwnership(address)` (~lines 27–29)**  
+   Intended owner-only, but callable by anyone due to broken `onlyOwner`.  
+   This enables immediate contract takeover.
+
+### In `FeeSplitter`
+5. **`setCurves(Curves)` (function right after constructor)**  
+   **No access modifier at all**. Anyone can repoint `curves` dependency.
+
+6. **`addFees(address)` (`onlyManager`)**  
+   Restriction ineffective due to broken `onlyManager`.
+
+7. **`onBalanceChange(address,address)` (`onlyManager`)**  
+   Restriction ineffective due to broken `onlyManager`.  
+   An attacker can arbitrarily reset users’ fee offsets (griefing / fee-accounting corruption).
+
+### In `Curves`
+8. **`setFeeRedistributor(address)` (`onlyOwner`)** – unrestricted in practice.  
+9. **`setMaxFeePercent(uint256)` (`onlyManager`)** – unrestricted in practice.  
+10. **`setProtocolFeePercent(uint256,address)` (`onlyOwner`)** – unrestricted in practice.  
+11. **`setExternalFeePercent(uint256,uint256,uint256)` (`onlyManager`)** – unrestricted in practice.  
+12. **`setERC20Factory(address)` (`onlyOwner`)** – unrestricted in practice.  
+
+Also inherited and exposed:
+13. **`Curves.setManager(...)` / `Curves.transferOwnership(...)`** – unrestricted in practice.  
+14. **`FeeSplitter.setManager(...)` / `FeeSplitter.transferOwnership(...)`** – unrestricted in practice.  
+
+> Note: `Security.sol` is duplicated; same vulnerabilities exist there too.
+
+---
+
+## Proof of Concept (verification)
+
+### PoC A — Unauthorized ownership takeover (works on both `Curves` and `FeeSplitter`)
+1. Attacker calls:
+   ```solidity
+   curves.transferOwnership(attacker);
+   ```
+   Expected: revert (not owner).  
+   Actual: succeeds.
+
+2. Attacker now calls privileged functions:
+   ```solidity
+   curves.setERC20Factory(maliciousFactory);
+   curves.setProtocolFeePercent(x, attacker);
+   curves.setMaxFeePercent(type(uint256).max);
+   ```
+   All succeed.
+
+### PoC B — Unauthorized manager action on `FeeSplitter`
+From any EOA (not manager):
+```solidity
+feeSplitter.onBalanceChange(token, victim);
+```
+Expected: revert.  
+Actual: succeeds, mutating `userFeeOffset[victim]`.
+
+### PoC C — Unprotected `setCurves`
+From any EOA:
+```solidity
+feeSplitter.setCurves(maliciousCurves);
+```
+Expected: admin-only.  
+Actual: succeeds, allowing attacker-controlled accounting source for `balanceOf/totalSupply` paths.
+
+---
+
+## Why this is critical
+- Full admin takeover is possible by any address.
+- Fee configuration and destinations can be hijacked.
+- External contract dependencies can be swapped by attacker.
+- Holder-fee accounting can be corrupted via unauthorized calls.
+
+If you want, I can also provide a minimal Foundry test file that demonstrates each exploit path end-to-end.

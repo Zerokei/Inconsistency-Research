@@ -1,0 +1,61 @@
+After reviewing `Configurator.sol` in context (governance-controlled protocol parameter manager + rewards dispatcher), I found **2 potential access-control weaknesses**:
+
+---
+
+### 1) `refreshMintReward` (around **line 349-351**) — Missing caller authorization
+
+**Why this is an access-control issue**
+
+- Function is `external` and callable by anyone:
+  ```solidity
+  function refreshMintReward(address user) external {
+      eUSDMiningIncentives.refreshReward(user);
+  }
+  ```
+- It triggers reward-accounting updates on `eUSDMiningIncentives` for arbitrary users.
+- The contract already maintains a `tokenMiner` allowlist and governance setter (`setTokenMiner`), which strongly suggests only approved contracts should trigger mining/reward refresh paths.
+- But `refreshMintReward` does not enforce `tokenMiner[msg.sender]` (or any governance role), so any EOA/contract can invoke it.
+
+**PoC (minimal)**
+1. Assume `eUSDMiningIncentives` is set.
+2. Ensure attacker is not authorized:
+   - `tokenMiner[attacker] == false`.
+3. Attacker calls:
+   - `Configurator.refreshMintReward(victim)`.
+4. Call succeeds and forwards to `eUSDMiningIncentives.refreshReward(victim)`.
+
+This proves arbitrary external callers can execute reward refresh logic without intended authorization.
+
+---
+
+### 2) `distributeRewards` (around **line 360-380**) — Sensitive treasury distribution/swap is permissionless
+
+**Why this is an access-control issue**
+
+- Function is `external` with **no role check**:
+  ```solidity
+  function distributeRewards() external { ... }
+  ```
+- It can move all contract-held `peUSD`/`EUSD`, and can execute Curve swaps before forwarding funds to the rewards pool.
+- This is a sensitive treasury operation (asset movement + market execution), but any account can force execution timing.
+- Unrestricted triggering lets arbitrary users execute this at strategically bad market moments (or when configuration is incomplete), which is a governance/keeper-style action in most protocols.
+
+**PoC (minimal)**
+1. Protocol accumulates `EUSD/peUSD` in `Configurator`.
+2. Any attacker EOA (no DAO/TIMELOCK/ADMIN role) calls `distributeRewards()`.
+3. Funds are transferred/swapped and forwarded according to current market/config state.
+
+This demonstrates unauthorized actors can execute critical distribution logic.
+
+---
+
+## Summary (vulnerable functions)
+
+1. **`refreshMintReward`** (line ~349-351)  
+   - **Issue:** No access control on reward refresh trigger for arbitrary users.  
+   - **Risk:** Unauthorized manipulation/griefing of reward-update flow; bypass of intended `tokenMiner` authorization model.
+
+2. **`distributeRewards`** (line ~360-380)  
+   - **Issue:** No access control on treasury distribution + swap execution.  
+   - **Risk:** Anyone can force sensitive asset operations at arbitrary timing/market conditions.
+

@@ -1,0 +1,300 @@
+{
+  "caseId": "dc-bsc-0x7bacb1c805cbbf7c4f74556a4b34fde7793d0887-01-report",
+  "status": "classified",
+  "patternIds": [
+    "unauthorized-configuration-modification"
+  ],
+  "summary": "initialize() 在代理完成初始化后仍允许任意调用者覆盖 admin、distributor 等配置；攻击者先重设管理员，再通过正常的 onlyAdmin 检查替换 implementation，接管代理及其资产操作能力。",
+  "reason": "用户确认归入 Unauthorized Configuration Modification（未经授权的配置修改）。已补齐攻击时 RewardVault 实现的原始 Solidity：initialize() 为 public，仅检查 _defaultExpireDuration > 0，没有调用者限制或一次性初始化守卫，直接覆盖 admin、distributor 和 defaultExpireDuration。代理构造器已经执行过初始化，部署后的再次调用实质上是未经授权的配置修改。普通配置入口 setExpireDuration()/setDistributor() 具有 onlyAdmin，对照证明相关状态是受管理的配置；admin 又决定 setImplementation() 的调用资格。攻击者经代理 delegatecall 重写代理存储中的管理员，再满足正常的 onlyAdmin 检查替换实现。原攻击回执的 NewImplementation 日志确认旧实现地址与已恢复源码相符。本案针对已初始化代理的配置重置，不是直接接管共享实现本体，因此不归入 Unprotected Implementation Initialization；本次只采用用户确认的一个标签。",
+  "record": {
+    "audit": "DeFiHackLabsCVEs/bsc@0x7bACB1c805CbbF7c4f74556a4B34FDE7793d0887",
+    "ref": "V-1",
+    "severity": "—",
+    "dataset": "DeFiHackLabsCVEs",
+    "project": "OpenLeverage · RewardVaultDelegator / RewardVault",
+    "candidateKeys": [
+      "DeFiHackLabsCVEs/bsc@0x7bACB1c805CbbF7c4f74556a4B34FDE7793d0887#entry-01"
+    ],
+    "title": "重复初始化可覆盖管理员并接管代理升级权限",
+    "snippets": [
+      {
+        "file": "contracts/RewardVault.sol",
+        "contract": "RewardVault · 初始化配置覆盖",
+        "origin": "site",
+        "path": "content/supplemental-source/openleverage/rewardvault/3d11015d/contracts/RewardVault.sol",
+        "provenance": "verified-contract",
+        "sourceUrl": "https://bscscan.com/address/0x3d11015d9044cabbb2504448e37f20d0d56e36f8#code",
+        "start": 52,
+        "end": 59,
+        "notes": [
+          {
+            "from": 54,
+            "contains": "function initialize",
+            "title": "部署后仍可重复调用",
+            "text": "public 入口没有调用者限制或已初始化状态检查，不能因函数名为 initialize 就认为只能在部署时执行。"
+          },
+          {
+            "from": 55,
+            "contains": "_defaultExpireDuration > 0",
+            "title": "参数合法性不等于配置权限",
+            "text": "仅验证期限大于零，攻击者传入 1 即可满足；该条件不验证谁有权覆盖配置。"
+          },
+          {
+            "from": 56,
+            "to": 58,
+            "contains": "admin = _admin",
+            "title": "覆盖管理员与奖励配置",
+            "text": "直接写入 admin、distributor 和 defaultExpireDuration；通过代理 delegatecall 时改变的是代理的状态。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "RewardVaultDelegator · 首次初始化及升级",
+        "start": 148,
+        "end": 174,
+        "notes": [
+          {
+            "from": 156,
+            "to": 160,
+            "contains": "delegateTo(implementation_",
+            "title": "代理构造时已执行初始化",
+            "text": "构造器原子委托执行 initialize()，随后设置实现与正式管理员；攻击并非抢在构造器与首次初始化之间发生。"
+          },
+          {
+            "from": 163,
+            "contains": "admin = _admin",
+            "title": "部署完成已有合法管理员",
+            "text": "初始化完成后的管理权应由该角色控制，普通调用者没有重设这一配置的权限。"
+          },
+          {
+            "from": 170,
+            "contains": "onlyAdmin",
+            "title": "升级入口自身要求管理员",
+            "text": "该检查正常比较调用者与 admin；攻击者先通过重复初始化覆盖 admin，再满足升级条件。"
+          },
+          {
+            "from": 172,
+            "contains": "implementation = implementation_",
+            "title": "接管后的恶意实现替换",
+            "text": "取得管理员身份后即可替换代理执行逻辑；原攻击的 NewImplementation 事件确认被替换的旧实现为 0x3d11015d9044cabbb2504448e37f20d0d56e36f8。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "DelegatorInterface · 代理执行上下文",
+        "start": 119,
+        "end": 143,
+        "notes": [
+          {
+            "from": 130,
+            "contains": "implementation.delegatecall(msg.data)",
+            "title": "初始化代码写入代理状态",
+            "text": "initialize() 调用通过 fallback 委托到 RewardVault，保留外部调用者并使用代理存储。公开代理转发本身不是本案根因。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "Adminable · 正常管理员检查",
+        "start": 22,
+        "end": 25,
+        "notes": [
+          {
+            "from": 23,
+            "contains": "require(msg.sender == admin",
+            "title": "检查信任当前 admin 状态",
+            "text": "重复初始化使攻击者写入 admin；这里的身份比较仍按代码正常执行，受信配置已先被未经授权地改写。"
+          }
+        ]
+      },
+      {
+        "file": "contracts/RewardVault.sol",
+        "contract": "RewardVault · 受保护的配置修改对照",
+        "origin": "site",
+        "path": "content/supplemental-source/openleverage/rewardvault/3d11015d/contracts/RewardVault.sol",
+        "provenance": "verified-contract",
+        "sourceUrl": "https://bscscan.com/address/0x3d11015d9044cabbb2504448e37f20d0d56e36f8#code",
+        "start": 149,
+        "end": 166,
+        "notes": [
+          {
+            "from": 149,
+            "contains": "onlyAdmin",
+            "title": "正常期限配置受管理员保护",
+            "text": "setExpireDuration() 对修改同一 defaultExpireDuration 状态要求 onlyAdmin，initialize() 却在部署后仍可无授权覆盖它。"
+          },
+          {
+            "from": 154,
+            "contains": "onlyAdmin",
+            "title": "正常分配器配置受管理员保护",
+            "text": "setDistributor() 对修改同一 distributor 要求管理员；初始化入口没有维护配置修改的权限边界。"
+          },
+          {
+            "from": 165,
+            "contains": "msg.sender == distributor",
+            "title": "配置决定后续调用资格",
+            "text": "distributor 不只是普通数值配置，还决定谁可以写入奖励分配信息；initialize() 可同时重设它。"
+          }
+        ]
+      }
+    ],
+    "detail": {
+      "background": [
+        "RewardVaultDelegator 是奖励金库代理。构造器通过 delegateTo() 原子执行 RewardVault.initialize()，随后固定 implementation 和正式 admin；部署后的升级入口 setImplementation() 受 onlyAdmin 保护。",
+        "奖励期限和分配器的正常修改接口要求 onlyAdmin，奖励分配接口又信任 distributor。初始化写入的 admin、distributor 等状态直接决定管理权和敏感操作资格，部署后的任意第三方不应能够自行覆盖。",
+        "本页使用已恢复并注册到本地库的攻击时实现 0x3d11015d9044cabbb2504448e37f20d0d56e36f8 原始源码。原攻击成功回执中的旧实现事件确认版本关联，不把当前实现地址或冻结配置参数当作历史实现依据。"
+      ],
+      "roles": [
+        {
+          "actor": "合法管理员 admin",
+          "role": "负责代理升级及奖励配置变更；原公开复现的管理员为 OpenLeverage 部署者。"
+        },
+        {
+          "actor": "奖励分配器 distributor",
+          "role": "具有设置奖励分配信息的专用资格，其地址应由合法管理流程配置。"
+        },
+        {
+          "actor": "RewardVaultDelegator 代理",
+          "role": "保存 implementation、admin 等状态，并委托执行 RewardVault 逻辑。"
+        },
+        {
+          "actor": "RewardVault 实现",
+          "role": "提供 initialize() 与奖励业务代码；经代理调用时写入代理存储。"
+        },
+        {
+          "actor": "攻击者",
+          "role": "原本没有管理员权限，通过再次调用初始化入口把 admin 和 distributor 改为自选地址，随后替换实现。"
+        }
+      ],
+      "description": [
+        "RewardVault.initialize(address payable _admin, address _distributor, uint64 _defaultExpireDuration) 为 public，唯一 require 是 _defaultExpireDuration > 0。函数没有校验调用者，也没有已初始化状态检查，随后直接写入 admin、distributor 与 defaultExpireDuration。",
+        "代理构造器已经委托调用过 initialize()，并在构造结束前设置正式管理员。攻击者在部署后经代理再次调用同一初始化函数，传入自己的地址和正数期限；fallback 将调用 delegatecall 给原实现，因此赋值修改的是代理自身的管理员和配置，而非仅修改实现本体。",
+        "配置修改的授权边界有直接源码对照：setExpireDuration() 与 setDistributor() 使用 onlyAdmin，Adminable 的管理权转交路径也要求当前管理员或 pendingAdmin 身份。initialize() 却提供部署后仍可无授权覆盖相关配置的入口。其函数名和原始初始化用途不能让这些状态写入免于配置权限约束。",
+        "攻击者接管 admin 后调用 setImplementation()，onlyAdmin 的比较逻辑仍正常生效；由于受信 admin 已被覆盖，攻击者此时可以合法通过该代码检查并把实现改成恶意合约。随后通过代理触发恶意代码，以代理身份操作其余额以及其他账户曾授予代理的 ERC20 allowance。",
+        "公开 PoC 展示 initialize → admin 改变 → setImplementation → 恶意 delegatecall 的路径。另已获取原攻击成功回执：区块 32820952、日志索引 283 的 NewImplementation 记录旧实现为已补齐源码的地址，替换目标为攻击合约。本轮没有重新运行 fork／EVM 复现。",
+        "**归类为 Unauthorized Configuration Modification（未经授权的配置修改）。** 根因是初始化入口在部署后成为未受保护的关键配置覆盖入口。重复初始化是具体实现方式；本案不以代理 fallback 公开本身为缺陷，也不是直接接管共享实现本体的首次初始化问题。"
+      ],
+      "steps": [
+        "代理已完成构造与初始化，admin 为合法管理员，implementation 指向 RewardVault 原实现。",
+        "攻击者向代理调用 initialize(attacker, attacker, 1)，满足正数期限检查，覆盖代理的 admin、distributor 等状态。",
+        "调用 setImplementation(attackerContract)，因 admin 已被覆盖而通过正常 onlyAdmin 检查。原攻击回执记录了旧实现与攻击合约的替换。",
+        "再向代理发送恶意实现提供的调用，执行攻击者代码，操作代理资金并消费其他账户对该代理的既有代币授权。"
+      ],
+      "fix": [
+        "给初始化入口加入一次性状态守卫或等效 initializer 机制，使部署完成后再次初始化必定回滚；同时保证首次初始化只能由预期部署流程或合法主体执行。",
+        "配置更新继续通过显式受权的管理接口完成，不允许普通调用者借 initialize() 重置 admin、distributor 或奖励期限。仅保持 setImplementation() 的 onlyAdmin 不足以修复其上游 admin 覆盖入口。",
+        "已部署代理若升级修复，应保持既有存储布局，由合法管理员原子完成新增保护状态的迁移与锁定，避免新守卫尚未生效的窗口。仅在实现构造器调用 _disableInitializers() 不会自动保护代理的状态，也不能替代初始化入口实际执行的一次性检查。上述为源码修复建议，未声称核验项目方最终补丁。"
+      ],
+      "operationComparison": {
+        "title": "配置修改的权限与初始化入口对照",
+        "context": "普通管理路径约束配置修改者；initialize() 在已初始化代理中仍允许直接覆盖决定后续权限的状态。",
+        "columns": [
+          "路径",
+          "状态写入或作用",
+          "已有约束与缺陷",
+          "源码依据"
+        ],
+        "rows": [
+          {
+            "values": [
+              "正常管理配置",
+              "修改 defaultExpireDuration 或 distributor。",
+              "setExpireDuration()/setDistributor() 均要求 onlyAdmin。"
+            ],
+            "evidence": [
+              {
+                "snippet": 4,
+                "line": 149,
+                "label": "期限管理权限"
+              },
+              {
+                "snippet": 4,
+                "line": 154,
+                "label": "分配器管理权限"
+              }
+            ]
+          },
+          {
+            "values": [
+              "部署后再次 initialize()",
+              "覆盖 admin、distributor 与 defaultExpireDuration。",
+              "只检查期限正数，没有调用者限制和一次性守卫；经 delegatecall 写入代理状态。"
+            ],
+            "evidence": [
+              {
+                "snippet": 0,
+                "line": 54,
+                "label": "公开初始化入口"
+              },
+              {
+                "snippet": 0,
+                "line": 56,
+                "label": "直接覆盖 admin"
+              },
+              {
+                "snippet": 2,
+                "line": 130,
+                "label": "代理执行上下文"
+              }
+            ]
+          },
+          {
+            "values": [
+              "setImplementation()",
+              "修改代理执行逻辑地址。",
+              "onlyAdmin 正常执行，但信任的 admin 已被攻击者通过 initialize() 改写。"
+            ],
+            "evidence": [
+              {
+                "snippet": 3,
+                "line": 23,
+                "label": "管理员身份比较"
+              },
+              {
+                "snippet": 1,
+                "line": 170,
+                "label": "升级入口权限"
+              },
+              {
+                "snippet": 1,
+                "line": 172,
+                "label": "替换实现"
+              }
+            ]
+          }
+        ]
+      },
+      "primarySources": [
+        {
+          "label": "候选记录所附原始来源",
+          "url": "https://web3sec.notion.site/c582b99cd7a84be48d972ca2126a2a1f?v=4671590619bd4b2ab16a15256e4fbba1&p=015ad48190d04ca2ae8b41af867e5fdb&pm=s"
+        },
+        {
+          "label": "DeFiHackLabs · OpenLeverage 原始攻击复现",
+          "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2023-10/OpenLeverage_exp.sol",
+          "detail": "公开 PoC 依次调用 initialize(attacker, attacker, 1)、验证 admin 改变、setImplementation(attacker) 并经代理执行恶意代码。已核对源码，本轮未重新运行 fork／EVM 测试。"
+        },
+        {
+          "label": "Sourcify · 攻击时 RewardVault 实现源码",
+          "url": "https://sourcify.dev/server/v2/contract/56/0x3d11015d9044cabbb2504448e37f20d0d56e36f8?fields=all",
+          "detail": "实现 0x3d11015d9044cabbb2504448e37f20d0d56e36f8，Solidity 0.8.15；creationMatch/runtimeMatch 均为 match，未声称 exact_match。7 份完整源码、编译输入和哈希已补入本地库。"
+        },
+        {
+          "label": "原攻击交易 · 旧实现关联证据",
+          "url": "https://bscscan.com/tx/0xd88f26f2f9145fa413db0cfd5d3eb121e3a50a3fdcee16c9bd4731e68332ce4b",
+          "detail": "已取得成功回执：区块 32820952，代理发出的 NewImplementation 日志索引 283，将旧实现 0x3d11015d9044cabbb2504448e37f20d0d56e36f8 替换为攻击合约 0x5366c6ba729d9cf8d472500afc1a2976ac2fe9ff。"
+        },
+        {
+          "label": "Sourcify · 代理部署与构造参数",
+          "url": "https://sourcify.dev/server/v2/contract/56/0x7bACB1c805CbbF7c4f74556a4B34FDE7793d0887?fields=all",
+          "detail": "实际代理部署记录与攻击回执共同支持实现关联。冻结 config 的构造参数与实际创建交易存在差异，本页不使用该 config 推断历史实现，保留原副本用于追溯。"
+        }
+      ]
+    }
+  },
+  "evidence": {
+    "verification": "2026-10-21 用户确认 Unauthorized Configuration Modification。静态核对已恢复 RewardVault 原始 initialize()、正常配置 setter、代理构造与 fallback、onlyAdmin 和升级入口，并验证原攻击成功回执的 NewImplementation 旧实现日志。完整 7 份源码已注册本地库；Sourcify creation/runtime 均为 match，不声称 exact_match。本轮未重跑 EVM/fork 测试，冻结数据与来源保持。"
+  }
+}

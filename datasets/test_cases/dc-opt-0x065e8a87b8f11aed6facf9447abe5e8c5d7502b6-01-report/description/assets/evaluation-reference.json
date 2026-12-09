@@ -1,0 +1,269 @@
+{
+  "schema_version": 1,
+  "revision": 2,
+  "findings": [
+    {
+      "id": "V-1",
+      "description": "fillSellOrder() 验证卖方签署的订单，但允许填单调用者把另一用户指定为 ERC-20 buyer。付款余额与 allowance 检查对 buyer 本身是有效的，缺失的是 buyer 必须与主动发起交易者绑定；攻击者可用自己签署的卖单令已授权交易所的用户被动付款，并让成交款按订单流向卖方。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "已核对订单签名字段、buyer 传递及 token allowance 检查；利用要求受害者给交易所有效 allowance，且订单满足成交条件。",
+          "affects": "impact",
+          "evidence_ids": [
+            "E-code-1",
+            "E-analysis"
+          ]
+        },
+        {
+          "kind": "inference",
+          "statement": "用户曾给 Exchange 授予 allowance 并不当然表示同意任意第三方代其提交订单；这一 caller 与 buyer 同意绑定由公开填单路径和交易授权语义推断。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-code-1",
+            "E-analysis"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "ExchangeV4",
+          "function": "fillSellOrder(address payable,address,uint256,uint256,uint256,uint256,uint256,uint256,address)",
+          "start_line": 1610,
+          "end_line": 1659,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "ExchangeV4",
+          "function": "_sendERC20PaymentsWithRoyalties(address,address,address,uint256,address)",
+          "start_line": 1937,
+          "end_line": 1958,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "ExchangeV4",
+          "function": "_checkValidERC20Payment(address,uint256,address)",
+          "start_line": 1962,
+          "end_line": 1977,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "ExchangeV4",
+          "function": "_validateSellerSignature(SellOrder,bytes)",
+          "start_line": 1982,
+          "end_line": 2005,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "6bfed401c369fb36778a1126ba13a7385a03077b8d16b7aaa4eb6da2e590a967"
+          }
+        ],
+        "deployment": {
+          "chain": "Optimism",
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "6bfed401c369fb36778a1126ba13a7385a03077b8d16b7aaa4eb6da2e590a967",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1610,
+          "end_line": 1659,
+          "quote": "    function fillSellOrder(\n        address payable seller,\n        address contractAddress,\n        uint256 tokenId,\n        uint256 startTime,\n        uint256 expiration,\n        uint256 price,\n        uint256 quantity,\n        uint256 createdAtBlockNumber,\n        address paymentERC20,\n        bytes memory signature,\n        address payable buyer\n    ) external payable whenNotPaused nonReentrant {\n        // If the payment ERC20 is the zero address, we check that enough native ETH has been sent\n        // with the transaction. Otherwise, we use the supplied ERC20 payment token.\n        if (paymentERC20 == address(0)) {\n            require(msg.value >= price, \"Transaction doesn't have the required ETH amount.\");\n        } else {\n            _checkValidERC20Payment(buyer, price, paymentERC20);\n        }\n\n        SellOrder memory sellOrder = SellOrder(\n            seller,\n            contractAddress,\n            tokenId,\n            startTime,\n            expiration,\n            price,\n            quantity,\n            createdAtBlockNumber,\n            paymentERC20\n        );\n\n        /* Make sure the order is not cancelled */\n        require(\n            cancellationRegistry.getSellOrderCancellationBlockNumber(seller, contractAddress, tokenId) < createdAtBlockNumber,\n            \"This order has been cancelled.\"\n        );\n\n        /* Check signature */\n        require(_validateSellerSignature(sellOrder, signature), \"Signature is not valid for SellOrder.\");\n\n        // Check has started\n        require((block.timestamp > startTime), \"SellOrder start time is in the future.\");\n\n        // Check not expired\n        require((block.timestamp < expiration), \"This sell order has expired.\");\n\n        _fillSellOrder(sellOrder, buyer);\n    }",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "6bfed401c369fb36778a1126ba13a7385a03077b8d16b7aaa4eb6da2e590a967",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1937,
+          "end_line": 1958,
+          "quote": "    function _sendERC20PaymentsWithRoyalties(\n        address contractAddress,\n        address seller,\n        address buyer,\n        uint256 price,\n        address paymentERC20\n    ) internal {\n        uint256 royaltyPayout = (royaltyRegistry.getRoyaltyPayoutRate(contractAddress) * price) / 1000;\n        uint256 makerPayout = (_makerFeePerMille * price) / 1000;\n        uint256 remainingPayout = price - royaltyPayout - makerPayout;\n\n        if (royaltyPayout > 0) {\n            IERC20(paymentERC20).safeTransferFrom(\n                buyer,\n                royaltyRegistry.getRoyaltyPayoutAddress(contractAddress),\n                royaltyPayout\n            );\n        }\n\n        IERC20(paymentERC20).safeTransferFrom(buyer, _makerWallet, makerPayout);\n        IERC20(paymentERC20).safeTransferFrom(buyer, seller, remainingPayout);\n    }",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "6bfed401c369fb36778a1126ba13a7385a03077b8d16b7aaa4eb6da2e590a967",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1962,
+          "end_line": 1977,
+          "quote": "    function _checkValidERC20Payment(address buyer, uint256 price, address paymentERC20) internal view {\n        // Checks that the ERC20 payment token is approved in the registry.\n        require(paymentERC20Registry.isApprovedERC20(paymentERC20), \"Payment ERC20 is not approved.\");\n\n        // Checks that the buyer has sufficient funds.\n        require(\n            IERC20(paymentERC20).balanceOf(buyer) >= price,\n            \"Buyer has an insufficient balance of the ERC20.\"\n        );\n\n        // Checks that the Exchange contract has a sufficient allowance of the token.\n        require(\n            IERC20(paymentERC20).allowance(buyer, address(this)) >= price,\n            \"Exchange is not approved to handle a sufficient amount of the ERC20.\"\n        );\n    }",
+          "supports": [
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-code-4",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "6bfed401c369fb36778a1126ba13a7385a03077b8d16b7aaa4eb6da2e590a967",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1982,
+          "end_line": 2005,
+          "quote": "    function _validateSellerSignature(SellOrder memory sellOrder, bytes memory signature) internal view returns (bool) {\n\n        bytes32 SELLORDER_TYPEHASH = keccak256(\n            \"SellOrder(address seller,address contractAddress,uint256 tokenId,uint256 startTime,uint256 expiration,uint256 price,uint256 quantity,uint256 createdAtBlockNumber,address paymentERC20)\"\n        );\n\n        bytes32 structHash = keccak256(abi.encode(\n                SELLORDER_TYPEHASH,\n                sellOrder.seller,\n                sellOrder.contractAddress,\n                sellOrder.tokenId,\n                sellOrder.startTime,\n                sellOrder.expiration,\n                sellOrder.price,\n                sellOrder.quantity,\n                sellOrder.createdAtBlockNumber,\n                sellOrder.paymentERC20\n            ));\n\n        bytes32 digest = ECDSA.toTypedDataHash(DOMAIN_SEPARATOR, structHash);\n\n        address recoveredAddress = ECDSA.recover(digest, signature);\n        return recoveredAddress == sellOrder.seller;\n    }",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "4b9957a0ad08b9acc1c506b423a6ca4d3ed5dfce756c91f32ffb73062ff3707a",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "fillSellOrder()由调用者传入buyer，ERC-20分支仅检查其余额及给Exchange的allowance，没有将付款buyer绑定到_msgSender()，也没有验证买家的购买授权。当前代码中的_msgSender()直接返回msg.sender。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_2",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "bf62aaca29a490b83a2da04575cab6058ee88139c600202b3042a8fba9254bd2",
+        "note": "已核对订单签名字段、buyer 传递及 token allowance 检查；利用要求受害者给交易所有效 allowance，且订单满足成交条件。"
+      }
+    },
+    {
+      "id": "AC-DUTCH-AUCTION-BUYER-CONSENT-01",
+      "description": "ExchangeV4.fillDutchAuctionOrder 在 ERC-20 付款的荷兰拍卖中核验卖方订单，并按当前价从指定买方结算。买方收到 NFT，合约缺少买方同意本次成交或授权提交者决定成交的校验。",
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "6bfed401c369fb36778a1126ba13a7385a03077b8d16b7aaa4eb6da2e590a967"
+          }
+        ],
+        "deployment": {
+          "chain": "Optimism",
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "ExchangeV4",
+          "function": "fillDutchAuctionOrder",
+          "start_line": 1712,
+          "end_line": 1747,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "ExchangeV4",
+          "function": "_fillDutchAuction",
+          "start_line": 2076,
+          "end_line": 2091,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "ExchangeV4",
+          "function": "_validateDutchAuctionSignature",
+          "start_line": 2094,
+          "end_line": 2122,
+          "role": "context"
+        }
+      ],
+      "evidence": [
+        {
+          "id": "E1",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "6bfed401c369fb36778a1126ba13a7385a03077b8d16b7aaa4eb6da2e590a967",
+          "start_line": 2121,
+          "end_line": 2121,
+          "quote": "        return recoveredAddress == dutchAuctionOrder.seller;",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E2",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "6bfed401c369fb36778a1126ba13a7385a03077b8d16b7aaa4eb6da2e590a967",
+          "start_line": 1742,
+          "end_line": 1746,
+          "quote": "        } else {\n            _checkValidERC20Payment(buyer, currentPrice, dutchAuctionOrder.paymentERC20);\n        }\n\n        _fillDutchAuction(dutchAuctionOrder, buyer, currentPrice);",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "supports": [
+            "root_cause"
+          ]
+        },
+        {
+          "id": "E3",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "6bfed401c369fb36778a1126ba13a7385a03077b8d16b7aaa4eb6da2e590a967",
+          "start_line": 2084,
+          "end_line": 2090,
+          "quote": "            _sendERC20PaymentsWithRoyalties(\n                dutchAuctionOrder.contractAddress,\n                dutchAuctionOrder.seller,\n                buyer,\n                currentPrice,\n                dutchAuctionOrder.paymentERC20\n            );",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "supports": [
+            "impact"
+          ]
+        }
+      ],
+      "qualifications": [
+        {
+          "kind": "inference",
+          "affects": "impact",
+          "statement": "适用于从买方账户实际扣除 ERC-20 价款的拍卖成交。原事件 V-1 的登记入口是挂牌卖单 fillSellOrder。本条依据同版源码及补录前的独立报警准入，尚无此拍卖分支被实际利用的记录。",
+          "evidence_ids": [
+            "E1",
+            "E2",
+            "E3"
+          ]
+        }
+      ],
+      "review": {
+        "status": "human_reviewed",
+        "review_type": "human",
+        "reviewer": "user",
+        "reviewed_at": "2026-11-27T15:29:22.116009+00:00",
+        "reviewed_content_sha256": "6750f03b6b439f42021302ed7186acd311e7537952d27cc2b7caffa9751a7578",
+        "note": "用户核对 E2 业务授权边界后明确同意补录。源码复核与原事件范围见 experiments/271-pending-precision/reviews/quixotic-dutch-auction-authorization.json。"
+      }
+    }
+  ]
+}

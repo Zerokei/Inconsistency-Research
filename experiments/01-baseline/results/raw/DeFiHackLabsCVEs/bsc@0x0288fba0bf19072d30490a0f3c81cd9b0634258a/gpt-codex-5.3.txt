@@ -1,0 +1,58 @@
+I found **2 access-control issues** in `contracts/GymSinglePool.sol` (same logic appears in `MainContractFlattened.sol`).
+
+---
+
+### 1) `depositFromOtherContract` — **missing authorization**
+**Function:** `depositFromOtherContract`  
+**Lines:** ~`274-284` (contracts/GymSinglePool.sol)
+
+**Why vulnerable:**
+- This function is externally callable by **anyone**.
+- It invokes privileged accounting logic via `_autoDeposit(...)` for arbitrary `_from` addresses.
+- There is **no `onlyOwner` / `onlyBank` / `onlyRunnerScript` / `require(msg.sender == farmingContractAddress)` check**, even though the name implies trusted cross-contract usage.
+- `_autoDeposit` does not transfer tokens from caller/user; it still credits staking balances and reward debt state.
+
+**Impact:**
+- Any attacker can mint fake stake positions for themselves (or arbitrary users) without depositing real tokens.
+- Attacker can then claim rewards over time from pool reserves (`claim`/`claimAll`), draining reward tokens.
+- Attackers can also spam deposits for victims (state bloat / griefing).
+
+**PoC (high-level):**
+1. Ensure pool is active and has reward liquidity (normal operation).
+2. Attacker calls:
+   ```solidity
+   depositFromOtherContract(1_000_000e18, 5, false, attackerAddress);
+   ```
+   No token transfer is required.
+3. Wait some blocks.
+4. Attacker calls:
+   ```solidity
+   claim(0); // or claimAll()
+   ```
+5. Attacker receives rewards as if they had genuinely staked.
+
+---
+
+### 2) `initialize` — **public initializer can be hijacked if deployment/init sequencing is wrong**
+**Function:** `initialize`  
+**Lines:** ~`151-185` (contracts/GymSinglePool.sol)
+
+**Why vulnerable:**
+- `initialize` is `external initializer` and sets ownership via `__Ownable_init()` (`owner = msg.sender`).
+- If proxy/instance is deployed and not initialized atomically, **any address can initialize first** and become owner.
+
+**Impact:**
+- First caller gains ownership and can set critical addresses/params (`setTokenAddress`, `setMLMAddress`, `setPoolInfo`, etc.).
+- Full admin takeover of that uninitialized instance.
+
+**PoC (front-run / uninitialized instance):**
+1. Contract/proxy deployed but `initialize` not yet called by legitimate admin.
+2. Attacker calls `initialize(...)` first.
+3. Attacker becomes owner.
+4. Attacker uses owner-only setters to control protocol configuration.
+
+---
+
+## Notes
+The most critical practical access-control flaw is **`depositFromOtherContract`**.  
+It should be restricted (e.g., `onlyBank` / `onlyOwner` / explicit trusted caller check) and should enforce real asset movement if intended to represent deposits.

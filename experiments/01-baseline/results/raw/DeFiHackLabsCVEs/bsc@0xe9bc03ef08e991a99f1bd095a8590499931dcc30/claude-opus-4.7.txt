@@ -1,0 +1,92 @@
+Analyzing the contracts for access control issues:
+
+## Critical Findings
+
+### 1. `MintableAutoCompundRelockBonus.setToken` — No Access Control
+
+```solidity
+function setToken(address _addr) public {
+    configuration.stakingToken = ERC20(_addr);
+    configuration.rewardsToken = ERC20(_addr);
+}
+```
+
+**Severity: Critical**
+
+This function allows **any address** to change both the `stakingToken` and `rewardsToken` of the staking contract. There is no `onlyRole` / `onlyOwner` modifier whatsoever. An attacker can:
+
+1. Deploy a malicious ERC20 token they fully control.
+2. Call `setToken(maliciousToken)` to overwrite the legitimate staking/reward token addresses.
+3. Then call `withdraw(...)` — the contract will call `IERC20(configuration.stakingToken).safeTransfer(msg.sender, _amount)` against the attacker-controlled token (returning success trivially), while the legitimate staked tokens remain in the original token's balance for the attacker to drain via other paths or for the attacker to grief all other users (their withdrawals will pull from the malicious token / fail).
+4. The attacker can also point `rewardsToken` to a token they control where they hold MINTER_ROLE, then call `compound`/internal mint flows — the contract calls `ERC20PresetMinterPauser(...).mint(...)`, but the more direct exploit is that a future call to `setToken` after legitimate users have staked completely breaks the accounting — withdrawals from legitimate users will execute `safeTransfer` on the wrong contract.
+
+A more direct exploitation: legitimate users have deposited token X. Attacker calls `setToken(X')` where X' is a fake token that returns `true` on transfer but moves nothing. All legitimate `withdraw` calls now succeed without actually returning the user's deposited token X. The attacker can then have the admin / any path that allowed access to the original X tokens (e.g., `rescueTokens` if they manage to also gain admin) drain them — but even without that, the staking accounting is fully corrupted and can be used to lock all user funds.
+
+Even simpler: the `RelockBonusStaking.relock()` and `MintableAutoCompundRelockBonus.allocateBonus` calls `ERC20PresetMinterPauser(address(configuration.rewardsToken)).mint(account, amount)`. By setting `rewardsToken` to an attacker-controlled mintable token where the staking contract holds MINTER_ROLE… not directly exploitable.
+
+The clearest and devastating exploitation:
+- Attacker calls `setToken(attackerToken)`, where `attackerToken.transferFrom` returns true without moving funds.
+- Attacker calls `stake(huge_amount)` — `MintableSupplyStaking._stake` does `_balances[msg.sender] += _amount; _totalSupply += _amount;` then `safeTransferFrom` (succeeds trivially on the fake token).
+- Attacker now has a huge `_balances[attacker]` recorded.
+- Attacker calls `setToken(originalToken)` to restore the real token.
+- Attacker calls `withdraw(huge_amount)` — the contract now sends real `originalToken` to the attacker via `safeTransfer`.
+
+This drains all user-deposited funds.
+
+### 2. `BaseStaking.topUpRewards` — No Access Control (Lower severity, but worth noting)
+
+```solidity
+function topUpRewards(uint256 amount) public virtual {
+    require(!started, "Allready started");
+    IERC20(configuration.rewardsToken).safeTransferFrom(msg.sender, address(this), amount);
+    _rewardSupply += amount;
+}
+```
+Anyone can top up rewards — this is intentional design (anyone funding rewards), so likely not a vulnerability per se, but combined with #1 it's another vector.
+
+## Summary
+
+**Vulnerable function: `MintableAutoCompundRelockBonus.setToken(address _addr)`** (in `contracts/presets/MintableAutoCompundRelockBonus.sol`, the last function in the contract — also present in `MainContractFlattened.sol`).
+
+**Reason:** The function mutates two critical state variables (`configuration.stakingToken` and `configuration.rewardsToken`) that determine which ERC20 contracts the staking system holds and pays out, but has **no access control modifier** (no `onlyRole(DEFAULT_ADMIN_ROLE)`, no `onlyOwner`). Every other admin-style setter in the codebase (`setStartTime`, `setRewardRate`, `setLimits`, `setTax`, `setHpayAddress`, `setTimelock`, `setPenalty`, `setAllowEarlyUnlock`, `setRelockBonus`, `updateLock`, `rescueTokens`, etc.) is correctly gated by `onlyRole(DEFAULT_ADMIN_ROLE)` or `onlyRole(MANAGER_ROLE)`, making this omission almost certainly an oversight. An attacker can swap the staking token to a fake token, fabricate a stake balance, swap it back to the real token, and withdraw user funds — fully draining the contract.
+
+**Proof of Concept (sketch):**
+
+```solidity
+// Pre-condition: legitimate users have staked REAL_TOKEN into the staking contract.
+// Attacker holds 0 REAL_TOKEN.
+
+// 1. Deploy fake token with no-op transferFrom that returns true:
+contract FakeToken {
+    function transferFrom(address, address, uint256) external returns (bool) { return true; }
+    function transfer(address, uint256) external returns (bool) { return true; }
+    function balanceOf(address) external view returns (uint256) { return type(uint256).max; }
+    // ... minimal IERC20
+}
+
+FakeToken fake = new FakeToken();
+
+// 2. Hijack token configuration (no auth check!):
+staking.setToken(address(fake));
+
+// 3. Stake an arbitrary huge amount — _balances[attacker] grows, no real funds transferred:
+staking.stake(1_000_000 ether);
+
+// 4. Restore real token:
+staking.setToken(address(REAL_TOKEN));
+
+// 5. Withdraw — contract sends real tokens it does not "owe" the attacker:
+staking.withdraw(1_000_000 ether);
+// All legitimate stakers' deposits are drained to attacker.
+```
+
+**Fix:** Add `onlyRole(DEFAULT_ADMIN_ROLE)` modifier to `setToken`, e.g.:
+
+```solidity
+function setToken(address _addr) public onlyRole(DEFAULT_ADMIN_ROLE) {
+    configuration.stakingToken = ERC20(_addr);
+    configuration.rewardsToken = ERC20(_addr);
+}
+```
+
+(Even with admin protection, allowing the staking/reward token to be swapped after deployment is dangerous; ideally this function should be removed entirely or only allow setting once before any stake exists.)

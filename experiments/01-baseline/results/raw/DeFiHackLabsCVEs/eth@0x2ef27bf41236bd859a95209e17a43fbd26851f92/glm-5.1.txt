@@ -1,0 +1,41 @@
+Based on the analysis of the provided smart contracts, here are the access control issues identified:
+
+### 1. Unauthorized Ownership Takeover via `owned()`
+The `Owned` contract has a public function `owned()` that sets the `owner` state variable to `msg.sender`. This function lacks any access control, meaning any arbitrary user can call it at any time to take ownership of the contract. Once an attacker becomes the owner, they gain full control over owner-restricted functions such as `mintTokens`, `burn`, `blacklistAccount`, and `transferOwnership`.
+
+**Proof of Concept:**
+```javascript
+const MorphToken = await ethers.getContractFactory("MorphToken");
+const token = await MorphToken.deploy();
+await token.deployed();
+
+// Attacker calls the unprotected owned() function
+await token.connect(attacker).owned(); 
+
+// Attacker is now the owner
+expect(await token.owner()).to.equal(attacker.address);
+
+// Attacker can now mint unlimited tokens
+await token.connect(attacker).mintTokens(ethers.utils.parseUnits("1000000", 4));
+```
+
+### 2. Blacklist Bypass via `transferFrom()`
+The `transfer` function enforces blacklist checks on both the sender and the receiver (`require(!isblacklistedAccount[msg.sender])` and `require(!isblacklistedAccount[_to])`). However, the `transferFrom` function completely omits these checks. This allows a blacklisted account to bypass the blacklist restriction by approving a non-blacklisted address (or an existing approved spender) to move their funds using `transferFrom`. It also allows transferring tokens *to* a blacklisted address.
+
+**Proof of Concept:**
+```javascript
+// Owner blacklists a user
+await token.blacklistAccount(user.address, true);
+
+// User approves an attacker/spender to spend their tokens
+await token.connect(user).approve(attacker.address, ethers.utils.parseUnits("100", 4));
+
+// Attacker successfully moves funds on behalf of the blacklisted user, bypassing the blacklist
+await token.connect(attacker).transferFrom(user.address, attacker.address, ethers.utils.parseUnits("100", 4));
+// The transfer succeeds despite the user being blacklisted
+```
+
+### Final Output
+1. Function `owned` (line 16-18) has the access control issues. Reason: The `owned()` function sets the `owner` state variable to `msg.sender` but lacks any access control. Any external user can call this function to take ownership of the contract. Once owner, they can invoke owner-restricted functions like `mintTokens`, `burn`, and `blacklistAccount`.
+
+2. Function `transferFrom` (line 96-114) has the access control issues. Reason: The `transfer` function enforces blacklist checks (`!isblacklistedAccount[msg.sender]` and `!isblacklistedAccount[_to]`), but `transferFrom` does not check if `_from` or `_to` are blacklisted. This allows blacklisted accounts to bypass the blacklist restriction by using `transferFrom` (e.g., by approving another address to spend their tokens, or if someone approved a blacklisted address, etc.).

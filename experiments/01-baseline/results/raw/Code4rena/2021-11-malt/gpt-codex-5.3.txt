@@ -1,0 +1,57 @@
+Here are the **access control issues** I found in `Bonding.sol` (including inherited contracts in the flattened file):
+
+---
+
+### 1) `initialize(...)` — **unrestricted first-caller initialization**
+- **Function:** `Bonding.initialize`
+- **Location:** `Bonding.sol` (around the `initialize` function in `contract Bonding`)
+- **Issue:** The initializer is `external initializer` but has **no caller restriction** (no deployer check / factory check).  
+  If the proxy/instance is deployed and not initialized atomically, **any address can call `initialize` first** and set:
+  - `_timelock` (gets `TIMELOCK_ROLE`, `ADMIN_ROLE`, etc via `_adminSetup`)
+  - `initialAdmin`
+  - critical dependency addresses (`dao`, `miningService`, `dexHandler`, etc)
+
+#### PoC
+1. Deploy proxy pointing to `Bonding` implementation, but do not initialize in same tx.
+2. Attacker calls:
+   ```solidity
+   bonding.initialize(
+     attacker,        // _timelock
+     attacker,        // initialAdmin
+     maltAddr,
+     rewardAddr,
+     stakeAddr,
+     fakeDao,
+     fakeMining,
+     attackerOffering,
+     fakeDex,
+     fakeDataLab
+   );
+   ```
+3. Attacker now controls privileged roles and protocol wiring.
+
+---
+
+### 2) `grantRole(...)` / `revokeRole(...)` inherited from `AccessControl` allow privilege escalation to timelock powers
+- **Functions:** `AccessControl.grantRole`, `AccessControl.revokeRole` (inherited and externally callable on `Bonding`)
+- **Location:** `Bonding.sol` flattened `AccessControl` section (around `grantRole` / `revokeRole` definitions)
+- **Root cause location:** `Permissions._roleSetup` sets each role’s admin to `ADMIN_ROLE` (including `TIMELOCK_ROLE`)
+- **Issue:**  
+  `Permissions` intends sensitive actions to be timelock-only (`assignRole`, `removeRole`, withdrawals, etc), but because role admin for `TIMELOCK_ROLE` is `ADMIN_ROLE`, **any account with `ADMIN_ROLE` can directly call inherited `grantRole(TIMELOCK_ROLE, x)`** and gain timelock authority.
+
+This bypasses the intended restriction that “only timelock can assign roles”.
+
+#### PoC
+Assume `initialAdmin` has `ADMIN_ROLE` but not `TIMELOCK_ROLE`:
+```solidity
+// step 1: escalate
+bonding.grantRole(bonding.TIMELOCK_ROLE(), initialAdmin);
+
+// step 2: now timelock-only function succeeds
+bonding.emergencyWithdraw(token, initialAdmin);
+```
+Result: `ADMIN_ROLE` holder can self-upgrade to `TIMELOCK_ROLE` and execute timelock-only operations.
+
+---
+
+If you want, I can also provide **minimal remediation patches** for both issues (safe initializer pattern + role hierarchy hardening).

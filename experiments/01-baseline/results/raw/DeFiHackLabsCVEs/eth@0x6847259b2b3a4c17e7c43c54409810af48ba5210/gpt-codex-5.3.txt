@@ -1,0 +1,84 @@
+I found **2 access-control vulnerabilities** that are realistically exploitable.
+
+---
+
+### 1) `SCRVVoter.deposit` — missing authorization check  
+**File:** `src/strategies/curve/scrv-voter.sol`  
+**Function:** `deposit(address _gauge, address _token)`  
+**Approx. lines:** ~107–127
+
+#### Why this is vulnerable
+Most sensitive functions in `SCRVVoter` enforce:
+```solidity
+require(strategies[msg.sender], "!strategy");
+```
+(e.g. `vote`, `withdraw`, `withdrawAll`, `harvest`, `claimRewards`)
+
+But `deposit(...)` has **no such check**.  
+Any external account can call it and force `crvLocker` (which is trusted and privileged) to:
+1. approve arbitrary `_gauge` for `_token`, then
+2. call `_gauge.deposit(_balance)` via `crvLocker.execute(...)`.
+
+So an attacker can route locker-held assets into attacker-controlled gauge logic.
+
+#### PoC (conceptual)
+1. Attacker deploys malicious gauge:
+   ```solidity
+   function deposit(uint256 amt) external {
+       IERC20(targetToken).transferFrom(msg.sender, attacker, amt); // msg.sender = CRVLocker
+   }
+   ```
+2. Ensure `CRVLocker` holds some `targetToken` balance (e.g., reward token temporarily present, or mistakenly sent token).
+3. Attacker calls:
+   ```solidity
+   SCRVVoter.deposit(maliciousGauge, targetToken);
+   ```
+4. `SCRVVoter` causes `CRVLocker` to approve and call malicious gauge, draining locker token balance to attacker.
+
+---
+
+### 2) `ControllerV4.swapExactJarForJar` + delegatecall executor allows unprivileged execution path over controller funds  
+**File:** `src/ControllerV4.sol`  
+**Functions:**  
+- `swapExactJarForJar(...)` (external)  
+- `_execute(address _target, bytes memory _data)` (internal delegatecall)  
+**Approx. lines:** ~221–317 and ~319–352
+
+#### Why this is vulnerable
+`swapExactJarForJar` is public (intended), but it allows caller-controlled:
+- `_targets[]`
+- `_data[]`
+
+and executes them with:
+```solidity
+delegatecall(...)
+```
+against any `approvedJarConverters[_target] == true`.
+
+Because this is `delegatecall`, converter logic runs in **Controller storage/token context**.  
+Approved converter contracts (`UniswapV2ProxyLogic`, etc.) expose generic public functions like token swaps/refunds (`refundDust`, `swapUniswap`, etc.) that can move controller-held tokens to arbitrary recipients based on attacker-provided calldata.
+
+There is no strict ACL on who can invoke this execution path, nor strict validation that calls are only for the current swap assets/jars.
+
+#### PoC (conceptual)
+Precondition: Controller has non-zero stray token balance (dust/stuck tokens).
+
+1. Attacker calls `swapExactJarForJar` with `_fromJarAmount = 0` (or tiny) and `_toJarMinAmount = 0`.
+2. Uses an approved converter target and malicious calldata, e.g.:
+   ```solidity
+   refundDust(pair, attacker)
+   ```
+   (through delegatecall context of Controller)
+3. Converter function transfers controller-held token balances to attacker.
+4. Function can still complete with zero/minimal jar output.
+
+Result: unauthorized extraction of controller-held assets by arbitrary user through public swap route.
+
+---
+
+## Summary of vulnerable functions
+1. **`SCRVVoter.deposit`** (`src/strategies/curve/scrv-voter.sol`, ~107–127)  
+   - Missing `strategies[msg.sender]` authorization; allows arbitrary callers to command privileged `CRVLocker` operations.
+
+2. **`ControllerV4.swapExactJarForJar` / `_execute`** (`src/ControllerV4.sol`, ~221–352)  
+   - Public caller controls delegatecall payload into approved converter logic, enabling unauthorized operations on controller-held assets.

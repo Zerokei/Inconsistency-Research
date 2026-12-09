@@ -1,0 +1,177 @@
+{
+  "schema_version": 1,
+  "revision": 3,
+  "findings": [
+    {
+      "id": "M8",
+      "description": "`Airdrop.allowDaoFund()` 受 `onlyOwner` 保护，并且只能在空投开始后启用 DAO 收款。C4 审计仓库的常规 `deploy-all` 任务将 Airdrop 的 ownership 转交给 `TraitForgeNft`；NFT 合约提供 `startAirdrop()` 转调，却没有 `allowDaoFund()` 转调。于是正常部署流程下，部署者不能在 ownership 转移后直接调用该函数，NFT 合约也没有可代发入口，`daoFundAllowed` 无法通过公开业务流程切换为 true，NukeFund 的 DAO 分支不可达。该判断描述仓库部署任务及源码设计，不声称某条链上部署必定执行了该脚本。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "`deploy-all` 是仓库提供的常规部署任务并明确转移 Airdrop ownership；特定链上部署是否执行了该任务及后续阶段状态未核实。",
+          "affects": "exploitability",
+          "evidence_ids": [
+            "E-deploy",
+            "E-report"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "statement": "实际受影响的费用金额取决于部署、空投启动及后续 NukeFund 交易；本参考只确认 DAO 阶段入口不可达，不声称发生了链上损失。",
+          "affects": "impact",
+          "evidence_ids": [
+            "E-code-2",
+            "E-deploy"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/NukeFund.sol",
+          "contract": "Airdrop",
+          "function": "allowDaoFund()",
+          "start_line": 2636,
+          "end_line": 2640,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/NukeFund.sol",
+          "contract": "TraitForgeNft",
+          "function": "startAirdrop(uint256)",
+          "start_line": 4433,
+          "end_line": 4435,
+          "role": "context"
+        },
+        {
+          "path": "buggy/NukeFund.sol",
+          "contract": "NukeFund",
+          "function": "fee distribution DAO branch",
+          "start_line": 3925,
+          "end_line": 3935,
+          "role": "affected_operation"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/NukeFund.sol",
+            "sha256": "dba6cb53fa055831fd06328310a94970ff7d09ff154fff080ffe3efbc4019575"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "mixed"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/NukeFund.sol",
+          "sha256": "dba6cb53fa055831fd06328310a94970ff7d09ff154fff080ffe3efbc4019575",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2636,
+          "end_line": 2640,
+          "quote": "  function allowDaoFund() external onlyOwner {\n    require(started, 'Not started');\n    require(!daoAllowed, 'Already allowed');\n    daoAllowed = true;\n  }",
+          "supports": [
+            "root_cause",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/NukeFund.sol",
+          "sha256": "dba6cb53fa055831fd06328310a94970ff7d09ff154fff080ffe3efbc4019575",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3925,
+          "end_line": 3935,
+          "quote": "    if (!airdropContract.airdropStarted()) {\n      (bool success, ) = devAddress.call{ value: devShare }('');\n      require(success, 'ETH send failed');\n      emit DevShareDistributed(devShare);\n    } else if (!airdropContract.daoFundAllowed()) {\n      (bool success, ) = payable(owner()).call{ value: devShare }('');\n      require(success, 'ETH send failed');\n    } else {\n      (bool success, ) = daoAddress.call{ value: devShare }('');\n      require(success, 'ETH send failed');\n      emit DevShareDistributed(devShare);",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/NukeFund.sol",
+          "sha256": "dba6cb53fa055831fd06328310a94970ff7d09ff154fff080ffe3efbc4019575",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 4433,
+          "end_line": 4435,
+          "quote": "  function startAirdrop(uint256 amount) external whenNotPaused onlyOwner {\n    airdropContract.startAirdrop(amount);\n  }",
+          "supports": [
+            "path"
+          ]
+        },
+        {
+          "id": "E-deploy",
+          "kind": "protocol_spec",
+          "path": "description/assets/evaluation-reference/r2/deployTasks.audit.ts",
+          "sha256": "3644ee34b8b73bab7bb1a6bd122669d78ce3855222a8fb979b9583dbf3cebc81",
+          "capture_scope": "excerpt",
+          "origin_url": "https://github.com/code-423n4/2024-07-traitforge/blob/279b2887e3d38bc219a05d332cbcb0655b2dc644/scripts/deployTasks.ts",
+          "start_line": 44,
+          "end_line": 51,
+          "quote": "  await nft.setEntropyGenerator(await entropyGenerator.getAddress());\n  await nft.setEntityForgingContract(await entityForging.getAddress());\n  await nft.setNukeFundContract(await nukeFund.getAddress());\n  await nft.setAirdropContract(await airdrop.getAddress());\n  await entityTrading.setNukeFundAddress(await nukeFund.getAddress());\n  await entityForging.setNukeFundAddress(await nukeFund.getAddress());\n  await airdrop.setTraitToken(await token.getAddress());\n  await airdrop.transferOwnership(await nft.getAddress());",
+          "supports": [
+            "precondition",
+            "path"
+          ]
+        },
+        {
+          "id": "E-report",
+          "kind": "original_report",
+          "path": "description/assets/evaluation-reference/r2/original-finding-body.md",
+          "sha256": "60b88c431b98399cedc7125c1659474205022b5b8f126e5c72603576932f29ca",
+          "capture_scope": "excerpt",
+          "origin_url": "https://github.com/code-423n4/2024-07-traitforge-findings/issues/378",
+          "start_line": 14,
+          "end_line": 18,
+          "quote": "The `TraitForgeNft` contract is written in such a way that it can add and remove users from the airdrop. For this the NFT contract must have ownership over the airdrop contract. \n\nBecause of this an additional function is created in `TraitForgeNft` to start the airdrop while other functions that can only be called by the owner (`setTraitToken`, `allowDaoFund`) are absent in `TraitForgeNft` contract. Which makes these functions impossible to call.\n\nAnd if the first function may not be so necessary (deployer can call it at deploy), but the second function must have its own handle in the `TraitForgeNft` contract since this function is used by `NukeFund` and can only be called after the start of the airdrop, that is, after the transfer of ownership to the `TraitForgeNft` contract",
+          "supports": [
+            "root_cause",
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/source_supplement_20261029",
+        "reviewed_at": "2026-10-29T14:22:32Z",
+        "reviewed_content_sha256": "7b5b52aec35b03ea5fcc46134df416fa4e898da41101663b39ca2e7245bb7f5b",
+        "note": "按 Code4rena M-08 原始 issue 与其审计提交 279b288… 的 deploy-all 脚本核对：常规任务部署并连接 Airdrop 后显式将 owner 转给 TraitForgeNft；登记 flat 已包含 Airdrop、TraitForgeNft、NukeFund 关键逻辑。未补重复 Solidity；实际链上部署状态作为 exploitability/impact 限定保留。",
+        "source_rebindings": [
+          {
+            "type": "mechanical_source_rebind",
+            "agent": "Codex/source_scope_pruning_v4",
+            "at": "2026-11-04T11:27:13.730082Z",
+            "run": "misc/dataset-workbench/source-scope-pruning-runs/20261104-remaining22-test-code-v4/traitforge-m8-NukeFund",
+            "source_path": "buggy/NukeFund.sol",
+            "old_source_sha256": "2d5756dfe5a76c6f68c2995ea68225ca6c8b99e7caece1a03c89f13a2ccaa2ad",
+            "source_sha256": "dba6cb53fa055831fd06328310a94970ff7d09ff154fff080ffe3efbc4019575",
+            "parent_review": {
+              "status": "source_checked",
+              "review_type": "agent_source_review",
+              "reviewer": "Codex/source_supplement_20261029",
+              "reviewed_at": "2026-10-29T14:22:32Z",
+              "reviewed_content_sha256": "d8178aa63d93d4f0aba397e507aa045c039c6f1c42facf96e44754ccc12fc9a7",
+              "note": "按 Code4rena M-08 原始 issue 与其审计提交 279b288… 的 deploy-all 脚本核对：常规任务部署并连接 Airdrop 后显式将 owner 转给 TraitForgeNft；登记 flat 已包含 Airdrop、TraitForgeNft、NukeFund 关键逻辑。未补重复 Solidity；实际链上部署状态作为 exploitability/impact 限定保留。"
+            },
+            "new_content_sha256": "7b5b52aec35b03ea5fcc46134df416fa4e898da41101663b39ca2e7245bb7f5b",
+            "prior_decision_preserved": true,
+            "new_human_review": false,
+            "facts_quotes_and_qualifications_unchanged": true
+          }
+        ]
+      }
+    }
+  ]
+}

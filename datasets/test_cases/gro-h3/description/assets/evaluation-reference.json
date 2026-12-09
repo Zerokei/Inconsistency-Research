@@ -1,0 +1,152 @@
+{
+  "schema_version": 1,
+  "revision": 2,
+  "findings": [
+    {
+      "id": "H-03",
+      "description": "distributeStrategyGainLoss() 以 msg.sender 查 vaultIndexes 判断其是否为已登记策略金库，但条件使用 OR：默认索引 0 也能通过检查。未登记地址随后在 Solidity 0.6.12 下执行 index - 1 并回绕，进入后续 Curve/PnL 分支伪造 gain/loss 记账；具体奖励或资产效果还取决于分支及协议费条件。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "已核对登记写入、错误布尔条件和编译器版本语义；奖励铸造金额/实际损失依赖运行状态，不作已发生断言。",
+          "affects": "impact",
+          "evidence_ids": [
+            "E-code-1",
+            "E-analysis"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/Controller.sol",
+          "contract": "Controller",
+          "function": "distributeStrategyGainLoss(uint256,uint256)",
+          "start_line": 1686,
+          "end_line": 1694,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/Controller.sol",
+          "contract": "Controller",
+          "function": "setVault(uint256,address)",
+          "start_line": 1468,
+          "end_line": 1473,
+          "role": "context"
+        },
+        {
+          "path": "buggy/Controller.sol",
+          "contract": "Controller",
+          "function": "distributeStrategyGainLoss(uint256,uint256)",
+          "start_line": 1686,
+          "end_line": 1713,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/Controller.sol",
+          "contract": "PnL",
+          "function": "distributeStrategyGainLoss(uint256,uint256,address)",
+          "start_line": 3969,
+          "end_line": 4008,
+          "role": "affected_operation"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/Controller.sol",
+            "sha256": "f38fce0925d47844aa4fe6323f6edb68a948263dc69b05e2f01b83f922651b0e"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/Controller.sol",
+          "sha256": "f38fce0925d47844aa4fe6323f6edb68a948263dc69b05e2f01b83f922651b0e",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1686,
+          "end_line": 1694,
+          "quote": "    function distributeStrategyGainLoss(uint256 gain, uint256 loss) external override {\n        uint256 index = vaultIndexes[msg.sender];\n        require(index > 0 || index <= N_COINS + 1, \"!VaultAdaptor\");\n        IPnL ipnl = IPnL(pnl);\n        IBuoy ibuoy = IBuoy(buoy);\n        uint256 gainUsd;\n        uint256 lossUsd;\n        index = index - 1;\n        if (index < N_COINS) {",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/Controller.sol",
+          "sha256": "f38fce0925d47844aa4fe6323f6edb68a948263dc69b05e2f01b83f922651b0e",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1468,
+          "end_line": 1473,
+          "quote": "    function setVault(uint256 index, address vault) external onlyOwner {\n        require(vault != address(0), \"setVault: 0x\");\n        require(index < N_COINS, \"setVault: !index\");\n        underlyingVaults[index] = vault;\n        vaultIndexes[vault] = index + 1;\n        emit LogNewVault(index, vault);",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/Controller.sol",
+          "sha256": "f38fce0925d47844aa4fe6323f6edb68a948263dc69b05e2f01b83f922651b0e",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1686,
+          "end_line": 1713,
+          "quote": "    function distributeStrategyGainLoss(uint256 gain, uint256 loss) external override {\n        uint256 index = vaultIndexes[msg.sender];\n        require(index > 0 || index <= N_COINS + 1, \"!VaultAdaptor\");\n        IPnL ipnl = IPnL(pnl);\n        IBuoy ibuoy = IBuoy(buoy);\n        uint256 gainUsd;\n        uint256 lossUsd;\n        index = index - 1;\n        if (index < N_COINS) {\n            if (gain > 0) {\n                gainUsd = ibuoy.singleStableToUsd(gain, index);\n            } else if (loss > 0) {\n                lossUsd = ibuoy.singleStableToUsd(loss, index);\n            }\n        } else {\n            if (gain > 0) {\n                gainUsd = ibuoy.lpToUsd(gain);\n            } else if (loss > 0) {\n                lossUsd = ibuoy.lpToUsd(loss);\n            }\n        }\n        ipnl.distributeStrategyGainLoss(gainUsd, lossUsd, reward);\n        // Check if curve spot price within tollerance, if so update them\n        if (ibuoy.updateRatios()) {\n            // If the curve ratios were successfully updated, realize system price changes\n            ipnl.distributePriceChange(_totalAssets());\n        }\n    }",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-4",
+          "kind": "source",
+          "path": "buggy/Controller.sol",
+          "sha256": "f38fce0925d47844aa4fe6323f6edb68a948263dc69b05e2f01b83f922651b0e",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3969,
+          "end_line": 4008,
+          "quote": "    function distributeStrategyGainLoss(\n        uint256 gain,\n        uint256 loss,\n        address reward\n    ) external override {\n        require(msg.sender == controller, \"!Controller\");\n        uint256 lastGA = lastGvtAssets;\n        uint256 lastPA = lastPwrdAssets;\n        uint256 performanceBonus;\n        uint256 gvtAssets;\n        uint256 pwrdAssets;\n        int256 investPnL;\n        if (gain > 0) {\n            (gvtAssets, pwrdAssets, performanceBonus) = handleInvestGain(lastGA, lastPA, gain, reward);\n            if (performanceBonus > 0) {\n                gvt.mint(reward, gvt.factor(gvtAssets), performanceBonus);\n                gvtAssets = gvtAssets.add(performanceBonus);\n            }\n\n            lastGvtAssets = gvtAssets;\n            lastPwrdAssets = pwrdAssets;\n            investPnL = int256(gain);\n        } else if (loss > 0) {\n            (lastGvtAssets, lastPwrdAssets) = handleLoss(lastGA, lastPA, loss);\n            investPnL = -int256(loss);\n        }\n\n        emit LogPnLExecution(\n            0,\n            investPnL,\n            investPnL,\n            0,\n            0,\n            performanceBonus,\n            lastGA,\n            lastPA,\n            lastGvtAssets,\n            lastPwrdAssets\n        );\n    }",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "bc47a4b9d14d8cdf3a4d1955a086c604f92f36c0dfddceaf3602f776aaa7b2aa",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "index 来自 vaultIndexes[msg.sender]，管理员登记的非零索引代表调用者的金库资格，范围检查因此承担授权职责。条件使用 index > 0 || index <= N_COINS + 1，任何未登记地址的 index = 0 都会因第二项为真而通过。随后 index = index - 1 在本审计版本的 Solidity 0.6.12 下回绕成 uint256 最大值，不会自动回滚。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/source_scope_pruning_v1",
+        "reviewed_at": "2026-10-31T14:34:32.595964Z",
+        "reviewed_content_sha256": "8a1d3352ac8db0729f458f48f8f26f8a44e728ae374c960ba9a8380e228ffb40",
+        "note": "仅删除已明确排除的 Mock 源码段并重绑行号/哈希；原漏洞事实和引文不变。"
+      }
+    }
+  ]
+}

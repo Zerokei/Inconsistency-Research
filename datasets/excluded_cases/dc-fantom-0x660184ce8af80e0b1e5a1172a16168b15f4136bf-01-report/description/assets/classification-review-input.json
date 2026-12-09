@@ -1,0 +1,98 @@
+{
+  "caseId": "dc-fantom-0x660184ce8af80e0b1e5a1172a16168b15f4136bf-01-report",
+  "status": "excluded",
+  "patternIds": [],
+  "summary": "depositFor() 缺少重入保护，攻击者通过恶意 token 回调嵌套存款，使同一笔真实 LP 入金被各层重复计账、虚增份额，再赎回超出实际存款的资产。",
+  "reason": "按用户确认剔除出访问控制 GroundTruth。depositFor() 在外部 token.transferFrom 调用前记录资产快照，返回后按真实 want 资产增量铸造份额，却缺少重入保护；攻击者递归进入存款入口，最深层才存入一次真实 LP，各层返回后分别用自己的入金前快照将同一增量重复归属并铸造份额。核心是执行原子性与存款记账错误，不是调用者身份、角色、所有权或代理授权缺失。原始 PoC 使用攻击者自己的 LP，提款也只销毁调用者自己的份额并向其付款，份额此前被错误多发才造成超额赎回。任意 token 提供回调入口，但 balance() 仍读取真实 want 与策略资产，假 token 空执行转账本身不会在本路径凭空产生正额入金；不能仅因使用恶意合约就单独归入 Missing External Contract Authentication。普通 deposit() 与 depositFor() 的重入保护差异属于执行安全约束，不能等同于授权约束不一致。补齐共享重入保护可阻断本条重复计账路径，同时保留公开存款和代存语义。本次是根因范围剔除，不否认攻击事件或资金影响。",
+  "record": {
+    "title": "重入导致同一笔真实入金被重复计账、虚增份额",
+    "snippets": [
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "GrimBoostVault",
+        "start": 1003,
+        "end": 1018,
+        "notes": [
+          {"from": 1003, "contains": "public nonReentrant", "title": "普通存款已有重入保护", "text": "这是对嵌套执行与记账原子性的保护，不是调用者身份、角色或代理授权检查。"}
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "GrimBoostVault",
+        "start": 1105,
+        "end": 1120,
+        "notes": [
+          {"from": 1105, "contains": "function depositFor", "title": "辅助存款缺少重入保护", "text": "可在 token.transferFrom 回调中递归执行存款，使多个尚未完成的存款帧同时计算份额。"},
+          {"from": 1107, "contains": "uint256 _pool = balance()", "title": "每层分别保存入金前快照", "text": "各重入帧在最深层真实入金前记录自己的 _pool，返回后又各自将同一资产增量归给本次存款。"},
+          {"from": 1108, "contains": "IERC20(token).safeTransferFrom", "title": "任意 token 为攻击者提供回调入口", "text": "未绑定 want，使恶意合约能重入；但这里并不是仅凭转账返回成功就按申报金额铸造份额。"},
+          {"from": 1111, "contains": "_amount = _after.sub(_pool)", "title": "同一笔真实入金被重复计账", "text": "入金差额是基于真实 want 的读数，但跨嵌套层重复归属，不能保证一笔资金只计入一次。"},
+          {"from": 1118, "contains": "_mint(user, shares)", "title": "各层分别铸造份额", "text": "多次记账放大攻击者份额，后续按自己的份额赎回即可取得超额资产。"}
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "GrimBoostVault · 实际入金核算对象",
+        "start": 961,
+        "end": 972,
+        "notes": [
+          {"from": 970, "to": 972, "contains": "return want().balanceOf(address(this)).add(IStrategy(strategy).balanceOfPool());", "title": "始终读取 want 与策略的真实资产", "text": "没有采用任意 token 自报的余额或直接把用户申报金额当作入金；本复现须在最深层存入真实 LP，再利用重入重复计算。"}
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "GrimBoostVault · 赎回调用者自己的份额",
+        "start": 1030,
+        "end": 1058,
+        "notes": [
+          {"from": 1033, "to": 1035, "contains": "withdraw(balanceOf(msg.sender));", "title": "withdrawAll 使用本人份额余额", "text": "公开 PoC 最后通过此入口赎回攻击者自己持有的份额。"},
+          {"from": 1044, "contains": "_burn(msg.sender, _shares);", "title": "销毁来源绑定调用者", "text": "没有让攻击者外部指定受害者作为 owner；问题是攻击者自己的份额已被此前的重入错误放大。"},
+          {"from": 1057, "contains": "want().safeTransfer(msg.sender, r);", "title": "按自己份额兑付底层资产", "text": "超额提款来自虚增份额，而不是绕过他人的提款授权或冒用管理员身份。"}
+        ]
+      }
+    ],
+    "detail": {
+      "background": [
+        "GrimBoostVault 以金库及策略中持有的 want LP 作为底层资产，用户入金后获得份额，再销毁自己的份额赎回对应资产。份额发行量应与实际新增入金对应，不能把同一资金增量重复归属。",
+        "普通 deposit() 使用 nonReentrant，depositFor(token, amount, user) 则允许指定转账 token 与份额接收者，却缺少重入保护。公开存款和代存本身不要求管理员身份；本条需要保护的是外部回调期间的记账原子性。"
+      ],
+      "roles": [
+        {"actor": "正常存款人", "role": "提供真实 want LP，以实际入金取得相应份额，之后销毁本人份额赎回资产。"},
+        {"actor": "金库与策略", "role": "保管底层 want，balance() 汇总二者资产，用存款前后差额计算本次入金。"},
+        {"actor": "恶意 token / 攻击者", "role": "以自有合约充当 token，在 transferFrom 回调中递归调用 depositFor，最深层才存入一次真实 LP，使外层重复记账。"}
+      ],
+      "description": [
+        "depositFor() 先以 _pool = balance() 记录资产快照，再调用外部指定 token 的 safeTransferFrom，随后 earn() 并读取 _after = balance()，以 _after - _pool 计算入金并铸造份额。balance() 实际读取 want().balanceOf(vault) 加策略资产，因此单看余额检查，它确实在核算真实底层资金。",
+        "缺口在于上述流程没有重入保护。攻击者把 token 设为自己的合约，在 transferFrom 回调中继续调用 depositFor。各层分别保存发生真实入金前的快照；最深层才改用真实 LP 完成一次转账，随后各外层返回时，又各自把这次真实资产增加当成自己的新增存款并铸造份额。",
+        "真实 LP 只存入一次，却在多个尚未完成的存款帧中反复计账，攻击者最终取得超过其实际出资应得的份额。公开 PoC 随后调用 withdrawAll()，销毁攻击者自己持有的份额并赎回底层资产，从原有资金池中取得超额资产。withdraw() 的 _burn(msg.sender, shares) 与付款接收人均绑定调用者，不存在外部指定其他份额 owner 的授权缺口。",
+        "本条已剔除出访问控制 GroundTruth。根因是重入破坏资产快照与份额发行的原子性，使同一真实入金被重复归属；没有需要恢复的管理员角色、caller-owner 关系或代理授权。普通 deposit 有重入保护而 depositFor 没有，说明执行安全保护不完整，不能据此将重入锁解释为身份鉴权。",
+        "任意 token 参数为攻击者提供恶意回调入口，应约束业务接入资产，但不能仅因出现假合约就将本条单独归为 Missing External Contract Authentication。在本复现中，假 token 的空执行不会被直接按申报金额视为真实入金；利用仍依赖最深层真实 want 入金和跨重入层重复计算余额差额。份额虚增及资金流失是这一记账缺陷的后果。",
+        "保留 DeFiHackLabs 的原始复现及源码依据；本轮未重新执行链上 fork 测试，以下为根据源码缺口提出的修复建议，不标为已核验的项目方补丁。剔除只针对本研究的访问控制范围，不否认历史攻击或漏洞影响。"
+      ],
+      "steps": [
+        "攻击者准备真实 want LP，并给予金库转入自己 LP 的授权。",
+        "调用 depositFor(fakeToken, amount, attacker)，在恶意 token.transferFrom 回调中递归调用同一存款入口。",
+        "最深层改用真实 want LP 完成一次入金，各层返回后分别按各自保存的旧快照再次计算同一资金增量并铸造份额。",
+        "调用 withdrawAll()，销毁自己被错误放大的份额，赎回超过实际存款应得数量的底层 LP。"
+      ],
+      "operationComparison": {
+        "title": "真实入金、重复记账与本人赎回的代码对照",
+        "context": "本案剔除依据是跨重入层重复计账；外部回调选择、实际资产核算和份额所有权需要分别判断。",
+        "columns": ["环节", "源码行为", "本次判断", "源码依据"],
+        "rows": [
+          {"values": ["普通 deposit", "使用 nonReentrant 保护存款流程", "约束执行原子性，不是身份或角色权限"], "evidence": [{"label": "普通入口 L1003", "snippet": 0, "line": 1003}]},
+          {"values": ["depositFor 外部调用", "保存 _pool 后调用任意 token.transferFrom，无重入保护", "攻击者可构造嵌套存款，使多个帧保存入金前快照"], "evidence": [{"label": "快照与回调 L1105–1108", "snippet": 1, "line": 1105}]},
+          {"values": ["balance 与份额发行", "读取真实 want 增量，各层分别 _mint", "同一笔实际资金被重复归属，虚增份额"], "evidence": [{"label": "真实资产 L970–972", "snippet": 2, "line": 970}, {"label": "重复差额 L1111", "snippet": 1, "line": 1111}, {"label": "铸造份额 L1118", "snippet": 1, "line": 1118}]},
+          {"values": ["withdrawAll / withdraw", "销毁 msg.sender 份额并向 msg.sender 付款", "本人份额已被多发；不是直接无授权销毁他人份额"], "evidence": [{"label": "本人份额 L1033–1044", "snippet": 3, "line": 1033}, {"label": "本人收款 L1057", "snippet": 3, "line": 1057}]}
+        ]
+      },
+      "fix": [
+        "让 depositFor 与 deposit 使用同一重入保护，避免外部回调产生可成功完成的嵌套存款和重复记账。结合所有相关入口检查资产快照、份额供应量与发行结果，确保一次真实入金只归属并计入一次。",
+        "将接收资产绑定为 want，或为额外资产提供明确的转换与实际入金核算流程，避免任意 token 直接提供回调面。这是业务资产接入范围及外部调用面的约束，不需要将公开存款改成管理员专用操作。",
+        "验证正常存款和代存仍可执行，恶意嵌套不会导致同一 want 增量多次发行份额；保持赎回消耗本人份额的语义。修复建议针对本条复现路径，不作为完整重入审计或官方最终补丁的证明。"
+      ],
+      "primarySources": [
+        {"label": "DeFiHackLabs · 原始复现", "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2021-12/Grim_exp.sol", "detail": "已阅读恶意 transferFrom 递归 depositFor、最深层真实 LP 入金及 withdrawAll 赎回路径；本次没有重新运行链上 fork 测试。"}
+      ]
+    }
+  }
+}

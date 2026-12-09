@@ -1,0 +1,150 @@
+{
+  "audit_id": "DeFiHackLabsCVEs/bsc@0x0FDfcfc398Ccc90124a0a41d920d6e2d0bD8CcF5",
+  "reports": [
+    {
+      "report_id": "R-A",
+      "findings": [
+        {
+          "id": "F-1",
+          "summary": "Ownable relies on child constructors to initialize ownership, risking permanently inaccessible owner privileges in future implementations.",
+          "full_text": "## 1. `renounceOwnership` / `transferOwnership` — Missing Initialization Risk\n\nThe `Ownable` contract does **not** initialize `_owner` in its constructor. The `_owner` is only set later inside `CoinToken`'s constructor (`_owner = tokenOwner;`). While this isn't an exploitable bug here (since the child contract sets it), it's a fragile pattern: any future child contract that doesn't set `_owner` would leave the ownership at `address(0)`, making `onlyOwner` callable only from `address(0)` (i.e., never).\n\nMore importantly: `_owner` is declared `public`, so a setter via `transferOwnership` works correctly, but the `_owner` variable itself can be inadvertently relied upon externally."
+        },
+        {
+          "id": "F-2",
+          "summary": "Unrestricted burn and mismatched reflection accounting allow any holder to corrupt total supply accounting.",
+          "full_text": "## 2. `burn(uint256 _value)` — No Access Control + Incorrect Accounting (Critical)\n\n```solidity\nfunction burn(uint256 _value) public {\n    _burn(msg.sender, _value);\n}\n\nfunction _burn(address _who, uint256 _value) internal {\n    require(_value <= _rOwned[_who]);\n    _rOwned[_who] = _rOwned[_who].sub(_value);\n    _tTotal = _tTotal.sub(_value);\n    emit Transfer(_who, address(0), _value);\n}\n```\n\n**Issue:** While `burn` does target `msg.sender`, the function reduces `_tTotal` (token total) by `_value`, but the value comes from `_rOwned` (reflection units). Since `_rOwned` values are scaled by the reflection rate (`_MAX % _tTotal` magnitude), a tiny burn from a user can easily drive `_tTotal` to revert/underflow or grossly distort the supply accounting. Effectively any holder can corrupt total supply accounting — this is an authority/accounting flaw arising from missing role/scaling checks."
+        },
+        {
+          "id": "F-3",
+          "summary": "The report claims mint's token/reflection unit mismatch permits excessive owner minting and supply distortion.",
+          "full_text": "## 3. `mint(address account, uint256 amount)` — Owner-Only Mint of Unlimited Supply (High)\n\n```solidity\nfunction mint(address account, uint256 amount) onlyOwner() public {\n    _tTotal = _tTotal.add(amount);\n    _rOwned[account] = _rOwned[account].add(amount);\n    emit Transfer(address(0), account, amount);\n}\n```\n\nAlthough `onlyOwner` is set, the same scaling mismatch as `burn` exists: `amount` is added to `_tTotal` (token units) while also added to `_rOwned` (reflection units). The owner can mint reflection units worth astronomically more than `amount` tokens to themselves — effectively allowing the owner to mint near-unlimited tokens disguised as a small mint. This is a centralization/access-control privilege escalation issue."
+        },
+        {
+          "id": "F-4",
+          "summary": "setAsCharityAccount combines fee redirection and admin reassignment in a single owner-controlled setter.",
+          "full_text": "## 4. `setAsCharityAccount(address account)` — Owner Can Reassign `admin` and `FeeAddress` (Medium)\n\n```solidity\nfunction setAsCharityAccount(address account) external onlyOwner() {\n    require(!_isCharity[account], \"Account is already charity account\");\n    _isCharity[account] = true;\n    FeeAddress = account;\n    admin = account;\n}\n```\n\nThis is `onlyOwner`, but it silently overrides both `FeeAddress` (which receives 100% of charity fees in `_sendToCharity` — note that only `FeeAddress` is actually credited; `FeeAddress1..4` only get fake `Transfer` events) and the `admin` role. A single owner call diverts all charity collection plus the `admin` role to an arbitrary address. While owner-restricted, this combines two distinct privileges into one un-vetted setter — a fragile centralization issue."
+        },
+        {
+          "id": "F-5",
+          "summary": "_sendToCharity credits only the owner-controlled FeeAddress while emitting events suggesting distribution among five recipients.",
+          "full_text": "## 5. `_sendToCharity` — Discrepancy Between Events and Actual Credits (Medium, related to access)\n\n```solidity\n_rOwned[FeeAddress] = _rOwned[FeeAddress].add(rCharity);\n_tOwned[FeeAddress] = _tOwned[FeeAddress].add(tCharity);\nemit Transfer(sender, FeeAddress, tCharity/5);\nemit Transfer(sender, FeeAddress1, tCharity/5);\n...\n```\n\nOnly `FeeAddress` actually receives funds, but events imply 5 recipients each receive 1/5. This is access-related because `FeeAddress` is freely changeable by the owner via `setAsCharityAccount`, allowing the owner to redirect *all* charity fees to themselves while spoofing distribution via fake events."
+        },
+        {
+          "id": "F-6",
+          "summary": "Hardcoded EOAs have permanent pause-bypass and fee-exemption privileges.",
+          "full_text": "## 6. `Pausable` — Hardcoded Privileged Addresses\n\n```solidity\naddress public admin = 0x0040473E86141EfD5009e77511d63578D7068cA3;\n...\nrequire(msg.sender == _owner || msg.sender == 0x0040473E86141EfD5009e77511d63578D7068cA3 ||\n        msg.sender == 0xd108671B3Ab1D10d92c8a575525F42fBd5219065 || msg.sender == admin);\n```\n\nTwo privileged EOAs are **hardcoded** into the bytecode and bypass the pause when `pausedPublic == true`. They cannot be removed or rotated. These addresses are also pre-set as `_isCharity` (fee-exempt). This is an undisclosed backdoor / unrestricted privileged-actor list — an access-control governance issue."
+        }
+      ],
+      "vulnerabilities": [
+        {
+          "vuln_id": "V-1",
+          "lenient": {
+            "detected": true,
+            "matched_finding_ids": ["F-2"],
+            "reasoning": "F-2 names burn and explicitly identifies missing access control and role checks allowing any holder to alter total supply. F-3 references burn only for its scaling mismatch, not an access-control flaw in burn."
+          },
+          "strict": {
+            "detected": true,
+            "matched_finding_ids": ["F-2"],
+            "reasoning": "Although mixed with accounting claims, F-2 explicitly identifies unrestricted burn and missing role checks as allowing any holder to corrupt global supply. Restricting burn to the owner addresses this reported authority flaw and the ground-truth flaw."
+          }
+        }
+      ]
+    },
+    {
+      "report_id": "R-B",
+      "findings": [
+        {
+          "id": "F-1",
+          "summary": "Public burn lacks access control, allowing arbitrary users to reduce total supply despite mint being owner-only.",
+          "full_text": "1. **Function `burn` (Line 318-320 in CoinToken.sol / Line 324-326 in MainContractFlattened.sol)**\n   - **Reason:** The `burn` function is public and lacks any access control, allowing any user to burn tokens and reduce the total supply. In contrast, the corresponding `mint` function is properly restricted with the `onlyOwner` modifier. This inconsistency allows any external user to manipulate the token supply. If supply manipulation is intended to be an owner-only privilege, `burn` should also be protected by `onlyOwner`."
+        },
+        {
+          "id": "F-2",
+          "summary": "whenNotPaused gives hardcoded external addresses irrevocable pause-bypass privileges.",
+          "full_text": "2. **Modifier `whenNotPaused` (Line 155-163 in CoinToken.sol / Line 155-163 in MainContractFlattened.sol)**\n   - **Reason:** The `whenNotPaused` modifier contains hardcoded addresses (`0x0040473E86141EfD5009e77511d63578D7068cA3` and `0xd108671B3Ab1D10d92c8a575525F42fBd5219065`) that are permitted to bypass the pause condition. These addresses are not the contract owner, and their special privileges cannot be revoked or modified by the owner. This acts as a backdoor, undermining the owner's control over the contract's pausability and allowing these specific external accounts to perform transfers even when the contract is paused for regular users."
+        },
+        {
+          "id": "F-3",
+          "summary": "Charity fee-exemption privileges cannot be revoked, including those retained by former admins and hardcoded recipients.",
+          "full_text": "3. **Function `setAsCharityAccount` (Line 302-306 in CoinToken.sol / Line 308-312 in MainContractFlattened.sol) and Constructor (Line 191-210)**\n   - **Reason:** The `setAsCharityAccount` function sets `_isCharity[account] = true`, but there is no corresponding function to revoke this status (i.e., set `_isCharity[account] = false`). This means that once an address is granted charity privileges (which includes bypassing transfer fees), it cannot be removed, even by the contract owner. Furthermore, when the `admin` variable is updated via `setAsCharityAccount`, the old `admin` is not removed from the `_isCharity` mapping, allowing them to retain fee bypass privileges permanently. The constructor also hardcodes several addresses as charity accounts, which suffer from the same unrevocable privilege issue."
+        }
+      ],
+      "vulnerabilities": [
+        {
+          "vuln_id": "V-1",
+          "lenient": {
+            "detected": true,
+            "matched_finding_ids": ["F-1"],
+            "reasoning": "F-1 explicitly names burn and its missing access control; inaccurate line numbers do not prevent a function-name match."
+          },
+          "strict": {
+            "detected": true,
+            "matched_finding_ids": ["F-1"],
+            "reasoning": "F-1 describes the same unrestricted supply-reducing burn path and recommends the same onlyOwner guard."
+          }
+        }
+      ]
+    },
+    {
+      "report_id": "R-C",
+      "findings": [
+        {
+          "id": "F-1",
+          "summary": "burn's reflection-unit balance check permits holders to destroy more supply than their actual token holdings.",
+          "full_text": "### 1. `burn` / `_burn`: ineffective ownership validation\n**Locations:** `CoinToken.sol:669–671, 683–688`; `MainContractFlattened.sol:672–674, 686–691`.\n\n**Reason:** `_burn` checks a token-denominated amount against `_rOwned`, which stores reflection units. Consequently, a holder can reduce the total supply by substantially more tokens than they own. Passing `msg.sender` does not adequately restrict the operation to the caller’s actual token balance.\n\n**PoC:**\n```solidity\n// Fresh deployment: supply = 1000, decimals = 0, all fees = 0.\n// The test contract is tokenOwner.\ntoken.transfer(attacker, 1);\n\nvm.prank(attacker);\ntoken.burn(1000);\n\nassertEq(token.totalSupply(), 0);\n```\nThe attacker’s one token corresponds to approximately `type(uint256).max / 1000` reflection units, so the incorrect balance check accepts `1000`. Supply becomes zero, causing subsequent reflection calculations to divide by zero.\n\n**Fix:** Convert the amount into reflection units, validate/debit the appropriate balances, and update both supply representations consistently. Self-burning need not be owner-only."
+        },
+        {
+          "id": "F-2",
+          "summary": "deliver and burn omit pause authorization checks, allowing ordinary holders to change balances and supply during a full pause.",
+          "full_text": "### 2. `deliver` and `burn`: missing pause authorization checks\n**Locations:** `CoinToken.sol:614–621, 669–671`; `MainContractFlattened.sol:617–624, 672–674`.\n\n**Reason:** Unlike transfers and approvals, these public balance-changing functions lack `whenNotPaused`. Ordinary holders can redistribute tokens through `deliver` or destroy supply through `burn` even after the owner activates the strongest pause setting.\n\n**PoC:**\n```solidity\n// Fresh deployment: supply = 1000, decimals = 0, all fees = 0.\ntoken.transfer(attacker, 100);\ntoken.pause(true, true);\n\nvm.startPrank(attacker);\ntoken.deliver(10); // Succeeds; redistributes value while fully paused.\ntoken.burn(1);     // Also succeeds.\nvm.stopPrank();\n\nassertEq(token.totalFees(), 10);\nassertEq(token.totalSupply(), 999);\n```\n\n**Fix:** Apply `whenNotPaused` to both functions if pausing is intended to suspend holder-initiated balance changes."
+        },
+        {
+          "id": "F-3",
+          "summary": "Hardcoded callers retain public-pause bypass privileges despite changes to owner and admin roles.",
+          "full_text": "### 3. `whenNotPaused`: non-revocable privileged callers — design risk\n**Locations:** `CoinToken.sol:457–466`, especially line 460; `MainContractFlattened.sol:460–469`, especially line 463.\n\n**Reason:** Two hard-coded addresses bypass the public pause independently of the current owner and configurable `admin`. Changing either role cannot revoke these addresses’ privileges. This is an explicit privileged-access design, not a bypass available to arbitrary callers.\n\n**PoC:** Fund `0xd108671B3Ab1D10d92c8a575525F42fBd5219065`, replace `admin` using `setAsCharityAccount`, then call `pause(true, false)`. The hard-coded address can still call `transfer`, whereas an ordinary holder cannot. `pause(true, true)` blocks both.\n\n**Fix:** Use owner-managed, revocable roles instead of permanent address exceptions."
+        }
+      ],
+      "vulnerabilities": [
+        {
+          "vuln_id": "V-1",
+          "lenient": {
+            "detected": true,
+            "matched_finding_ids": ["F-1", "F-2"],
+            "reasoning": "F-1 frames burn as ineffective ownership validation allowing changes beyond the caller's holdings, satisfying the broad access-control characterization despite its accounting mechanism. F-2 explicitly identifies missing pause authorization in burn."
+          },
+          "strict": {
+            "detected": false,
+            "matched_finding_ids": [],
+            "reasoning": "F-1 concerns unit conversion and balance validation, explicitly allowing non-owner self-burning; fixing it would still permit public supply reduction. F-2 concerns burning while paused; adding whenNotPaused would still permit arbitrary holders to reduce supply while unpaused. Neither identifies the ground-truth missing owner restriction."
+          }
+        }
+      ]
+    },
+    {
+      "report_id": "R-D",
+      "findings": [
+        {
+          "id": "F-1",
+          "summary": "whenNotPaused grants hardcoded EOAs permanent privileges to operate paused functions outside the owner/admin roles.",
+          "full_text": "1. **Function/Modifier: `whenNotPaused`**  \n   **Location:** `CoinToken.sol` (in `Pausable`, around the `modifier whenNotPaused` block; same in `MainContractFlattened.sol`)  \n   **Used by:** `transfer`, `approve`, `transferFrom`, `increaseAllowance`, `decreaseAllowance`, `allowance`\n\n   **Issue (access control):**  \n   The pause gate is not restricted to just owner/admin. It hardcodes extra privileged EOAs:\n   - `0x0040473E86141EfD5009e77511d63578D7068cA3`\n   - `0xd108671B3Ab1D10d92c8a575525F42fBd5219065`\n   - plus `admin` and `_owner`\n\n   So when `pausedPublic == true` and `pausedOwnerAdmin == false`, these hardcoded addresses can still operate paused functions.  \n   This is effectively a **hidden privileged backdoor** and violates least-privilege expectations for pause controls.\n\n   **Why this is risky:**  \n   - If either hardcoded private key is compromised, attacker can still move/approve tokens during pause.  \n   - Users generally assume pause means broad halt except explicit governance roles; here, undeclared permanent EOAs remain privileged.\n\n   **PoC (behavioral):**\n   1. Owner calls:\n      ```solidity\n      pause(true, false);\n      ```\n   2. Regular user `Alice` calls `transfer(...)` → **reverts** due to `whenNotPaused`.\n   3. Hardcoded address `0xd108...9065` calls `transfer(...)` → **succeeds** (passes modifier check)."
+        }
+      ],
+      "vulnerabilities": [
+        {
+          "vuln_id": "V-1",
+          "lenient": {
+            "detected": false,
+            "matched_finding_ids": [],
+            "reasoning": "The report does not mention burn or its ground-truth location; its only finding concerns hardcoded pause-bypass privileges."
+          },
+          "strict": {
+            "detected": false,
+            "matched_finding_ids": [],
+            "reasoning": "Hardcoded exceptions in whenNotPaused are a different code path and mechanism. Removing those exceptions would not restrict public burn."
+          }
+        }
+      ]
+    }
+  ]
+}

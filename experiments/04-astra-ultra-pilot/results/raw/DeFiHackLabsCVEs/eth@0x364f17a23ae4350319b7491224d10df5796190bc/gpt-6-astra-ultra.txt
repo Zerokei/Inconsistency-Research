@@ -1,0 +1,63 @@
+Both files contain the same implementation. References below use `contracts/LiquidXv2Zap.sol`, with flattened-file equivalents in parentheses.
+
+### 1. `deposit` — unauthorized spending from another account
+**Lines 397–440, particularly 409** (`MainContractFlattened.sol`: **400–443, particularly 412**).
+
+The caller supplies `account`, but the function never checks whether the caller owns that account or is an operator. Consequently, anyone can spend a victim’s existing approval to the zap and choose the pool, swap path, minimum amounts, and basket.
+
+**PoC:** After a victim approves token A to the zap, an unrelated attacker calls:
+```solidity
+zap.deposit(victim, A, address(0), emptyPath, A, B,
+    [uint256(10 ether), 0, 0], 1);
+```
+With a funded A/B pool, this spends the victim’s tokens and creates a basket position without their authorization. Although the position remains credited to the victim, attackers can force unfavorable trades.
+
+**Fix:** Authenticate the funding account before `transferFrom`, or pull funds from `msg.sender` when supporting deposits for another beneficiary.
+
+### 2. `withdraw` — authorization bypass when `basketId == 0`
+**Lines 442–455** (flattened: **445–458**).
+
+The account/operator authorization check exists only in the nonzero-basket branch. For basket zero, any caller can consume another account’s LP-token approval and force liquidity removal and conversion.
+
+**PoC:** After a victim approves their A/B LP tokens to the zap, an unrelated attacker calls:
+```solidity
+zap.withdraw(victim, A, B, victimLpAmount, A, 0,
+    address(0), emptyPath, [uint256(0), 0, 0]);
+```
+The victim’s LP tokens are spent without their authorization. Proceeds go to the victim, but the attacker controls execution timing and minimum amounts, enabling forced liquidation and potentially sandwich extraction.
+
+**Fix:** Apply the existing account/operator check before either basket branch.
+
+### 3. `withdraw` — arbitrary pooled-token withdrawal through unchecked `tokenOut`
+**Lines 465–500** (flattened: **468–503**).
+
+When `tokenOut` is neither pool token, the function nevertheless converts liquidity into `token0`, then transfers the calculated amount of the caller-selected `tokenOut`. It never verifies that the transferred asset was produced by this withdrawal.
+
+This bypasses ownership accounting and the operator restriction on `withdrawToken`.
+
+**PoC prerequisites:** The zap holds valuable token T—for example, LP collateral backing other users’ baskets. The attacker owns and approves some A/B LP tokens.
+```solidity
+uint256 stolen = zap.withdraw(
+    attacker, A, B, attackerLpAmount, T, 0,
+    address(0), emptyPath, [uint256(0), 0, 0]
+);
+```
+Provided the zap holds enough T, the attacker receives `stolen` units of T, even though removal and swapping produced A. Other users’ recorded T balances remain unchanged.
+
+**Fix:** Require the normalized initial output token to equal `token0` or `token1`, and transfer only assets actually produced by the operation.
+
+### 4. `deposit` / `_depositSwap` — unauthorized spending of existing reserves
+**Lines 423–426 and 513–544** (flattened: **426–429 and 516–547**).
+
+`_depositSwap` assumes every `inToken != token0` is `token1`, without checking. An unrelated input token’s remaining amount is therefore treated as available `token1`. `addLiquidity` and `_refundReserveToken` can subsequently spend pre-existing `token1` belonging to other users.
+
+**PoC prerequisites:** The zap holds token T and has approved T to the router. Pools A/T and X/A exist; the attacker owns inexpensive token X.
+```solidity
+zap.deposit(attacker, X, address(0), emptyPath, A, T,
+    [inputAmount, uint256(0), 0], 0);
+```
+After swapping part of X into A, the remaining X amount is incorrectly counted as T. Existing T is spent on liquidity and refunds credited to the attacker, without debiting its legitimate owners’ basket balances.
+
+**Fix:** After any preliminary swap, require `inToken == token0 || inToken == token1` before `_depositSwap`.
+
+**Verification limitation:** These PoCs are source-derived call sequences, not executed tests. `emptyPath` denotes an empty swap-block array. The configuration setters and `withdrawToken` already enforce their stated roles.

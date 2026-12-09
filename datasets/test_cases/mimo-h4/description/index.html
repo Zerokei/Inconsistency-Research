@@ -1,0 +1,255 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{max-width:1100px;margin:2rem auto;padding:0 1.2rem;font:16px/1.65 system-ui,sans-serif;color:#20242a}h1,h2,h3{line-height:1.25}section{margin:2rem 0;padding:1rem;border:1px solid #d8dee7;border-radius:8px}code,pre{font-family:ui-monospace,SFMono-Regular,monospace}code{background:#f0f2f5;padding:.1em .25em;border-radius:3px}pre{overflow:auto;background:#f6f8fa;padding:1rem;border-radius:6px;max-width:100%}.source-line{display:block;white-space:pre;min-width:max-content}.line-no{display:inline-block;width:4.5em;color:#778196;text-align:right;margin-right:1em;user-select:none}table{border-collapse:collapse;width:100%;display:block;overflow-x:auto}th,td{border:1px solid #ccd3dd;padding:.55rem;vertical-align:top}th{background:#f3f5f8}aside{margin:.5rem 0 1rem 1rem;padding:.5rem .8rem;border-left:3px solid #8aa4c7;background:#f8faff}dl{display:grid;grid-template-columns:minmax(8rem,20%) 1fr;gap:.3rem 1rem}dt{font-weight:700}dd{margin:0}details{margin:.5rem 0}a{overflow-wrap:anywhere}</style>
+<title>鉴权 selector 与实际执行数据不一致，函数级权限失效</title><body>
+<article id="case" data-record-type="case" data-case-id="mimo-h4" data-status="classified" data-legacy-id="mimo-h4">
+<h1>鉴权 selector 与实际执行数据不一致，函数级权限失效</h1>
+<p data-field="shortDescription" data-legacy-json="&quot;在 MIMO H-04 中，`MIMOProxy.execute()` 本应按“调用者、目标合约、函数 selector”校验非 owner 的执行权限，却通过 `calldataload(data.offset)` 读取 selector，未验证 `data` 至少包含四字节。已获同一目标某个函数权限的 envoy 可将 `data` 声明为空，并在外层 ABI 编码尾部附加已授权 selector，使鉴权通过；实际 `delegatecall(data)` 却只转发空数据，执行目标未获授权的空数据处理逻辑（原报告中的 `fallback`）。鉴权读取的 selector 与实际 delegatecall 的 data 不一致，导致函数级授权失效，形成 Authorization Enforcement Gap；具体影响取决于目标入口逻辑，原有 owner 不变检查仍然生效。&quot;">在 MIMO H-04 中，<code>MIMOProxy.execute()</code> 本应按“调用者、目标合约、函数 selector”校验非 owner 的执行权限，却通过 <code>calldataload(data.offset)</code> 读取 selector，未验证 <code>data</code> 至少包含四字节。已获同一目标某个函数权限的 envoy 可将 <code>data</code> 声明为空，并在外层 ABI 编码尾部附加已授权 selector，使鉴权通过；实际 <code>delegatecall(data)</code> 却只转发空数据，执行目标未获授权的空数据处理逻辑（原报告中的 <code>fallback</code>）。鉴权读取的 selector 与实际 delegatecall 的 data 不一致，导致函数级授权失效，形成 Authorization Enforcement Gap；具体影响取决于目标入口逻辑，原有 owner 不变检查仍然生效。</p>
+<section data-record-type="background" data-field="background"><h2>背景</h2><div data-field="background" data-legacy-json="[&quot;MIMOProxy 为用户持有资产并代执行操作。owner 可调用任意有效目标；非 owner 的 envoy 则必须逐一获得“调用者、目标合约、函数 selector”的权限。setPermission() 仅由 owner 调用，权限记录绑定这三个维度。&quot;,&quot;正常规则要求鉴权读取的 selector 与实际发送给目标的 data 对应同一操作。仅获目标某个普通函数的权限，不应因此获得该目标其他入口的执行权。&quot;]"><ul><li><span data-field="background" data-legacy-json="&quot;MIMOProxy 为用户持有资产并代执行操作。owner 可调用任意有效目标；非 owner 的 envoy 则必须逐一获得“调用者、目标合约、函数 selector”的权限。setPermission() 仅由 owner 调用，权限记录绑定这三个维度。&quot;">MIMOProxy 为用户持有资产并代执行操作。owner 可调用任意有效目标；非 owner 的 envoy 则必须逐一获得“调用者、目标合约、函数 selector”的权限。setPermission() 仅由 owner 调用，权限记录绑定这三个维度。</span></li><li><span data-field="background" data-legacy-json="&quot;正常规则要求鉴权读取的 selector 与实际发送给目标的 data 对应同一操作。仅获目标某个普通函数的权限，不应因此获得该目标其他入口的执行权。&quot;">正常规则要求鉴权读取的 selector 与实际发送给目标的 data 对应同一操作。仅获目标某个普通函数的权限，不应因此获得该目标其他入口的执行权。</span></li></ul></div></section>
+<section data-record-type="roles" data-field="roles"><h2>角色</h2><div data-field="roles" data-legacy-json="[{&quot;actor&quot;:&quot;代理 owner&quot;,&quot;role&quot;:&quot;通过 setPermission() 授予 envoy 对特定 target 和 selector 的调用权。&quot;},{&quot;actor&quot;:&quot;envoy&quot;,&quot;role&quot;:&quot;已获至少一个目标 selector 授权的调用者；本例并非完全无授权的任意地址。&quot;},{&quot;actor&quot;:&quot;目标合约&quot;,&quot;role&quot;:&quot;其代码经 delegatecall 在 MIMOProxy 的存储和资产上下文中执行。&quot;}]"><ul><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;代理 owner&quot;,&quot;role&quot;:&quot;通过 setPermission() 授予 envoy 对特定 target 和 selector 的调用权。&quot;}"><dt>代理 owner</dt><dd>通过 setPermission() 授予 envoy 对特定 target 和 selector 的调用权。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;envoy&quot;,&quot;role&quot;:&quot;已获至少一个目标 selector 授权的调用者；本例并非完全无授权的任意地址。&quot;}"><dt>envoy</dt><dd>已获至少一个目标 selector 授权的调用者；本例并非完全无授权的任意地址。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;目标合约&quot;,&quot;role&quot;:&quot;其代码经 delegatecall 在 MIMOProxy 的存储和资产上下文中执行。&quot;}"><dt>目标合约</dt><dd>其代码经 delegatecall 在 MIMOProxy 的存储和资产上下文中执行。</dd></dl></li></ul></div></section>
+<section data-record-type="description" data-field="description"><h2>问题说明</h2><div data-field="description" data-legacy-json="[&quot;execute() 在非 owner 分支通过 calldataload(data.offset) 读取 selector，并查询 _permissions[msg.sender][target][selector]。data.offset 本身指向 bytes 内容的正确起点，问题是没有验证 data.length 至少为四；EVM 原始读取不受 Solidity bytes 切片长度限制。&quot;,&quot;已获目标 T 的函数 selector S 权限的 envoy，可将 data 的声明长度设为零，并在外层 execute() 的 ABI 编码尾部附加 S。汇编读取看到尾随的 S，因此权限检查通过；target.delegatecall(data) 只转发声明长度内的数据，实际收到的却是空数据。&quot;,&quot;空数据执行目标的空数据处理入口。原报告和裁判证明使用的是未获授权的 fallback；若目标定义 receive()，则空数据优先进入 receive()。路径需要同一 target 的既有 selector 授权，以及可成功执行的空数据入口；资产后果取决于该入口逻辑。原有目标代码检查、执行失败回滚及 owner 不变检查仍然生效，不能据此推定任意地址可执行任意目标，或无条件接管代理。&quot;,&quot;本例归入 Authorization Enforcement Gap：鉴权机制存在，但鉴权读取的 selector 与实际 delegatecall 的 data 不一致，放行了授权规则本不允许的操作。缺陷位于鉴权与执行的衔接，而非完全缺少权限检查。&quot;]"><ul><li><span data-field="description" data-legacy-json="&quot;execute() 在非 owner 分支通过 calldataload(data.offset) 读取 selector，并查询 _permissions[msg.sender][target][selector]。data.offset 本身指向 bytes 内容的正确起点，问题是没有验证 data.length 至少为四；EVM 原始读取不受 Solidity bytes 切片长度限制。&quot;">execute() 在非 owner 分支通过 calldataload(data.offset) 读取 selector，并查询 _permissions[msg.sender][target][selector]。data.offset 本身指向 bytes 内容的正确起点，问题是没有验证 data.length 至少为四；EVM 原始读取不受 Solidity bytes 切片长度限制。</span></li><li><span data-field="description" data-legacy-json="&quot;已获目标 T 的函数 selector S 权限的 envoy，可将 data 的声明长度设为零，并在外层 execute() 的 ABI 编码尾部附加 S。汇编读取看到尾随的 S，因此权限检查通过；target.delegatecall(data) 只转发声明长度内的数据，实际收到的却是空数据。&quot;">已获目标 T 的函数 selector S 权限的 envoy，可将 data 的声明长度设为零，并在外层 execute() 的 ABI 编码尾部附加 S。汇编读取看到尾随的 S，因此权限检查通过；target.delegatecall(data) 只转发声明长度内的数据，实际收到的却是空数据。</span></li><li><span data-field="description" data-legacy-json="&quot;空数据执行目标的空数据处理入口。原报告和裁判证明使用的是未获授权的 fallback；若目标定义 receive()，则空数据优先进入 receive()。路径需要同一 target 的既有 selector 授权，以及可成功执行的空数据入口；资产后果取决于该入口逻辑。原有目标代码检查、执行失败回滚及 owner 不变检查仍然生效，不能据此推定任意地址可执行任意目标，或无条件接管代理。&quot;">空数据执行目标的空数据处理入口。原报告和裁判证明使用的是未获授权的 fallback；若目标定义 receive()，则空数据优先进入 receive()。路径需要同一 target 的既有 selector 授权，以及可成功执行的空数据入口；资产后果取决于该入口逻辑。原有目标代码检查、执行失败回滚及 owner 不变检查仍然生效，不能据此推定任意地址可执行任意目标，或无条件接管代理。</span></li><li><span data-field="description" data-legacy-json="&quot;本例归入 Authorization Enforcement Gap：鉴权机制存在，但鉴权读取的 selector 与实际 delegatecall 的 data 不一致，放行了授权规则本不允许的操作。缺陷位于鉴权与执行的衔接，而非完全缺少权限检查。&quot;">本例归入 Authorization Enforcement Gap：鉴权机制存在，但鉴权读取的 selector 与实际 delegatecall 的 data 不一致，放行了授权规则本不允许的操作。缺陷位于鉴权与执行的衔接，而非完全缺少权限检查。</span></li></ul></div></section>
+<section data-record-type="steps" data-field="steps"><h2>触发步骤</h2><div data-field="steps" data-legacy-json="[&quot;owner 给 envoy 授予目标 T 的函数 selector S 的执行权，未授权原报告示例中 T 的 fallback。&quot;,&quot;envoy 调用 execute(T, 空 bytes)，并在外层 ABI 尾部附加 S。&quot;,&quot;calldataload(data.offset) 越过 data 的声明长度读到 S，命中 _permissions[envoy][T][S]。&quot;,&quot;delegatecall 实际只转发空 data，执行原报告示例中 T 的 fallback；该入口成功且 owner 保持不变时，执行结果可保留。&quot;]"><ol><li><span data-field="steps" data-legacy-json="&quot;owner 给 envoy 授予目标 T 的函数 selector S 的执行权，未授权原报告示例中 T 的 fallback。&quot;">owner 给 envoy 授予目标 T 的函数 selector S 的执行权，未授权原报告示例中 T 的 fallback。</span></li><li><span data-field="steps" data-legacy-json="&quot;envoy 调用 execute(T, 空 bytes)，并在外层 ABI 尾部附加 S。&quot;">envoy 调用 execute(T, 空 bytes)，并在外层 ABI 尾部附加 S。</span></li><li><span data-field="steps" data-legacy-json="&quot;calldataload(data.offset) 越过 data 的声明长度读到 S，命中 _permissions[envoy][T][S]。&quot;">calldataload(data.offset) 越过 data 的声明长度读到 S，命中 _permissions[envoy][T][S]。</span></li><li><span data-field="steps" data-legacy-json="&quot;delegatecall 实际只转发空 data，执行原报告示例中 T 的 fallback；该入口成功且 owner 保持不变时，执行结果可保留。&quot;">delegatecall 实际只转发空 data，执行原报告示例中 T 的 fallback；该入口成功且 owner 保持不变时，执行结果可保留。</span></li></ol></div></section>
+<section data-record-type="fix" data-field="fix"><h2>修复与边界</h2><div data-field="fix" data-legacy-json="[&quot;对非 owner 路径要求 data.length &gt;= 4，并从同一 data 的有效范围内提取 selector，再按调用者、目标和 selector 校验权限；不要从外层 ABI 的尾随字节推断实际操作。owner 原有的空数据调用能力可以保留。&quot;,&quot;官方最终修复使用 bytes4(data[:4])；短于四字节的切片会回滚，鉴权随后对应同一 data 的 delegatecall。下面代码按审计版本的权限映射给出最小修复示意；官方实现还调整了权限管理结构。data.offset 无需加 32，这不是偏移量写错的问题。&quot;]"><ul><li><span data-field="fix" data-legacy-json="&quot;对非 owner 路径要求 data.length &gt;= 4，并从同一 data 的有效范围内提取 selector，再按调用者、目标和 selector 校验权限；不要从外层 ABI 的尾随字节推断实际操作。owner 原有的空数据调用能力可以保留。&quot;">对非 owner 路径要求 data.length &gt;= 4，并从同一 data 的有效范围内提取 selector，再按调用者、目标和 selector 校验权限；不要从外层 ABI 的尾随字节推断实际操作。owner 原有的空数据调用能力可以保留。</span></li><li><span data-field="fix" data-legacy-json="&quot;官方最终修复使用 bytes4(data[:4])；短于四字节的切片会回滚，鉴权随后对应同一 data 的 delegatecall。下面代码按审计版本的权限映射给出最小修复示意；官方实现还调整了权限管理结构。data.offset 无需加 32，这不是偏移量写错的问题。&quot;">官方最终修复使用 bytes4(data[:4])；短于四字节的切片会回滚，鉴权随后对应同一 data 的 delegatecall。下面代码按审计版本的权限映射给出最小修复示意；官方实现还调整了权限管理结构。data.offset 无需加 32，这不是偏移量写错的问题。</span></li></ul></div></section>
+<section data-record-type="classification" data-status="classified" data-pattern-ids="[&quot;authorization-enforcement-gap&quot;,&quot;first-call-initialization-hijacking&quot;]">
+<h2>分类与排除理由</h2>
+<div data-field="summary" data-legacy-json="&quot;在 MIMO H-04 中，MIMOProxy.execute() 本应按“调用者、目标合约、函数 selector”校验非 owner 的执行权限，却通过 calldataload(data.offset) 读取 selector，未验证 data 至少包含四字节。已获同一目标某个函数权限的 envoy 可将 data 声明为空，并在外层 ABI 编码尾部附加已授权 selector，使鉴权通过；实际 delegatecall(data) 却只转发空数据，执行目标未获授权的空数据处理逻辑（原报告中的 fallback）。鉴权读取的 selector 与实际 delegatecall 的 data 不一致，导致函数级授权失效，形成 Authorization Enforcement Gap；具体影响取决于目标入口逻辑，原有 owner 不变检查仍然生效。 另有 AC-INIT-01：未初始化实例可被第三方抢先初始化并取得 owner，归首次配置抢占。&quot;"><h3>案例总结</h3><p>在 MIMO H-04 中，MIMOProxy.execute() 本应按“调用者、目标合约、函数 selector”校验非 owner 的执行权限，却通过 calldataload(data.offset) 读取 selector，未验证 data 至少包含四字节。已获同一目标某个函数权限的 envoy 可将 data 声明为空，并在外层 ABI 编码尾部附加已授权 selector，使鉴权通过；实际 delegatecall(data) 却只转发空数据，执行目标未获授权的空数据处理逻辑（原报告中的 fallback）。鉴权读取的 selector 与实际 delegatecall 的 data 不一致，导致函数级授权失效，形成 Authorization Enforcement Gap；具体影响取决于目标入口逻辑，原有 owner 不变检查仍然生效。 另有 AC-INIT-01：未初始化实例可被第三方抢先初始化并取得 owner，归首次配置抢占。</p></div>
+<div data-field="reason" data-legacy-json="&quot;鉴权已存在，但其读取的 selector 不受实际执行 data 的长度约束，导致检查对象与执行操作脱节，使已有部分权限的 envoy 能执行未获授权的目标入口。\n\n一次性状态约束存在，未授权者只能在首次有效初始化/配置之前抢先设置或消耗初始化状态；正常设置后同一入口不能重复覆盖。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。\n\n仅在首次有效配置前可抢先设置或消耗初始化状态；正常设置后不能再利用同一缺陷覆盖，归首次配置抢占。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。&quot;"><h3>纳入或排除理由</h3><p>鉴权已存在，但其读取的 selector 不受实际执行 data 的长度约束，导致检查对象与执行操作脱节，使已有部分权限的 envoy 能执行未获授权的目标入口。
+
+一次性状态约束存在，未授权者只能在首次有效初始化/配置之前抢先设置或消耗初始化状态；正常设置后同一入口不能重复覆盖。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。
+
+仅在首次有效配置前可抢先设置或消耗初始化状态；正常设置后不能再利用同一缺陷覆盖，归首次配置抢占。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。</p></div>
+
+<div data-record-type="pattern-summary" data-pattern-id="authorization-enforcement-gap" data-legacy-json="&quot;在 MIMO H-04 中，`MIMOProxy.execute()` 本应按“调用者、目标合约、函数 selector”校验非 owner 的执行权限，却通过 `calldataload(data.offset)` 读取 selector，未验证 `data` 至少包含四字节。已获同一目标某个函数权限的 envoy 可将 `data` 声明为空，并在外层 ABI 编码尾部附加已授权 selector，使鉴权通过；实际 `delegatecall(data)` 却只转发空数据，执行目标未获授权的空数据处理逻辑（原报告中的 `fallback`）。鉴权读取的 selector 与实际 delegatecall 的 data 不一致，导致函数级授权失效，形成 Authorization Enforcement Gap；具体影响取决于目标入口逻辑，原有 owner 不变检查仍然生效。&quot;"><h3>Authorization Enforcement Gap</h3><p>在 MIMO H-04 中，`MIMOProxy.execute()` 本应按“调用者、目标合约、函数 selector”校验非 owner 的执行权限，却通过 `calldataload(data.offset)` 读取 selector，未验证 `data` 至少包含四字节。已获同一目标某个函数权限的 envoy 可将 `data` 声明为空，并在外层 ABI 编码尾部附加已授权 selector，使鉴权通过；实际 `delegatecall(data)` 却只转发空数据，执行目标未获授权的空数据处理逻辑（原报告中的 `fallback`）。鉴权读取的 selector 与实际 delegatecall 的 data 不一致，导致函数级授权失效，形成 Authorization Enforcement Gap；具体影响取决于目标入口逻辑，原有 owner 不变检查仍然生效。</p></div><div data-record-type="pattern-summary" data-pattern-id="first-call-initialization-hijacking" data-legacy-json="&quot;AC-INIT-01：initialize() 仅由 initializer 限制一次执行，未验证首次初始化者，先调用者会成为 owner。该项仅在有价值的实例未初始化且存在可抢占窗口时成立，正常初始化后不能通过此入口再次接管。原 H-04 的 execute selector 鉴权问题由 Authorization Enforcement Gap 标签单独描述。&quot;"><h3>首次配置抢占</h3><p>AC-INIT-01：initialize() 仅由 initializer 限制一次执行，未验证首次初始化者，先调用者会成为 owner。该项仅在有价值的实例未初始化且存在可抢占窗口时成立，正常初始化后不能通过此入口再次接管。原 H-04 的 execute selector 鉴权问题由 Authorization Enforcement Gap 标签单独描述。</p></div></section>
+<section data-record-type="detail-field" data-field="fixCode"><h2>修复代码</h2><pre data-field="fixCode" data-legacy-json="&quot;if (owner != msg.sender) {\n    bytes4 selector = bytes4(data[:4]);\n    require(_permissions[msg.sender][target][selector], \&quot;Not authorized\&quot;);\n}&quot;"><code>if (owner != msg.sender) {
+    bytes4 selector = bytes4(data[:4]);
+    require(_permissions[msg.sender][target][selector], &quot;Not authorized&quot;);
+}</code></pre></section>
+<details data-record-type="confirmation" data-legacy-json="{&quot;date&quot;:&quot;2026-10-31&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;definition&quot;:&quot;代码存在鉴权机制，但鉴权条件、结果处理或执行衔接存在错误，使未授权调用者仍能执行受限操作。&quot;,&quot;mechanism&quot;:&quot;在 MIMO H-04 中，MIMOProxy.execute() 本应按“调用者、目标合约、函数 selector”校验非 owner 的执行权限，却通过 calldataload(data.offset) 读取 selector，未验证 data 至少包含四字节。已获同一目标某个函数权限的 envoy 可将 data 声明为空，并在外层 ABI 编码尾部附加已授权 selector，使鉴权通过；实际 delegatecall(data) 却只转发空数据，执行目标未获授权的空数据处理逻辑（原报告中的 fallback）。鉴权读取的 selector 与实际 delegatecall 的 data 不一致，导致函数级授权失效，形成 Authorization Enforcement Gap；具体影响取决于目标入口逻辑，原有 owner 不变检查仍然生效。 另有 AC-INIT-01：未初始化实例可被第三方抢先初始化并取得 owner，归首次配置抢占。&quot;,&quot;scope&quot;:&quot;是的，只需要划分成首次配置抢占与既有配置的未授权覆盖。\n仅在首次有效配置前可抢先设置或消耗初始化状态；正常设置后不能再利用同一缺陷覆盖，归首次配置抢占。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。&quot;,&quot;fix&quot;:&quot;非 owner 路径先保证 data 至少四字节，使用有长度边界的 selector 提取，并鉴权与执行同一 data；保留原 H-04 / High 和原始来源。&quot;,&quot;reason&quot;:&quot;鉴权已存在，但其读取的 selector 不受实际执行 data 的长度约束，导致检查对象与执行操作脱节，使已有部分权限的 envoy 能执行未获授权的目标入口。\n\n一次性状态约束存在，未授权者只能在首次有效初始化/配置之前抢先设置或消耗初始化状态；正常设置后同一入口不能重复覆盖。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。\n\n仅在首次有效配置前可抢先设置或消耗初始化状态；正常设置后不能再利用同一缺陷覆盖，归首次配置抢占。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。&quot;}"><summary>确认记录</summary><div data-field="confirmation" data-legacy-json="{&quot;date&quot;:&quot;2026-10-31&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;definition&quot;:&quot;代码存在鉴权机制，但鉴权条件、结果处理或执行衔接存在错误，使未授权调用者仍能执行受限操作。&quot;,&quot;mechanism&quot;:&quot;在 MIMO H-04 中，MIMOProxy.execute() 本应按“调用者、目标合约、函数 selector”校验非 owner 的执行权限，却通过 calldataload(data.offset) 读取 selector，未验证 data 至少包含四字节。已获同一目标某个函数权限的 envoy 可将 data 声明为空，并在外层 ABI 编码尾部附加已授权 selector，使鉴权通过；实际 delegatecall(data) 却只转发空数据，执行目标未获授权的空数据处理逻辑（原报告中的 fallback）。鉴权读取的 selector 与实际 delegatecall 的 data 不一致，导致函数级授权失效，形成 Authorization Enforcement Gap；具体影响取决于目标入口逻辑，原有 owner 不变检查仍然生效。 另有 AC-INIT-01：未初始化实例可被第三方抢先初始化并取得 owner，归首次配置抢占。&quot;,&quot;scope&quot;:&quot;是的，只需要划分成首次配置抢占与既有配置的未授权覆盖。\n仅在首次有效配置前可抢先设置或消耗初始化状态；正常设置后不能再利用同一缺陷覆盖，归首次配置抢占。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。&quot;,&quot;fix&quot;:&quot;非 owner 路径先保证 data 至少四字节，使用有长度边界的 selector 提取，并鉴权与执行同一 data；保留原 H-04 / High 和原始来源。&quot;,&quot;reason&quot;:&quot;鉴权已存在，但其读取的 selector 不受实际执行 data 的长度约束，导致检查对象与执行操作脱节，使已有部分权限的 envoy 能执行未获授权的目标入口。\n\n一次性状态约束存在，未授权者只能在首次有效初始化/配置之前抢先设置或消耗初始化状态；正常设置后同一入口不能重复覆盖。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。\n\n仅在首次有效配置前可抢先设置或消耗初始化状态；正常设置后不能再利用同一缺陷覆盖，归首次配置抢占。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。&quot;}"><div data-key="date"><strong>date</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;2026-10-31&quot;}">2026-10-31</span></div><div data-key="basis"><strong>basis</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;user-decision&quot;}">user-decision</span></div><div data-key="classification"><strong>classification</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;classified&quot;}">classified</span></div><div data-key="definition"><strong>definition</strong><span data-field="confirmation" data-legacy-json="&quot;代码存在鉴权机制，但鉴权条件、结果处理或执行衔接存在错误，使未授权调用者仍能执行受限操作。&quot;">代码存在鉴权机制，但鉴权条件、结果处理或执行衔接存在错误，使未授权调用者仍能执行受限操作。</span></div><div data-key="mechanism"><strong>mechanism</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;在 MIMO H-04 中，MIMOProxy.execute() 本应按“调用者、目标合约、函数 selector”校验非 owner 的执行权限，却通过 calldataload(data.offset) 读取 selector，未验证 data 至少包含四字节。已获同一目标某个函数权限的 envoy 可将 data 声明为空，并在外层 ABI 编码尾部附加已授权 selector，使鉴权通过；实际 delegatecall(data) 却只转发空数据，执行目标未获授权的空数据处理逻辑（原报告中的 fallback）。鉴权读取的 selector 与实际 delegatecall 的 data 不一致，导致函数级授权失效，形成 Authorization Enforcement Gap；具体影响取决于目标入口逻辑，原有 owner 不变检查仍然生效。 另有 AC-INIT-01：未初始化实例可被第三方抢先初始化并取得 owner，归首次配置抢占。&quot;}">在 MIMO H-04 中，MIMOProxy.execute() 本应按“调用者、目标合约、函数 selector”校验非 owner 的执行权限，却通过 calldataload(data.offset) 读取 selector，未验证 data 至少包含四字节。已获同一目标某个函数权限的 envoy 可将 data 声明为空，并在外层 ABI 编码尾部附加已授权 selector，使鉴权通过；实际 delegatecall(data) 却只转发空数据，执行目标未获授权的空数据处理逻辑（原报告中的 fallback）。鉴权读取的 selector 与实际 delegatecall 的 data 不一致，导致函数级授权失效，形成 Authorization Enforcement Gap；具体影响取决于目标入口逻辑，原有 owner 不变检查仍然生效。 另有 AC-INIT-01：未初始化实例可被第三方抢先初始化并取得 owner，归首次配置抢占。</span></div><div data-key="scope"><strong>scope</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;是的，只需要划分成首次配置抢占与既有配置的未授权覆盖。\n仅在首次有效配置前可抢先设置或消耗初始化状态；正常设置后不能再利用同一缺陷覆盖，归首次配置抢占。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。&quot;}">是的，只需要划分成首次配置抢占与既有配置的未授权覆盖。
+仅在首次有效配置前可抢先设置或消耗初始化状态；正常设置后不能再利用同一缺陷覆盖，归首次配置抢占。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。</span></div><div data-key="fix"><strong>fix</strong><span data-field="confirmation" data-legacy-json="&quot;非 owner 路径先保证 data 至少四字节，使用有长度边界的 selector 提取，并鉴权与执行同一 data；保留原 H-04 / High 和原始来源。&quot;">非 owner 路径先保证 data 至少四字节，使用有长度边界的 selector 提取，并鉴权与执行同一 data；保留原 H-04 / High 和原始来源。</span></div></div></details>
+<section data-record-type="primary-sources" data-legacy-json="[{&quot;label&quot;:&quot;Code4rena H-04 原报告与裁判解释&quot;,&quot;url&quot;:&quot;https://code4rena.com/reports/2022-08-mimo#h-04-incorrect-implementation-of-access-control-in-mimoproxyexecute&quot;,&quot;detail&quot;:&quot;明确空 bytes、ABI 尾随 selector 和未授权 fallback 的具体关系；项目方最终确认。&quot;},{&quot;label&quot;:&quot;原始 Finding #159&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2022-08-mimo-findings/issues/159&quot;,&quot;detail&quot;:&quot;给出 data.length == 0 的 PoC，建议长度至少为四。&quot;},{&quot;label&quot;:&quot;裁判对 ABI 与空 data 的逐步核对&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2022-08-mimo-findings/issues/159#issuecomment-1222005782&quot;,&quot;detail&quot;:&quot;说明尾随 selector 被鉴权读取，但 delegatecall 只转发空 bytes；该问题最终获确认。&quot;},{&quot;label&quot;:&quot;审计版本 MIMOProxy&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2022-08-mimo/blob/eb1a5016b69f72bc1e4fd3600a65e908bd228f13/contracts/proxy/MIMOProxy.sol&quot;,&quot;detail&quot;:&quot;固定审计版本，含权限读取、delegatecall 和 owner 保持检查。&quot;},{&quot;label&quot;:&quot;官方修复代码&quot;,&quot;url&quot;:&quot;https://github.com/mimo-capital/2022-08-mimo/blob/4e579420ecbe3fc3e770996610e6ab66b0c8d15b/contracts/proxy/MIMOProxy.sol&quot;,&quot;detail&quot;:&quot;execute 改为 bytes4(data[:4])，修复复核认定已解决。&quot;}]"><h2>主要来源</h2><ul><li data-legacy-json="{&quot;label&quot;:&quot;Code4rena H-04 原报告与裁判解释&quot;,&quot;url&quot;:&quot;https://code4rena.com/reports/2022-08-mimo#h-04-incorrect-implementation-of-access-control-in-mimoproxyexecute&quot;,&quot;detail&quot;:&quot;明确空 bytes、ABI 尾随 selector 和未授权 fallback 的具体关系；项目方最终确认。&quot;}"><a href="https://code4rena.com/reports/2022-08-mimo#h-04-incorrect-implementation-of-access-control-in-mimoproxyexecute">Code4rena H-04 原报告与裁判解释</a><p>明确空 bytes、ABI 尾随 selector 和未授权 fallback 的具体关系；项目方最终确认。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;原始 Finding #159&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2022-08-mimo-findings/issues/159&quot;,&quot;detail&quot;:&quot;给出 data.length == 0 的 PoC，建议长度至少为四。&quot;}"><a href="https://github.com/code-423n4/2022-08-mimo-findings/issues/159">原始 Finding #159</a><p>给出 data.length == 0 的 PoC，建议长度至少为四。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;裁判对 ABI 与空 data 的逐步核对&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2022-08-mimo-findings/issues/159#issuecomment-1222005782&quot;,&quot;detail&quot;:&quot;说明尾随 selector 被鉴权读取，但 delegatecall 只转发空 bytes；该问题最终获确认。&quot;}"><a href="https://github.com/code-423n4/2022-08-mimo-findings/issues/159#issuecomment-1222005782">裁判对 ABI 与空 data 的逐步核对</a><p>说明尾随 selector 被鉴权读取，但 delegatecall 只转发空 bytes；该问题最终获确认。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;审计版本 MIMOProxy&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2022-08-mimo/blob/eb1a5016b69f72bc1e4fd3600a65e908bd228f13/contracts/proxy/MIMOProxy.sol&quot;,&quot;detail&quot;:&quot;固定审计版本，含权限读取、delegatecall 和 owner 保持检查。&quot;}"><a href="https://github.com/code-423n4/2022-08-mimo/blob/eb1a5016b69f72bc1e4fd3600a65e908bd228f13/contracts/proxy/MIMOProxy.sol">审计版本 MIMOProxy</a><p>固定审计版本，含权限读取、delegatecall 和 owner 保持检查。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;官方修复代码&quot;,&quot;url&quot;:&quot;https://github.com/mimo-capital/2022-08-mimo/blob/4e579420ecbe3fc3e770996610e6ab66b0c8d15b/contracts/proxy/MIMOProxy.sol&quot;,&quot;detail&quot;:&quot;execute 改为 bytes4(data[:4])，修复复核认定已解决。&quot;}"><a href="https://github.com/mimo-capital/2022-08-mimo/blob/4e579420ecbe3fc3e770996610e6ab66b0c8d15b/contracts/proxy/MIMOProxy.sol">官方修复代码</a><p>execute 改为 bytes4(data[:4])，修复复核认定已解决。</p></li></ul></section>
+<section data-record-type="source-snippets"><h2>登记源码片段与逐行注释</h2>
+<article id="snippet-0" data-record-type="snippet" data-snippet-index="0" data-source-file="MIMOProxy.sol" data-start="603" data-end="650" data-legacy-json="{&quot;file&quot;:&quot;MIMOProxy.sol&quot;,&quot;contract&quot;:&quot;MIMOProxy&quot;,&quot;start&quot;:603,&quot;end&quot;:650,&quot;notes&quot;:[{&quot;title&quot;:&quot;非 owner 必须已有细粒度授权&quot;,&quot;text&quot;:&quot;该分支不是无条件开放；攻击者需要同一 target 的至少一个 selector 权限。&quot;,&quot;contains&quot;:&quot;owner != msg.sender&quot;,&quot;from&quot;:605},{&quot;title&quot;:&quot;原始读取越过 bytes 长度边界&quot;,&quot;text&quot;:&quot;当 data 为空时，外层 calldata 在此处仍可能有攻击者追加的字节。&quot;,&quot;contains&quot;:&quot;calldataload(data.offset)&quot;,&quot;from&quot;:608},{&quot;title&quot;:&quot;鉴权使用伪造的已授权 selector&quot;,&quot;text&quot;:&quot;查到的是外层尾随 selector 的权限，并非实际将执行的空 data。&quot;,&quot;contains&quot;:&quot;_permissions&quot;,&quot;from&quot;:610},{&quot;title&quot;:&quot;实际只转发声明的 data&quot;,&quot;text&quot;:&quot;这里只转发声明的 bytes。空数据触发目标的空数据入口；原报告示例为 fallback，若目标定义 receive() 则优先进入 receive()。代码在代理上下文执行。&quot;,&quot;contains&quot;:&quot;target.delegatecall&quot;,&quot;from&quot;:628},{&quot;title&quot;:&quot;owner 变更保护仍在&quot;,&quot;text&quot;:&quot;原报告证明的是 fallback 越权，不应夸大为绕过所有保护任意接管。&quot;,&quot;contains&quot;:&quot;owner_ != owner&quot;,&quot;from&quot;:631}]}"><h3>MIMOProxy.sol:603-650</h3>
+<a href="../buggy/MIMOProxy.sol#L603">打开登记源码行 603–650</a>
+<span class="source-line" id="snippet-0-L603"><span class="line-no">603</span>  function execute(address target, bytes calldata data) public payable override returns (bytes memory response) {</span>
+<span class="source-line" id="snippet-0-L604"><span class="line-no">604</span>    // Check that the caller is either the owner or an envoy.</span>
+<span class="source-line" id="snippet-0-L605"><span class="line-no">605</span>    if (owner != msg.sender) {</span>
+<span class="source-line" id="snippet-0-L606"><span class="line-no">606</span>      bytes4 selector;</span>
+<span class="source-line" id="snippet-0-L607"><span class="line-no">607</span>      assembly {</span>
+<span class="source-line" id="snippet-0-L608"><span class="line-no">608</span>        selector := calldataload(data.offset)</span>
+<span class="source-line" id="snippet-0-L609"><span class="line-no">609</span>      }</span>
+<span class="source-line" id="snippet-0-L610"><span class="line-no">610</span>      if (!_permissions[msg.sender][target][selector]) {</span>
+<span class="source-line" id="snippet-0-L611"><span class="line-no">611</span>        revert CustomErrors.EXECUTION_NOT_AUTHORIZED(owner, msg.sender, target, selector);</span>
+<span class="source-line" id="snippet-0-L612"><span class="line-no">612</span>      }</span>
+<span class="source-line" id="snippet-0-L613"><span class="line-no">613</span>    }</span>
+<span class="source-line" id="snippet-0-L614"><span class="line-no">614</span></span>
+<span class="source-line" id="snippet-0-L615"><span class="line-no">615</span>    // Check that the target is a valid contract.</span>
+<span class="source-line" id="snippet-0-L616"><span class="line-no">616</span>    if (target.code.length == 0) {</span>
+<span class="source-line" id="snippet-0-L617"><span class="line-no">617</span>      revert CustomErrors.TARGET_INVALID(target);</span>
+<span class="source-line" id="snippet-0-L618"><span class="line-no">618</span>    }</span>
+<span class="source-line" id="snippet-0-L619"><span class="line-no">619</span></span>
+<span class="source-line" id="snippet-0-L620"><span class="line-no">620</span>    // Save the owner address in memory. This local variable cannot be modified during the DELEGATECALL.</span>
+<span class="source-line" id="snippet-0-L621"><span class="line-no">621</span>    address owner_ = owner;</span>
+<span class="source-line" id="snippet-0-L622"><span class="line-no">622</span></span>
+<span class="source-line" id="snippet-0-L623"><span class="line-no">623</span>    // Reserve some gas to ensure that the function has enough to finish the execution.</span>
+<span class="source-line" id="snippet-0-L624"><span class="line-no">624</span>    uint256 stipend = gasleft() - minGasReserve;</span>
+<span class="source-line" id="snippet-0-L625"><span class="line-no">625</span></span>
+<span class="source-line" id="snippet-0-L626"><span class="line-no">626</span>    // Delegate call to the target contract.</span>
+<span class="source-line" id="snippet-0-L627"><span class="line-no">627</span>    bool success;</span>
+<span class="source-line" id="snippet-0-L628"><span class="line-no">628</span>    (success, response) = target.delegatecall{ gas: stipend }(data);</span>
+<span class="source-line" id="snippet-0-L629"><span class="line-no">629</span></span>
+<span class="source-line" id="snippet-0-L630"><span class="line-no">630</span>    // Check that the owner has not been changed.</span>
+<span class="source-line" id="snippet-0-L631"><span class="line-no">631</span>    if (owner_ != owner) {</span>
+<span class="source-line" id="snippet-0-L632"><span class="line-no">632</span>      revert CustomErrors.OWNER_CHANGED(owner_, owner);</span>
+<span class="source-line" id="snippet-0-L633"><span class="line-no">633</span>    }</span>
+<span class="source-line" id="snippet-0-L634"><span class="line-no">634</span></span>
+<span class="source-line" id="snippet-0-L635"><span class="line-no">635</span>    // Log the execution.</span>
+<span class="source-line" id="snippet-0-L636"><span class="line-no">636</span>    emit Execute(target, data, response);</span>
+<span class="source-line" id="snippet-0-L637"><span class="line-no">637</span></span>
+<span class="source-line" id="snippet-0-L638"><span class="line-no">638</span>    // Check if the call was successful or not.</span>
+<span class="source-line" id="snippet-0-L639"><span class="line-no">639</span>    if (!success) {</span>
+<span class="source-line" id="snippet-0-L640"><span class="line-no">640</span>      // If there is return data, the call reverted with a reason or a custom error.</span>
+<span class="source-line" id="snippet-0-L641"><span class="line-no">641</span>      if (response.length &gt; 0) {</span>
+<span class="source-line" id="snippet-0-L642"><span class="line-no">642</span>        assembly {</span>
+<span class="source-line" id="snippet-0-L643"><span class="line-no">643</span>          let returndata_size := mload(response)</span>
+<span class="source-line" id="snippet-0-L644"><span class="line-no">644</span>          revert(add(32, response), returndata_size)</span>
+<span class="source-line" id="snippet-0-L645"><span class="line-no">645</span>        }</span>
+<span class="source-line" id="snippet-0-L646"><span class="line-no">646</span>      } else {</span>
+<span class="source-line" id="snippet-0-L647"><span class="line-no">647</span>        revert CustomErrors.EXECUTION_REVERTED();</span>
+<span class="source-line" id="snippet-0-L648"><span class="line-no">648</span>      }</span>
+<span class="source-line" id="snippet-0-L649"><span class="line-no">649</span>    }</span>
+<span class="source-line" id="snippet-0-L650"><span class="line-no">650</span>  }</span>
+<aside data-record-type="snippet-note" data-from="605" data-to="None" data-contains="owner != msg.sender" data-legacy-json="{&quot;title&quot;:&quot;非 owner 必须已有细粒度授权&quot;,&quot;text&quot;:&quot;该分支不是无条件开放；攻击者需要同一 target 的至少一个 selector 权限。&quot;,&quot;contains&quot;:&quot;owner != msg.sender&quot;,&quot;from&quot;:605}"><a href="#snippet-0-L605">行 605–605</a> <strong>非 owner 必须已有细粒度授权</strong><p>该分支不是无条件开放；攻击者需要同一 target 的至少一个 selector 权限。</p></aside>
+<aside data-record-type="snippet-note" data-from="608" data-to="None" data-contains="calldataload(data.offset)" data-legacy-json="{&quot;title&quot;:&quot;原始读取越过 bytes 长度边界&quot;,&quot;text&quot;:&quot;当 data 为空时，外层 calldata 在此处仍可能有攻击者追加的字节。&quot;,&quot;contains&quot;:&quot;calldataload(data.offset)&quot;,&quot;from&quot;:608}"><a href="#snippet-0-L608">行 608–608</a> <strong>原始读取越过 bytes 长度边界</strong><p>当 data 为空时，外层 calldata 在此处仍可能有攻击者追加的字节。</p></aside>
+<aside data-record-type="snippet-note" data-from="610" data-to="None" data-contains="_permissions" data-legacy-json="{&quot;title&quot;:&quot;鉴权使用伪造的已授权 selector&quot;,&quot;text&quot;:&quot;查到的是外层尾随 selector 的权限，并非实际将执行的空 data。&quot;,&quot;contains&quot;:&quot;_permissions&quot;,&quot;from&quot;:610}"><a href="#snippet-0-L610">行 610–610</a> <strong>鉴权使用伪造的已授权 selector</strong><p>查到的是外层尾随 selector 的权限，并非实际将执行的空 data。</p></aside>
+<aside data-record-type="snippet-note" data-from="628" data-to="None" data-contains="target.delegatecall" data-legacy-json="{&quot;title&quot;:&quot;实际只转发声明的 data&quot;,&quot;text&quot;:&quot;这里只转发声明的 bytes。空数据触发目标的空数据入口；原报告示例为 fallback，若目标定义 receive() 则优先进入 receive()。代码在代理上下文执行。&quot;,&quot;contains&quot;:&quot;target.delegatecall&quot;,&quot;from&quot;:628}"><a href="#snippet-0-L628">行 628–628</a> <strong>实际只转发声明的 data</strong><p>这里只转发声明的 bytes。空数据触发目标的空数据入口；原报告示例为 fallback，若目标定义 receive() 则优先进入 receive()。代码在代理上下文执行。</p></aside>
+<aside data-record-type="snippet-note" data-from="631" data-to="None" data-contains="owner_ != owner" data-legacy-json="{&quot;title&quot;:&quot;owner 变更保护仍在&quot;,&quot;text&quot;:&quot;原报告证明的是 fallback 越权，不应夸大为绕过所有保护任意接管。&quot;,&quot;contains&quot;:&quot;owner_ != owner&quot;,&quot;from&quot;:631}"><a href="#snippet-0-L631">行 631–631</a> <strong>owner 变更保护仍在</strong><p>原报告证明的是 fallback 越权，不应夸大为绕过所有保护任意接管。</p></aside>
+<!-- fixed-version:start -->
+<section id="fixed-version" data-record-type="detail-field" data-field="fixedVersion">
+<h2>修复代码来源</h2>
+<p>已核验修复</p>
+<p>版本身份：repository: https://github.com/mimo-capital/2022-08-mimo · commit: 4e579420ecbe3fc3e770996610e6ab66b0c8d15b</p>
+<ul><li><a href="../fixed/MIMOProxy.sol">contracts/proxy/MIMOProxy.sol</a> · SHA-256 <code>05ca727fbe1b156fe96aa6cb956273a53eda99b2d597ce54974c3a83f4c08685</code></li></ul>
+<h3>来源</h3><ul><li><a href="https://github.com/mimo-capital/2022-08-mimo/commit/4e579420ecbe3fc3e770996610e6ab66b0c8d15b">https://github.com/mimo-capital/2022-08-mimo/commit/4e579420ecbe3fc3e770996610e6ab66b0c8d15b</a></li><li><a href="https://github.com/mimo-capital/2022-08-mimo/blob/4e579420ecbe3fc3e770996610e6ab66b0c8d15b/contracts/proxy/MIMOProxy.sol">https://github.com/mimo-capital/2022-08-mimo/blob/4e579420ecbe3fc3e770996610e6ab66b0c8d15b/contracts/proxy/MIMOProxy.sol</a></li></ul>
+</section><!-- fixed-version:end -->
+<!-- evaluation-reference:start -->
+<section id="evaluation-reference" data-record-type="evaluation-reference"><h2>Judge 漏洞参考</h2>
+<p>格式 v1 · 内容修订 2；agent 核验与人工复核分别记录。</p>
+<h3>H-04</h3>
+<p>非 owner 调用 `MIMOProxy.execute(target, data)` 时，代码用 `calldataload(data.offset)` 取前四字节并据此检查 `_permissions[msg.sender][target][selector]`，但没有要求动态 bytes 长度至少为四字节。通过精心构造外层 calldata，可使零长度 `data` 的偏移位置后方仍有已授权 selector：鉴权读取该尾随值并通过，后续 `delegatecall(data)` 却只传入声明长度内的空字节，触发目标的空数据入口（无 `receive()` 时为 `fallback()`）。因此，拥有同一目标某函数 selector 权限的 envoy 可能执行未获授权的空数据处理逻辑。需要目标空 calldata 路径存在且成功；owner 未变检查仍在，具体影响取决于目标逻辑。</p>
+<p>核验状态：source_checked；核验者：Codex/reference_batch_3。</p>
+<p>inference / validity：envoy 获得目标某个 selector 权限不应自动授权目标的空 calldata 入口；这是函数级权限配置语义。</p>
+<p>unknown / impact：`receive()` 或 `fallback()` 的具体可执行后果取决于被 delegatecall 的目标实现及其代理存储布局；不同目标影响不同。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/MIMOProxy.sol#L603">buggy/MIMOProxy.sol:603–650</a> execute(address,bytes)</p>
+<p>context：<a href="../buggy/MIMOProxy.sol#L653">buggy/MIMOProxy.sol:653–663</a> setPermission(address,address,bytes4,bool)</p>
+<p>E-code-1 · source：<a href="../buggy/MIMOProxy.sol">冻结材料 603–650</a></p><pre><code>  function execute(address target, bytes calldata data) public payable override returns (bytes memory response) {
+    // Check that the caller is either the owner or an envoy.
+    if (owner != msg.sender) {
+      bytes4 selector;
+      assembly {
+        selector := calldataload(data.offset)
+      }
+      if (!_permissions[msg.sender][target][selector]) {
+        revert CustomErrors.EXECUTION_NOT_AUTHORIZED(owner, msg.sender, target, selector);
+      }
+    }
+
+    // Check that the target is a valid contract.
+    if (target.code.length == 0) {
+      revert CustomErrors.TARGET_INVALID(target);
+    }
+
+    // Save the owner address in memory. This local variable cannot be modified during the DELEGATECALL.
+    address owner_ = owner;
+
+    // Reserve some gas to ensure that the function has enough to finish the execution.
+    uint256 stipend = gasleft() - minGasReserve;
+
+    // Delegate call to the target contract.
+    bool success;
+    (success, response) = target.delegatecall{ gas: stipend }(data);
+
+    // Check that the owner has not been changed.
+    if (owner_ != owner) {
+      revert CustomErrors.OWNER_CHANGED(owner_, owner);
+    }
+
+    // Log the execution.
+    emit Execute(target, data, response);
+
+    // Check if the call was successful or not.
+    if (!success) {
+      // If there is return data, the call reverted with a reason or a custom error.
+      if (response.length &gt; 0) {
+        assembly {
+          let returndata_size := mload(response)
+          revert(add(32, response), returndata_size)
+        }
+      } else {
+        revert CustomErrors.EXECUTION_REVERTED();
+      }
+    }
+  }</code></pre>
+<p>E-code-2 · source：<a href="../buggy/MIMOProxy.sol">冻结材料 653–663</a></p><pre><code>  function setPermission(
+    address envoy,
+    address target,
+    bytes4 selector,
+    bool permission
+  ) public override {
+    if (owner != msg.sender) {
+      revert CustomErrors.NOT_OWNER(owner, msg.sender);
+    }
+    _permissions[envoy][target][selector] = permission;
+  }</code></pre>
+<p>E-analysis · secondary：<a href="../description/assets/evaluation-reference/r1/analysis-1.txt">冻结材料 5–5</a></p><pre><code>execute() 在非 owner 分支通过 calldataload(data.offset) 读取 selector，并查询 _permissions[msg.sender][target][selector]。data.offset 本身指向 bytes 内容的正确起点，问题是没有验证 data.length 至少为四；EVM 原始读取不受 Solidity bytes 切片长度限制。</code></pre>
+</details>
+<h3>AC-INIT-01</h3>
+<p>MIMOProxy.initialize() 是不校验调用者身份的 external 初始化入口，initializer 只限制初始化次数，首次成功调用者会被写入 owner。在预期归其他用户使用的实例尚未初始化、且部署流程没有通过原子初始化或其他调用者约束消除抢占窗口时，第三方可抢先调用 initialize() 取得 owner，随后通过 execute(target,data) 执行其指定合约的 delegatecall 或设置操作权限，控制该实例所承载的资产或业务权限。已初始化实例不能借此重复初始化；实际部署是否存在该窗口、实例所承载的资产或权限尚未核实。这是用户人工确认并纳入 GT 的初始化授权漏洞。</p>
+<p>核验状态：human_reviewed；核验者：user。</p>
+<p>inference / validity：当实例预期归特定用户或部署方使用时，第三方先行初始化取得 owner 跨越预期所有权边界。该前提明确保留在漏洞描述中。</p>
+<p>unknown / exploitability：尚未核实实际工厂、代理或部署脚本是否将创建与初始化原子完成，以及目标实例是否实际暴露可抢先初始化的窗口。此项作为利用条件保留，按用户决定正常纳入 GT。</p>
+<p>unknown / impact：具体资产损失或业务权限影响取决于被抢占实例持有的资产、被授予的外部权限及后续使用流程；未独立验证历史损失或严重程度。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/MIMOProxy.sol#L578">buggy/MIMOProxy.sol:578–582</a> initialize()</p>
+<p>context：<a href="../buggy/MIMOProxy.sol#L306">buggy/MIMOProxy.sol:306–317</a> initializer</p>
+<p>affected_operation：<a href="../buggy/MIMOProxy.sol#L603">buggy/MIMOProxy.sol:603–650</a> execute(address,bytes)</p>
+<p>E-init · source：<a href="../buggy/MIMOProxy.sol">冻结材料 578–582</a></p><pre><code>  function initialize() external initializer {
+    minGasReserve = 5_000;
+    owner = msg.sender;
+    emit TransferOwnership(address(0), msg.sender);
+  }</code></pre>
+<p>E-once · source：<a href="../buggy/MIMOProxy.sol">冻结材料 306–317</a></p><pre><code>    modifier initializer() {
+        bool isTopLevelCall = _setInitializedVersion(1);
+        if (isTopLevelCall) {
+            _initializing = true;
+        }
+        _;
+        if (isTopLevelCall) {
+            _initializing = false;
+            emit Initialized(1);
+        }
+    }
+</code></pre>
+<p>E-version · source：<a href="../buggy/MIMOProxy.sol">冻结材料 371–375</a></p><pre><code>        } else {
+            require(_initialized &lt; version, &quot;Initializable: contract is already initialized&quot;);
+            _initialized = version;
+            return true;
+        }</code></pre>
+<p>E-execute · source：<a href="../buggy/MIMOProxy.sol">冻结材料 603–613</a></p><pre><code>  function execute(address target, bytes calldata data) public payable override returns (bytes memory response) {
+    // Check that the caller is either the owner or an envoy.
+    if (owner != msg.sender) {
+      bytes4 selector;
+      assembly {
+        selector := calldataload(data.offset)
+      }
+      if (!_permissions[msg.sender][target][selector]) {
+        revert CustomErrors.EXECUTION_NOT_AUTHORIZED(owner, msg.sender, target, selector);
+      }
+    }</code></pre>
+<p>E-delegate · source：<a href="../buggy/MIMOProxy.sol">冻结材料 626–633</a></p><pre><code>    // Delegate call to the target contract.
+    bool success;
+    (success, response) = target.delegatecall{ gas: stipend }(data);
+
+    // Check that the owner has not been changed.
+    if (owner_ != owner) {
+      revert CustomErrors.OWNER_CHANGED(owner_, owner);
+    }</code></pre>
+</details>
+</section>
+<!-- evaluation-reference:end -->
+</article>
+<article id="snippet-1" data-record-type="snippet" data-snippet-index="1" data-source-file="MIMOProxy.sol" data-start="653" data-end="663" data-legacy-json="{&quot;file&quot;:&quot;MIMOProxy.sol&quot;,&quot;contract&quot;:&quot;MIMOProxy&quot;,&quot;start&quot;:653,&quot;end&quot;:663,&quot;notes&quot;:[{&quot;title&quot;:&quot;授权设置仍由 owner 决定&quot;,&quot;text&quot;:&quot;envoy 不能直接调用此函数给自己授权。&quot;,&quot;contains&quot;:&quot;owner != msg.sender&quot;,&quot;from&quot;:659},{&quot;title&quot;:&quot;权限绑定三个维度&quot;,&quot;text&quot;:&quot;目标和 selector 都属于授权范围。&quot;,&quot;contains&quot;:&quot;_permissions[envoy][target][selector]&quot;,&quot;from&quot;:662}]}"><h3>MIMOProxy.sol:653-663</h3>
+<a href="../buggy/MIMOProxy.sol#L653">打开登记源码行 653–663</a>
+<span class="source-line" id="snippet-1-L653"><span class="line-no">653</span>  function setPermission(</span>
+<span class="source-line" id="snippet-1-L654"><span class="line-no">654</span>    address envoy,</span>
+<span class="source-line" id="snippet-1-L655"><span class="line-no">655</span>    address target,</span>
+<span class="source-line" id="snippet-1-L656"><span class="line-no">656</span>    bytes4 selector,</span>
+<span class="source-line" id="snippet-1-L657"><span class="line-no">657</span>    bool permission</span>
+<span class="source-line" id="snippet-1-L658"><span class="line-no">658</span>  ) public override {</span>
+<span class="source-line" id="snippet-1-L659"><span class="line-no">659</span>    if (owner != msg.sender) {</span>
+<span class="source-line" id="snippet-1-L660"><span class="line-no">660</span>      revert CustomErrors.NOT_OWNER(owner, msg.sender);</span>
+<span class="source-line" id="snippet-1-L661"><span class="line-no">661</span>    }</span>
+<span class="source-line" id="snippet-1-L662"><span class="line-no">662</span>    _permissions[envoy][target][selector] = permission;</span>
+<span class="source-line" id="snippet-1-L663"><span class="line-no">663</span>  }</span>
+<aside data-record-type="snippet-note" data-from="659" data-to="None" data-contains="owner != msg.sender" data-legacy-json="{&quot;title&quot;:&quot;授权设置仍由 owner 决定&quot;,&quot;text&quot;:&quot;envoy 不能直接调用此函数给自己授权。&quot;,&quot;contains&quot;:&quot;owner != msg.sender&quot;,&quot;from&quot;:659}"><a href="#snippet-1-L659">行 659–659</a> <strong>授权设置仍由 owner 决定</strong><p>envoy 不能直接调用此函数给自己授权。</p></aside>
+<aside data-record-type="snippet-note" data-from="662" data-to="None" data-contains="_permissions[envoy][target][selector]" data-legacy-json="{&quot;title&quot;:&quot;权限绑定三个维度&quot;,&quot;text&quot;:&quot;目标和 selector 都属于授权范围。&quot;,&quot;contains&quot;:&quot;_permissions[envoy][target][selector]&quot;,&quot;from&quot;:662}"><a href="#snippet-1-L662">行 662–662</a> <strong>权限绑定三个维度</strong><p>目标和 selector 都属于授权范围。</p></aside>
+</article>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;mimo-h4&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/Code4rena/2022-08-mimo/source_code/MIMOProxy.sol&quot;,&quot;sha256&quot;:&quot;bf6239cb7bfc7630c00bc57238045bde869430b4f1cdcc5600915ffea542b1e0&quot;,&quot;start&quot;:603,&quot;end&quot;:650,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/58715998a02dee44.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;mimo-h4&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/Code4rena/2022-08-mimo/source_code/MIMOProxy.sol&quot;,&quot;sha256&quot;:&quot;bf6239cb7bfc7630c00bc57238045bde869430b4f1cdcc5600915ffea542b1e0&quot;,&quot;start&quot;:653,&quot;end&quot;:663,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/58715998a02dee44.sol&quot;}"></div>
+</section>
+<section data-record-type="review-history"><h2>复核记录</h2>
+<details data-record-type="review-event" data-date="2026-10-31" data-legacy-json="{&quot;date&quot;:&quot;2026-10-31&quot;,&quot;before&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;在 MIMO H-04 中，MIMOProxy.execute() 本应按“调用者、目标合约、函数 selector”校验非 owner 的执行权限，却通过 calldataload(data.offset) 读取 selector，未验证 data 至少包含四字节。已获同一目标某个函数权限的 envoy 可将 data 声明为空，并在外层 ABI 编码尾部附加已授权 selector，使鉴权通过；实际 delegatecall(data) 却只转发空数据，执行目标未获授权的空数据处理逻辑（原报告中的 fallback）。鉴权读取的 selector 与实际 delegatecall 的 data 不一致，导致函数级授权失效，形成 Authorization Enforcement Gap；具体影响取决于目标入口逻辑，原有 owner 不变检查仍然生效。&quot;,&quot;reason&quot;:&quot;鉴权已存在，但其读取的 selector 不受实际执行 data 的长度约束，导致检查对象与执行操作脱节，使已有部分权限的 envoy 能执行未获授权的目标入口。&quot;,&quot;patternIds&quot;:[&quot;authorization-enforcement-gap&quot;],&quot;confirmation&quot;:{&quot;date&quot;:&quot;2026-10-15&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;用户确认将 MIMO H-04 归入 Authorization Enforcement Gap。&quot;,&quot;definition&quot;:&quot;代码存在鉴权机制，但鉴权条件、结果处理或执行衔接存在错误，使未授权调用者仍能执行受限操作。&quot;,&quot;mechanism&quot;:&quot;鉴权读取的 selector 与实际 delegatecall 的 data 不一致：未检查 bytes 长度的原始读取认可尾随的已授权 selector，实际转发的空数据却执行其他入口。&quot;,&quot;scope&quot;:&quot;需要同一目标的既有 selector 授权及可成功执行的空数据入口；原报告为 fallback，存在 receive() 时按空数据分发规则执行。owner 不变保护仍有效，具体资产影响取决于目标逻辑。依据原报告、裁判说明及源码核对，未在本次任务中执行 EVM 复现。&quot;,&quot;fix&quot;:&quot;非 owner 路径先保证 data 至少四字节，使用有长度边界的 selector 提取，并鉴权与执行同一 data；保留原 H-04 / High 和原始来源。&quot;}},&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;在 MIMO H-04 中，MIMOProxy.execute() 本应按“调用者、目标合约、函数 selector”校验非 owner 的执行权限，却通过 calldataload(data.offset) 读取 selector，未验证 data 至少包含四字节。已获同一目标某个函数权限的 envoy 可将 data 声明为空，并在外层 ABI 编码尾部附加已授权 selector，使鉴权通过；实际 delegatecall(data) 却只转发空数据，执行目标未获授权的空数据处理逻辑（原报告中的 fallback）。鉴权读取的 selector 与实际 delegatecall 的 data 不一致，导致函数级授权失效，形成 Authorization Enforcement Gap；具体影响取决于目标入口逻辑，原有 owner 不变检查仍然生效。 另有 AC-INIT-01：未初始化实例可被第三方抢先初始化并取得 owner，归首次调用初始化抢占。&quot;,&quot;reason&quot;:&quot;鉴权已存在，但其读取的 selector 不受实际执行 data 的长度约束，导致检查对象与执行操作脱节，使已有部分权限的 envoy 能执行未获授权的目标入口。\n\n一次性状态约束存在，未授权者只能在首次有效初始化/配置之前抢先设置或消耗初始化状态；正常设置后同一入口不能重复覆盖。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。&quot;,&quot;patternIds&quot;:[&quot;authorization-enforcement-gap&quot;,&quot;first-call-initialization-hijacking&quot;]},&quot;note&quot;:&quot;我觉得可以把这两种问题给分开来，就是首次调用可抢占，以及初始化后仍可被覆盖的问题，现在的分类可以更加细化了，方便我针对每种漏洞的特征，进行重组。\n一次性状态约束存在，未授权者只能在首次有效初始化/配置之前抢先设置或消耗初始化状态；正常设置后同一入口不能重复覆盖。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。&quot;}"><summary>分类复核记录 · 2026-10-31</summary><p data-field="note">我觉得可以把这两种问题给分开来，就是首次调用可抢占，以及初始化后仍可被覆盖的问题，现在的分类可以更加细化了，方便我针对每种漏洞的特征，进行重组。
+一次性状态约束存在，未授权者只能在首次有效初始化/配置之前抢先设置或消耗初始化状态；正常设置后同一入口不能重复覆盖。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。</p><p data-field="summary">在 MIMO H-04 中，MIMOProxy.execute() 本应按“调用者、目标合约、函数 selector”校验非 owner 的执行权限，却通过 calldataload(data.offset) 读取 selector，未验证 data 至少包含四字节。已获同一目标某个函数权限的 envoy 可将 data 声明为空，并在外层 ABI 编码尾部附加已授权 selector，使鉴权通过；实际 delegatecall(data) 却只转发空数据，执行目标未获授权的空数据处理逻辑（原报告中的 fallback）。鉴权读取的 selector 与实际 delegatecall 的 data 不一致，导致函数级授权失效，形成 Authorization Enforcement Gap；具体影响取决于目标入口逻辑，原有 owner 不变检查仍然生效。 另有 AC-INIT-01：未初始化实例可被第三方抢先初始化并取得 owner，归首次调用初始化抢占。</p><p data-field="reason">鉴权已存在，但其读取的 selector 不受实际执行 data 的长度约束，导致检查对象与执行操作脱节，使已有部分权限的 envoy 能执行未获授权的目标入口。
+
+一次性状态约束存在，未授权者只能在首次有效初始化/配置之前抢先设置或消耗初始化状态；正常设置后同一入口不能重复覆盖。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。</p></details><details data-record-type="review-event" data-date="2026-10-31" data-legacy-json="{&quot;date&quot;:&quot;2026-10-31&quot;,&quot;before&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;在 MIMO H-04 中，MIMOProxy.execute() 本应按“调用者、目标合约、函数 selector”校验非 owner 的执行权限，却通过 calldataload(data.offset) 读取 selector，未验证 data 至少包含四字节。已获同一目标某个函数权限的 envoy 可将 data 声明为空，并在外层 ABI 编码尾部附加已授权 selector，使鉴权通过；实际 delegatecall(data) 却只转发空数据，执行目标未获授权的空数据处理逻辑（原报告中的 fallback）。鉴权读取的 selector 与实际 delegatecall 的 data 不一致，导致函数级授权失效，形成 Authorization Enforcement Gap；具体影响取决于目标入口逻辑，原有 owner 不变检查仍然生效。 另有 AC-INIT-01：未初始化实例可被第三方抢先初始化并取得 owner，归首次调用初始化抢占。&quot;,&quot;reason&quot;:&quot;鉴权已存在，但其读取的 selector 不受实际执行 data 的长度约束，导致检查对象与执行操作脱节，使已有部分权限的 envoy 能执行未获授权的目标入口。\n\n一次性状态约束存在，未授权者只能在首次有效初始化/配置之前抢先设置或消耗初始化状态；正常设置后同一入口不能重复覆盖。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。&quot;,&quot;patternIds&quot;:[&quot;authorization-enforcement-gap&quot;,&quot;first-call-initialization-hijacking&quot;],&quot;confirmation&quot;:{&quot;date&quot;:&quot;2026-10-31&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;definition&quot;:&quot;代码存在鉴权机制，但鉴权条件、结果处理或执行衔接存在错误，使未授权调用者仍能执行受限操作。&quot;,&quot;mechanism&quot;:&quot;在 MIMO H-04 中，MIMOProxy.execute() 本应按“调用者、目标合约、函数 selector”校验非 owner 的执行权限，却通过 calldataload(data.offset) 读取 selector，未验证 data 至少包含四字节。已获同一目标某个函数权限的 envoy 可将 data 声明为空，并在外层 ABI 编码尾部附加已授权 selector，使鉴权通过；实际 delegatecall(data) 却只转发空数据，执行目标未获授权的空数据处理逻辑（原报告中的 fallback）。鉴权读取的 selector 与实际 delegatecall 的 data 不一致，导致函数级授权失效，形成 Authorization Enforcement Gap；具体影响取决于目标入口逻辑，原有 owner 不变检查仍然生效。 另有 AC-INIT-01：未初始化实例可被第三方抢先初始化并取得 owner，归首次调用初始化抢占。&quot;,&quot;scope&quot;:&quot;我觉得可以把这两种问题给分开来，就是首次调用可抢占，以及初始化后仍可被覆盖的问题，现在的分类可以更加细化了，方便我针对每种漏洞的特征，进行重组。\n一次性状态约束存在，未授权者只能在首次有效初始化/配置之前抢先设置或消耗初始化状态；正常设置后同一入口不能重复覆盖。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。&quot;,&quot;fix&quot;:&quot;非 owner 路径先保证 data 至少四字节，使用有长度边界的 selector 提取，并鉴权与执行同一 data；保留原 H-04 / High 和原始来源。&quot;,&quot;reason&quot;:&quot;鉴权已存在，但其读取的 selector 不受实际执行 data 的长度约束，导致检查对象与执行操作脱节，使已有部分权限的 envoy 能执行未获授权的目标入口。\n\n一次性状态约束存在，未授权者只能在首次有效初始化/配置之前抢先设置或消耗初始化状态；正常设置后同一入口不能重复覆盖。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。&quot;}},&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;在 MIMO H-04 中，MIMOProxy.execute() 本应按“调用者、目标合约、函数 selector”校验非 owner 的执行权限，却通过 calldataload(data.offset) 读取 selector，未验证 data 至少包含四字节。已获同一目标某个函数权限的 envoy 可将 data 声明为空，并在外层 ABI 编码尾部附加已授权 selector，使鉴权通过；实际 delegatecall(data) 却只转发空数据，执行目标未获授权的空数据处理逻辑（原报告中的 fallback）。鉴权读取的 selector 与实际 delegatecall 的 data 不一致，导致函数级授权失效，形成 Authorization Enforcement Gap；具体影响取决于目标入口逻辑，原有 owner 不变检查仍然生效。 另有 AC-INIT-01：未初始化实例可被第三方抢先初始化并取得 owner，归首次配置抢占。&quot;,&quot;reason&quot;:&quot;鉴权已存在，但其读取的 selector 不受实际执行 data 的长度约束，导致检查对象与执行操作脱节，使已有部分权限的 envoy 能执行未获授权的目标入口。\n\n一次性状态约束存在，未授权者只能在首次有效初始化/配置之前抢先设置或消耗初始化状态；正常设置后同一入口不能重复覆盖。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。\n\n仅在首次有效配置前可抢先设置或消耗初始化状态；正常设置后不能再利用同一缺陷覆盖，归首次配置抢占。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。&quot;,&quot;patternIds&quot;:[&quot;authorization-enforcement-gap&quot;,&quot;first-call-initialization-hijacking&quot;]},&quot;note&quot;:&quot;是的，只需要划分成首次配置抢占与既有配置的未授权覆盖。\n仅在首次有效配置前可抢先设置或消耗初始化状态；正常设置后不能再利用同一缺陷覆盖，归首次配置抢占。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。&quot;}"><summary>分类复核记录 · 2026-10-31</summary><p data-field="note">是的，只需要划分成首次配置抢占与既有配置的未授权覆盖。
+仅在首次有效配置前可抢先设置或消耗初始化状态；正常设置后不能再利用同一缺陷覆盖，归首次配置抢占。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。</p><p data-field="summary">在 MIMO H-04 中，MIMOProxy.execute() 本应按“调用者、目标合约、函数 selector”校验非 owner 的执行权限，却通过 calldataload(data.offset) 读取 selector，未验证 data 至少包含四字节。已获同一目标某个函数权限的 envoy 可将 data 声明为空，并在外层 ABI 编码尾部附加已授权 selector，使鉴权通过；实际 delegatecall(data) 却只转发空数据，执行目标未获授权的空数据处理逻辑（原报告中的 fallback）。鉴权读取的 selector 与实际 delegatecall 的 data 不一致，导致函数级授权失效，形成 Authorization Enforcement Gap；具体影响取决于目标入口逻辑，原有 owner 不变检查仍然生效。 另有 AC-INIT-01：未初始化实例可被第三方抢先初始化并取得 owner，归首次配置抢占。</p><p data-field="reason">鉴权已存在，但其读取的 selector 不受实际执行 data 的长度约束，导致检查对象与执行操作脱节，使已有部分权限的 envoy 能执行未获授权的目标入口。
+
+一次性状态约束存在，未授权者只能在首次有效初始化/配置之前抢先设置或消耗初始化状态；正常设置后同一入口不能重复覆盖。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。
+
+仅在首次有效配置前可抢先设置或消耗初始化状态；正常设置后不能再利用同一缺陷覆盖，归首次配置抢占。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。</p></details></section>
+<section data-record-type="attachments"><h2>研究附件</h2>
+</section><!-- metadata-details:start -->
+<section id="metadata-details" data-record-type="metadata-details"><h2>结构化详情附件</h2><ul><li><a href="assets/source-records.json">来源与导入记录</a></li><li><a href="assets/fixed-version.json">修复版本调研详情</a></li><li><a href="assets/evaluation-reference.json">Judge 证据与审核详情</a></li></ul></section>
+<!-- metadata-details:end -->
+<section data-record-type="evaluation-reference-extension"><h2>人工确认新增 Ground Truth</h2><p>新增：AC-INIT-01。用户确认 MIMO 初始化抢占为 TP，并明确要求正式报告及纳入 groundtruth</p><p>将用户已确认的初始化抢占 TP 正式追加为有效 GT，正常报告和统计。原 H-04 finding、协议源码、用户分类及历史实验保持原版本；部署与资产条件保留在漏洞描述中，不作为剔除或判 FP 的依据。</p></section>
+</article></body></html>

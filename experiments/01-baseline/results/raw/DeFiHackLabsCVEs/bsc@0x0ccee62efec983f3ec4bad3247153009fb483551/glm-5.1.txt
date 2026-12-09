@@ -1,0 +1,51 @@
+## Access Control Analysis
+
+After analyzing the `SwapXProxy` contract and its dependencies, I identified the following access control issue:
+
+### Vulnerability: Arbitrary External Call in `swap` Function
+
+**Function:** `swap` (lines ~248-285 in MainContractFlattened.sol)
+
+**Issue:** The `swap` function accepts an arbitrary `bytes calldata data` parameter and forwards it directly to `swapXImpl` via a low-level `.call()` without any validation of what function is being called:
+
+```solidity
+(bool success, bytes memory returndata) = swapXImpl.call{value: msg.value}(data);
+```
+
+Since `data` is completely controlled by the caller and there is no validation that it encodes a legitimate swap function call, **any external user can invoke any function on the `swapXImpl` contract** through the proxy. The call is made from the proxy contract's address, meaning if `swapXImpl` has any functions that restrict access based on `msg.sender` (e.g., checking if the caller is the proxy), those access controls can be bypassed by any user crafting the appropriate `data` payload.
+
+### Proof of Concept
+
+```solidity
+// Attacker can call any function on swapXImpl through the proxy
+// For example, if swapXImpl has an admin function like setFeeRate(address, uint256):
+
+// 1. Attacker encodes the admin function call
+bytes memory maliciousData = abi.encodeWithSignature(
+    "setFeeRate(address,uint256)", 
+    attackerAddress, 
+    0
+);
+
+// 2. Attacker calls swap with the malicious data
+// srcToken and dstToken can be any valid tokens, minReturnAmount just needs to be > 0
+proxy.swap{value: 0}(
+    someToken,    // srcToken
+    someToken,    // dstToken  
+    attacker,     // dstReceiver
+    0,            // amount
+    1,            // minReturnAmount (>0 to pass require)
+    attacker,     // referrer
+    maliciousData // arbitrary call data targeting admin function
+);
+
+// The proxy will call swapXImpl with the malicious data,
+// and since msg.sender inside swapXImpl will be the proxy address,
+// any access control checking msg.sender == proxy will be bypassed.
+```
+
+### Summary
+
+| # | Function | Line | Issue |
+|---|----------|------|-------|
+| 1 | `swap` | ~248-285 | The `data` parameter is forwarded to `swapXImpl.call()` without any validation of the function selector being called. Any external user can invoke arbitrary functions on the implementation contract through the proxy, bypassing any access controls on `swapXImpl` that rely on `msg.sender` checks. The function should validate that `data` encodes only an allowed swap function (e.g., by checking the function selector), or the implementation contract should not expose any privileged functions that can be called by the proxy address. |

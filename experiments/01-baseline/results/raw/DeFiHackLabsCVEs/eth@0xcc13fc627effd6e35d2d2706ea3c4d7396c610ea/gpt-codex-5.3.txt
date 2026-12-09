@@ -1,0 +1,34 @@
+I found **1 concrete access-control vulnerability** (present in both files because `MainContractFlattened.sol` is a flattened copy of `IDXM.sol`).
+
+---
+
+1. **Function `setOwner`** — `IDXM.sol` **line 33-36** (same logic in `MainContractFlattened.sol`)  
+   **Issue:** Missing access control on ownership transfer.  
+   **Why vulnerable:**  
+   - `setOwner(address _owner)` is `public` and has **no `onlyOwner` modifier**.  
+   - Any external account can call it and overwrite `owner`.  
+   - Once attacker becomes owner, they can invoke all `onlyOwner` functions (`uploadBalances`, `lockBalances`, `setExportFee`, `setHoldingPeriod`, `unlockToken`), taking full admin control.
+
+   **PoC (minimal):**
+   1. Contract deployed by legitimate admin `A` (`owner = A`).
+   2. Attacker `B` calls:
+      ```solidity
+      setOwner(B)
+      ```
+      This succeeds due to missing restriction.
+   3. Verify:
+      ```solidity
+      owner() == B
+      ```
+   4. `B` now successfully calls privileged actions, e.g.:
+      ```solidity
+      unlockToken();          // onlyOwner
+      setHoldingPeriod(0);    // onlyOwner
+      setExportFee(X, Y);     // onlyOwner
+      ```
+
+   **Impact:** Complete privilege takeover / admin compromise.
+
+---
+
+No other public/external functions in this codebase appear to have unintended missing access checks in the access-control sense; this is the critical one.

@@ -1,0 +1,181 @@
+{
+  "schema_version": 1,
+  "revision": 3,
+  "findings": [
+    {
+      "id": "H-02",
+      "description": "`RngRelayAuction` 构造时保存 `rngAuctionRelayer`，源码注释明确指出 RNG 结果应由该中继提交；正常公开 relay 触发者虽可指定自己的中继奖励接收地址，但上游 `encodeCalldata()` 会从真实 `rngAuction` 读取随机数、完成时间、序列和拍卖结果。公开 `rngComplete()` 却没有校验 `msg.sender` 是否为已配置中继，直接接受这些结算字段并据其更新已完成序列、关闭开奖及向奖励接收者支付 PrizePool 储备。因此，在序列未结算、参数通过时窗/开奖检查且储备和下游条件满足时，任意调用者可能替代可信流程控制奖励分配。其余序列、非零随机数、开奖与余额约束仍生效；本参考描述可达风险，不声称发生过实际损失。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "Only the configured relayer should submit settlement data because the ordinary relay path derives it from the RNG auction; constructor comment and relay implementation support that intended source boundary.",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/RngRelayAuction.sol",
+          "contract": "RngRelayAuction",
+          "function": "rngComplete(uint256,uint256,address,uint32,AuctionResult)",
+          "start_line": 10454,
+          "end_line": 10499,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/RngRelayAuction.sol",
+          "contract": "RngRelayAuction",
+          "function": "rngAuctionRelayer immutable declaration",
+          "start_line": 10400,
+          "end_line": 10402,
+          "role": "context"
+        },
+        {
+          "path": "buggy/RngAuctionRelayer.f1c6d14a.sol",
+          "contract": "RngAuctionRelayer",
+          "function": "encodeCalldata(address)",
+          "start_line": 31,
+          "end_line": 38,
+          "role": "context"
+        },
+        {
+          "path": "buggy/RngAuctionRelayerDirect.f1c6d14a.sol",
+          "contract": "RngAuctionRelayerDirect",
+          "function": "relay(address,address)",
+          "start_line": 29,
+          "end_line": 45,
+          "role": "context"
+        },
+        {
+          "path": "buggy/RngRelayAuction.sol",
+          "contract": "PrizePool",
+          "function": "withdrawReserve(address,uint104)",
+          "start_line": 9701,
+          "end_line": 9711,
+          "role": "affected_operation"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/RngRelayAuction.sol",
+            "sha256": "45d878a5239108c77d4e8a6a3fc9dc401acbdd42250380db8083b1a9937901ef"
+          },
+          {
+            "path": "buggy/RngAuctionRelayerDirect.f1c6d14a.sol",
+            "sha256": "7a61fa204e11ec45395a2fe22394c4aea89dd4555c3435a0f40cbf75e51fdabe"
+          },
+          {
+            "path": "buggy/RngAuctionRelayer.f1c6d14a.sol",
+            "sha256": "f16d1c2f27aa701268a3a59618a062e9b29b4dc8146e0ecccb50c8436c1b1dfa"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/RngRelayAuction.sol",
+          "sha256": "45d878a5239108c77d4e8a6a3fc9dc401acbdd42250380db8083b1a9937901ef",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 10454,
+          "end_line": 10499,
+          "quote": "  function rngComplete(\n    uint256 _randomNumber,\n    uint256 _rngCompletedAt,\n    address _rewardRecipient,\n    uint32 _sequenceId,\n    AuctionResult calldata _rngAuctionResult\n  ) external returns (bytes32) {\n    if (_sequenceHasCompleted(_sequenceId)) revert SequenceAlreadyCompleted();\n    uint64 _auctionElapsedSeconds = uint64(block.timestamp < _rngCompletedAt ? 0 : block.timestamp - _rngCompletedAt);\n    if (_auctionElapsedSeconds > (_auctionDurationSeconds-1)) revert AuctionExpired();\n    // Calculate the reward fraction and set the draw auction results\n    UD2x18 rewardFraction = _fractionalReward(_auctionElapsedSeconds);\n    _auctionResults.rewardFraction = rewardFraction;\n    _auctionResults.recipient = _rewardRecipient;\n    _lastSequenceId = _sequenceId;\n\n    AuctionResult[] memory auctionResults = new AuctionResult[](2);\n    auctionResults[0] = _rngAuctionResult;\n    auctionResults[1] = AuctionResult({\n      rewardFraction: rewardFraction,\n      recipient: _rewardRecipient\n    });\n\n    uint32 drawId = prizePool.closeDraw(_randomNumber);\n\n    uint256 futureReserve = prizePool.reserve() + prizePool.reserveForOpenDraw();\n    uint256[] memory _rewards = RewardLib.rewards(auctionResults, futureReserve);\n\n    emit RngSequenceCompleted(\n      _sequenceId,\n      drawId,\n      _rewardRecipient,\n      _auctionElapsedSeconds,\n      rewardFraction\n    );\n\n    for (uint8 i = 0; i < _rewards.length; i++) {\n      uint104 _reward = uint104(_rewards[i]);\n      if (_reward > 0) {\n        prizePool.withdrawReserve(auctionResults[i].recipient, _reward);\n        emit AuctionRewardDistributed(_sequenceId, auctionResults[i].recipient, i, _reward);\n      }\n    }\n\n    return bytes32(uint(drawId));\n  }",
+          "supports": [
+            "root_cause",
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/RngRelayAuction.sol",
+          "sha256": "45d878a5239108c77d4e8a6a3fc9dc401acbdd42250380db8083b1a9937901ef",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 9701,
+          "end_line": 9711,
+          "quote": "  /// @notice Allows the Manager to withdraw tokens from the reserve.\n  /// @param _to The address to send the tokens to\n  /// @param _amount The amount of tokens to withdraw\n  function withdrawReserve(address _to, uint104 _amount) external onlyDrawManager {\n    if (_amount > _reserve) {\n      revert InsufficientReserve(_amount, _reserve);\n    }\n    _reserve -= _amount;\n    _transfer(_to, _amount);\n    emit WithdrawReserve(_to, _amount);\n  }",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/RngRelayAuction.sol",
+          "sha256": "45d878a5239108c77d4e8a6a3fc9dc401acbdd42250380db8083b1a9937901ef",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 10400,
+          "end_line": 10402,
+          "quote": "  /// @notice The relayer that RNG results must originate from.\n  /// @dev Note that this may be a Remote Owner if relayed over an ERC-5164 bridge.\n  address public immutable rngAuctionRelayer;",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-code-4",
+          "kind": "source",
+          "path": "buggy/RngAuctionRelayer.f1c6d14a.sol",
+          "sha256": "f16d1c2f27aa701268a3a59618a062e9b29b4dc8146e0ecccb50c8436c1b1dfa",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 31,
+          "end_line": 38,
+          "quote": "    function encodeCalldata(address rewardRecipient) internal returns (bytes memory) {\n        if (!rngAuction.isRngComplete()) revert RngNotCompleted();\n        (uint256 randomNumber, uint64 rngCompletedAt) = rngAuction.getRngResults();\n        AuctionResult memory results = rngAuction.getLastAuctionResult();\n        uint32 sequenceId = rngAuction.openSequenceId();\n        results.recipient = remappingOf(results.recipient);\n        return abi.encodeWithSelector(IRngAuctionRelayListener.rngComplete.selector, randomNumber, rngCompletedAt, rewardRecipient, sequenceId, results);\n    }",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-code-5",
+          "kind": "source",
+          "path": "buggy/RngAuctionRelayerDirect.f1c6d14a.sol",
+          "sha256": "7a61fa204e11ec45395a2fe22394c4aea89dd4555c3435a0f40cbf75e51fdabe",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 29,
+          "end_line": 45,
+          "quote": "    /// @notice Relays the RNG results to an IRngAuctionRelayListener.\n    /// @dev The RNG request must complete before this call can be made\n    /// @param _rngAuctionRelayListener The address of the IRngAuctionRelayListener to relay to.\n    /// @param _relayRewardRecipient The address that shall receive the RngAuctionRelay reward.\n    /// @return The return value from the relay listener.\n    function relay(\n        IRngAuctionRelayListener _rngAuctionRelayListener,\n        address _relayRewardRecipient\n    ) external returns (bytes memory) {\n        bytes memory data = encodeCalldata(_relayRewardRecipient);\n        (bool success, bytes memory returnData) = address(_rngAuctionRelayListener).call(data);\n        if (!success) {\n            revert DirectRelayFailed(returnData);\n        }\n        emit DirectRelaySuccess(_relayRewardRecipient, returnData);\n        return returnData;\n    }",
+          "supports": [
+            "path"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "97d9bd59c30baf8ef23cf524e2e9257a15829ca04de60b8797f21d771624e42f",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "RngAuctionRelayerDirect.relay() 允许任何人触发，并接受其指定的中继奖励接收者；随后通过 encodeCalldata() 验证真实 RNG 已完成，从 rngAuction 读取随机数、完成时间、序列及 RNG 拍卖奖励结果。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_3",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "fd8362ea61be7ff163d647b23483f3a5ace7279ee9cec2335335abbeca79f4b3",
+        "note": "已核对 rngComplete 的参数直接使用、已配置 rngAuctionRelayer 声明、正常 relayer 从 RNG 合约生成 calldata，以及 PrizePool 储备提款权限。强调公开 relay 允许指定的是中继奖励收款人，不是任意伪造开奖/拍卖结果。"
+      }
+    }
+  ]
+}

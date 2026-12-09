@@ -1,0 +1,67 @@
+Analyzing the contracts for access control issues:
+
+## Seal Contract
+
+**`burn` function** (line ~178):
+```solidity
+function burn(address from, uint256 amount) external {
+    if (from != msg.sender && _allowed[from][msg.sender] != uint256(-1))
+        _allowed[from][msg.sender] = _allowed[from][msg.sender].sub(amount);
+    require(_balances[from] >= amount, "insufficient-balance");
+    _burn(from, amount);
+}
+```
+This has logic to deduct allowance when `from != msg.sender`, but if `_allowed[from][msg.sender] == uint256(-1)` (the "unlimited" allowance check), it bypasses the allowance deduction. However, if **no allowance has been set** (i.e., `_allowed[from][msg.sender] == 0`), the condition `!= uint256(-1)` is still true, so `0.sub(amount)` would revert — actually that path is safe.
+
+But wait, the real issue: there's NO check that `msg.sender` has any allowance OR is the `from` address when the allowance happens to equal `uint256(-1)`. Anyone can set their own allowance maps... but the check is `_allowed[from][msg.sender]`, which `from` controls. So this is fine — only burn-from-self or with allowance.
+
+Actually looking again, this is acceptable.
+
+## Farm Contract
+
+**`breed` function** (line ~370):
+```solidity
+function breed() external {
+    require(now / 1 days > today);
+    today += 1;
+    ...
+    seal.mint(address(cSeal), newSeal);
+    if(address(seal) < address(token))
+        cSeal.swap(0, amount, address(this), "");
+    else
+        cSeal.swap(amount, 0, address(this), "");
+    token.transfer(address(cSeal), amount);
+    seal.mint(address(cSeal), newSeal);
+    cSeal.mint(address(this));
+}
+```
+This is callable by anyone once per day. It mints new Seal tokens and adjusts the pair. This appears intentional (anyone can trigger the daily breed), but it has no access control. The minted LP tokens go to the Farm contract (`cSeal.mint(address(this))`) — which dilutes existing stakers' shares since `_totalSupply` doesn't increase but `totalValue()` does. This is the intended yield mechanism, so likely by design.
+
+However, note that `seal.mint(address(cSeal), newSeal);` is called **twice** — this is a code bug (likely should be `seal.mint(address(this), amount)` or similar), but not strictly an access-control issue.
+
+## Findings
+
+1. **Function `withdraw` in Farm contract** (line ~344):
+```solidity
+function withdraw(address to, uint256 share) external returns (uint256 amount) {
+    require(depositTimeStamp[msg.sender].add(timeLock) <= now, "locked");
+    amount = share.mul(totalValue()).div(totalSupply());
+    if(share < _totalSupply)
+        amount = amount.mul(withdrawRate).div(1e18);
+    _balances[msg.sender] = _balances[msg.sender].sub(share);
+    ...
+}
+```
+No issue — limited by `_balances[msg.sender]`.
+
+2. **Function `breed` in Farm contract**: While intended to be permissionless, it calls `seal.mint` twice and performs a swap that benefits the Farm (LP tokens minted to Farm, diluting share-holders' value). The lack of access control combined with the apparent double mint bug means anyone can trigger and potentially front-run/sandwich the swap, but this is more of a MEV/economic issue.
+
+## Primary Access Control Issue Found
+
+**Function `breed` (Farm contract, around line 360-380)** has access control concerns. Reason: `breed()` is publicly callable and triggers `cSeal.swap(...)` followed by `token.transfer(address(cSeal), amount)`. An attacker can sandwich this swap (frontrun by adding imbalance) to extract value from the pool, since the `getAmountOut` calculation uses spot reserves which can be manipulated. Additionally, the function calls `seal.mint(address(cSeal), newSeal)` **twice** — combined with no access restriction, anyone can repeatedly cause this minting daily. While daily-rate-limited, the sandwich-attack vector exists because the function is permissionless and has no slippage protection. It should be restricted (e.g., `onlyOwner` or via a trusted keeper) or include slippage/oracle checks.
+
+**Function `burn` in Seal contract (line ~178)** — minor issue: when `_allowed[from][msg.sender] == uint256(-1)`, no check ensures any approval was actually granted. Since `uint256(-1)` is a specific magic value that only `from` could set via `approve`, this is actually safe.
+
+**Conclusion:** The most concrete access-control weakness is:
+
+**`breed()` function in Farm contract** — Lacks access control. Combined with the absence of slippage protection on the Uniswap `swap`, any caller can sandwich-attack the daily rebalance to drain value from the pool. It should be restricted to a trusted keeper/owner, or use safer swap logic with slippage bounds.

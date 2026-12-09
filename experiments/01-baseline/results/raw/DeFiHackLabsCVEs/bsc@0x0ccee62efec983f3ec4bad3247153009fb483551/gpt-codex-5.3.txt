@@ -1,0 +1,57 @@
+### 1) `swap` — **arbitrary implementation function execution by any caller**  
+**Location:** `SwapXProxy.sol`, function `swap(...)` (approximately lines **63–111**, especially the low-level call around **85**)
+
+**Why this is an access-control issue:**
+- `swap` is `external` and callable by anyone.
+- It forwards **arbitrary calldata** to `swapXImpl` via:
+  ```solidity
+  (bool success, bytes memory returndata) = swapXImpl.call{value: msg.value}(data);
+  ```
+- There is **no selector allowlist** (e.g., restricting to `swap`/expected entrypoint only), and no additional authorization around forwarded function targets.
+- Therefore, any user can make the proxy invoke **any function** on the implementation.
+- If the implementation has privileged functions that trust calls from the proxy (common pattern: `require(msg.sender == proxy)`), those controls can be indirectly bypassed by any public caller of `SwapXProxy.swap`.
+
+---
+
+## PoC (conceptual)
+
+```solidity
+contract Impl {
+    address public proxy;
+    IERC20 public token;
+    constructor(address _proxy, IERC20 _token) public {
+        proxy = _proxy;
+        token = _token;
+    }
+
+    modifier onlyProxy() {
+        require(msg.sender == proxy, "not proxy");
+        _;
+    }
+
+    // Privileged function intended to be callable only by trusted proxy
+    function emergencyWithdraw(address to, uint256 amt) external onlyProxy {
+        token.transfer(to, amt);
+    }
+}
+```
+
+**Attack flow:**
+1. Owner sets `swapXImpl = address(Impl)`.
+2. `Impl` holds tokens.
+3. Attacker calls `SwapXProxy.swap(...)` with:
+   - `data = abi.encodeWithSelector(Impl.emergencyWithdraw.selector, attacker, amt)`
+   - `dstToken = token`, `dstReceiver = attacker`, `minReturnAmount = 1`
+   - `srcToken` chosen so attacker’s `src` balance does not increase (to avoid `spentAmount` underflow).
+4. Proxy forwards call; inside `Impl`, `msg.sender == proxy`, so `onlyProxy` passes.
+5. Tokens are transferred to attacker; post-check on `returnAmount` passes.
+
+Result: attacker triggers privileged implementation behavior without being owner/admin.
+
+---
+
+### Recommendation
+Restrict forwarded calls in `swap`:
+- enforce function selector allowlist (only expected swap entrypoint),
+- or use a typed interface call instead of arbitrary `bytes data`,
+- optionally validate that calldata matches `(msg.sender, srcToken, dstToken, amount, ...)` expectations.

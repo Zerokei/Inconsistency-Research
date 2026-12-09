@@ -1,0 +1,43 @@
+# Access Control Analysis of Reward Contract
+
+After analyzing the `Reward` contract, I found several critical access control vulnerabilities. The contract has no owner, no access modifiers, and no role-based controls whatsoever, while exposing state-mutating functions that should clearly be restricted to a trusted caller (e.g., the main contract or owner).
+
+## Vulnerable Functions
+
+### 1. Function `init` (lines 113-121)
+**Reason:** This is supposed to be an initializer that sets critical configuration parameters (`_mineDaliyRatio`, `_decimals`, `_mainPair`). It has no access control and no "initialized" guard. Any external account can call `init` at any time to overwrite these key parameters. For example, an attacker could change `_mineDaliyRatio` to an extremely large value, causing the next `generateReward` call to release massive amounts of rewards. They could also change `_decimals` to manipulate the default `coinPrice` calculation. This should be restricted to the deployer/owner and should only be callable once.
+
+### 2. Function `setReward` (lines 123-136)
+**Reason:** This function arbitrarily creates reward entries for any address, with attacker-chosen `amount`, `remain`, and `price`. Since rewards translate to claimable tokens through `generateReward` → `waitRelease` → `releaseCoin`, an attacker can call `setReward(attackerAddress, hugeAmount, hugeRemain, anyPrice)` to grant themselves unlimited rewards. This must be restricted to the trusted main contract (e.g., via `onlyOwner` or `onlyMainContract`).
+
+### 3. Function `generateReward` (lines 145-198)
+**Reason:** This function controls reward accrual based on a caller-supplied `coinPrice`. Since `coinPrice` is an arbitrary input, anyone can call this function with a manipulated price (e.g., `coinPrice = 1`) to inflate `sameCoinValue = ((targetRelease - fixMineCoin) * pawnPrice) / coinPrice`, dramatically increasing released rewards. It can also be called repeatedly in the same block to drain remaining balances. Must be restricted to a trusted caller (oracle/owner/main contract).
+
+### 4. Function `releaseCoin` (lines 200-205)
+**Reason:** This function sets any user's `waitRelease[sender]` to 0 and returns the released amount to the caller. Although it just returns a value, the caller in the main contract presumably mints/transfers tokens equal to the returned value. Because anyone can call this directly here, it can be used to grief users (resetting their pending rewards to 0) or — depending on integration — to claim others' rewards. Additionally, `_totalRemainCnt -= release` will underflow/revert if `release > _totalRemainCnt` (since `_totalRemainCnt` only counts `remain` from `setReward`, but `release` accumulates the inflated computed releases), which can lock the function entirely. Must be restricted to the main contract.
+
+## Proof of Concept
+
+```solidity
+// Attacker calls (no access control whatsoever):
+reward.init(1000000, 18, attacker);          // overwrite ratios
+reward.setReward(attacker, 1e30, 1e30, 1e18); // grant self huge reward
+reward.generateReward(1);                     // inflate via coinPrice=1
+uint256 stolen = reward.releaseCoin(attacker);// claim back inflated amount
+// `stolen` will be massive; if main contract mints based on this,
+// attacker drains the system.
+
+// Griefing other users:
+reward.releaseCoin(victim); // zeroes victim's waitRelease without paying out
+```
+
+## Summary
+
+| Function | Line | Issue |
+|---|---|---|
+| `init` | 113 | No access control; no initialization guard — anyone can reset core parameters |
+| `setReward` | 123 | No access control — anyone can mint arbitrary rewards to any address |
+| `generateReward` | 145 | No access control + attacker-controlled `coinPrice` — inflates released rewards |
+| `releaseCoin` | 200 | No access control — anyone can zero out any user's pending rewards or potentially claim them |
+
+**Recommendation:** Introduce `Ownable` (or an `onlyMainContract` modifier whose address is set immutably in the constructor) and restrict `init`, `setReward`, `generateReward`, and `releaseCoin` to the trusted caller. `init` should additionally have a one-time-initialization guard.

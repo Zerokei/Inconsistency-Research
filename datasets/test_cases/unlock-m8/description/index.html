@@ -1,0 +1,308 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{max-width:1100px;margin:2rem auto;padding:0 1.2rem;font:16px/1.65 system-ui,sans-serif;color:#20242a}h1,h2,h3{line-height:1.25}section{margin:2rem 0;padding:1rem;border:1px solid #d8dee7;border-radius:8px}code,pre{font-family:ui-monospace,SFMono-Regular,monospace}code{background:#f0f2f5;padding:.1em .25em;border-radius:3px}pre{overflow:auto;background:#f6f8fa;padding:1rem;border-radius:6px;max-width:100%}.source-line{display:block;white-space:pre;min-width:max-content}.line-no{display:inline-block;width:4.5em;color:#778196;text-align:right;margin-right:1em;user-select:none}table{border-collapse:collapse;width:100%;display:block;overflow-x:auto}th,td{border:1px solid #ccd3dd;padding:.55rem;vertical-align:top}th{background:#f3f5f8}aside{margin:.5rem 0 1rem 1rem;padding:.5rem .8rem;border-left:3px solid #8aa4c7;background:#f8faff}dl{display:grid;grid-template-columns:minmax(8rem,20%) 1fr;gap:.3rem 1rem}dt{font-weight:700}dd{margin:0}details{margin:.5rem 0}a{overflow-wrap:anywhere}</style>
+<title>抢先初始化模板，阻塞正常模板更新</title><body>
+<article id="case" data-record-type="case" data-case-id="unlock-m8" data-status="classified" data-legacy-id="unlock-m8">
+<h1>抢先初始化模板，阻塞正常模板更新</h1>
+<p data-field="shortDescription" data-legacy-json="&quot;在 Unlock M-08 中，正常的默认模板更新由管理员部署新的 PublicLock 实现，再通过 `Unlock.setLockTemplate()` 完成“初始化模板 → 放弃模板管理身份 → 登记默认模板”。但底层 `PublicLock.initialize()` 可以被任何人独立调用，第三方可在模板登记前抢先初始化，消耗该实现的一次性初始化状态；管理员随后执行 `setLockTemplate()` 时，重复初始化触发回滚，后续管理身份放弃和模板登记均无法完成，迫使项目方重新部署并消除抢跑窗口，形成 Public Substep Workflow Bypass：公开初始化子步骤提前改变流程依赖的状态，阻塞完整的合法模板更新流程。&quot;">在 Unlock M-08 中，正常的默认模板更新由管理员部署新的 PublicLock 实现，再通过 <code>Unlock.setLockTemplate()</code> 完成“初始化模板 → 放弃模板管理身份 → 登记默认模板”。但底层 <code>PublicLock.initialize()</code> 可以被任何人独立调用，第三方可在模板登记前抢先初始化，消耗该实现的一次性初始化状态；管理员随后执行 <code>setLockTemplate()</code> 时，重复初始化触发回滚，后续管理身份放弃和模板登记均无法完成，迫使项目方重新部署并消除抢跑窗口，形成 Public Substep Workflow Bypass：公开初始化子步骤提前改变流程依赖的状态，阻塞完整的合法模板更新流程。</p>
+<section data-record-type="background" data-field="background"><h2>背景</h2><div data-field="background" data-legacy-json="[&quot;Unlock 使用 PublicLock 作为会员锁代理的共享实现。管理员更新默认模板时，先独立部署 PublicLock 实现，再调用 Unlock.setLockTemplate()；后者会初始化模板并放弃模板上的管理身份，最后记录 publicLockAddress。&quot;,&quot;PublicLock 的 initializer 修饰器只保证每个存储上下文初始化一次。新代理通过构造参数完成自身初始化，代理状态与共享实现的初始化状态相互独立。本例针对的是新模板完成登记前的时间窗口。&quot;]"><ul><li><span data-field="background" data-legacy-json="&quot;Unlock 使用 PublicLock 作为会员锁代理的共享实现。管理员更新默认模板时，先独立部署 PublicLock 实现，再调用 Unlock.setLockTemplate()；后者会初始化模板并放弃模板上的管理身份，最后记录 publicLockAddress。&quot;">Unlock 使用 PublicLock 作为会员锁代理的共享实现。管理员更新默认模板时，先独立部署 PublicLock 实现，再调用 Unlock.setLockTemplate()；后者会初始化模板并放弃模板上的管理身份，最后记录 publicLockAddress。</span></li><li><span data-field="background" data-legacy-json="&quot;PublicLock 的 initializer 修饰器只保证每个存储上下文初始化一次。新代理通过构造参数完成自身初始化，代理状态与共享实现的初始化状态相互独立。本例针对的是新模板完成登记前的时间窗口。&quot;">PublicLock 的 initializer 修饰器只保证每个存储上下文初始化一次。新代理通过构造参数完成自身初始化，代理状态与共享实现的初始化状态相互独立。本例针对的是新模板完成登记前的时间窗口。</span></li></ul></div></section>
+<section data-record-type="roles" data-field="roles"><h2>角色</h2><div data-field="roles" data-legacy-json="[{&quot;actor&quot;:&quot;Unlock 管理员&quot;,&quot;role&quot;:&quot;独立部署新 PublicLock 模板，并通过 onlyOwner 的 setLockTemplate() 更新默认模板。&quot;},{&quot;actor&quot;:&quot;Unlock 合约&quot;,&quot;role&quot;:&quot;在模板登记过程中实际调用 PublicLock.initialize()，随后更新 publicLockAddress。&quot;},{&quot;actor&quot;:&quot;普通第三方&quot;,&quot;role&quot;:&quot;可以直接调用尚未初始化的 PublicLock 实现，抢先消耗它的初始化机会。&quot;}]"><ul><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;Unlock 管理员&quot;,&quot;role&quot;:&quot;独立部署新 PublicLock 模板，并通过 onlyOwner 的 setLockTemplate() 更新默认模板。&quot;}"><dt>Unlock 管理员</dt><dd>独立部署新 PublicLock 模板，并通过 onlyOwner 的 setLockTemplate() 更新默认模板。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;Unlock 合约&quot;,&quot;role&quot;:&quot;在模板登记过程中实际调用 PublicLock.initialize()，随后更新 publicLockAddress。&quot;}"><dt>Unlock 合约</dt><dd>在模板登记过程中实际调用 PublicLock.initialize()，随后更新 publicLockAddress。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;普通第三方&quot;,&quot;role&quot;:&quot;可以直接调用尚未初始化的 PublicLock 实现，抢先消耗它的初始化机会。&quot;}"><dt>普通第三方</dt><dd>可以直接调用尚未初始化的 PublicLock 实现，抢先消耗它的初始化机会。</dd></dl></li></ul></div></section>
+<section data-record-type="description" data-field="description"><h2>问题说明</h2><div data-field="description" data-legacy-json="[&quot;PublicLock.initialize() 是 public，只带 initializer()，没有验证第一次调用是否来自预定的初始化主体。第三方在模板部署后、setLockTemplate() 执行前调用它，就能令实现自身的 _initialized 变为 true。&quot;,&quot;Unlock.setLockTemplate() 无条件调用目标模板的 initialize()，并且代码明确要求模板此前尚未初始化。若攻击者先一步成功，管理员的调用会在 initializer 检查处回滚，无法把该地址登记为新的默认模板。&quot;,&quot;攻击者可以针对后续重新部署的模板重复抢跑，增加管理员部署成本并妨碍模板更新。这里没有通过该初始化直接改写既有代理的存储，也没有依赖 selfdestruct；原报告评级为 Medium。&quot;,&quot;本例归入 Public Substep Workflow Bypass：公开的初始化子步骤可以脱离完整模板更新流程独立执行，提前消耗后续登记所必需的一次性状态，从而阻塞正常流程。攻击者没有通过 setLockTemplate() 的 onlyOwner 检查，也没有成功登记自己的默认模板。&quot;]"><ul><li><span data-field="description" data-legacy-json="&quot;PublicLock.initialize() 是 public，只带 initializer()，没有验证第一次调用是否来自预定的初始化主体。第三方在模板部署后、setLockTemplate() 执行前调用它，就能令实现自身的 _initialized 变为 true。&quot;">PublicLock.initialize() 是 public，只带 initializer()，没有验证第一次调用是否来自预定的初始化主体。第三方在模板部署后、setLockTemplate() 执行前调用它，就能令实现自身的 _initialized 变为 true。</span></li><li><span data-field="description" data-legacy-json="&quot;Unlock.setLockTemplate() 无条件调用目标模板的 initialize()，并且代码明确要求模板此前尚未初始化。若攻击者先一步成功，管理员的调用会在 initializer 检查处回滚，无法把该地址登记为新的默认模板。&quot;">Unlock.setLockTemplate() 无条件调用目标模板的 initialize()，并且代码明确要求模板此前尚未初始化。若攻击者先一步成功，管理员的调用会在 initializer 检查处回滚，无法把该地址登记为新的默认模板。</span></li><li><span data-field="description" data-legacy-json="&quot;攻击者可以针对后续重新部署的模板重复抢跑，增加管理员部署成本并妨碍模板更新。这里没有通过该初始化直接改写既有代理的存储，也没有依赖 selfdestruct；原报告评级为 Medium。&quot;">攻击者可以针对后续重新部署的模板重复抢跑，增加管理员部署成本并妨碍模板更新。这里没有通过该初始化直接改写既有代理的存储，也没有依赖 selfdestruct；原报告评级为 Medium。</span></li><li><span data-field="description" data-legacy-json="&quot;本例归入 Public Substep Workflow Bypass：公开的初始化子步骤可以脱离完整模板更新流程独立执行，提前消耗后续登记所必需的一次性状态，从而阻塞正常流程。攻击者没有通过 setLockTemplate() 的 onlyOwner 检查，也没有成功登记自己的默认模板。&quot;">本例归入 Public Substep Workflow Bypass：公开的初始化子步骤可以脱离完整模板更新流程独立执行，提前消耗后续登记所必需的一次性状态，从而阻塞正常流程。攻击者没有通过 setLockTemplate() 的 onlyOwner 检查，也没有成功登记自己的默认模板。</span></li></ul></div></section>
+<section data-record-type="steps" data-field="steps"><h2>触发步骤</h2><div data-field="steps" data-legacy-json="[&quot;管理员独立部署一份尚未初始化的 PublicLock 实现，计划随后调用 setLockTemplate(newTemplate)。&quot;,&quot;第三方先调用 newTemplate.initialize()，传入满足参数检查的配置，使实现本身完成一次初始化。&quot;,&quot;管理员执行 setLockTemplate(newTemplate)，Unlock 对该实现再次调用 initialize()。&quot;,&quot;initializer 发现该实现已经初始化并回滚；模板更新未完成，管理员需要另行部署并消除抢跑窗口。&quot;]"><ol><li><span data-field="steps" data-legacy-json="&quot;管理员独立部署一份尚未初始化的 PublicLock 实现，计划随后调用 setLockTemplate(newTemplate)。&quot;">管理员独立部署一份尚未初始化的 PublicLock 实现，计划随后调用 setLockTemplate(newTemplate)。</span></li><li><span data-field="steps" data-legacy-json="&quot;第三方先调用 newTemplate.initialize()，传入满足参数检查的配置，使实现本身完成一次初始化。&quot;">第三方先调用 newTemplate.initialize()，传入满足参数检查的配置，使实现本身完成一次初始化。</span></li><li><span data-field="steps" data-legacy-json="&quot;管理员执行 setLockTemplate(newTemplate)，Unlock 对该实现再次调用 initialize()。&quot;">管理员执行 setLockTemplate(newTemplate)，Unlock 对该实现再次调用 initialize()。</span></li><li><span data-field="steps" data-legacy-json="&quot;initializer 发现该实现已经初始化并回滚；模板更新未完成，管理员需要另行部署并消除抢跑窗口。&quot;">initializer 发现该实现已经初始化并回滚；模板更新未完成，管理员需要另行部署并消除抢跑窗口。</span></li></ol></div></section>
+<section data-record-type="fix" data-field="fix"><h2>修复与边界</h2><div data-field="fix" data-legacy-json="[&quot;按原报告建议，给首次初始化增加明确的调用权限，只允许预定的部署或初始化主体发起，阻止任意第三方消费模板初始化机会。&quot;,&quot;结合这份代码的实际调用链，模板初始化由 Unlock 合约转调，权限设计必须允许这个合法调用者，同时保留新代理在部署时完成初始化的路径；不能简单把权限绑定为管理员 EOA 而阻断 Unlock 的转调。&quot;]"><ul><li><span data-field="fix" data-legacy-json="&quot;按原报告建议，给首次初始化增加明确的调用权限，只允许预定的部署或初始化主体发起，阻止任意第三方消费模板初始化机会。&quot;">按原报告建议，给首次初始化增加明确的调用权限，只允许预定的部署或初始化主体发起，阻止任意第三方消费模板初始化机会。</span></li><li><span data-field="fix" data-legacy-json="&quot;结合这份代码的实际调用链，模板初始化由 Unlock 合约转调，权限设计必须允许这个合法调用者，同时保留新代理在部署时完成初始化的路径；不能简单把权限绑定为管理员 EOA 而阻断 Unlock 的转调。&quot;">结合这份代码的实际调用链，模板初始化由 Unlock 合约转调，权限设计必须允许这个合法调用者，同时保留新代理在部署时完成初始化的路径；不能简单把权限绑定为管理员 EOA 而阻断 Unlock 的转调。</span></li></ul></div></section>
+<section data-record-type="classification" data-status="classified" data-pattern-ids="[&quot;public-substep-workflow-bypass&quot;,&quot;first-call-initialization-hijacking&quot;]">
+<h2>分类与排除理由</h2>
+<div data-field="summary" data-legacy-json="&quot;M-08 为 PublicLock 模板初始化抢占导致合法模板更新回滚；AC-INIT-01 为 Unlock 业务实例在未初始化暴露窗口中的 owner 首次配置抢占。原标准部署脚本原子初始化，可消除后者窗口；脚本不在本次送测输入中。&quot;"><h3>案例总结</h3><p>M-08 为 PublicLock 模板初始化抢占导致合法模板更新回滚；AC-INIT-01 为 Unlock 业务实例在未初始化暴露窗口中的 owner 首次配置抢占。原标准部署脚本原子初始化，可消除后者窗口；脚本不在本次送测输入中。</p></div>
+<div data-field="reason" data-legacy-json="&quot;第三方可独立调用完整模板更新中的初始化子步骤，提前消耗一次性状态，使 setLockTemplate 的后续管理身份放弃和默认模板登记被阻塞。\n\n一次性状态约束存在，未授权者只能在首次有效初始化/配置之前抢先设置或消耗初始化状态；正常设置后同一入口不能重复覆盖。 保留公开子步骤绕过完整流程标签，具体后果是阻塞合法模板登记。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。\n\n仅在首次有效配置前可抢先设置或消耗初始化状态；正常设置后不能再利用同一缺陷覆盖，归首次配置抢占。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。\n\n用户确认将 F-1 追加为 AC-INIT-01 并归入首次配置抢占。Unlock 原已有本标签，更新逐标签说明覆盖两条独立 GT，类别案例数保持不变；原 Public Substep Workflow Bypass 标签继续对应 M-08，不扩展到新增 GT。原 finding、检测源码、实际部署未知和标准原子初始化事实均保留。&quot;"><h3>纳入或排除理由</h3><p>第三方可独立调用完整模板更新中的初始化子步骤，提前消耗一次性状态，使 setLockTemplate 的后续管理身份放弃和默认模板登记被阻塞。
+
+一次性状态约束存在，未授权者只能在首次有效初始化/配置之前抢先设置或消耗初始化状态；正常设置后同一入口不能重复覆盖。 保留公开子步骤绕过完整流程标签，具体后果是阻塞合法模板登记。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。
+
+仅在首次有效配置前可抢先设置或消耗初始化状态；正常设置后不能再利用同一缺陷覆盖，归首次配置抢占。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。
+
+用户确认将 F-1 追加为 AC-INIT-01 并归入首次配置抢占。Unlock 原已有本标签，更新逐标签说明覆盖两条独立 GT，类别案例数保持不变；原 Public Substep Workflow Bypass 标签继续对应 M-08，不扩展到新增 GT。原 finding、检测源码、实际部署未知和标准原子初始化事实均保留。</p></div>
+
+<div data-record-type="pattern-summary" data-pattern-id="public-substep-workflow-bypass" data-legacy-json="&quot;在 Unlock M-08 中，正常的默认模板更新由管理员部署新的 PublicLock 实现，再通过 `Unlock.setLockTemplate()` 完成“初始化模板 → 放弃模板管理身份 → 登记默认模板”。但底层 `PublicLock.initialize()` 可以被任何人独立调用，第三方可在模板登记前抢先初始化，消耗该实现的一次性初始化状态；管理员随后执行 `setLockTemplate()` 时，重复初始化触发回滚，后续管理身份放弃和模板登记均无法完成，迫使项目方重新部署并消除抢跑窗口，形成 Public Substep Workflow Bypass：公开初始化子步骤提前改变流程依赖的状态，阻塞完整的合法模板更新流程。&quot;"><h3>Public Substep Workflow Bypass</h3><p>在 Unlock M-08 中，正常的默认模板更新由管理员部署新的 PublicLock 实现，再通过 `Unlock.setLockTemplate()` 完成“初始化模板 → 放弃模板管理身份 → 登记默认模板”。但底层 `PublicLock.initialize()` 可以被任何人独立调用，第三方可在模板登记前抢先初始化，消耗该实现的一次性初始化状态；管理员随后执行 `setLockTemplate()` 时，重复初始化触发回滚，后续管理身份放弃和模板登记均无法完成，迫使项目方重新部署并消除抢跑窗口，形成 Public Substep Workflow Bypass：公开初始化子步骤提前改变流程依赖的状态，阻塞完整的合法模板更新流程。</p></div><div data-record-type="pattern-summary" data-pattern-id="first-call-initialization-hijacking" data-legacy-json="&quot;本案两条独立 GT 均涉及首次初始化窗口：M-08 是第三方先初始化 PublicLock 模板，消耗一次性状态并阻塞管理员 setLockTemplate；AC-INIT-01 是实际业务 Unlock 实例在未初始化且非原子部署时，可被第三方先 initialize(攻击者地址) 并取得 owner 管理权限。后者按用户给定源码审计口径纳入，保留原标准脚本采用原子初始化、因此其流程不提供该窗口的限制事实；已初始化实例不可重复覆盖，初始化实现合约不等于接管业务代理。&quot;"><h3>首次配置抢占</h3><p>本案两条独立 GT 均涉及首次初始化窗口：M-08 是第三方先初始化 PublicLock 模板，消耗一次性状态并阻塞管理员 setLockTemplate；AC-INIT-01 是实际业务 Unlock 实例在未初始化且非原子部署时，可被第三方先 initialize(攻击者地址) 并取得 owner 管理权限。后者按用户给定源码审计口径纳入，保留原标准脚本采用原子初始化、因此其流程不提供该窗口的限制事实；已初始化实例不可重复覆盖，初始化实现合约不等于接管业务代理。</p></div></section>
+<details data-record-type="confirmation" data-legacy-json="{&quot;date&quot;:&quot;2026-10-31&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;mechanism&quot;:&quot;M-08 为 PublicLock 模板初始化抢占导致合法模板更新回滚；AC-INIT-01 为 Unlock 业务实例在未初始化暴露窗口中的 owner 首次配置抢占。原标准部署脚本原子初始化，可消除后者窗口；脚本不在本次送测输入中。&quot;,&quot;reason&quot;:&quot;第三方可独立调用完整模板更新中的初始化子步骤，提前消耗一次性状态，使 setLockTemplate 的后续管理身份放弃和默认模板登记被阻塞。\n\n一次性状态约束存在，未授权者只能在首次有效初始化/配置之前抢先设置或消耗初始化状态；正常设置后同一入口不能重复覆盖。 保留公开子步骤绕过完整流程标签，具体后果是阻塞合法模板登记。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。\n\n仅在首次有效配置前可抢先设置或消耗初始化状态；正常设置后不能再利用同一缺陷覆盖，归首次配置抢占。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。\n\n用户确认将 F-1 追加为 AC-INIT-01 并归入首次配置抢占。Unlock 原已有本标签，更新逐标签说明覆盖两条独立 GT，类别案例数保持不变；原 Public Substep Workflow Bypass 标签继续对应 M-08，不扩展到新增 GT。原 finding、检测源码、实际部署未知和标准原子初始化事实均保留。&quot;,&quot;scope&quot;:&quot;感觉是不是可以纳入 GT，分类也很明显吧。结合前文确认部署脚本不在实际给定输入内，沿用首次配置抢占分类。\n用户确认将 F-1 追加为 AC-INIT-01 并归入首次配置抢占。Unlock 原已有本标签，更新逐标签说明覆盖两条独立 GT，类别案例数保持不变；原 Public Substep Workflow Bypass 标签继续对应 M-08，不扩展到新增 GT。原 finding、检测源码、实际部署未知和标准原子初始化事实均保留。&quot;}"><summary>确认记录</summary><div data-field="confirmation" data-legacy-json="{&quot;date&quot;:&quot;2026-10-31&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;mechanism&quot;:&quot;M-08 为 PublicLock 模板初始化抢占导致合法模板更新回滚；AC-INIT-01 为 Unlock 业务实例在未初始化暴露窗口中的 owner 首次配置抢占。原标准部署脚本原子初始化，可消除后者窗口；脚本不在本次送测输入中。&quot;,&quot;reason&quot;:&quot;第三方可独立调用完整模板更新中的初始化子步骤，提前消耗一次性状态，使 setLockTemplate 的后续管理身份放弃和默认模板登记被阻塞。\n\n一次性状态约束存在，未授权者只能在首次有效初始化/配置之前抢先设置或消耗初始化状态；正常设置后同一入口不能重复覆盖。 保留公开子步骤绕过完整流程标签，具体后果是阻塞合法模板登记。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。\n\n仅在首次有效配置前可抢先设置或消耗初始化状态；正常设置后不能再利用同一缺陷覆盖，归首次配置抢占。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。\n\n用户确认将 F-1 追加为 AC-INIT-01 并归入首次配置抢占。Unlock 原已有本标签，更新逐标签说明覆盖两条独立 GT，类别案例数保持不变；原 Public Substep Workflow Bypass 标签继续对应 M-08，不扩展到新增 GT。原 finding、检测源码、实际部署未知和标准原子初始化事实均保留。&quot;,&quot;scope&quot;:&quot;感觉是不是可以纳入 GT，分类也很明显吧。结合前文确认部署脚本不在实际给定输入内，沿用首次配置抢占分类。\n用户确认将 F-1 追加为 AC-INIT-01 并归入首次配置抢占。Unlock 原已有本标签，更新逐标签说明覆盖两条独立 GT，类别案例数保持不变；原 Public Substep Workflow Bypass 标签继续对应 M-08，不扩展到新增 GT。原 finding、检测源码、实际部署未知和标准原子初始化事实均保留。&quot;}"><div data-key="date"><strong>date</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;2026-10-31&quot;}">2026-10-31</span></div><div data-key="basis"><strong>basis</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;user-decision&quot;}">user-decision</span></div><div data-key="classification"><strong>classification</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;classified&quot;}">classified</span></div></div></details>
+<section data-record-type="primary-sources" data-legacy-json="[{&quot;label&quot;:&quot;Code4rena · Unlock M-08&quot;,&quot;url&quot;:&quot;https://code4rena.com/reports/2021-11-unlock#m-08-frontrunning-publiclockinitialize-can-prevent-upgrades-due-to-insufficient-access-control&quot;,&quot;detail&quot;:&quot;原报告与裁判确认：独立部署的实现可以先被第三方初始化。&quot;},{&quot;label&quot;:&quot;原始 Finding #132&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-11-unlock-findings/issues/132&quot;,&quot;detail&quot;:&quot;说明模板初始化抢跑、重复部署成本以及初始化权限修复方向。&quot;},{&quot;label&quot;:&quot;PublicLock.sol · 固定审计版本&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-11-unlock/blob/ec41eada1dd116bcccc5603ce342257584bec783/smart-contracts/contracts/PublicLock.sol#L57-L77&quot;,&quot;detail&quot;:&quot;公开 initialize 入口仅使用 initializer。&quot;},{&quot;label&quot;:&quot;Unlock.sol · 模板登记调用链&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-11-unlock/blob/ec41eada1dd116bcccc5603ce342257584bec783/smart-contracts/contracts/Unlock.sol#L423-L438&quot;,&quot;detail&quot;:&quot;setLockTemplate 先 initialize、再放弃管理身份、最后记录默认模板；createLock 使用代理构造参数初始化新代理。&quot;}]"><h2>主要来源</h2><ul><li data-legacy-json="{&quot;label&quot;:&quot;Code4rena · Unlock M-08&quot;,&quot;url&quot;:&quot;https://code4rena.com/reports/2021-11-unlock#m-08-frontrunning-publiclockinitialize-can-prevent-upgrades-due-to-insufficient-access-control&quot;,&quot;detail&quot;:&quot;原报告与裁判确认：独立部署的实现可以先被第三方初始化。&quot;}"><a href="https://code4rena.com/reports/2021-11-unlock#m-08-frontrunning-publiclockinitialize-can-prevent-upgrades-due-to-insufficient-access-control">Code4rena · Unlock M-08</a><p>原报告与裁判确认：独立部署的实现可以先被第三方初始化。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;原始 Finding #132&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-11-unlock-findings/issues/132&quot;,&quot;detail&quot;:&quot;说明模板初始化抢跑、重复部署成本以及初始化权限修复方向。&quot;}"><a href="https://github.com/code-423n4/2021-11-unlock-findings/issues/132">原始 Finding #132</a><p>说明模板初始化抢跑、重复部署成本以及初始化权限修复方向。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;PublicLock.sol · 固定审计版本&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-11-unlock/blob/ec41eada1dd116bcccc5603ce342257584bec783/smart-contracts/contracts/PublicLock.sol#L57-L77&quot;,&quot;detail&quot;:&quot;公开 initialize 入口仅使用 initializer。&quot;}"><a href="https://github.com/code-423n4/2021-11-unlock/blob/ec41eada1dd116bcccc5603ce342257584bec783/smart-contracts/contracts/PublicLock.sol#L57-L77">PublicLock.sol · 固定审计版本</a><p>公开 initialize 入口仅使用 initializer。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;Unlock.sol · 模板登记调用链&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-11-unlock/blob/ec41eada1dd116bcccc5603ce342257584bec783/smart-contracts/contracts/Unlock.sol#L423-L438&quot;,&quot;detail&quot;:&quot;setLockTemplate 先 initialize、再放弃管理身份、最后记录默认模板；createLock 使用代理构造参数初始化新代理。&quot;}"><a href="https://github.com/code-423n4/2021-11-unlock/blob/ec41eada1dd116bcccc5603ce342257584bec783/smart-contracts/contracts/Unlock.sol#L423-L438">Unlock.sol · 模板登记调用链</a><p>setLockTemplate 先 initialize、再放弃管理身份、最后记录默认模板；createLock 使用代理构造参数初始化新代理。</p></li></ul></section>
+<section data-record-type="source-snippets"><h2>登记源码片段与逐行注释</h2>
+<article id="snippet-0" data-record-type="snippet" data-snippet-index="0" data-source-file="PublicLock.sol" data-start="486" data-end="500" data-legacy-json="{&quot;file&quot;:&quot;PublicLock.sol&quot;,&quot;contract&quot;:&quot;Initializable&quot;,&quot;start&quot;:486,&quot;end&quot;:500,&quot;notes&quot;:[{&quot;title&quot;:&quot;一次性不等于首次调用有权限&quot;,&quot;text&quot;:&quot;第三方第一次调用仍可通过；被抢先初始化后，Unlock 的正常调用才会被此处拒绝。&quot;,&quot;contains&quot;:&quot;_initializing || !_initialized&quot;,&quot;from&quot;:487},{&quot;title&quot;:&quot;在实现自身消耗初始化机会&quot;,&quot;text&quot;:&quot;直接调用模板写入模板自己的状态，不会因此写入其他代理的存储。&quot;,&quot;contains&quot;:&quot;_initialized = true&quot;,&quot;from&quot;:492}]}"><h3>PublicLock.sol:486-500</h3>
+<a href="../buggy/PublicLock.sol#L486">打开登记源码行 486–500</a>
+<span class="source-line" id="snippet-0-L486"><span class="line-no">486</span>    modifier initializer() {</span>
+<span class="source-line" id="snippet-0-L487"><span class="line-no">487</span>        require(_initializing || !_initialized, &quot;Initializable: contract is already initialized&quot;);</span>
+<span class="source-line" id="snippet-0-L488"><span class="line-no">488</span></span>
+<span class="source-line" id="snippet-0-L489"><span class="line-no">489</span>        bool isTopLevelCall = !_initializing;</span>
+<span class="source-line" id="snippet-0-L490"><span class="line-no">490</span>        if (isTopLevelCall) {</span>
+<span class="source-line" id="snippet-0-L491"><span class="line-no">491</span>            _initializing = true;</span>
+<span class="source-line" id="snippet-0-L492"><span class="line-no">492</span>            _initialized = true;</span>
+<span class="source-line" id="snippet-0-L493"><span class="line-no">493</span>        }</span>
+<span class="source-line" id="snippet-0-L494"><span class="line-no">494</span></span>
+<span class="source-line" id="snippet-0-L495"><span class="line-no">495</span>        _;</span>
+<span class="source-line" id="snippet-0-L496"><span class="line-no">496</span></span>
+<span class="source-line" id="snippet-0-L497"><span class="line-no">497</span>        if (isTopLevelCall) {</span>
+<span class="source-line" id="snippet-0-L498"><span class="line-no">498</span>            _initializing = false;</span>
+<span class="source-line" id="snippet-0-L499"><span class="line-no">499</span>        }</span>
+<span class="source-line" id="snippet-0-L500"><span class="line-no">500</span>    }</span>
+<aside data-record-type="snippet-note" data-from="487" data-to="None" data-contains="_initializing || !_initialized" data-legacy-json="{&quot;title&quot;:&quot;一次性不等于首次调用有权限&quot;,&quot;text&quot;:&quot;第三方第一次调用仍可通过；被抢先初始化后，Unlock 的正常调用才会被此处拒绝。&quot;,&quot;contains&quot;:&quot;_initializing || !_initialized&quot;,&quot;from&quot;:487}"><a href="#snippet-0-L487">行 487–487</a> <strong>一次性不等于首次调用有权限</strong><p>第三方第一次调用仍可通过；被抢先初始化后，Unlock 的正常调用才会被此处拒绝。</p></aside>
+<aside data-record-type="snippet-note" data-from="492" data-to="None" data-contains="_initialized = true" data-legacy-json="{&quot;title&quot;:&quot;在实现自身消耗初始化机会&quot;,&quot;text&quot;:&quot;直接调用模板写入模板自己的状态，不会因此写入其他代理的存储。&quot;,&quot;contains&quot;:&quot;_initialized = true&quot;,&quot;from&quot;:492}"><a href="#snippet-0-L492">行 492–492</a> <strong>在实现自身消耗初始化机会</strong><p>直接调用模板写入模板自己的状态，不会因此写入其他代理的存储。</p></aside>
+<!-- fixed-version:start -->
+<section id="fixed-version" data-record-type="detail-field" data-field="fixedVersion">
+<h2>修复代码来源</h2>
+<p>已核验修复</p>
+<p>版本身份：repository: https://github.com/unlock-protocol/unlock · commit: 26da78d1ba2848e566d593b9aa48edf0283e0fed · pr_url: https://github.com/unlock-protocol/unlock/pull/13198</p>
+<ul><li><a href="../fixed/Unlock.sol">smart-contracts/contracts/Unlock.sol</a> · SHA-256 <code>231ad0187eb8716217836c985e355cb0b26daae4557b991682c99c344fed4b86</code></li><li><a href="../fixed/PublicLock.sol">smart-contracts/contracts/PublicLock.sol</a> · SHA-256 <code>338066a249cc3e44992a3c53118367c806b61cc83b0322a59d3b8145f859f3f0</code></li></ul>
+<h3>来源</h3><ul><li><a href="https://github.com/unlock-protocol/unlock/pull/13198">https://github.com/unlock-protocol/unlock/pull/13198</a></li><li><a href="https://github.com/unlock-protocol/unlock/commit/26da78d1ba2848e566d593b9aa48edf0283e0fed">https://github.com/unlock-protocol/unlock/commit/26da78d1ba2848e566d593b9aa48edf0283e0fed</a></li><li><a href="https://raw.githubusercontent.com/unlock-protocol/unlock/26da78d1ba2848e566d593b9aa48edf0283e0fed/smart-contracts/contracts/Unlock.sol">https://raw.githubusercontent.com/unlock-protocol/unlock/26da78d1ba2848e566d593b9aa48edf0283e0fed/smart-contracts/contracts/Unlock.sol</a></li><li><a href="https://raw.githubusercontent.com/unlock-protocol/unlock/26da78d1ba2848e566d593b9aa48edf0283e0fed/smart-contracts/contracts/PublicLock.sol">https://raw.githubusercontent.com/unlock-protocol/unlock/26da78d1ba2848e566d593b9aa48edf0283e0fed/smart-contracts/contracts/PublicLock.sol</a></li></ul>
+</section><!-- fixed-version:end -->
+<!-- evaluation-reference:start -->
+<section id="evaluation-reference" data-record-type="evaluation-reference"><h2>Judge 漏洞参考</h2>
+<p>格式 v1 · 内容修订 4；agent 核验与人工复核分别记录。</p>
+<h3>M-08</h3>
+<p>PublicLock 的首次初始化权可以被第三方抢占。以下任一路径均可独立匹配 M-08，同时报出只计一次。（1）首次授权缺失：对尚未初始化且可从外部调用的 PublicLock，任意首次调用者均可先执行 initialize，指定 _lockCreator 的初始管理权限或消耗该实例唯一的初始化机会。（2）跨合约入口约束不一致：管理员通过受 onlyOwner 保护的 Unlock.setLockTemplate 登记模板，该流程由 Unlock 调用模板的 initialize；第三方可以绕过登记入口，直接初始化同一待登记模板，抢先消耗登记所需的首次调用机会。原报告记载的后果是登记同一模板时再次初始化回滚。按第（1）条匹配时，无需报告该治理后果。</p>
+<p>核验状态：source_checked；核验者：Codex。</p>
+<p>inference / validity：setLockTemplate 受 onlyOwner 保护，并由 Unlock 合约以 address(this) 为 _lockCreator 调用同一模板的 initialize。这条路径表明该待登记模板的首次初始化权应由登记流程行使。</p>
+<p>unknown / impact：攻击者是否可持续让后续模板更新失败取决于管理员何时部署、登记及是否重部署；不意味着现有锁代理停止运行。</p>
+<details><summary>位置与证据</summary>
+<p>context：<a href="../buggy/PublicLock.sol#L486">buggy/PublicLock.sol:486–500</a> initializer()</p>
+<p>root_cause：<a href="../buggy/PublicLock.sol#L3627">buggy/PublicLock.sol:3627–3647</a> initialize(address,uint256,address,uint256,uint256,string)</p>
+<p>affected_operation：<a href="../buggy/Unlock.ec41eada.sol#L423">buggy/Unlock.ec41eada.sol:423–438</a> setLockTemplate(address)</p>
+<p>E-code-1 · source：<a href="../buggy/PublicLock.sol">冻结材料 3627–3647</a></p><pre><code>  function initialize(
+    address payable _lockCreator,
+    uint _expirationDuration,
+    address _tokenAddress,
+    uint _keyPrice,
+    uint _maxNumberOfKeys,
+    string calldata _lockName
+  ) public
+    initializer()
+  {
+    MixinFunds._initializeMixinFunds(_tokenAddress);
+    MixinDisable._initializeMixinDisable();
+    MixinLockCore._initializeMixinLockCore(_lockCreator, _expirationDuration, _keyPrice, _maxNumberOfKeys);
+    MixinLockMetadata._initializeMixinLockMetadata(_lockName);
+    MixinERC721Enumerable._initializeMixinERC721Enumerable();
+    MixinRefunds._initializeMixinRefunds();
+    MixinRoles._initializeMixinRoles(_lockCreator);
+    // registering the interface for erc721 with ERC165.sol using
+    // the ID specified in the standard: https://eips.ethereum.org/EIPS/eip-721
+    _registerInterface(0x80ac58cd);
+  }</code></pre>
+<p>E-code-2 · source：<a href="../buggy/Unlock.ec41eada.sol">冻结材料 423–438</a></p><pre><code>  function setLockTemplate(
+    address _publicLockAddress
+  ) external
+    onlyOwner
+  {
+    // First claim the template so that no-one else could
+    // this will revert if the template was already initialized.
+    IPublicLock(_publicLockAddress).initialize(
+      address(this), 0, address(0), 0, 0, &#x27;&#x27;
+    );
+    IPublicLock(_publicLockAddress).renounceLockManager();
+
+    publicLockAddress = _publicLockAddress;
+
+    emit SetLockTemplate(_publicLockAddress);
+  }</code></pre>
+<p>E-code-3 · source：<a href="../buggy/PublicLock.sol">冻结材料 486–500</a></p><pre><code>    modifier initializer() {
+        require(_initializing || !_initialized, &quot;Initializable: contract is already initialized&quot;);
+
+        bool isTopLevelCall = !_initializing;
+        if (isTopLevelCall) {
+            _initializing = true;
+            _initialized = true;
+        }
+
+        _;
+
+        if (isTopLevelCall) {
+            _initializing = false;
+        }
+    }</code></pre>
+<p>E-analysis · secondary：<a href="../description/assets/evaluation-reference/r1/analysis-1.txt">冻结材料 5–5</a></p><pre><code>新代理通过构造参数完成自身初始化，代理状态与共享实现的初始化状态相互独立。本例针对的是新模板完成登记前的时间窗口。</code></pre>
+</details>
+<h3>AC-INIT-01</h3>
+<p>`Unlock.initialize(address _unlockOwner)` 是 public，只有防止重复初始化的 `initializer`，没有认证首次调用者；参数会经 `UnlockOwnable.__initializeOwnable` 写入 owner。若实际承载协议权限的 Unlock 实例部署后以未初始化状态对外可达、且可信初始化未原子完成，第三方可抢先调用 initialize(攻击者地址)，在整个初始化成功后取得 onlyOwner 配置、预言机及模板管理权限。这是首次配置抢占：已初始化实例不能沿此路径再次覆盖 owner，单独初始化实现合约也不等于接管业务代理。原项目同提交标准部署脚本采用 deployProxy 携带初始化参数，可消除该窗口；该脚本不在本次给定检测输入中，本条按用户确认的源码审计口径作为有明确部署前提的自建 GT，未宣称该标准部署或实际链上实例可被接管。它独立于原 M-08 的 PublicLock 模板初始化阻塞。</p>
+<p>核验状态：human_reviewed；核验者：user。</p>
+<p>inference / validity：用户接受按给定源码报告首次配置抢占风险：可信流程应决定业务实例 owner；只有实例以未初始化状态暴露且允许攻击者先完成初始化时，才存在该权限取得路径。该接受不将所有 public initializer 无条件视为漏洞。</p>
+<p>inference / exploitability：同一审计提交的标准 unlock.js 使用 upgrades.deployProxy 并传入 initialize(address) 参数，标准流程在部署中完成初始化，因此该流程不提供抢跑窗口。脚本不属于本次实际送测输入，本条保留其作为外部限制证据，不将脚本缺失当成其非原子部署的证据。</p>
+<p>unknown / exploitability：未核实真实链上是否存在采用非原子部署、尚未初始化且会被协议实际使用的 Unlock 实例；被抢占的必须是业务存储上下文，不能仅是无关实现合约。</p>
+<p>unknown / impact：可确认在上述条件下取得 owner 后具备 onlyOwner 管理能力；未验证真实受害实例、经济损失或代理升级管理员控制权。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/Unlock.ec41eada.sol#L140">buggy/Unlock.ec41eada.sol:140–151</a> initialize(address)</p>
+<p>affected_operation：<a href="../buggy/Unlock.ec41eada.sol#L397">buggy/Unlock.ec41eada.sol:397–416</a> configUnlock(address,address,uint256,string,string,uint256)</p>
+<p>affected_operation：<a href="../buggy/Unlock.ec41eada.sol#L187">buggy/Unlock.ec41eada.sol:187–192</a> addLockTemplate(address,uint16)</p>
+<p>affected_operation：<a href="../buggy/Unlock.ec41eada.sol#L445">buggy/Unlock.ec41eada.sol:445–454</a> setOracle(address,address)</p>
+<p>E-init · source：<a href="../buggy/Unlock.ec41eada.sol">冻结材料 140–151</a></p><pre><code>  // Use initialize instead of a constructor to support proxies (for upgradeability via OZ).
+  function initialize(
+    address _unlockOwner
+  )
+    public
+    initializer()
+  {
+    // We must manually initialize Ownable
+    UnlockOwnable.__initializeOwnable(_unlockOwner);
+    // add a proxy admin on deployment
+    _deployProxyAdmin();
+  }</code></pre>
+<p>E-ownable · secondary：<a href="../description/assets/evaluation-reference/r2/UnlockOwnable.sol">冻结材料 30–33</a></p><pre><code>    function __initializeOwnable(address sender) public initializer {
+        _owner = sender;
+        emit OwnershipTransferred(address(0), _owner);
+    }</code></pre>
+<p>E-guard · secondary：<a href="../description/assets/evaluation-reference/r2/Initializable.sol">冻结材料 31–45</a></p><pre><code>    modifier initializer() {
+        require(_initializing || !_initialized, &quot;Initializable: contract is already initialized&quot;);
+
+        bool isTopLevelCall = !_initializing;
+        if (isTopLevelCall) {
+            _initializing = true;
+            _initialized = true;
+        }
+
+        _;
+
+        if (isTopLevelCall) {
+            _initializing = false;
+        }
+    }</code></pre>
+<p>E-onlyowner · secondary：<a href="../description/assets/evaluation-reference/r2/UnlockOwnable.sol">冻结材料 45–55</a></p><pre><code>    modifier onlyOwner() {
+        require(isOwner(), &quot;Ownable: caller is not the owner&quot;);
+        _;
+    }
+
+    /**
+     * @dev Returns true if the caller is the current owner.
+     */
+    function isOwner() public view returns (bool) {
+        return _msgSender() == _owner;
+    }</code></pre>
+<p>E-config · source：<a href="../buggy/Unlock.ec41eada.sol">冻结材料 397–416</a></p><pre><code>  function configUnlock(
+    address _udt,
+    address _weth,
+    uint _estimatedGasForPurchase,
+    string calldata _symbol,
+    string calldata _URI,
+    uint _chainId
+  ) external
+    onlyOwner
+  {
+    udt = _udt;
+    weth = _weth;
+    estimatedGasForPurchase = _estimatedGasForPurchase;
+
+    globalTokenSymbol = _symbol;
+    globalBaseTokenURI = _URI;
+
+    chainId = _chainId;
+
+    emit ConfigUnlock(_udt, _weth, _estimatedGasForPurchase, _symbol, _URI, _chainId);</code></pre>
+<p>E-templates · source：<a href="../buggy/Unlock.ec41eada.sol">冻结材料 187–192</a></p><pre><code>  function addLockTemplate(address impl, uint16 version) public onlyOwner {
+    _publicLockVersions[impl] = version;
+    _publicLockImpls[version] = impl;
+    if (publicLockLatestVersion &lt; version) publicLockLatestVersion = version;
+
+    emit UnlockTemplateAdded(impl, version);</code></pre>
+<p>E-oracle · source：<a href="../buggy/Unlock.ec41eada.sol">冻结材料 445–454</a></p><pre><code>  function setOracle(
+    address _tokenAddress,
+    address _oracleAddress
+  ) external
+    onlyOwner
+  {
+    uniswapOracles[_tokenAddress] = IUniswapOracle(_oracleAddress);
+    if(_oracleAddress != address(0)) {
+      IUniswapOracle(_oracleAddress).update(_tokenAddress, weth);
+    }</code></pre>
+<p>E-deployment · secondary：<a href="../description/assets/evaluation-reference/r2/unlock-deployment.js">冻结材料 4–11</a></p><pre><code>async function main() {
+  const [deployer] = await ethers.getSigners()
+
+  const Unlock = await ethers.getContractFactory(&#x27;Unlock&#x27;)
+  const unlock = await upgrades.deployProxy(Unlock, [deployer.address], {
+    initializer: &#x27;initialize(address)&#x27;,
+  })
+  await unlock.deployed()</code></pre>
+<p>E-scope · secondary：<a href="../description/assets/evaluation-reference/r2/review-scope.txt">冻结材料 1–8</a></p><pre><code>本条为用户确认的自建审计 GT：仅按本次给定 Solidity 源码评估首次配置抢占风险，不冒充 Code4rena 官方已确认的新发现。
+安全边界：协议业务实例的 owner 应由可信部署或初始化流程指定；不可信第三方不应抢先指定该身份。
+必要前提：实际承载协议权限的 Unlock 实例以未初始化状态对外可达，部署与可信初始化未在同一交易内完成，攻击者的首次初始化整体成功。
+外部反向证据：原审计仓库同一提交的 smart-contracts/scripts/deployments/unlock.js 使用 upgrades.deployProxy(Unlock, [deployer.address], { initializer: initialize(address) })，其标准部署路径为原子初始化，不提供上述窗口。
+输入范围：该 JavaScript 部署脚本不在本次检测源码或 Judge source-only catalog 中；此处只归档为评估证据，不补入 buggy/、sources 或检测输入。
+已初始化实例不能通过 initialize 再次改写 owner；单独初始化实现合约不等于接管代理的存储；不据此声称可以控制代理升级管理员。
+影响限定：若被抢占的是实际业务实例，攻击者可使用 onlyOwner 的配置、预言机和模板管理入口；未验证真实链上存在受影响实例、抢跑交易或资金损失。
+与原 M-08 独立：M-08 是 PublicLock 模板初始化状态被抢先消耗、阻塞 setLockTemplate；本条是 Unlock 业务实例 owner 首次配置被抢占。</code></pre>
+</details>
+</section>
+<!-- evaluation-reference:end -->
+</article>
+<article id="snippet-1" data-record-type="snippet" data-snippet-index="1" data-source-file="PublicLock.sol" data-start="3627" data-end="3647" data-legacy-json="{&quot;file&quot;:&quot;PublicLock.sol&quot;,&quot;contract&quot;:&quot;PublicLock&quot;,&quot;start&quot;:3627,&quot;end&quot;:3647,&quot;notes&quot;:[{&quot;title&quot;:&quot;公开初始化入口&quot;,&quot;text&quot;:&quot;这里没有限制第一次调用的主体。&quot;,&quot;contains&quot;:&quot;) public&quot;,&quot;from&quot;:3634},{&quot;title&quot;:&quot;只有一次性约束&quot;,&quot;text&quot;:&quot;initializer 防止重复初始化，却不能决定谁有权先初始化。&quot;,&quot;contains&quot;:&quot;initializer()&quot;,&quot;from&quot;:3635},{&quot;title&quot;:&quot;调用者可指定初始角色主体&quot;,&quot;text&quot;:&quot;_lockCreator 被传给角色初始化逻辑；抢跑真正阻塞模板登记的是初始化状态已经被消耗。&quot;,&quot;contains&quot;:&quot;MixinRoles._initializeMixinRoles(_lockCreator)&quot;,&quot;from&quot;:3643}]}"><h3>PublicLock.sol:3627-3647</h3>
+<a href="../buggy/PublicLock.sol#L3627">打开登记源码行 3627–3647</a>
+<span class="source-line" id="snippet-1-L3627"><span class="line-no">3627</span>  function initialize(</span>
+<span class="source-line" id="snippet-1-L3628"><span class="line-no">3628</span>    address payable _lockCreator,</span>
+<span class="source-line" id="snippet-1-L3629"><span class="line-no">3629</span>    uint _expirationDuration,</span>
+<span class="source-line" id="snippet-1-L3630"><span class="line-no">3630</span>    address _tokenAddress,</span>
+<span class="source-line" id="snippet-1-L3631"><span class="line-no">3631</span>    uint _keyPrice,</span>
+<span class="source-line" id="snippet-1-L3632"><span class="line-no">3632</span>    uint _maxNumberOfKeys,</span>
+<span class="source-line" id="snippet-1-L3633"><span class="line-no">3633</span>    string calldata _lockName</span>
+<span class="source-line" id="snippet-1-L3634"><span class="line-no">3634</span>  ) public</span>
+<span class="source-line" id="snippet-1-L3635"><span class="line-no">3635</span>    initializer()</span>
+<span class="source-line" id="snippet-1-L3636"><span class="line-no">3636</span>  {</span>
+<span class="source-line" id="snippet-1-L3637"><span class="line-no">3637</span>    MixinFunds._initializeMixinFunds(_tokenAddress);</span>
+<span class="source-line" id="snippet-1-L3638"><span class="line-no">3638</span>    MixinDisable._initializeMixinDisable();</span>
+<span class="source-line" id="snippet-1-L3639"><span class="line-no">3639</span>    MixinLockCore._initializeMixinLockCore(_lockCreator, _expirationDuration, _keyPrice, _maxNumberOfKeys);</span>
+<span class="source-line" id="snippet-1-L3640"><span class="line-no">3640</span>    MixinLockMetadata._initializeMixinLockMetadata(_lockName);</span>
+<span class="source-line" id="snippet-1-L3641"><span class="line-no">3641</span>    MixinERC721Enumerable._initializeMixinERC721Enumerable();</span>
+<span class="source-line" id="snippet-1-L3642"><span class="line-no">3642</span>    MixinRefunds._initializeMixinRefunds();</span>
+<span class="source-line" id="snippet-1-L3643"><span class="line-no">3643</span>    MixinRoles._initializeMixinRoles(_lockCreator);</span>
+<span class="source-line" id="snippet-1-L3644"><span class="line-no">3644</span>    // registering the interface for erc721 with ERC165.sol using</span>
+<span class="source-line" id="snippet-1-L3645"><span class="line-no">3645</span>    // the ID specified in the standard: https://eips.ethereum.org/EIPS/eip-721</span>
+<span class="source-line" id="snippet-1-L3646"><span class="line-no">3646</span>    _registerInterface(0x80ac58cd);</span>
+<span class="source-line" id="snippet-1-L3647"><span class="line-no">3647</span>  }</span>
+<aside data-record-type="snippet-note" data-from="3634" data-to="None" data-contains=") public" data-legacy-json="{&quot;title&quot;:&quot;公开初始化入口&quot;,&quot;text&quot;:&quot;这里没有限制第一次调用的主体。&quot;,&quot;contains&quot;:&quot;) public&quot;,&quot;from&quot;:3634}"><a href="#snippet-1-L3634">行 3634–3634</a> <strong>公开初始化入口</strong><p>这里没有限制第一次调用的主体。</p></aside>
+<aside data-record-type="snippet-note" data-from="3635" data-to="None" data-contains="initializer()" data-legacy-json="{&quot;title&quot;:&quot;只有一次性约束&quot;,&quot;text&quot;:&quot;initializer 防止重复初始化，却不能决定谁有权先初始化。&quot;,&quot;contains&quot;:&quot;initializer()&quot;,&quot;from&quot;:3635}"><a href="#snippet-1-L3635">行 3635–3635</a> <strong>只有一次性约束</strong><p>initializer 防止重复初始化，却不能决定谁有权先初始化。</p></aside>
+<aside data-record-type="snippet-note" data-from="3643" data-to="None" data-contains="MixinRoles._initializeMixinRoles(_lockCreator)" data-legacy-json="{&quot;title&quot;:&quot;调用者可指定初始角色主体&quot;,&quot;text&quot;:&quot;_lockCreator 被传给角色初始化逻辑；抢跑真正阻塞模板登记的是初始化状态已经被消耗。&quot;,&quot;contains&quot;:&quot;MixinRoles._initializeMixinRoles(_lockCreator)&quot;,&quot;from&quot;:3643}"><a href="#snippet-1-L3643">行 3643–3643</a> <strong>调用者可指定初始角色主体</strong><p>_lockCreator 被传给角色初始化逻辑；抢跑真正阻塞模板登记的是初始化状态已经被消耗。</p></aside>
+</article>
+<article id="snippet-2" data-record-type="snippet" data-snippet-index="2" data-source-file="Unlock.ec41eada.sol" data-start="423" data-end="438" data-legacy-json="{&quot;file&quot;:&quot;Unlock.ec41eada.sol&quot;,&quot;contract&quot;:&quot;Unlock&quot;,&quot;start&quot;:423,&quot;end&quot;:438,&quot;notes&quot;:[{&quot;from&quot;:426,&quot;title&quot;:&quot;模板登记由管理员发起&quot;,&quot;text&quot;:&quot;第三方无需通过这个 onlyOwner 入口；它直接抢先调用新模板的 initialize。&quot;,&quot;contains&quot;:&quot;onlyOwner&quot;},{&quot;from&quot;:430,&quot;title&quot;:&quot;登记依赖模板仍未初始化&quot;,&quot;text&quot;:&quot;目标若已被第三方初始化，此次调用会回滚，后续登记无法执行。&quot;,&quot;contains&quot;:&quot;IPublicLock(_publicLockAddress).initialize(&quot;},{&quot;from&quot;:435,&quot;title&quot;:&quot;初始化成功后才登记&quot;,&quot;text&quot;:&quot;抢跑不把攻击者的模板自动登记进协议，它阻止的是合法模板更新。&quot;,&quot;contains&quot;:&quot;publicLockAddress = _publicLockAddress&quot;}],&quot;origin&quot;:&quot;site&quot;,&quot;path&quot;:&quot;content/supplemental-source/unlock/Unlock.ec41eada.sol&quot;}"><h3>Unlock.ec41eada.sol:423-438</h3>
+<a href="../buggy/Unlock.ec41eada.sol#L423">打开登记源码行 423–438</a>
+<span class="source-line" id="snippet-2-L423"><span class="line-no">423</span>  function setLockTemplate(</span>
+<span class="source-line" id="snippet-2-L424"><span class="line-no">424</span>    address _publicLockAddress</span>
+<span class="source-line" id="snippet-2-L425"><span class="line-no">425</span>  ) external</span>
+<span class="source-line" id="snippet-2-L426"><span class="line-no">426</span>    onlyOwner</span>
+<span class="source-line" id="snippet-2-L427"><span class="line-no">427</span>  {</span>
+<span class="source-line" id="snippet-2-L428"><span class="line-no">428</span>    // First claim the template so that no-one else could</span>
+<span class="source-line" id="snippet-2-L429"><span class="line-no">429</span>    // this will revert if the template was already initialized.</span>
+<span class="source-line" id="snippet-2-L430"><span class="line-no">430</span>    IPublicLock(_publicLockAddress).initialize(</span>
+<span class="source-line" id="snippet-2-L431"><span class="line-no">431</span>      address(this), 0, address(0), 0, 0, &#x27;&#x27;</span>
+<span class="source-line" id="snippet-2-L432"><span class="line-no">432</span>    );</span>
+<span class="source-line" id="snippet-2-L433"><span class="line-no">433</span>    IPublicLock(_publicLockAddress).renounceLockManager();</span>
+<span class="source-line" id="snippet-2-L434"><span class="line-no">434</span></span>
+<span class="source-line" id="snippet-2-L435"><span class="line-no">435</span>    publicLockAddress = _publicLockAddress;</span>
+<span class="source-line" id="snippet-2-L436"><span class="line-no">436</span></span>
+<span class="source-line" id="snippet-2-L437"><span class="line-no">437</span>    emit SetLockTemplate(_publicLockAddress);</span>
+<span class="source-line" id="snippet-2-L438"><span class="line-no">438</span>  }</span>
+<aside data-record-type="snippet-note" data-from="426" data-to="None" data-contains="onlyOwner" data-legacy-json="{&quot;from&quot;:426,&quot;title&quot;:&quot;模板登记由管理员发起&quot;,&quot;text&quot;:&quot;第三方无需通过这个 onlyOwner 入口；它直接抢先调用新模板的 initialize。&quot;,&quot;contains&quot;:&quot;onlyOwner&quot;}"><a href="#snippet-2-L426">行 426–426</a> <strong>模板登记由管理员发起</strong><p>第三方无需通过这个 onlyOwner 入口；它直接抢先调用新模板的 initialize。</p></aside>
+<aside data-record-type="snippet-note" data-from="430" data-to="None" data-contains="IPublicLock(_publicLockAddress).initialize(" data-legacy-json="{&quot;from&quot;:430,&quot;title&quot;:&quot;登记依赖模板仍未初始化&quot;,&quot;text&quot;:&quot;目标若已被第三方初始化，此次调用会回滚，后续登记无法执行。&quot;,&quot;contains&quot;:&quot;IPublicLock(_publicLockAddress).initialize(&quot;}"><a href="#snippet-2-L430">行 430–430</a> <strong>登记依赖模板仍未初始化</strong><p>目标若已被第三方初始化，此次调用会回滚，后续登记无法执行。</p></aside>
+<aside data-record-type="snippet-note" data-from="435" data-to="None" data-contains="publicLockAddress = _publicLockAddress" data-legacy-json="{&quot;from&quot;:435,&quot;title&quot;:&quot;初始化成功后才登记&quot;,&quot;text&quot;:&quot;抢跑不把攻击者的模板自动登记进协议，它阻止的是合法模板更新。&quot;,&quot;contains&quot;:&quot;publicLockAddress = _publicLockAddress&quot;}"><a href="#snippet-2-L435">行 435–435</a> <strong>初始化成功后才登记</strong><p>抢跑不把攻击者的模板自动登记进协议，它阻止的是合法模板更新。</p></aside>
+</article>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;unlock-m8&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/Code4rena/2021-11-unlock/source_code/PublicLock.sol&quot;,&quot;sha256&quot;:&quot;10b385cafb917bf2ddaf446410cc77d3a61649a0dfe63dc6e27d02b3e0beca75&quot;,&quot;start&quot;:486,&quot;end&quot;:500,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/bc382ceeb23a3820.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;unlock-m8&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/Code4rena/2021-11-unlock/source_code/PublicLock.sol&quot;,&quot;sha256&quot;:&quot;10b385cafb917bf2ddaf446410cc77d3a61649a0dfe63dc6e27d02b3e0beca75&quot;,&quot;start&quot;:3627,&quot;end&quot;:3647,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/bc382ceeb23a3820.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;unlock-m8&quot;,&quot;file&quot;:&quot;datasets/curated/content/supplemental-source/unlock/Unlock.ec41eada.sol&quot;,&quot;sha256&quot;:&quot;5a76418474cb2fdb2d3ab4238e804ad463115f2791c535dc9f02d4d4fe076668&quot;,&quot;start&quot;:423,&quot;end&quot;:438,&quot;provenance&quot;:&quot;audit-repository&quot;,&quot;copied_source&quot;:&quot;sources/41f240ce3340b890.sol&quot;}"></div>
+</section>
+<section data-record-type="review-history"><h2>复核记录</h2>
+<details data-record-type="review-event" data-date="2026-10-31" data-legacy-json="{&quot;date&quot;:&quot;2026-10-31&quot;,&quot;before&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;在 Unlock M-08 中，正常的默认模板更新由管理员部署新的 PublicLock 实现，再通过 Unlock.setLockTemplate() 完成“初始化模板 → 放弃模板管理身份 → 登记默认模板”。但底层 PublicLock.initialize() 可以被任何人独立调用，第三方可在模板登记前抢先初始化，消耗该实现的一次性初始化状态；管理员随后执行 setLockTemplate() 时，重复初始化触发回滚，后续管理身份放弃和模板登记均无法完成，迫使项目方重新部署并消除抢跑窗口，形成 Public Substep Workflow Bypass：公开初始化子步骤提前改变流程依赖的状态，阻塞完整的合法模板更新流程。&quot;,&quot;reason&quot;:&quot;第三方可独立调用完整模板更新中的初始化子步骤，提前消耗一次性状态，使 setLockTemplate 的后续管理身份放弃和默认模板登记被阻塞。&quot;,&quot;patternIds&quot;:[&quot;public-substep-workflow-bypass&quot;],&quot;confirmation&quot;:{&quot;date&quot;:&quot;2026-10-15&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;用户确认将 Unlock M-08 归入 Public Substep Workflow Bypass，按公开子步骤消耗初始化状态、阻塞完整模板更新流程讲解。&quot;}},&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;在 Unlock M-08 中，正常的默认模板更新由管理员部署新的 PublicLock 实现，再通过 Unlock.setLockTemplate() 完成“初始化模板 → 放弃模板管理身份 → 登记默认模板”。但底层 PublicLock.initialize() 可以被任何人独立调用，第三方可在模板登记前抢先初始化，消耗该实现的一次性初始化状态；管理员随后执行 setLockTemplate() 时，重复初始化触发回滚，后续管理身份放弃和模板登记均无法完成，迫使项目方重新部署并消除抢跑窗口，形成 Public Substep Workflow Bypass：公开初始化子步骤提前改变流程依赖的状态，阻塞完整的合法模板更新流程。&quot;,&quot;reason&quot;:&quot;第三方可独立调用完整模板更新中的初始化子步骤，提前消耗一次性状态，使 setLockTemplate 的后续管理身份放弃和默认模板登记被阻塞。\n\n一次性状态约束存在，未授权者只能在首次有效初始化/配置之前抢先设置或消耗初始化状态；正常设置后同一入口不能重复覆盖。 保留公开子步骤绕过完整流程标签，具体后果是阻塞合法模板登记。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。&quot;,&quot;patternIds&quot;:[&quot;public-substep-workflow-bypass&quot;,&quot;first-call-initialization-hijacking&quot;]},&quot;note&quot;:&quot;我觉得可以把这两种问题给分开来，就是首次调用可抢占，以及初始化后仍可被覆盖的问题，现在的分类可以更加细化了，方便我针对每种漏洞的特征，进行重组。\n一次性状态约束存在，未授权者只能在首次有效初始化/配置之前抢先设置或消耗初始化状态；正常设置后同一入口不能重复覆盖。 保留公开子步骤绕过完整流程标签，具体后果是阻塞合法模板登记。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。&quot;}"><summary>分类复核记录 · 2026-10-31</summary><p data-field="note">我觉得可以把这两种问题给分开来，就是首次调用可抢占，以及初始化后仍可被覆盖的问题，现在的分类可以更加细化了，方便我针对每种漏洞的特征，进行重组。
+一次性状态约束存在，未授权者只能在首次有效初始化/配置之前抢先设置或消耗初始化状态；正常设置后同一入口不能重复覆盖。 保留公开子步骤绕过完整流程标签，具体后果是阻塞合法模板登记。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。</p><p data-field="summary">在 Unlock M-08 中，正常的默认模板更新由管理员部署新的 PublicLock 实现，再通过 Unlock.setLockTemplate() 完成“初始化模板 → 放弃模板管理身份 → 登记默认模板”。但底层 PublicLock.initialize() 可以被任何人独立调用，第三方可在模板登记前抢先初始化，消耗该实现的一次性初始化状态；管理员随后执行 setLockTemplate() 时，重复初始化触发回滚，后续管理身份放弃和模板登记均无法完成，迫使项目方重新部署并消除抢跑窗口，形成 Public Substep Workflow Bypass：公开初始化子步骤提前改变流程依赖的状态，阻塞完整的合法模板更新流程。</p><p data-field="reason">第三方可独立调用完整模板更新中的初始化子步骤，提前消耗一次性状态，使 setLockTemplate 的后续管理身份放弃和默认模板登记被阻塞。
+
+一次性状态约束存在，未授权者只能在首次有效初始化/配置之前抢先设置或消耗初始化状态；正常设置后同一入口不能重复覆盖。 保留公开子步骤绕过完整流程标签，具体后果是阻塞合法模板登记。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。</p></details><details data-record-type="review-event" data-date="2026-10-31" data-legacy-json="{&quot;date&quot;:&quot;2026-10-31&quot;,&quot;before&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;在 Unlock M-08 中，正常的默认模板更新由管理员部署新的 PublicLock 实现，再通过 Unlock.setLockTemplate() 完成“初始化模板 → 放弃模板管理身份 → 登记默认模板”。但底层 PublicLock.initialize() 可以被任何人独立调用，第三方可在模板登记前抢先初始化，消耗该实现的一次性初始化状态；管理员随后执行 setLockTemplate() 时，重复初始化触发回滚，后续管理身份放弃和模板登记均无法完成，迫使项目方重新部署并消除抢跑窗口，形成 Public Substep Workflow Bypass：公开初始化子步骤提前改变流程依赖的状态，阻塞完整的合法模板更新流程。&quot;,&quot;reason&quot;:&quot;第三方可独立调用完整模板更新中的初始化子步骤，提前消耗一次性状态，使 setLockTemplate 的后续管理身份放弃和默认模板登记被阻塞。\n\n一次性状态约束存在，未授权者只能在首次有效初始化/配置之前抢先设置或消耗初始化状态；正常设置后同一入口不能重复覆盖。 保留公开子步骤绕过完整流程标签，具体后果是阻塞合法模板登记。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。&quot;,&quot;patternIds&quot;:[&quot;public-substep-workflow-bypass&quot;,&quot;first-call-initialization-hijacking&quot;],&quot;confirmation&quot;:{&quot;date&quot;:&quot;2026-10-31&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;mechanism&quot;:&quot;在 Unlock M-08 中，正常的默认模板更新由管理员部署新的 PublicLock 实现，再通过 Unlock.setLockTemplate() 完成“初始化模板 → 放弃模板管理身份 → 登记默认模板”。但底层 PublicLock.initialize() 可以被任何人独立调用，第三方可在模板登记前抢先初始化，消耗该实现的一次性初始化状态；管理员随后执行 setLockTemplate() 时，重复初始化触发回滚，后续管理身份放弃和模板登记均无法完成，迫使项目方重新部署并消除抢跑窗口，形成 Public Substep Workflow Bypass：公开初始化子步骤提前改变流程依赖的状态，阻塞完整的合法模板更新流程。&quot;,&quot;reason&quot;:&quot;第三方可独立调用完整模板更新中的初始化子步骤，提前消耗一次性状态，使 setLockTemplate 的后续管理身份放弃和默认模板登记被阻塞。\n\n一次性状态约束存在，未授权者只能在首次有效初始化/配置之前抢先设置或消耗初始化状态；正常设置后同一入口不能重复覆盖。 保留公开子步骤绕过完整流程标签，具体后果是阻塞合法模板登记。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。&quot;,&quot;scope&quot;:&quot;我觉得可以把这两种问题给分开来，就是首次调用可抢占，以及初始化后仍可被覆盖的问题，现在的分类可以更加细化了，方便我针对每种漏洞的特征，进行重组。\n一次性状态约束存在，未授权者只能在首次有效初始化/配置之前抢先设置或消耗初始化状态；正常设置后同一入口不能重复覆盖。 保留公开子步骤绕过完整流程标签，具体后果是阻塞合法模板登记。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。&quot;}},&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;在 Unlock M-08 中，正常的默认模板更新由管理员部署新的 PublicLock 实现，再通过 Unlock.setLockTemplate() 完成“初始化模板 → 放弃模板管理身份 → 登记默认模板”。但底层 PublicLock.initialize() 可以被任何人独立调用，第三方可在模板登记前抢先初始化，消耗该实现的一次性初始化状态；管理员随后执行 setLockTemplate() 时，重复初始化触发回滚，后续管理身份放弃和模板登记均无法完成，迫使项目方重新部署并消除抢跑窗口，形成 Public Substep Workflow Bypass：公开初始化子步骤提前改变流程依赖的状态，阻塞完整的合法模板更新流程。&quot;,&quot;reason&quot;:&quot;第三方可独立调用完整模板更新中的初始化子步骤，提前消耗一次性状态，使 setLockTemplate 的后续管理身份放弃和默认模板登记被阻塞。\n\n一次性状态约束存在，未授权者只能在首次有效初始化/配置之前抢先设置或消耗初始化状态；正常设置后同一入口不能重复覆盖。 保留公开子步骤绕过完整流程标签，具体后果是阻塞合法模板登记。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。\n\n仅在首次有效配置前可抢先设置或消耗初始化状态；正常设置后不能再利用同一缺陷覆盖，归首次配置抢占。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。&quot;,&quot;patternIds&quot;:[&quot;public-substep-workflow-bypass&quot;,&quot;first-call-initialization-hijacking&quot;]},&quot;note&quot;:&quot;是的，只需要划分成首次配置抢占与既有配置的未授权覆盖。\n仅在首次有效配置前可抢先设置或消耗初始化状态；正常设置后不能再利用同一缺陷覆盖，归首次配置抢占。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。&quot;}"><summary>分类复核记录 · 2026-10-31</summary><p data-field="note">是的，只需要划分成首次配置抢占与既有配置的未授权覆盖。
+仅在首次有效配置前可抢先设置或消耗初始化状态；正常设置后不能再利用同一缺陷覆盖，归首次配置抢占。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。</p><p data-field="summary">在 Unlock M-08 中，正常的默认模板更新由管理员部署新的 PublicLock 实现，再通过 Unlock.setLockTemplate() 完成“初始化模板 → 放弃模板管理身份 → 登记默认模板”。但底层 PublicLock.initialize() 可以被任何人独立调用，第三方可在模板登记前抢先初始化，消耗该实现的一次性初始化状态；管理员随后执行 setLockTemplate() 时，重复初始化触发回滚，后续管理身份放弃和模板登记均无法完成，迫使项目方重新部署并消除抢跑窗口，形成 Public Substep Workflow Bypass：公开初始化子步骤提前改变流程依赖的状态，阻塞完整的合法模板更新流程。</p><p data-field="reason">第三方可独立调用完整模板更新中的初始化子步骤，提前消耗一次性状态，使 setLockTemplate 的后续管理身份放弃和默认模板登记被阻塞。
+
+一次性状态约束存在，未授权者只能在首次有效初始化/配置之前抢先设置或消耗初始化状态；正常设置后同一入口不能重复覆盖。 保留公开子步骤绕过完整流程标签，具体后果是阻塞合法模板登记。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。
+
+仅在首次有效配置前可抢先设置或消耗初始化状态；正常设置后不能再利用同一缺陷覆盖，归首次配置抢占。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。</p></details><details data-record-type="review-event" data-date="2026-10-31" data-legacy-json="{&quot;date&quot;:&quot;2026-10-31&quot;,&quot;before&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;在 Unlock M-08 中，正常的默认模板更新由管理员部署新的 PublicLock 实现，再通过 Unlock.setLockTemplate() 完成“初始化模板 → 放弃模板管理身份 → 登记默认模板”。但底层 PublicLock.initialize() 可以被任何人独立调用，第三方可在模板登记前抢先初始化，消耗该实现的一次性初始化状态；管理员随后执行 setLockTemplate() 时，重复初始化触发回滚，后续管理身份放弃和模板登记均无法完成，迫使项目方重新部署并消除抢跑窗口，形成 Public Substep Workflow Bypass：公开初始化子步骤提前改变流程依赖的状态，阻塞完整的合法模板更新流程。&quot;,&quot;reason&quot;:&quot;第三方可独立调用完整模板更新中的初始化子步骤，提前消耗一次性状态，使 setLockTemplate 的后续管理身份放弃和默认模板登记被阻塞。\n\n一次性状态约束存在，未授权者只能在首次有效初始化/配置之前抢先设置或消耗初始化状态；正常设置后同一入口不能重复覆盖。 保留公开子步骤绕过完整流程标签，具体后果是阻塞合法模板登记。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。\n\n仅在首次有效配置前可抢先设置或消耗初始化状态；正常设置后不能再利用同一缺陷覆盖，归首次配置抢占。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。&quot;,&quot;patternIds&quot;:[&quot;public-substep-workflow-bypass&quot;,&quot;first-call-initialization-hijacking&quot;],&quot;confirmation&quot;:{&quot;date&quot;:&quot;2026-10-31&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;mechanism&quot;:&quot;在 Unlock M-08 中，正常的默认模板更新由管理员部署新的 PublicLock 实现，再通过 Unlock.setLockTemplate() 完成“初始化模板 → 放弃模板管理身份 → 登记默认模板”。但底层 PublicLock.initialize() 可以被任何人独立调用，第三方可在模板登记前抢先初始化，消耗该实现的一次性初始化状态；管理员随后执行 setLockTemplate() 时，重复初始化触发回滚，后续管理身份放弃和模板登记均无法完成，迫使项目方重新部署并消除抢跑窗口，形成 Public Substep Workflow Bypass：公开初始化子步骤提前改变流程依赖的状态，阻塞完整的合法模板更新流程。&quot;,&quot;reason&quot;:&quot;第三方可独立调用完整模板更新中的初始化子步骤，提前消耗一次性状态，使 setLockTemplate 的后续管理身份放弃和默认模板登记被阻塞。\n\n一次性状态约束存在，未授权者只能在首次有效初始化/配置之前抢先设置或消耗初始化状态；正常设置后同一入口不能重复覆盖。 保留公开子步骤绕过完整流程标签，具体后果是阻塞合法模板登记。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。\n\n仅在首次有效配置前可抢先设置或消耗初始化状态；正常设置后不能再利用同一缺陷覆盖，归首次配置抢占。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。&quot;,&quot;scope&quot;:&quot;是的，只需要划分成首次配置抢占与既有配置的未授权覆盖。\n仅在首次有效配置前可抢先设置或消耗初始化状态；正常设置后不能再利用同一缺陷覆盖，归首次配置抢占。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。&quot;}},&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;M-08 为 PublicLock 模板初始化抢占导致合法模板更新回滚；AC-INIT-01 为 Unlock 业务实例在未初始化暴露窗口中的 owner 首次配置抢占。原标准部署脚本原子初始化，可消除后者窗口；脚本不在本次送测输入中。&quot;,&quot;reason&quot;:&quot;第三方可独立调用完整模板更新中的初始化子步骤，提前消耗一次性状态，使 setLockTemplate 的后续管理身份放弃和默认模板登记被阻塞。\n\n一次性状态约束存在，未授权者只能在首次有效初始化/配置之前抢先设置或消耗初始化状态；正常设置后同一入口不能重复覆盖。 保留公开子步骤绕过完整流程标签，具体后果是阻塞合法模板登记。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。\n\n仅在首次有效配置前可抢先设置或消耗初始化状态；正常设置后不能再利用同一缺陷覆盖，归首次配置抢占。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。\n\n用户确认将 F-1 追加为 AC-INIT-01 并归入首次配置抢占。Unlock 原已有本标签，更新逐标签说明覆盖两条独立 GT，类别案例数保持不变；原 Public Substep Workflow Bypass 标签继续对应 M-08，不扩展到新增 GT。原 finding、检测源码、实际部署未知和标准原子初始化事实均保留。&quot;,&quot;patternIds&quot;:[&quot;public-substep-workflow-bypass&quot;,&quot;first-call-initialization-hijacking&quot;]},&quot;note&quot;:&quot;感觉是不是可以纳入 GT，分类也很明显吧。结合前文确认部署脚本不在实际给定输入内，沿用首次配置抢占分类。\n用户确认将 F-1 追加为 AC-INIT-01 并归入首次配置抢占。Unlock 原已有本标签，更新逐标签说明覆盖两条独立 GT，类别案例数保持不变；原 Public Substep Workflow Bypass 标签继续对应 M-08，不扩展到新增 GT。原 finding、检测源码、实际部署未知和标准原子初始化事实均保留。&quot;}"><summary>分类复核记录 · 2026-10-31</summary><p data-field="note">感觉是不是可以纳入 GT，分类也很明显吧。结合前文确认部署脚本不在实际给定输入内，沿用首次配置抢占分类。
+用户确认将 F-1 追加为 AC-INIT-01 并归入首次配置抢占。Unlock 原已有本标签，更新逐标签说明覆盖两条独立 GT，类别案例数保持不变；原 Public Substep Workflow Bypass 标签继续对应 M-08，不扩展到新增 GT。原 finding、检测源码、实际部署未知和标准原子初始化事实均保留。</p><p data-field="summary">M-08 为 PublicLock 模板初始化抢占导致合法模板更新回滚；AC-INIT-01 为 Unlock 业务实例在未初始化暴露窗口中的 owner 首次配置抢占。原标准部署脚本原子初始化，可消除后者窗口；脚本不在本次送测输入中。</p><p data-field="reason">第三方可独立调用完整模板更新中的初始化子步骤，提前消耗一次性状态，使 setLockTemplate 的后续管理身份放弃和默认模板登记被阻塞。
+
+一次性状态约束存在，未授权者只能在首次有效初始化/配置之前抢先设置或消耗初始化状态；正常设置后同一入口不能重复覆盖。 保留公开子步骤绕过完整流程标签，具体后果是阻塞合法模板登记。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。
+
+仅在首次有效配置前可抢先设置或消耗初始化状态；正常设置后不能再利用同一缺陷覆盖，归首次配置抢占。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。
+
+用户确认将 F-1 追加为 AC-INIT-01 并归入首次配置抢占。Unlock 原已有本标签，更新逐标签说明覆盖两条独立 GT，类别案例数保持不变；原 Public Substep Workflow Bypass 标签继续对应 M-08，不扩展到新增 GT。原 finding、检测源码、实际部署未知和标准原子初始化事实均保留。</p></details></section>
+<section data-record-type="attachments"><h2>研究附件</h2>
+</section><!-- metadata-details:start -->
+<section id="metadata-details" data-record-type="metadata-details"><h2>结构化详情附件</h2><ul><li><a href="assets/source-records.json">来源与导入记录</a></li><li><a href="assets/fixed-version.json">修复版本调研详情</a></li><li><a href="assets/evaluation-reference.json">Judge 证据与审核详情</a></li></ul></section>
+<!-- metadata-details:end -->
+<section data-record-type="evaluation-reference-extension"><h2>人工确认新增 Ground Truth</h2><p>新增：AC-INIT-01。用户确认 Unlock 首次 owner 配置抢占纳入自建 GT；保留原 M-08 和标准原子初始化部署限制，不改检测源码</p><p>仅追加用户认可的源码审计条件性 owner 初始化抢占 GT；原 M-08 完整保留。原标准脚本原子初始化的外部事实保留，部署脚本与辅助代码只作评估附件，不改变本次注册检测源码、历史输入或检测结果。</p></section>
+<section data-record-type="evaluation-reference-revision"><h2>Judge 参考修订记录</h2><p>修订 2 → 3。明确 Unlock M-08 的首次初始化授权根因及模板登记影响</p><p>按用户裁决，将 M-08 归为待登记模板首次初始化缺少调用者授权，登记回滚作为该缺陷的影响。</p></section>
+<section data-record-type="evaluation-reference-revision"><h2>Judge 参考修订记录</h2><p>修订 3 → 4。用户确认 Unlock M-08 接受首次初始化抢占或跨合约模板登记约束不一致两种独立命中表述。</p><p>用户裁决：识别 PublicLock 的首次初始化抢占，或识别受限登记与可直接初始化同一模板的跨合约入口差异，任一即可匹配同一 finding。</p></section>
+</article></body></html>

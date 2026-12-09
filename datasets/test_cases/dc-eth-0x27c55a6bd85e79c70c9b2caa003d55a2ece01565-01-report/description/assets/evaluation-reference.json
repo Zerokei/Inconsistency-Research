@@ -1,0 +1,276 @@
+{
+  "schema_version": 1,
+  "revision": 2,
+  "findings": [
+    {
+      "id": "V-1",
+      "description": "approveToken(token,spender,amount) 是 public，可让任意调用者令协议以自身身份为任意 token/spender 建立 allowance，而不要求它来自实际兑换或与受信 spender、兑换金额绑定。若协议代理持有该资产且 spender 由攻击者控制，spender 可通过代币正常 transferFrom 消耗新增授权。正常兑换代码会按配置选择 token、Registry 和本次金额；公开入口脱离了这些关联。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "协议授权应限定于已配置兑换 Registry、相关 token 与当次金额；该业务边界由正常兑换调用路径推断，攻击者花费 allowance 还要求代理持有代币及 allowance 可设。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-code-1",
+            "E-code-2"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "LevErc20",
+          "function": "approveToken(address,address,uint256)",
+          "start_line": 2653,
+          "end_line": 2686,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "LevErc20",
+          "function": "changeUSDT2USDC(uint,address,address)",
+          "start_line": 2669,
+          "end_line": 2674,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "a940b4d4998f7d5081c77e0bdc8e5433adfef611ff4f616916f958aaab5ea0a0"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "a940b4d4998f7d5081c77e0bdc8e5433adfef611ff4f616916f958aaab5ea0a0",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2653,
+          "end_line": 2686,
+          "quote": "    function QueryAddressProvider(uint id) internal view returns (address) {\n        return IAddressProvider(ADDRESSPROVIDER).get_address(id);\n    }\n\n//    function QueryChangeRate(address _from, address _to, uint _dx) external view returns (uint256) {\n//        address Registry = QueryAddressProvider(2);\n//        uint dy = IRegistry(Registry).get_exchange_amount(TriPool, _from, _to, _dx);\n//        return dy;\n//    }\n\n    function PerformExchange(address _from, address _to, uint _amount, uint _expected, address _receiver) internal returns (uint256) {\n        address Registry = QueryAddressProvider(2);\n        uint receToken = IRegistry(Registry).exchange(TriPool, _from, _to, _amount, _expected, _receiver);\n        return receToken;\n    }\n\n    function changeUSDT2USDC(uint _amount, uint _expected, address _receiver) virtual internal returns (uint256) {\n        address Registry = QueryAddressProvider(2);\n        approveToken(USDT_ADDRESS, Registry, _amount);\n        uint receToken = IRegistry(Registry).exchange(TriPool, USDT_ADDRESS, USDC_ADDRESS, _amount, _expected, _receiver);\n        return receToken;\n    }\n\n    function changeUSDC2USDT(uint _amount, uint _expected, address _receiver) internal returns (uint256) {\n        address Registry = QueryAddressProvider(2);\n        approveToken(USDC_ADDRESS, Registry, _amount);\n        uint receToken = IRegistry(Registry).exchange(TriPool, USDC_ADDRESS, USDT_ADDRESS, _amount, _expected, _receiver);\n        return receToken;\n    }\n\n    function approveToken(address token, address spender, uint _amount) public returns (bool) {\n        IERC20(token).safeApprove(spender, _amount);\n        return true;\n    }",
+          "supports": [
+            "root_cause",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "a940b4d4998f7d5081c77e0bdc8e5433adfef611ff4f616916f958aaab5ea0a0",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2669,
+          "end_line": 2674,
+          "quote": "    function changeUSDT2USDC(uint _amount, uint _expected, address _receiver) virtual internal returns (uint256) {\n        address Registry = QueryAddressProvider(2);\n        approveToken(USDT_ADDRESS, Registry, _amount);\n        uint receToken = IRegistry(Registry).exchange(TriPool, USDT_ADDRESS, USDC_ADDRESS, _amount, _expected, _receiver);\n        return receToken;\n    }",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "eec11de1819e93c7c6aa5e71be5a4b514a1e78bba7b9422e47d85b0108344e3c",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "approveToken(address token, address spender, uint _amount) 是 public，没有调用者身份限制，也没有校验 token、spender 和金额是否来自一次有效兑换。任意外部账户都可以直接选择目标代币、攻击者控制的 spender 和授权额度，调用 IERC20(token).safeApprove(spender, _amount)。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_1",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "83cee25af6f810b95207228792598cf2c342c3c388bcf34b6c70ae1c21895ac9",
+        "note": "核对公开授权 setter、正常兑换提供的调用上下文及 safeApprove；实际转出需 spender 调用且有资产余额。"
+      }
+    },
+    {
+      "id": "AC-INIT-LEVUSDC-01",
+      "description": "LevErc20.initialize先把admin写为msg.sender，再调用父级初始化；父级msg.sender==admin检查因此无法认证预期部署者。首次成功调用者可取得管理身份并设定underlying、borrowUnderlying及tensorpricer等市场配置，阻止可信初始化。按给定源码审计口径确认首次配置抢占，必要条件是协议实际采用的业务实例存在可外部调用、尚未初始化且非原子完成配置的窗口，并由攻击者先成功调用。部署与初始化若在同一交易内完成，外部交易不能插入；已成功初始化的实例受一次性保护，不主张可持续覆盖。本次未证实历史部署窗口、利用或实际损失。",
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "LevErc20",
+          "function": "initialize",
+          "start_line": 4675,
+          "end_line": 4696,
+          "role": "root_cause"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "a940b4d4998f7d5081c77e0bdc8e5433adfef611ff4f616916f958aaab5ea0a0"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-RU-017",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "a940b4d4998f7d5081c77e0bdc8e5433adfef611ff4f616916f958aaab5ea0a0",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 4675,
+          "end_line": 4696,
+          "quote": "    function initialize(address underlying_,\n                        address borrowUnderlying_,\n                        TensorpricerInterface tensorpricer_,\n                        string memory name_,\n                        string memory symbol_,\n                        uint8 decimals_) public override initializer {\n        // LevToken initialize does the bulk of the work\n        admin = payable(msg.sender);\n        super.initialize(underlying_, borrowUnderlying_, tensorpricer_, name_, symbol_, decimals_);\n\n        // Set underlying and sanity check it\n        underlying = underlying_;\n        EIP20Interface(underlying).totalSupply();\n\n        // Set borrow underlying and sanity check it\n        borrowUnderlying = borrowUnderlying_;\n        EIP20Interface(borrowUnderlying).totalSupply();\n\n        netAssetValue = initialNetAssetValueMantissa;\n        hisHighNav = initialNetAssetValueMantissa;\n        targetLevRatio = initialTargetLevRatio;\n    }",
+          "supports": [
+            "root_cause",
+            "authorization_boundary",
+            "path"
+          ]
+        },
+        {
+          "id": "E-CONTEXT-2",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "a940b4d4998f7d5081c77e0bdc8e5433adfef611ff4f616916f958aaab5ea0a0",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3429,
+          "end_line": 3435,
+          "quote": "    modifier initializer() {\n        bool isTopLevelCall = !_initializing;\n        require(\n            (isTopLevelCall && _initialized < 1) || (!AddressUpgradeable.isContract(address(this)) && _initialized == 1),\n            \"Initializable: contract is already initialized\"\n        );\n        _initialized = 1;",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-CONTEXT-3",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "a940b4d4998f7d5081c77e0bdc8e5433adfef611ff4f616916f958aaab5ea0a0",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3541,
+          "end_line": 3550,
+          "quote": "                        uint8 decimals_) public virtual onlyInitializing {\n        require(msg.sender == admin, \"only admin may initialize the market\");\n        \n        // Set the tensorpricer\n        uint err = _setTensorpricer(tensorpricer_);\n        require(err == NO_ERROR, \"setting tensorpricer failed\");\n\n        name = name_;\n        symbol = symbol_;\n        decimals = decimals_;",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-CONTEXT-4",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "a940b4d4998f7d5081c77e0bdc8e5433adfef611ff4f616916f958aaab5ea0a0",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 4587,
+          "end_line": 4598,
+          "quote": "    function _setTensorpricer(TensorpricerInterface newTensorpricer) override public returns (uint) {\n        // Check caller is admin\n        if (msg.sender != admin) {\n            revert SetTensorpricerOwnerCheck();\n        }\n\n        TensorpricerInterface oldTensorpricer = tensorpricer;\n        // Ensure invoke tensorpricer.isTensorpricer() returns true\n        require(newTensorpricer.isTensorpricer(), \"marker method returned false\");\n\n        // Set market's tensorpricer to newTensorpricer\n        tensorpricer = newTensorpricer;",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-CONTEXT-5",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "a940b4d4998f7d5081c77e0bdc8e5433adfef611ff4f616916f958aaab5ea0a0",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 4736,
+          "end_line": 4741,
+          "quote": "    function sweepToken(EIP20NonStandardInterface token) override external {\n        require(msg.sender == admin, \"DepErc20::sweepToken: only admin can sweep tokens\");\n        require(address(token) != underlying, \"DepErc20::sweepToken: can not sweep underlying token\");\n        uint256 balance = token.balanceOf(address(this));\n        token.transfer(admin, balance);\n    }",
+          "supports": [
+            "path",
+            "precondition",
+            "impact"
+          ]
+        }
+      ],
+      "qualifications": [
+        {
+          "kind": "inference",
+          "affects": "validity",
+          "statement": "用户在确认前一轮九项目/十组报告的方案后明确要求依次增加GT，按源码审计口径接受本条首次配置抢占。正式业务实例的初始信任配置应由可信部署流程或其指定主体建立；任意主体自行创建并合法初始化自己的无关实例不构成该权限侵犯。",
+          "evidence_ids": [
+            "E-RU-017"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "exploitability",
+          "statement": "必要条件：实际业务实例暴露尚未初始化的外部调用窗口，部署流程未原子完成可信初始化，且攻击者抢先调用成功。当前未核实历史部署顺序或实际暴露窗口；已初始化实例以及创建时原子初始化的实例不受该抢跑路径影响。",
+          "evidence_ids": [
+            "E-RU-017",
+            "E-CONTEXT-2",
+            "E-CONTEXT-3",
+            "E-CONTEXT-4",
+            "E-CONTEXT-5"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "impact",
+          "statement": "tensorpricer标记检查和资产totalSupply查询须成功；sweepToken仅可处理非underlying资产，资产损失还要求实例实际持有相应代币。 本次未执行EVM或链上PoC，不能把源码中的管理能力直接写成已发生的资产损失。",
+          "evidence_ids": [
+            "E-RU-017",
+            "E-CONTEXT-2",
+            "E-CONTEXT-3",
+            "E-CONTEXT-4",
+            "E-CONTEXT-5"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "localization",
+          "statement": "按用户接受的项目级初始化风险族粒度，本项目1组报告、1处入口统一关联AC-INIT-LEVUSDC-01，只新增一条GT和一次命中。各入口保留独立位置与成立条件；其他项目既有GT粒度不追溯改动。原有GT身份、顺序、事实及其命中/漏报保持，本条不是原漏洞的自动命中。",
+          "evidence_ids": [
+            "E-RU-017"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "exploitability",
+          "statement": "initializer或initialized状态检查限制重复成功初始化，不等于认证首次调用者；父级onlyInitializing只限制初始化过程。成功后的一次性保护及后续正常权限检查保持，不把父级赋权步骤误写成绕过所有已有鉴权。",
+          "evidence_ids": [
+            "E-RU-017",
+            "E-CONTEXT-2",
+            "E-CONTEXT-3",
+            "E-CONTEXT-4",
+            "E-CONTEXT-5"
+          ]
+        }
+      ],
+      "review": {
+        "status": "human_reviewed",
+        "review_type": "human",
+        "reviewer": "user",
+        "reviewed_at": "2026-11-04T15:23:14.175087+00:00",
+        "reviewed_content_sha256": "32185c8166ed20d035f71d998ea679a0ff0f2d3d1fe8e79d91f688b9d441beb2",
+        "note": "是的，那就依次增加对应的 GT"
+      }
+    }
+  ]
+}

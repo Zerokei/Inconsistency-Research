@@ -1,0 +1,111 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed both supplied TSURUWrapper variants and their included dependencies. Their authorization-relevant behavior is equivalent. Reviewed callback minting, redemption, ERC20 allowances, ownership controls, and reachable denial of redemption.",
+  "findings": [
+    {
+      "id": "AUTH-01",
+      "title": "ERC1155 callback grants minting authority to untrusted callers",
+      "authorization_rule": "ERC1155 conversion minting must be supported by receipt of the configured token, not an arbitrary caller's claimed transfer.",
+      "rule_basis": "Source-supported inference from the immutable ERC1155 contract, tokenID restriction, conversion-ratio comment, receiver interface semantics, and redemption against that same configured asset.",
+      "locations": [
+        {
+          "file": "unit_001.sol",
+          "line": 1842,
+          "evidence": "The configured ERC1155 sender returns immediately; every other sender proceeds to _safeMint(from, amount * ERC1155_RATIO)."
+        },
+        {
+          "file": "unit_002.sol",
+          "line": 1853,
+          "evidence": "Identical sender branch permits untrusted callers to reach conversion minting."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 1866,
+          "evidence": "unwrap burns the caller's ERC20 and transfers configured ERC1155 reserves to that caller."
+        },
+        {
+          "file": "unit_002.sol",
+          "line": 1877,
+          "evidence": "Equivalent redemption path consumes minted ERC20 for configured ERC1155 reserves."
+        }
+      ],
+      "reachable_path": [
+        "An account other than erc1155Contract directly calls onERC1155Received with the public tokenID, its own address as from, and amount=1.",
+        "The tokenID check passes and the sender-equality branch is false.",
+        "_safeMint credits 400,000 * 1e18 ERC20 without any asset transfer.",
+        "If reserves exist, the caller can unwrap that balance for one configured ERC1155 token."
+      ],
+      "preconditions": [
+        "Sufficient supply headroom exists for the requested mint; the constructor leaves such headroom.",
+        "Reserve extraction additionally requires sufficient configured ERC1155 inventory and a successful external transfer."
+      ],
+      "impact": "Anyone can create transferable redemption rights without depositing assets and can redeem available reserves. Conversely, genuine configured-token callbacks return without conversion minting.",
+      "counterevidence_considered": [
+        "The tokenID check authenticates neither the caller nor a transfer.",
+        "nonReentrant prevents nested callback execution, not direct forged calls.",
+        "The supply cap limits mint quantity but does not establish authorization.",
+        "Accepting genuine deposits without minting could support reserve funding, but that interpretation does not authorize unrelated callers to mint.",
+        "External token approval checks do not protect a direct call to the wrapper callback."
+      ],
+      "root_cause": "B5: the sender comparison routes the trusted sender away from minting while allowing untrusted senders through. Unauthenticated callback parameters consequently become redemption rights.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-02",
+      "title": "Holder-counter underflow blocks otherwise valid redemptions",
+      "authorization_rule": "A holder satisfying unwrap's balance and minimum-amount conditions must be able to redeem their own ERC20 when sufficient ERC1155 reserves and transfer prerequisites exist.",
+      "rule_basis": "Source-supported entitlement expressed by unwrap's caller-bound balance check, burn, conversion calculation, and reserve transfer. No original-minter restriction is imposed.",
+      "locations": [
+        {
+          "file": "unit_001.sol",
+          "line": 1925,
+          "evidence": "_safeBurn decrements _holders when _balancesOfOwner[account] < value, including recipients whose tracking balance was never updated."
+        },
+        {
+          "file": "unit_002.sol",
+          "line": 1936,
+          "evidence": "Equivalent decrement can underflow and revert redemption."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 1540,
+          "evidence": "Inherited transfer updates ERC20 balances without updating _balancesOfOwner or _holders."
+        },
+        {
+          "file": "unit_002.sol",
+          "line": 1550,
+          "evidence": "Equivalent inherited transfer leaves the wrapper's holder bookkeeping unchanged."
+        }
+      ],
+      "reachable_path": [
+        "Constructor minting produces seven tracked holders because the last two allocation addresses coincide.",
+        "An initial holder transfers at least one redemption unit to each of eight fresh accounts; their _balancesOfOwner entries remain zero.",
+        "With sufficient reserves, seven fresh recipients each unwrap one unit, decrementing _holders from seven to zero.",
+        "The eighth recipient meets unwrap's balance and minimum checks, but _safeBurn attempts --_holders at zero and reverts before transferring reserves."
+      ],
+      "preconditions": [
+        "Eight fresh recipients receive sufficient ERC20 through authorized transfers.",
+        "No intervening mint increases the holder counter.",
+        "Sufficient configured ERC1155 reserves exist, and external transfers otherwise succeed."
+      ],
+      "impact": "Valid ERC20 holders can be denied redemption despite adequate balances and reserves. The failing transaction rolls back its burn; the defect blocks withdrawal rather than committing an uncompensated burn.",
+      "counterevidence_considered": [
+        "The actual ERC20 balance check succeeds; the failing counter is separate bookkeeping.",
+        "The sequence requires no unauthorized transfers or forged callback minting.",
+        "Passing tokens to a tracked original minter is not a caller-controlled redemption path and requires another party's cooperation.",
+        "This is not reported merely as inaccurate holder accounting: checked underflow directly prevents the protected redemption operation."
+      ],
+      "root_cause": "B7: redemption depends on a holder counter that transfers do not maintain, and burns by untracked recipients repeatedly decrement it until valid redemptions revert.",
+      "confidence": "high"
+    }
+  ],
+  "uncertainties": [
+    "External ERC1155 and ERC721 implementations, deployment arguments, and reserve inventory were not supplied; actual external transfer behavior and deployed exposure remain unverified.",
+    "The source does not establish that _opened must gate ERC1155 receipt or redemption, so differing open-state checks are not independently reported.",
+    "Whether genuine ERC1155 receipts intentionally fund reserves without minting is not explicitly documented."
+  ],
+  "coverage_limits": [
+    "Static review only; no tools or execution tests were used.",
+    "No deployment facts or external implementations were assumed. Findings do not constitute a complete system-security assessment."
+  ]
+}

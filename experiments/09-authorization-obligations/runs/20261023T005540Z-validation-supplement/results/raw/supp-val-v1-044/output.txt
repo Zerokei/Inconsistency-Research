@@ -1,0 +1,65 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed the supplied sources for ownership, delegation, token allowances, permits, pool operations, withdrawal entitlements, and initialization boundaries. Identified one supported authorization root cause.",
+  "findings": [
+    {
+      "id": "AUTH-01",
+      "title": "LP permits are replayable across UniswapV2Pair instances",
+      "authorization_rule": "A signed allowance for one LP token must not authorize spending another pool's LP tokens.",
+      "rule_basis": "Source-supported inference: permit uses an EIP-712 DOMAIN_SEPARATOR and owner nonces to authenticate allowances, but the domain is never initialized or bound to the token contract.",
+      "locations": [
+        {
+          "file": "unit_073.sol",
+          "line": 186,
+          "evidence": "DOMAIN_SEPARATOR is declared without an initializer; no supplied function assigns it."
+        },
+        {
+          "file": "unit_073.sol",
+          "line": 258,
+          "evidence": "The permit digest includes DOMAIN_SEPARATOR and the permit fields, but no other contract or chain binding."
+        },
+        {
+          "file": "unit_073.sol",
+          "line": 272,
+          "evidence": "Successful signature recovery calls _approve(owner, spender, value)."
+        },
+        {
+          "file": "unit_073.sol",
+          "line": 462,
+          "evidence": "The pair constructor initializes only factory, leaving DOMAIN_SEPARATOR zero."
+        }
+      ],
+      "reachable_path": [
+        "An owner signs a permit accepted by pair A using its zero DOMAIN_SEPARATOR.",
+        "Anyone submits the same signature to pair B with the same owner nonce before the deadline.",
+        "Pair B computes the identical digest and accepts the signature.",
+        "The signed spender uses transferFrom on pair B to transfer the owner's LP tokens."
+      ],
+      "preconditions": [
+        "Two instances use the supplied UniswapV2Pair implementation.",
+        "The owner signs a permit using the actual zero domain separator.",
+        "The owner nonces match and the signature is unexpired.",
+        "The owner holds LP tokens in the second pair for a subsequent transfer."
+      ],
+      "impact": "A permit intended for one pool grants an allowance over another pool's LP tokens without a separate authorization.",
+      "counterevidence_considered": [
+        "Signature recovery rejects zero addresses and requires the recovered owner, but the replay retains the same valid owner signature.",
+        "Nonces prevent reuse within an instance, not across instances with matching independent nonces.",
+        "The factory-only initialize function sets token addresses but does not initialize the signing domain.",
+        "The DVM permit implementation separately initializes a contract- and chain-bound domain; that protection is not inherited here."
+      ],
+      "root_cause": "The signing domain remains zero across all instances, removing resource isolation from permit authorization.",
+      "confidence": "high"
+    }
+  ],
+  "uncertainties": [
+    "unit_036.sol:176-185 checks available balance against vdodoAmount, but all=true redeems a separately calculated full balance. This would bypass a nonzero governance lock; however, the supplied Governance implementation always returns zero, and no implementation establishing nonzero locks is supplied.",
+    "Imports for units 001–005 are explicitly unresolved; similarly named supplied dependencies were not substituted.",
+    "External token behavior, configured proxy permissions, whitelist contents, and deployment initialization sequences are unspecified. Conditional callback, approval, and initialization concerns were not treated as established deployment vulnerabilities."
+  ],
+  "coverage_limits": [
+    "Static source review only; no tools or execution tests were used.",
+    "Public balance-delta workflows, trusted administrative powers, authorized proxy delegation, and rollback protections were considered rather than treated as vulnerabilities by themselves.",
+    "This authorization review does not establish general arithmetic, economic, or deployment security."
+  ]
+}

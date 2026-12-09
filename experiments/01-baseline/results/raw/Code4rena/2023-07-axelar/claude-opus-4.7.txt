@@ -1,0 +1,71 @@
+# Access Control Audit Analysis
+
+## Analysis of MultisigBase.sol
+- `rotateSigners` is properly protected by `onlySigners` modifier ✓
+- All getters are view functions ✓
+- The internal `_rotateSigners` is only called by constructor and `rotateSigners` ✓
+
+## Analysis of RemoteAddressValidator.sol
+- `addTrustedAddress` - protected by `onlyOwner` ✓
+- `removeTrustedAddress` - protected by `onlyOwner` ✓
+- `addGatewaySupportedChains` - protected by `onlyOwner` ✓
+- `removeGatewaySupportedChains` - protected by `onlyOwner` ✓
+- `upgrade` - protected by `onlyOwner` ✓
+- `setup` - protected by `onlyProxy` ✓
+- `transferOwnership` / `proposeOwnership` - protected by `onlyOwner` ✓
+
+### Issue Found: `acceptOwnership` (Ownable contract)
+
+Looking at `acceptOwnership`:
+```solidity
+function acceptOwnership() external virtual {
+    address newOwner = pendingOwner();
+    if (newOwner != msg.sender) revert InvalidOwner();
+    ...
+}
+```
+This is properly checked - only the pending owner can call it.
+
+### Critical Issue Found: `_setup` calls `addTrustedAddress` from non-owner context
+
+In `RemoteAddressValidator._setup`:
+```solidity
+function _setup(bytes calldata params) internal override {
+    ...
+    for (uint256 i; i < length; ++i) {
+        addTrustedAddress(trustedChainNames[i], trustedAddresses[i]);
+    }
+}
+```
+
+`addTrustedAddress` has the `onlyOwner` modifier. `_setup` is invoked via `setup()` which uses `onlyProxy` (not `onlyOwner`). When `setup` is called, the owner has not yet been set (or msg.sender is not necessarily the owner), so `addTrustedAddress` will revert due to `onlyOwner` check. This isn't an access-control vulnerability per se, but a design flaw.
+
+More importantly:
+
+### Issue: `setup` function — Anyone can call `setup` repeatedly
+
+Function: **`setup(bytes calldata data)`** in `Upgradable.sol`
+
+```solidity
+function setup(bytes calldata data) external override onlyProxy {
+    _setup(data);
+}
+```
+
+The `setup` function is only protected by `onlyProxy` (which only checks that the call is not made directly on the implementation). It does NOT restrict who can call it on the proxy. This means **any external user can call `setup` at any time** on the proxy contract.
+
+While in the current `RemoteAddressValidator._setup` implementation, it tries to call `addTrustedAddress` (which is `onlyOwner`) and would revert when called by a non-owner, this is fragile — it depends on the implementation's `_setup` having its own access control. The base `Upgradable.setup` itself does not enforce that only the owner or only-once initialization is permitted.
+
+**Vulnerable function:** `Upgradable.setup` (lines around the `setup` function definition, ~line with `function setup(bytes calldata data) external override onlyProxy`)
+
+**Reason:** The `setup` function lacks access control restricting the caller. It only verifies the call is made on the proxy (`onlyProxy`), not who is calling. There's also no initialization guard to prevent multiple calls. An attacker can call `setup()` repeatedly on the proxy. In `RemoteAddressValidator`, `_setup` calls the `onlyOwner`-guarded `addTrustedAddress`, which means `setup()` on the proxy will always revert (unless the attacker is owner). However, this safety is incidental — derived contracts that override `_setup` with logic that doesn't perform owner checks (e.g. directly writing to storage) would be vulnerable to having state re-initialized by anyone. The `setup` should at minimum include `onlyOwner` and/or an initialization guard.
+
+### Issue: `RemoteAddressValidator._setup` calls `onlyOwner` function
+
+Function: **`_setup` (RemoteAddressValidator.sol)**
+
+**Reason:** `_setup` calls `addTrustedAddress`, which has the `onlyOwner` modifier. During the upgrade flow, `_setup` is invoked via `delegatecall` from `upgrade()` (which is `onlyOwner`), so `msg.sender` will be the owner — this works. However, the public `setup()` (non-delegatecall path on the proxy) requires the caller themselves to be the owner because `addTrustedAddress` checks `msg.sender == owner()`. This creates inconsistent/confusing semantics that effectively gates `setup` behind `onlyOwner` indirectly, but only by coincidence of the current implementation.
+
+## Summary
+
+1. **`Upgradable.setup`** — Missing explicit `onlyOwner` modifier and missing initialization guard. Currently relies on derived contract's `_setup` implementation to enforce access control, which is unsafe by design.

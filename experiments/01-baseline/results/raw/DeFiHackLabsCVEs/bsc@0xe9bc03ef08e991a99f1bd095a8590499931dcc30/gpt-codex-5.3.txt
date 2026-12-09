@@ -1,0 +1,98 @@
+I reviewed the custom staking contracts (not flagging standard OpenZeppelin code).  
+The following are the **access-control related issues** I found.
+
+---
+
+### 1) `setToken` is fully unprotected (critical)
+- **File:** `contracts/presets/MintableAutoCompundRelockBonus.sol`
+- **Function:** `setToken(address _addr)`
+- **Line:** ~`167-170` (at end of file)
+
+**Why this is an access control issue:**  
+`setToken` changes both:
+- `configuration.stakingToken`
+- `configuration.rewardsToken`
+
+There is **no `onlyRole` / `onlyOwner` check**. Any external caller can reconfigure core token addresses, which is protocol-critical state.
+
+**Impact:**
+- Unauthorized reconfiguration of staking/reward assets.
+- Can break withdrawals/claims, redirect token accounting, and effectively DoS or corrupt pool behavior.
+
+**PoC (high-level):**
+1. Protocol is initialized and running with legitimate token addresses.
+2. Attacker calls `setToken(attackerChosenToken)`.
+3. Contract now treats attacker-chosen token as staking and reward token for stake/withdraw/claim logic.
+4. Users face broken logic / wrong-asset transfers.
+
+---
+
+### 2) `initialize` is public and role-seeding; takeover possible if not atomically initialized
+- **File:** `contracts/presets/MintableAutoCompundRelockBonus.sol`
+- **Function:** `initialize(...)`
+- **Line:** ~`20-34`
+
+**Why this is an access control issue:**  
+`initialize` is `public initializer` and calls `__BaseStaking_init(config)`, which grants admin/manager roles to `msg.sender`.  
+If deployment does not initialize atomically (or proxy is left uninitialized), **any attacker can initialize first** and become privileged operator.
+
+**Impact:**
+- Attacker obtains admin/manager privileges.
+- Can call admin-only functions (`setRewardRate`, `setTax`, `setStartTime`, `rescueTokens`, etc.).
+
+**PoC (high-level):**
+1. Deploy proxy without immediate init calldata.
+2. Attacker front-runs and calls `initialize(...)`.
+3. Attacker becomes role holder through init flow.
+4. Attacker executes privileged admin operations.
+
+> Note: This is a common upgradeable-contract risk; still an access-control takeover vector if deployment hygiene is poor.
+
+---
+
+### 3) Hardcoded extra admin role grants hidden privileged access
+- **File:** `contracts/base/BaseStaking.sol`
+- **Function:** `__BaseStaking_init_unchained(StakingConfiguration memory config)`
+- **Line:** ~`48-54` (hardcoded grant at ~line `52`)
+
+```solidity
+_setupRole(DEFAULT_ADMIN_ROLE, 0x6FF5A4e3c726499F4b7F39421396Fe2E1B401BAE);
+```
+
+**Why this is an access control issue:**  
+A fixed external address is always granted `DEFAULT_ADMIN_ROLE` during initialization, regardless of deployer intent. This creates a permanent privileged backdoor admin.
+
+**Impact:**
+- Hidden/centralized control.
+- That address can grant/revoke roles, change key parameters, and call `rescueTokens`.
+
+**PoC (high-level):**
+1. Any instance initialized via this function automatically grants that address admin.
+2. Holder of that hardcoded key calls admin-only methods on live deployments.
+
+---
+
+### 4) `compundForAccount` allows arbitrary third parties to mutate any user’s reward state
+- **File:** `contracts/autocompound/AutocompundStaking.sol`
+- **Function:** `compundForAccount(address account)`
+- **Line:** ~`53-59`
+
+**Why this is an access control issue:**  
+Function is `public` with no caller restriction, but it updates reward accounting for arbitrary `account` and applies fee logic (`performaceFee`, `compundReward`) before compounding.
+
+**Impact:**
+- Any caller can force state transitions on other users’ positions.
+- Users can be forced into compounding/fee path without explicit consent.
+
+**PoC (high-level):**
+1. Victim accumulates rewards.
+2. Attacker calls `compundForAccount(victim)`.
+3. Victim’s `rewards` and staking balances are mutated; fees are applied per config.
+
+---
+
+## Summary (vulnerable functions)
+1. `setToken` (~167-170, `MintableAutoCompundRelockBonus.sol`) — missing any access control on critical token config.
+2. `initialize` (~20-34, `MintableAutoCompundRelockBonus.sol`) — public initializer can grant control to first caller if uninitialized.
+3. `__BaseStaking_init_unchained` (~48-54, `BaseStaking.sol`) — hardcoded `DEFAULT_ADMIN_ROLE` backdoor.
+4. `compundForAccount` (~53-59, `AutocompundStaking.sol`) — unrestricted mutation of arbitrary user reward state.

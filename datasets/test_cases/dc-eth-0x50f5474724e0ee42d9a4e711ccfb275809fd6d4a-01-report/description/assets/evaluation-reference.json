@@ -1,0 +1,143 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "findings": [
+    {
+      "id": "V-1",
+      "description": "public 销毁 helper 只比较调用者自行提供的 from 与 owner，没有读取 id 的真实所有者，也不检查 caller 是否为持有人或获授权 operator。第三方可用 from=owner=victim 绕过 burn/burnFrom 的授权路径，将 NFT 所有权标记写为销毁状态；同一 id 还可重复调用并重复扣减指定地址的持有计数。重复扣账不是销毁多个 NFT。",
+      "qualifications": [],
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "ERC721BaseToken",
+          "function": "_burn(address,address,uint256)",
+          "start_line": 524,
+          "end_line": 529,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "ERC721BaseToken",
+          "function": "burn(uint256)",
+          "start_line": 533,
+          "end_line": 535,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "ERC721BaseToken",
+          "function": "burnFrom(address,uint256)",
+          "start_line": 540,
+          "end_line": 552,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "LandBaseToken",
+          "function": "_ownerOf(uint256)",
+          "start_line": 989,
+          "end_line": 997,
+          "role": "affected_operation"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "36ebf0c1be7612e6b68016d8ea2dc33eeac852d950d1e37190cab773cdf4aba1"
+          }
+        ],
+        "deployment": {
+          "chain": "Ethereum",
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "36ebf0c1be7612e6b68016d8ea2dc33eeac852d950d1e37190cab773cdf4aba1",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 524,
+          "end_line": 529,
+          "quote": "    function _burn(address from, address owner, uint256 id) public {\n        require(from == owner, \"not owner\");\n        _owners[id] = 2**160; // cannot mint it again\n        _numNFTPerAddress[from]--;\n        emit Transfer(from, address(0), id);\n    }",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "36ebf0c1be7612e6b68016d8ea2dc33eeac852d950d1e37190cab773cdf4aba1",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 533,
+          "end_line": 535,
+          "quote": "    function burn(uint256 id) external {\n        _burn(msg.sender, _ownerOf(id), id);\n    }",
+          "supports": [
+            "authorization_boundary",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "36ebf0c1be7612e6b68016d8ea2dc33eeac852d950d1e37190cab773cdf4aba1",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 540,
+          "end_line": 552,
+          "quote": "    function burnFrom(address from, uint256 id) external {\n        require(from != address(0), \"Invalid sender address\");\n        (address owner, bool operatorEnabled) = _ownerAndOperatorEnabledOf(id);\n        require(\n            msg.sender == from ||\n            _metaTransactionContracts[msg.sender] ||\n            (operatorEnabled && _operators[id] == msg.sender) ||\n            _superOperators[msg.sender] ||\n            _operatorsForAll[from][msg.sender],\n            \"not authorized to burn\"\n        );\n        _burn(from, owner, id);\n    }",
+          "supports": [
+            "authorization_boundary",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-4",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "36ebf0c1be7612e6b68016d8ea2dc33eeac852d950d1e37190cab773cdf4aba1",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 989,
+          "end_line": 997,
+          "quote": "    function _ownerOf(uint256 id) internal view returns (address) {\n        require(id & LAYER == 0, \"Invalid token id\");\n        uint256 x = id % GRID_SIZE;\n        uint256 y = id / GRID_SIZE;\n        uint256 owner1x1 = _owners[id];\n\n        if (owner1x1 != 0) {\n            return address(owner1x1); // cast to zero\n        } else {",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "bb04c833976612be601e882eff981be49ba2c5e0caa29ad514a43b8d61f8c5ac",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "_burn(address from, address owner, uint256 id) 被声明为 public（L524），唯一检查为 from == owner（L525）。直接调用时，这两个地址和 id 全由调用者提供；两个参数相等不能证明调用者拥有目标 NFT，函数也没有核验 id 的真实 owner。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_2",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "04921b95d79eeddf30728474ccfd2ce669d78cbeaeb2363f6fdfe7bbb153e37e",
+        "note": "已逐行核对 helper、正常入口及 ownerOf 的解析路径；未重新运行链上复现，历史受害者损失未在此验证。"
+      }
+    }
+  ]
+}

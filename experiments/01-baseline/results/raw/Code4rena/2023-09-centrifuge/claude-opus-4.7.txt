@@ -1,0 +1,62 @@
+Analyzing the InvestmentManager contract for access control issues:
+
+## Context Analysis
+
+The contract uses two access control mechanisms:
+1. `auth` modifier - requires `wards[msg.sender] == 1` (admin/authorized addresses, including LiquidityPools that get `rely`'d)
+2. `onlyGateway` modifier - requires `msg.sender == address(gateway)`
+
+The `auth`-protected functions like `requestDeposit`, `requestRedeem`, `processDeposit`, etc. assume `msg.sender` is the LiquidityPool itself (they use `address liquidityPool = msg.sender;`).
+
+## Identified Access Control Issue
+
+### Function `_calculatePrice` (visibility issue)
+
+```solidity
+function _calculatePrice(uint128 currencyAmount, uint128 trancheTokenAmount, address liquidityPool)
+    public
+    view
+    returns (uint256 depositPrice)
+```
+
+This is a helper function (note the `_` prefix indicating internal intent) but it is declared `public`. While it's a view function and doesn't modify state, this is more of a code-quality/visibility issue than a true access control issue.
+
+## Real Access Control Issue
+
+### Function `handleExecutedDecreaseInvestOrder` (lines ~366-381)
+
+```solidity
+function handleExecutedDecreaseInvestOrder(
+    uint64 poolId,
+    bytes16 trancheId,
+    address user,
+    uint128 currency,
+    uint128 currencyPayout
+) public onlyGateway {
+    ...
+    SafeTransferLib.safeTransferFrom(_currency, address(escrow), user, currencyPayout);
+}
+```
+
+This is `onlyGateway` protected, but the function does **NOT decrease any pending investment tracking on this contract** before transferring out from escrow. The access control here is correct (onlyGateway), but there's no internal accounting check.
+
+## Most Significant Access Control Issue
+
+### Function `convertToShares` and `convertToAssets` (lines ~424-446)
+
+```solidity
+function convertToShares(uint256 _assets, address liquidityPool) public view auth returns (uint256 shares) {
+function convertToAssets(uint256 _shares, address liquidityPool) public view auth returns (uint256 assets) {
+```
+
+These are view functions marked with `auth`. EIP-4626 standard requires `convertToShares`/`convertToAssets` to be permissionless view functions. The `auth` modifier here is a misconfiguration that breaks the standard's expected access pattern (anyone should be able to query these). However, this restricts rather than opens access — a usability bug, not an exploitation vector.
+
+## Summary
+
+After thorough analysis, the most notable issue is:
+
+**1. Function `_calculatePrice` (declared `public` instead of `internal`)** - Reason: The function name uses an underscore prefix indicating internal-helper intent, but it is declared `public`. While being a view function makes it non-exploitable for state changes, exposing internal helpers as public increases the contract's surface area unnecessarily.
+
+**2. Functions `convertToShares` / `convertToAssets`** - Reason: These are EIP-4626 view conversion helpers gated by `auth`. This deviates from the EIP-4626 access model where conversion methods must be callable by anyone. The misuse of `auth` on view conversions is a configuration concern but not an exploitable access control bypass.
+
+**Conclusion**: No critical missing access control vulnerabilities were found in this contract. All state-mutating external/public functions are properly guarded by either `auth` (assuming LiquidityPools and admins are properly `rely`'d) or `onlyGateway` modifiers. The incoming-message handlers (`handleExecutedCollectInvest`, `handleExecutedCollectRedeem`, `handleExecutedDecreaseInvestOrder`, `handleExecutedDecreaseRedeemOrder`, `updateTrancheTokenPrice`) — which mint/burn tokens and move escrow funds — are all correctly restricted via `onlyGateway`. The order-related functions (`requestDeposit`, `requestRedeem`, `decreaseDepositRequest`, `decreaseRedeemRequest`, `collectDeposit`, `collectRedeem`, `processDeposit`, `processMint`, `processRedeem`, `processWithdraw`) are all guarded by `auth` and use `msg.sender` as the trusted liquidity pool — assuming the deployment process correctly `rely`s only legitimate LiquidityPool contracts, this is sound.

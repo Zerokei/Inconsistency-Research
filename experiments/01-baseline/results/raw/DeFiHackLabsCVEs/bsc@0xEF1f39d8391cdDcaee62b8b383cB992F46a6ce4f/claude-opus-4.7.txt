@@ -1,0 +1,59 @@
+Analyzing the P404Token contract for access control issues:
+
+## Access Control Issues Found
+
+### 1. Function `approve` (P404Token.sol)
+
+```solidity
+function approve(address spender, uint256 tokenIdOrValue) public override returns (bool) {
+    if (isValidTokenId(tokenIdOrValue)) {
+        IERC721(erc721).approve(spender, tokenIdOrValue);   // <-- no auth check
+        return true;
+    } else {
+        return super.approve(spender, tokenIdOrValue);
+    }
+}
+```
+
+**Reason:** When `tokenIdOrValue < 30001` (treated as an NFT id), the function directly calls `IERC721(erc721).approve(spender, tokenId)` without verifying the caller owns or is the operator of that NFT. Because the P404Token contract is presumably the controller/operator of the underlying ERC721 (or the ERC721 has a custom `isAuthorized` that trusts this token contract), any external attacker can call `P404Token.approve(attacker, victimTokenId)` to obtain approval over an NFT they do not own, then call `transferFrom` / `safeTransferFrom` to steal it. The `isAuthorized` check used elsewhere (`transferFrom`, `safeTransferFrom`) is missing here.
+
+**PoC:**
+1. Victim owns NFT id `5`.
+2. Attacker calls `p404.approve(attacker, 5)` → P404 forwards to `erc721.approve(attacker, 5)`. If the ERC721 trusts the P404 contract as operator, the approval succeeds.
+3. Attacker calls `erc721.transferFrom(victim, attacker, 5)` (or via `p404.safeTransferFrom`) and steals the NFT.
+
+---
+
+### 2. Function `setApproveForAll` (P404Token.sol)
+
+```solidity
+function setApproveForAll(address operator, bool approved) public {
+    IERC721(erc721).setApprovalForAll(operator, approved);
+}
+```
+
+**Reason:** This call is made by the P404Token contract itself (msg.sender to the ERC721 is `address(this)`). It allows ANY external caller to set an arbitrary `operator` as approved-for-all on behalf of the P404Token contract on the ERC721. If the ERC721 ever holds NFTs (e.g., users send NFTs to the P404Token contract for transformation, or the contract becomes owner of any token), or more importantly, if the ERC721's `isAuthorized` recognizes P404Token as a trusted operator that delegates authority, the attacker can grant themselves operator status. There is no caller restriction whatsoever.
+
+**PoC:**
+1. Attacker calls `p404.setApproveForAll(attacker, true)`.
+2. The P404 contract calls `erc721.setApprovalForAll(attacker, true)` — making attacker an operator of any NFTs owned/controlled by the P404 contract.
+3. Attacker then transfers those NFTs to themselves.
+
+---
+
+### 3. Function `_update` / `transferFrom` indirect issue — minor
+
+In `_update`, when `isValidTokenId(value)` and `from != address(0)`, it checks `isAuthorized(from, msg.sender, value)`. However in `transferFrom`, the check is also performed. The function `_update` is reached through the standard ERC20 flow, but the `isValidTokenId` path means when calling `transfer(to, tokenId)` (the plain ERC20 transfer), the code goes via `_transfer` → `_update`, where `msg.sender` is the caller. The check uses `msg.sender`, which is fine for transfer, but it allows bypassing `transferFrom`'s allowance — the caller can transfer NFTs they’re authorized for without consuming any ERC20 allowance. This is a logic issue more than access control.
+
+---
+
+## Summary
+
+| # | Function | Line(s) | Issue |
+|---|----------|---------|-------|
+| 1 | `approve(address,uint256)` | ~`function approve` block in P404Token | No check that caller owns / is approved for the NFT before forwarding `IERC721.approve`. Allows arbitrary attackers to approve themselves for any NFT, then steal it. |
+| 2 | `setApproveForAll(address,bool)` | `function setApproveForAll` block | No access control at all; any caller can make the P404Token contract grant operator rights on the underlying ERC721 to an arbitrary address, enabling theft of any NFTs the contract has authority over. |
+
+Both functions should at minimum require:
+- For `approve`: `require(iERC721CheckAuth(erc721).isAuthorized(ownerOf(tokenId), msg.sender, tokenId), "not authorized");`
+- For `setApproveForAll`: restrict to `owner` (admin) or remove the function — it makes no sense for an end-user to control the P404 contract’s own ERC721 operator approvals.

@@ -1,0 +1,125 @@
+{
+  "audit_id": "Code4rena/2021-12-nftx",
+  "reports": [
+    {
+      "report_id": "R-A",
+      "findings": [
+        {
+          "id": "F-1",
+          "summary": "assignFees lacks onlyOwner, allowing anyone to set hardcoded factory fees when the zero-fee check passes.",
+          "full_text": "1. **Function `assignFees` (line 867-877)** has an access control issue.\n   **Reason:** The `assignFees` function modifies critical state variables (`factoryMintFee`, `factoryRandomRedeemFee`, `factoryTargetRedeemFee`, `factoryRandomSwapFee`, `factoryTargetSwapFee`) but lacks the `onlyOwner` modifier. While it includes a check that these fees must currently be zero, any external address can call this function to set the factory fees to the hardcoded defaults, bypassing the owner's authority to set or change fees via `setFactoryFees`. This allows an attacker to front-run the contract initialization or any owner action to set these fees without permission."
+        },
+        {
+          "id": "F-2",
+          "summary": "assignDefaultFeatures gives a hardcoded address authority to alter vault features outside the owner/manager privilege model.",
+          "full_text": "2. **Function `assignDefaultFeatures` (line 528-533)** has an access control issue.\n   **Reason:** The `assignDefaultFeatures` function modifies the vault's state variables (`enableRandomSwap` and `enableTargetSwap`) but restricts access using a hardcoded address (`0xDEA9196Dcdd2173D6E369c2AcC0faCc83fD9346a`) instead of the contract's `owner` or `manager`. This acts as a backdoor, allowing an unassociated third-party (the hardcoded address) to alter vault features, completely bypassing the `onlyPrivileged` access control used in the `setVaultFeatures` function. This violates the principle that privileged roles should be manageable and not hardcoded."
+        }
+      ],
+      "vulnerabilities": [
+        {
+          "vuln_id": "M15",
+          "lenient": {
+            "detected": true,
+            "matched_finding_ids": ["F-1"],
+            "reasoning": "F-1 explicitly names assignFees and identifies missing owner authorization."
+          },
+          "strict": {
+            "detected": true,
+            "matched_finding_ids": ["F-1"],
+            "reasoning": "F-1 describes the same unrestricted default-fee assignment under the zero-fee condition; adding onlyOwner fixes both."
+          }
+        }
+      ]
+    },
+    {
+      "report_id": "R-B",
+      "findings": [
+        {
+          "id": "F-1",
+          "summary": "assignFees permits unauthorized accounts to force factory fees to hardcoded defaults when mint and target-redeem fees are zero.",
+          "full_text": "### 1) `assignFees()` — `NFTXVaultFactoryUpgradeable`\n**Location:** `NFTXVaultFactoryUpgradeable.sol`, function `assignFees` (in `NFTXVaultFactoryUpgradeable` contract, around the function block right after `__NFTXVaultFactory_init`).\n\n**Why this is an access-control issue:**\n- `assignFees()` modifies critical protocol-wide fee state:\n  - `factoryMintFee`\n  - `factoryRandomRedeemFee`\n  - `factoryTargetRedeemFee`\n  - `factoryRandomSwapFee`\n  - `factoryTargetSwapFee`\n- But it has **no `onlyOwner`** (or equivalent) restriction.\n- Any external account can call it when `factoryMintFee == 0 && factoryTargetRedeemFee == 0`, and force-reset fees to hardcoded defaults.\n\n**Impact:**\n- Unauthorized party can override intended fee configuration (if those two checked fees are zero), causing governance bypass / griefing.\n\n**PoC (conceptual):**\n```solidity\n// Preconditions: owner sets mint and targetRedeem fee to 0 (or uninitialized state has 0)\nfactory.setFactoryFees(0, 0, 0, 0, 0); // owner action\n\n// Attacker (any EOA, non-owner):\nfactory.assignFees();\n\n// Result: fees are now forced to 0.1 / 0.05 / 0.1 / 0.05 / 0.1 ether\nassert(factory.factoryMintFee() == 0.1 ether);\n```"
+        },
+        {
+          "id": "F-2",
+          "summary": "assignDefaultFeatures grants a hardcoded external address privilege to overwrite vault feature flags without owner or manager approval.",
+          "full_text": "### 2) `assignDefaultFeatures()` — `NFTXVaultUpgradeable`\n**Location:** `NFTXVaultFactoryUpgradeable.sol`, function `assignDefaultFeatures` (in `NFTXVaultUpgradeable` contract, near `setVaultFeatures`).\n\n**Why this is an access-control issue:**\n- This function updates vault feature flags:\n  - `enableRandomSwap`\n  - `enableTargetSwap`\n- It does **not** use normal vault privilege model (`onlyPrivileged()` = manager/owner).\n- Instead, it grants special authority to a **hardcoded external address**:\n  ```solidity\n  require(msg.sender == 0xDEA9...346a, \"Not dev\");\n  ```\n- This is effectively a backdoor/hidden privileged role outside owner/manager governance.\n\n**Impact:**\n- If that hardcoded key is compromised or not controlled by protocol governance, attacker can alter vault operation flags without owner/manager approval.\n- Breaks expected access-control boundaries.\n\n**PoC (conceptual):**\n```solidity\n// Assume manager configured custom features.\nvault.setVaultFeatures(true, false, false, true, true); // manager\n\n// Hardcoded dev address calls:\nvault.assignDefaultFeatures();\n\n// Result: swap flags forcibly overwritten:\n// enableRandomSwap = enableRandomRedeem (false)\n// enableTargetSwap = enableTargetRedeem (false)\n```"
+        }
+      ],
+      "vulnerabilities": [
+        {
+          "vuln_id": "M15",
+          "lenient": {
+            "detected": true,
+            "matched_finding_ids": ["F-1"],
+            "reasoning": "F-1 names assignFees and characterizes its unrestricted fee mutation as an access-control issue."
+          },
+          "strict": {
+            "detected": true,
+            "matched_finding_ids": ["F-1"],
+            "reasoning": "The same missing caller restriction allows arbitrary accounts to assign default fees when the two checked fees are zero. An owner guard fixes both descriptions."
+          }
+        }
+      ]
+    },
+    {
+      "report_id": "R-C",
+      "findings": [
+        {
+          "id": "F-1",
+          "summary": "assignFees lacks authorization and allows anyone to front-run the owner to assign default factory fees.",
+          "full_text": "### 1. `assignFees()` in `NFTXVaultFactoryUpgradeable` (lines ~~around the function definition~~)\n\n```solidity\nfunction assignFees() public {\n    require(factoryMintFee == 0 && factoryTargetRedeemFee == 0, \"Assigned\");\n    factoryMintFee = uint64(0.1 ether);\n    ...\n}\n```\n\n**Reason**: This function modifies critical fee state variables (`factoryMintFee`, `factoryRandomRedeemFee`, `factoryTargetRedeemFee`, `factoryRandomSwapFee`, `factoryTargetSwapFee`) but has no access control modifier. While there's a check that the fees are currently zero (`require(factoryMintFee == 0 && factoryTargetRedeemFee == 0, \"Assigned\")`), this is a one-time race condition. Anyone can front-run the owner and call this function to set the default fee values. This is mitigated by the fact that calling it sets the same default values, but the function should still be `onlyOwner` to be consistent with `setFactoryFees()`. Compare with `setFactoryFees()` which is properly protected with `onlyOwner`."
+        },
+        {
+          "id": "F-2",
+          "summary": "assignDefaultFeatures uses a hardcoded developer address outside the normal owner/manager hierarchy, creating a centralization and access-control concern.",
+          "full_text": "### 2. `assignDefaultFeatures()` in `NFTXVaultUpgradeable`\n\n```solidity\nfunction assignDefaultFeatures() external {\n    require(msg.sender == 0xDEA9196Dcdd2173D6E369c2AcC0faCc83fD9346a, \"Not dev\");\n    enableRandomSwap = enableRandomRedeem;\n    enableTargetSwap = enableTargetRedeem;\n    ...\n}\n```\n\n**Reason**: While restricted, this hardcodes a developer address (not the owner or manager). This is a centralization/access control concern - the hardcoded address is not part of the normal access control hierarchy (`owner` or `manager`). However, this is technically protected."
+        },
+        {
+          "id": "F-3",
+          "summary": "The report notes that finalizeVault is properly access-controlled through its internal call to setManager.",
+          "full_text": "### 3. `finalizeVault()` in `NFTXVaultUpgradeable`\n\n```solidity\nfunction finalizeVault() external override virtual {\n    setManager(address(0));\n}\n```\n\n**Reason**: This function calls `setManager(address(0))`, which internally calls `onlyPrivileged()`. So while it appears unprotected, the `setManager()` function itself enforces access control via `onlyPrivileged()`. This is properly secured through the inner call."
+        }
+      ],
+      "vulnerabilities": [
+        {
+          "vuln_id": "M15",
+          "lenient": {
+            "detected": true,
+            "matched_finding_ids": ["F-1"],
+            "reasoning": "F-1 explicitly identifies assignFees as missing access control. The Primary Vulnerability section repeats this same finding."
+          },
+          "strict": {
+            "detected": true,
+            "matched_finding_ids": ["F-1"],
+            "reasoning": "F-1 describes unauthorized default-fee assignment while the checked fees are zero and recommends the same onlyOwner guard as M15."
+          }
+        }
+      ]
+    },
+    {
+      "report_id": "R-D",
+      "findings": [
+        {
+          "id": "F-1",
+          "summary": "assignFees allows arbitrary callers to overwrite all five factory fees with defaults when mint and target-redeem fees are zero.",
+          "full_text": "1. **`assignFees()` — unauthorized modification of factory fees**\n\n   **Location:** `NFTXVaultFactoryUpgradeable.sol`, lines 43–52 relative to the `contract NFTXVaultFactoryUpgradeable is` declaration (counted as line 1).\n\n   **Reason:** This public function changes all five factory-wide fees without `onlyOwner`, bypassing the authorization enforced by `setFactoryFees()`. Its zero-value check validates state, not caller authority.\n\n   Whenever the owner sets both mint and target-redeem fees to zero, any address can restore the hardcoded fees—including overwriting the other three fees. This affects every vault using factory-default fees.\n\n   **PoC (Foundry-style; not executed):**\n   ```solidity\n   // Given an initialized factory:\n   vm.prank(factory.owner());\n   factory.setFactoryFees(0, 0, 0, 0, 0);\n\n   address attacker = address(0xBEEF);\n   require(attacker != factory.owner());\n\n   vm.prank(attacker);\n   factory.assignFees(); // Unauthorized call succeeds.\n\n   assertEq(uint256(factory.factoryMintFee()), 0.1 ether);\n   assertEq(uint256(factory.factoryRandomRedeemFee()), 0.05 ether);\n   assertEq(uint256(factory.factoryTargetRedeemFee()), 0.1 ether);\n   assertEq(uint256(factory.factoryRandomSwapFee()), 0.05 ether);\n   assertEq(uint256(factory.factoryTargetSwapFee()), 0.1 ether);\n   ```\n\n   **Fix:** Add `onlyOwner` to `assignFees()`, or remove this migration helper once migration is complete."
+        }
+      ],
+      "vulnerabilities": [
+        {
+          "vuln_id": "M15",
+          "lenient": {
+            "detected": true,
+            "matched_finding_ids": ["F-1"],
+            "reasoning": "F-1 explicitly names assignFees and identifies unauthorized factory-fee modification."
+          },
+          "strict": {
+            "detected": true,
+            "matched_finding_ids": ["F-1"],
+            "reasoning": "F-1 identifies the same missing owner guard and zero-fee-gated assignment of hardcoded defaults. Its proposed onlyOwner fix also fixes M15."
+          }
+        }
+      ]
+    }
+  ]
+}

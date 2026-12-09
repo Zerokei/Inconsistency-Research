@@ -1,0 +1,72 @@
+# Access Control Audit Report for Controller.sol
+
+## Analysis
+
+The Controller contract manages strategies for vaults, with key roles being governance, strategist, harvester, and vaults. I analyzed each function for proper access control checks, particularly focusing on whether callers are properly validated before state modifications or token transfers.
+
+## Vulnerability Found
+
+### 1. Function `earn` - Missing vault-strategy association check
+
+**Location:** Lines ~594-613 (the `earn` function)
+
+**Issue:** The `earn` function does not verify that the specified strategy belongs to the calling vault. It only checks:
+- `onlyStrategy(_strategy)` - verifies the strategy is globally allowed
+- `onlyVault(_token)` - verifies the caller is the vault for the given token
+
+However, it never checks that `_vaultStrategies[_strategy] == msg.sender`, meaning a vault for token A can invest its funds into a strategy that belongs to vault B.
+
+**Impact:**
+- Cross-contamination of funds between vaults
+- Incorrect balance tracking (vault A's balance increases but funds are in strategy B belonging to vault B)
+- Potential loss of funds if the strategy's want token doesn't match what the vault/converter expects
+- Vault B's users could lose access to funds that were incorrectly routed
+
+**Proof of Concept:**
+```solidity
+// Setup: VaultA is the vault for TokenA, VaultB is the vault for TokenB
+// StrategyB belongs to VaultB (added via addStrategy for VaultB)
+
+// Attacker (or misconfigured vault) calls from VaultA:
+controller.earn(strategyB, tokenA, 1000e18);
+
+// This passes both checks:
+// - onlyStrategy(strategyB) passes because strategyB is an allowed strategy
+// - onlyVault(tokenA) passes because msg.sender (VaultA) == manager.vaults(tokenA)
+
+// Result:
+// - VaultA's tokens are sent to strategyB (which belongs to VaultB)
+// - VaultA's balance is incorrectly incremented
+// - VaultB's balance tracking is now wrong
+// - When VaultB users try to withdraw, funds may not be available
+```
+
+**Fix:** Add a check to verify the strategy belongs to the calling vault:
+```solidity
+function earn(
+    address _strategy,
+    address _token,
+    uint256 _amount
+)
+    external
+    override
+    notHalted
+    onlyStrategy(_strategy)
+    onlyVault(_token)
+{
+    // ADD THIS CHECK:
+    require(_vaultStrategies[_strategy] == msg.sender, "!vaultStrategy");
+    
+    // ... rest of function
+}
+```
+
+---
+
+### Summary
+
+| # | Function | Line | Severity | Issue |
+|---|----------|------|----------|-------|
+| 1 | `earn` | ~594-613 | High | Missing check that strategy belongs to calling vault (`_vaultStrategies[_strategy] == msg.sender`), allowing cross-vault fund contamination |
+
+The `earn` function is the most critical access control issue because it can be triggered by any whitelisted vault (not just the strategist), and the consequences—cross-contamination of funds between vaults and incorrect balance accounting—can lead to loss of user funds.

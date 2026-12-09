@@ -1,0 +1,35 @@
+I reviewed `CashManager.sol` in context (mint/redeem flow, role model, KYC checks, and privileged setters).
+
+### Potential access-control issue found
+
+1. **Function: `claimMint(address user, uint256 epochToClaim)`**  
+   **Location:** `CashManager.sol` (the `claimMint` function block, right after `requestMint`)  
+   **Issue type:** Missing caller authorization for user-specific state transition  
+   **Reason:**  
+   - This function allows **any external caller** to claim mint output for **any `user`** and zero out `mintRequestsPerEpoch[epochToClaim][user]`.
+   - There is no `msg.sender == user` (or delegated operator) check.
+   - Although funds are minted to `user` (so this is not direct theft), it is still unauthorized control over when another user’s pending mint request is finalized.
+
+#### Proof of Concept (PoC)
+1. Alice calls `requestMint(...)` and creates pending mint balance for epoch `E`.
+2. Exchange rate for `E` is set.
+3. Bob (arbitrary address) calls:
+   ```solidity
+   claimMint(alice, E)
+   ```
+4. Call succeeds, Alice’s pending balance is set to 0, and mint is finalized without Alice initiating it.
+
+#### Why this matters
+If your intended policy is “self-claim only” (or approved operator only), then this is an access-control gap.  
+If third-party/relayer claiming is intentional, then this is expected behavior and should be explicitly documented.
+
+#### Suggested fix
+Add authorization, e.g.:
+```solidity
+require(msg.sender == user, "Not authorized");
+```
+or an explicit operator/permit model if relayers are intended.
+
+---
+
+I did **not** find other clear missing-role checks in admin/state-mutating setter functions; those are generally properly guarded with `onlyRole(...)`.

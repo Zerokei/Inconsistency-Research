@@ -1,0 +1,51 @@
+# Access Control Analysis
+
+## Vulnerability Found
+
+### 1. Function `setOwner` in `Owned` contract (lines 27-30)
+
+**Code:**
+```solidity
+function setOwner(address _owner) returns (bool success) {
+    owner = _owner;
+    return true;
+}
+```
+
+**Reason:** The `setOwner` function allows changing the owner of the contract but has **no access control check whatsoever**. Any external caller can invoke this function and set themselves (or any arbitrary address) as the new owner. This is a critical access control vulnerability because:
+
+1. The `Owned` contract uses an `onlyOwner` modifier to protect privileged functions, but `setOwner` itself — the most sensitive function — is unrestricted.
+2. After becoming owner, an attacker gains access to all `onlyOwner` functions in `AURA`:
+   - `unlockToken()` — can unlock token transfers
+   - `uploadBalances()` — can re-mint/redistribute balances (when `balancesUploaded == false`)
+   - `lockBalances()` — can lock balance state
+3. Additionally, since `_transfer` allows the owner to transfer even when `locked == true`, the attacker (after taking ownership) can move the entire `totalSupply` (initially held by the deployer) once they've set themselves as owner — though they would need to obtain that balance separately. More directly, by taking ownership before `lockBalances()` is called, they can call `uploadBalances` to credit themselves arbitrary tokens deducted from the original owner's balance.
+
+**Proof of Concept:**
+```solidity
+// Attacker calls (no restrictions):
+AURA(auraAddress).setOwner(attackerAddress);
+// Now attacker is owner. Attacker can call:
+AURA(auraAddress).uploadBalances([attackerAddress], [1000000000000000000000000000]);
+// This credits attacker with tokens, deducted from previous owner's balance.
+AURA(auraAddress).unlockToken();
+// Tokens become transferable; attacker drains.
+```
+
+**Fix:** Add the `onlyOwner` modifier:
+```solidity
+function setOwner(address _owner) onlyOwner returns (bool success) {
+    owner = _owner;
+    return true;
+}
+```
+
+---
+
+## Summary
+
+| Function | Line | Severity | Issue |
+|----------|------|----------|-------|
+| `Owned.setOwner` | 27-30 | **Critical** | Missing `onlyOwner` modifier; anyone can take ownership of the contract and consequently bypass all owner-protected logic in `AURA`. |
+
+All other privileged functions (`unlockToken`, `uploadBalances`, `lockBalances`) are properly protected with `onlyOwner`, but they become trivially exploitable due to the broken `setOwner`.

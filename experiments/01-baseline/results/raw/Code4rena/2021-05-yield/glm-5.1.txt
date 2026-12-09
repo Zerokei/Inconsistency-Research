@@ -1,0 +1,27 @@
+Based on the analysis of the provided smart contracts, there are access control issues in the factory contracts that allow any user to deploy core protocol components and become their owner/admin. Furthermore, because these factories use `CREATE2` with deterministic salts, an attacker can front-run legitimate deployments to prevent the protocol from adding new assets or series.
+
+1. **Function `createJoin` (line 966) in `JoinFactory` has an access control issue.**
+   **Reason:** The `createJoin` function is `external` and lacks any access control modifier (such as `auth` or `onlyOwner`). This allows any user to deploy a `Join` contract for any asset and become its `ROOT` (admin). Because the contract uses `CREATE2` with a deterministic salt (`keccak256(abi.encodePacked(asset))`), an attacker can front-run a legitimate deployment by the protocol admin (e.g., via `Wand.addAsset`). If the attacker deploys the `Join` first, the admin's transaction will revert because the contract already exists at the deterministic address. This effectively prevents the protocol from adding new assets. Additionally, if the attacker's `Join` is added to the `Ladle`, they can steal funds or manipulate the contract (e.g., via `retrieve` or `setFlashFeeFactor`).
+
+2. **Function `createPool` (line 1085) in `PoolFactory` has an access control issue.**
+   **Reason:** The `createPool` function is `external` and lacks any access control modifier. This allows any user to deploy a `Pool` contract and become its owner. Similar to `JoinFactory`, it uses `CREATE2` with a deterministic salt (`keccak256(abi.encodePacked(base, fyToken))`), allowing an attacker to front-run legitimate deployments (e.g., via `Wand.addSeries`). This prevents the protocol from creating pools for new series. If the attacker's `Pool` is added to the system, they can manipulate pool parameters or steal funds.
+
+**Proof of Concept:**
+
+For `JoinFactory`:
+1. Admin calls `Wand.addAsset(assetId, asset)`.
+2. `Wand.addAsset` calls `joinFactory.createJoin(asset)`.
+3. Attacker observes this transaction in the mempool.
+4. Attacker front-runs the admin by calling `joinFactory.createJoin(asset)` with a higher gas price.
+5. The `Join` contract is deployed at the deterministic address. The attacker gets the `ROOT` role.
+6. The admin's transaction to `Wand.addAsset` reverts because `new Join{salt: ...}()` fails when a contract already exists at the address.
+7. The protocol is now unable to add the asset `asset` unless the attacker cooperates or the factory is upgraded.
+
+For `PoolFactory`:
+1. Admin calls `Wand.addSeries(...)`.
+2. `Wand.addSeries` calls `poolFactory.createPool(base, address(fyToken))`.
+3. Attacker observes this transaction in the mempool.
+4. Attacker front-runs the admin by calling `poolFactory.createPool(base, address(fyToken))` with a higher gas price.
+5. The `Pool` contract is deployed at the deterministic address. The attacker gets ownership.
+6. The admin's transaction to `Wand.addSeries` reverts because `new Pool{salt: ...}()` fails when a contract already exists at the address.
+7. The protocol is now unable to add the series.

@@ -1,0 +1,39 @@
+After reviewing both files, the code is effectively duplicated, and I found **1 access-control-related issue** (authorization granularity issue) in `WhiteListMint`.
+
+---
+
+1. **Function: `WhiteListMint`**  
+   **Location:** `Bad_Guys_by_RPF.sol` (near the end of file, function `WhiteListMint`, approx. lines 1090–1110)  
+   *(same issue exists in `MainContractFlattened.sol` in the same function)*
+
+   **Issue (Access Control / Authorization Scope):**  
+   The function checks only:
+   - caller is in Merkle whitelist,
+   - caller has minted before (`_numberMinted(msg.sender) < 1`),
+   - minting is unpaused,
+   - supply cap.
+
+   But it **does not restrict `chosenAmount` per whitelisted user** (e.g., to 1).  
+   As written, a single whitelisted address can mint an arbitrarily large batch in one call (up to all public supply), which defeats the implied “one claim per wallet” logic suggested by `"Already Claimed"`.
+
+   **Why this is an access-control issue:**  
+   Whitelisted users are granted overly broad mint privilege due to missing per-user quantity control. This is insufficient authorization enforcement for a privileged mint path.
+
+   **PoC:**
+   1. Owner deploys with Merkle root that includes attacker address.
+   2. Owner calls `flipPauseMinting()` to enable mint.
+   3. Attacker calls:
+      ```solidity
+      WhiteListMint(validProofForAttacker, maxsupply - reserve);
+      ```
+      Example with defaults: `WhiteListMint(proof, 1121)`.
+   4. Call succeeds; attacker mints entire public allocation in one transaction.
+   5. Subsequent whitelist users cannot mint due to supply exhaustion.
+
+   **Recommended fix:**
+   - Enforce strict per-wallet mint amount in this function (likely `chosenAmount == 1`), or
+   - Track and enforce per-wallet claimed amount with a cap independent from `_numberMinted`.
+
+---
+
+I did **not** find other clear missing `onlyOwner`/role checks on admin/state-mutating functions; those appear properly restricted.

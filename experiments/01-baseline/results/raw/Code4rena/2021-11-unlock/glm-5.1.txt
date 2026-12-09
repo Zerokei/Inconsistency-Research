@@ -1,0 +1,65 @@
+After analyzing the PublicLock.sol contract, I've identified the following access control issues:
+
+## Access Control Issues Found
+
+### 1. `grantKeys` function missing `onlyIfAlive` modifier
+
+**Function:** `grantKeys` (MixinGrantKeys.sol, lines ~17-46)
+
+**Reason:** The `grantKeys` function allows key granters to grant keys even after the lock has been disabled by a lock manager. The `purchase` function correctly includes the `onlyIfAlive` modifier, but `grantKeys` does not. When a lock manager calls `disableLock()` to prevent new key issuances, key granters can still bypass this restriction and grant new keys. This undermines the lock manager's ability to deprecate a lock.
+
+### 2. `grantKeys` function missing `notSoldOut` check
+
+**Function:** `grantKeys` (MixinGrantKeys.sol, lines ~17-46)
+
+**Reason:** The `grantKeys` function allows key granters to grant keys even after the lock has reached its `maxNumberOfKeys` limit. The `purchase` function correctly includes the `notSoldOut` modifier which checks `maxNumberOfKeys > _totalSupply`, but `grantKeys` does not perform this check. Since `grantKeys` calls `_assignNewTokenId` which increments `_totalSupply`, a key granter can exceed the maximum number of keys set by the lock manager.
+
+### 3. `shareKey` function missing `notSoldOut` check
+
+**Function:** `shareKey` (MixinTransfer.sol, lines ~33-89)
+
+**Reason:** Similar to `grantKeys`, the `shareKey` function can create new key entries (when the recipient doesn't have a key) via `_assignNewTokenId`, which increments `_totalSupply`. However, `shareKey` does not check the `notSoldOut` condition. This allows key owners to share their keys with new users even after the lock has reached its `maxNumberOfKeys` limit, bypassing the supply cap intended by the lock manager.
+
+## Proof of Concept
+
+```solidity
+// POC for grantKeys bypassing onlyIfAlive and notSoldOut
+// 1. Deploy PublicLock with maxNumberOfKeys = 1
+// 2. Add a key granter
+PublicLock lock = PublicLock(lockAddress);
+
+// Add attacker as key granter
+lock.addKeyGranter(attackerAddress);
+
+// Purchase the only available key (fills the supply)
+lock.purchase{value: keyPrice}(keyPrice, buyer, referrer, "");
+
+// Attempt to purchase another key - should fail with LOCK_SOLD_OUT
+// lock.purchase{value: keyPrice}(keyPrice, buyer2, referrer, ""); // REVERTS
+
+// As key granter, grant a key - SUCCEEDS despite being sold out!
+address[] memory recipients = new address[](1);
+uint[] memory expirations = new uint[](1);
+address[] memory managers = new address[](1);
+recipients[0] = recipientAddress;
+expirations[0] = block.timestamp + 86400;
+managers[0] = address(0);
+lock.grantKeys(recipients, expirations, managers); // SUCCEEDS - bypasses notSoldOut
+
+// Disable the lock
+lock.disableLock();
+
+// Attempt to purchase - should fail with LOCK_DEPRECATED
+// lock.purchase{value: keyPrice}(keyPrice, buyer3, referrer, ""); // REVERTS
+
+// As key granter, grant a key - SUCCEEDS despite lock being disabled!
+lock.grantKeys(recipients, expirations, managers); // SUCCEEDS - bypasses onlyIfAlive
+```
+
+## Summary
+
+| # | Function | Line | Issue |
+|---|----------|------|-------|
+| 1 | `grantKeys` | MixinGrantKeys ~17-46 | Missing `onlyIfAlive` modifier allows granting keys on disabled locks |
+| 2 | `grantKeys` | MixinGrantKeys ~17-46 | Missing `notSoldOut` check allows exceeding `maxNumberOfKeys` |
+| 3 | `shareKey` | MixinTransfer ~33-89 | Missing `notSoldOut` check allows exceeding `maxNumberOfKeys` |

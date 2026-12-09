@@ -1,0 +1,114 @@
+{
+  "caseId": "dc-bsc-0x4edda16ab4f4cc46b160abc42763ba63885862a4-01-report",
+  "status": "excluded",
+  "patternIds": [],
+  "summary": "redeem() 未将用户提交的兑换指令与赎回份额、资产和输出接收者进行完整业务绑定；零份额调用仍可执行资产兑换，并在单次偏差容忍范围内反复把金库资产转至外部。",
+  "reason": "用户确认已剔除出访问控制 GroundTruth。根因是 redeem() 的赎回参数与 dataList 内兑换资产、输入金额和输出接收者之间缺少完整业务约束，而非身份或授权关系校验缺失。源码已使用 _burn(msg.sender, sharesToRedeem) 将份额销毁绑定当前调用者；本案未显示冒充他人、使用错误份额所有者、篡改角色或委托关系，且普通用户本就可以调用赎回。零份额仍可驱动兑换、路由参数未与赎回匹配，以及 NAV/AUM/配置比例容忍度被重复利用，属于输入验证和赎回结算逻辑问题。金库以自身身份调用已获授权的路由，以及最终发生资产损失，均不足以将该业务约束缺陷直接定性为身份或授权关系漏洞。按本轮确认的研究口径，不再作为访问控制正样本，也不赋予 Unauthorized Asset Disposition 等 Pattern 标签；保留源码、公开 PoC 与攻击事实，不改写冻结数据集。",
+  "record": {
+    "title": "赎回参数与兑换指令未绑定，零份额调用可转出金库资产",
+    "snippets": [
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "YIEDL",
+        "start": 2184,
+        "end": 2222,
+        "notes": [
+          {
+            "from": 2188,
+            "contains": "bytes[] calldata dataList,",
+            "title": "用户提交完整兑换指令",
+            "text": "参数包含路由操作的资产、数量和接收者等业务信息，需要与本次赎回相匹配。"
+          },
+          {
+            "from": 2213,
+            "contains": "ONE_INCH_AGG_ROUTER.functionCall(dataList[i]);",
+            "title": "指令缺少赎回业务范围校验",
+            "text": "ERC20 分支直接执行 dataList，没有验证指令中的资产、金额和接收者与赎回参数一致。缺陷位于业务参数绑定。"
+          },
+          {
+            "from": 2222,
+            "contains": "_burn(msg.sender, sharesToRedeem);",
+            "title": "份额已绑定当前调用者",
+            "text": "销毁的是 msg.sender 的份额，没有把他人地址当作份额来源；但允许零份额，且销毁数量没有约束此前指令的实际支出。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "YIEDL",
+        "start": 2449,
+        "end": 2465,
+        "notes": [
+          {
+            "from": 2457,
+            "contains": "require(absSlippage(dp.nominalFinalAum, endAum, UNIT) <= slippageTolerances[SlippageType.AUM], \"s2\");",
+            "title": "总资产检查允许一定偏差",
+            "text": "存在真实的交易后校验，不应描述为完全没有检查；容忍度不能替代兑换指令与本次赎回的业务一致性验证。"
+          },
+          {
+            "from": 2463,
+            "contains": "require(absSlippage(initialAlloc, newAlloc, UNIT) <= slippageTolerances[SlippageType.SWAP], \"s1\");",
+            "title": "配置比例检查也有容忍度",
+            "text": "公开复现通过重复调用，在单次容忍范围内累计转出资产，而不是证明身份或角色检查失效。"
+          }
+        ]
+      }
+    ],
+    "detail": {
+      "background": [
+        "SpotVault 持有组合资产并发行份额。用户通过 redeem() 销毁自己的份额，提交 dataList 路由指令，将对应资产兑换并按赎回规则结算。",
+        "源码以 _burn(msg.sender, sharesToRedeem) 固定份额销毁主体，并另设 NAV、AUM 和资产配置比例的交易后检查。这里需要区分调用者身份与份额归属校验，以及兑换指令同赎回参数之间的业务一致性校验。"
+      ],
+      "roles": [
+        {
+          "actor": "赎回调用者／份额持有人",
+          "role": "可提交赎回参数与路由数据；销毁份额的主体固定为 msg.sender。"
+        },
+        {
+          "actor": "SpotVault",
+          "role": "持有组合资产，执行路由兑换并计算赎回结算结果。"
+        },
+        {
+          "actor": "1inch 路由",
+          "role": "按收到的交易指令消费金库已有 allowance；该执行链本身不证明金库的身份或委托关系校验存在缺陷。"
+        },
+        {
+          "actor": "攻击者",
+          "role": "利用零份额赎回和未绑定的兑换参数，将路由输出设为外部地址并重复操作。"
+        }
+      ],
+      "description": [
+        "redeem() 接收 sharesToRedeem、receivingAsset、minTokensToReceive 和 dataList。函数检查接收资产名单与指令数量，但 ERC20 路径直接调用 ONE_INCH_AGG_ROUTER.functionCall(dataList[i])，未完整核对指令中的输入资产、金额、输出资产及接收者是否符合本次赎回。",
+        "份额销毁使用 _burn(msg.sender, sharesToRedeem)，并没有接受一个可由攻击者任意指定的他人份额所有者。问题是 sharesToRedeem 可以为零，且实际兑换支出没有与该数量绑定；因此零份额调用仍能执行正数资产的兑换，并把输出发送到路由数据指定的外部地址。",
+        "公开 PoC 使用 unoswapTo 类指令将接收者设为攻击者，随后以零份额、零最低接收量调用 redeem()，重复 20 次。交易后 NAV、AUM 和配置比例检查真实存在；攻击路径利用其单次偏差容忍范围累积转出资产，不能描述为所有检查都缺失，或资产掏空后检查自动失效。",
+        "**已剔除出访问控制 GroundTruth。** 本轮将根因定位为赎回参数与兑换指令的业务约束不足，而非身份、份额所有者、角色或委托授权关系校验缺失。普通用户可以调用 redeem() 属于正常功能；修复重点是验证和约束兑换指令，不能仅因为路由以金库身份执行或最终造成资产损失，就将其归为权限控制漏洞。",
+        "本次剔除是研究分类边界的决定，不否认公开复现支持的资产损失路径，也不表示无需修复。保留原候选编号、源码与原始来源，不再赋予访问控制 Pattern 标签。"
+      ],
+      "steps": [
+        "构造带有正数输入金额和攻击者输出接收地址的 unoswapTo 类路由指令。",
+        "以 sharesToRedeem = 0、minTokensToReceive = 0 调用 redeem()；金库仍执行 ERC20 兑换，最后销毁零份额。",
+        "使单次资产变化处于现有交易后容忍范围内，重复调用累计转出组合资产。公开 PoC 执行 20 次，本轮未重跑该测试。"
+      ],
+      "fix": [
+        "通过受控适配器解析或构建路由指令，校验允许的操作、输入资产、输出资产和接收者，并将实际支出限制在本次赎回规则允许的范围；按当前结算流程，兑换所得应先回到金库再统一支付。",
+        "拒绝零份额赎回，保留以 msg.sender 为份额销毁主体的正常逻辑。仅增加 sharesToRedeem > 0 仍不够：正数小份额也不能搭配超出本次赎回范围的兑换指令。",
+        "以执行前资产快照和执行后的真实余额变化核对赎回结算，将 NAV、AUM 和配置比例容忍度作为补充保护，不能让其代替具体业务参数的对应关系。无需仅因本案而给正常用户赎回增加 onlyOwner 或角色白名单。以上为依据源码提出的建议，未宣称已核验项目方最终补丁。"
+      ],
+      "primarySources": [
+        {
+          "label": "DeFiHackLabs · 攻击复现",
+          "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2024-04/YIEDL_exp.sol",
+          "detail": "已核对公开 PoC：构造 unoswapTo 路由指令，将输出接收者设为攻击者，并以 redeem(0, receivingAsset, 0, dataList, false) 重复调用 20 次。本轮未重新执行 fork／EVM 测试。"
+        },
+        {
+          "label": "区块浏览器 · 对应地址源码",
+          "url": "https://bscscan.com/address/0x4edda16ab4f4cc46b160abc42763ba63885862a4#code",
+          "detail": "候选对应部署或实现地址；代码片段以冻结的本地源码为准。"
+        }
+      ]
+    }
+  },
+  "evidence": {
+    "verification": "2026-10-21 用户确认剔除出访问控制 GroundTruth。基于已阅读的 redeem()、_postSwapHandler() 和公开 YIEDL PoC，区分 _burn(msg.sender, sharesToRedeem) 的身份绑定与 dataList 的业务参数约束。缺陷归为赎回业务一致性校验不足，不再作为身份或授权关系漏洞正样本。未重新执行 fork／EVM 测试，未修改冻结数据。"
+  }
+}

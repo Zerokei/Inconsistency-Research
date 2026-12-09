@@ -1,0 +1,327 @@
+{
+  "date": "2026-10-19",
+  "case": "Ethena 2023-10 M-01",
+  "stage": "粗略规则恢复与路径谓词核对",
+  "mode": "人工恢复结构化事实和候选规则；小规模谓词枚举；未实现自动抽取器",
+  "priorKnowledge": "已知目标漏洞；不是盲测。既有漏洞结论、修复补丁、旧 GroundTruth 与历史模型命中不充当本轮预期规则的证据。",
+  "scope": "审计期本地 StakedUSDe 展开源码，含注释、继承父类和动态分派的转账钩子；本轮只研究 FULL_RESTRICTED 与代理赎回。",
+  "sourcePath": "datasets/Code4rena/2023-10-ethena/source_code/StakedUSDe.sol",
+  "sourceEvidenceFile": "source-evidence.json",
+  "evidenceDefinitions": {
+    "role_storage": [
+      2495,
+      2503
+    ],
+    "role_read": [
+      2527,
+      2532
+    ],
+    "role_grant": [
+      2667,
+      2678
+    ],
+    "role_revoke": [
+      2680,
+      2692
+    ],
+    "admin_setters": [
+      3114,
+      3130
+    ],
+    "blacklist_setters": [
+      3348,
+      3374
+    ],
+    "cannot_self_renounce": [
+      3501,
+      3506
+    ],
+    "role_intent": [
+      3272,
+      3279
+    ],
+    "approve_entry": [
+      1863,
+      1871
+    ],
+    "allowance_write": [
+      2034,
+      2045
+    ],
+    "redeem_entries": [
+      3002,
+      3019
+    ],
+    "withdraw_limits": [
+      2948,
+      2956
+    ],
+    "withdraw_guard": [
+      3464,
+      3485
+    ],
+    "withdraw_effect": [
+      3054,
+      3077
+    ],
+    "allowance_check": [
+      2055,
+      2063
+    ],
+    "burn_effect": [
+      2008,
+      2024
+    ],
+    "transfer_hook": [
+      3487,
+      3499
+    ],
+    "admin_disposition": [
+      3390,
+      3406
+    ],
+    "minimum_supply": [
+      3437,
+      3441
+    ],
+    "rescue_policy": [
+      3376,
+      3387
+    ],
+    "conversion": [
+      3022,
+      3034
+    ],
+    "managed_assets": [
+      3410,
+      3427
+    ]
+  },
+  "identityBindings": {
+    "StakedUSDe._withdraw.caller": "执行主体；withdraw/redeem 将 _msgSender() 传入。",
+    "StakedUSDe._withdraw._owner": "权益主体；父类 owner 参数，其 stUSDe 被销毁。",
+    "StakedUSDe._withdraw.receiver": "底层资产接收者。",
+    "SingleAdminAccessControl.owner()": "合约管理员，与份额 owner 是不同符号和业务角色。",
+    "aliasing": "三个业务地址可能相等；同一地址必须共享同一角色状态。",
+    "custodyVsEntitlement": "底层资产从金库地址流出，但这次操作消耗的份额权益属于 owner。"
+  },
+  "facts": [
+    {
+      "id": "F1",
+      "kind": "set",
+      "statement": "角色状态按 role 与 account 存储，hasRole 读取同一 _roles[role].members[account]。",
+      "evidence": [
+        "role_storage",
+        "role_read",
+        "role_grant",
+        "role_revoke"
+      ]
+    },
+    {
+      "id": "F2",
+      "kind": "set",
+      "statement": "blacklist manager 可通过专用入口设置/移除 FULL_RESTRICTED，专用入口禁止 target == 合约 owner()；默认管理员也可通过通用 grantRole/revokeRole 改变该角色。",
+      "evidence": [
+        "blacklist_setters",
+        "admin_setters"
+      ]
+    },
+    {
+      "id": "F3",
+      "kind": "set",
+      "statement": "用户 approve 写 allowance(owner, spender)，没有冻结检查，也不写角色表；普通用户不能通过 renounceRole 自行清除限制。",
+      "evidence": [
+        "approve_entry",
+        "allowance_write",
+        "cannot_self_renounce"
+      ]
+    },
+    {
+      "id": "F4",
+      "kind": "check",
+      "statement": "普通 _withdraw 在 FULL(caller) 或 FULL(receiver) 时拒绝；接受分支要求两者均未受限。",
+      "predicate": "not FULL(caller) and not FULL(receiver)",
+      "evidence": [
+        "withdraw_guard"
+      ]
+    },
+    {
+      "id": "F5",
+      "kind": "check",
+      "statement": "父类在 caller != owner 时消耗 allowance(owner, caller, shares)。",
+      "predicate": "caller == owner or allowance(owner, caller) >= shares",
+      "evidence": [
+        "withdraw_effect",
+        "allowance_check"
+      ]
+    },
+    {
+      "id": "F6",
+      "kind": "check",
+      "statement": "转账钩子拒绝 FULL(from) 且 to != 0 的操作，也拒绝 FULL(to)。若零地址未受限，受限来源的 burn 可通过该钩子。",
+      "predicate": "(not FULL(from) or to == zero) and not FULL(to)",
+      "evidence": [
+        "burn_effect",
+        "transfer_hook"
+      ]
+    },
+    {
+      "id": "F7",
+      "kind": "effect",
+      "statement": "普通赎回销毁 owner 的 stUSDe，随后从金库向 receiver 支付底层资产；caller 是发起者，owner 是份额来源。",
+      "effects": [
+        "debit_shares(owner, shares)",
+        "decrease_total_supply(shares)",
+        "transfer_underlying(vault, receiver, assets)"
+      ],
+      "evidence": [
+        "redeem_entries",
+        "withdraw_effect",
+        "burn_effect"
+      ]
+    },
+    {
+      "id": "F8",
+      "kind": "effect_exception",
+      "statement": "管理员可在受控入口中销毁 FULL(from) 的全部份额，并向非受限 to 重新铸造或直接销毁；该入口不直接支付底层 USDe。",
+      "evidence": [
+        "admin_disposition"
+      ]
+    },
+    {
+      "id": "F9",
+      "kind": "path_conditions",
+      "statement": "maxRedeem/maxWithdraw 未覆盖 owner 冻结；还需满足正数金额、余额、换算、外部资产转账和最小剩余供给等条件。",
+      "evidence": [
+        "withdraw_limits",
+        "withdraw_guard",
+        "minimum_supply",
+        "conversion",
+        "managed_assets"
+      ]
+    }
+  ],
+  "recoveredRules": [
+    {
+      "id": "R1",
+      "level": "direct_executable",
+      "rule": "未经合法管理路径，用户不能自行撤销自己的 FULL_RESTRICTED 状态。",
+      "evidence": [
+        "cannot_self_renounce",
+        "blacklist_setters",
+        "admin_setters"
+      ]
+    },
+    {
+      "id": "R2",
+      "level": "direct_executable",
+      "rule": "普通 stUSDe 转账禁止受限份额来源和受限接收者；允许 burn 的分支须单独处理。",
+      "evidence": [
+        "transfer_hook"
+      ]
+    },
+    {
+      "id": "R3",
+      "level": "direct_executable",
+      "rule": "代理消费 owner 的份额必须获得足量 allowance；该权限与冻结状态是独立状态。",
+      "evidence": [
+        "allowance_check",
+        "withdraw_effect",
+        "allowance_write",
+        "role_storage"
+      ]
+    },
+    {
+      "id": "R4",
+      "level": "direct_executable",
+      "rule": "受限份额的管理员处置是显式授权的独立操作，不能被“所有受限份额都不能销毁”覆盖。",
+      "evidence": [
+        "admin_disposition"
+      ]
+    }
+  ],
+  "candidatePolicy": {
+    "id": "P1",
+    "level": "source_supported_semantic_inference",
+    "rule": "普通份额赎回不得销毁 FULL_RESTRICTED 持有人的份额并兑付其对应底层资产；由代理发起时仍适用。",
+    "normalized": "ordinary_redemption(effect.share_owner = a) implies not FULL(a)",
+    "evidence": [
+      "role_intent",
+      "withdraw_effect",
+      "transfer_hook",
+      "admin_disposition"
+    ],
+    "derivation": [
+      "role_intent 将 FULL_RESTRICTED 与禁止 transfer/stake/unstake 关联。",
+      "withdraw_effect 的 burn(owner) 与底层资产兑付，将 _withdraw 识别为消耗 owner 权益的解除质押。",
+      "transfer_hook 对 from 而非仅 msg.sender 应用冻结，为限制针对权益主体提供交叉证据。",
+      "admin_disposition 明示受限余额有受控的处置路径，阻止把规则泛化为一切 burn 均应拒绝。"
+    ],
+    "semanticBridge": "把注释中的“地址不能 unstake”解释为“该地址的份额权益不能通过普通赎回退出”，并将主体绑定为 effect.share_owner。该步骤是语义推断，不是执行代码唯一决定的事实。",
+    "exceptions": "独立的管理员份额处置；不将其作为普通资产兑付路径。",
+    "confidence": "含审计期源码注释时是证据较强的候选；本轮没有验证自动恢复能力。",
+    "finding": "路径检查覆盖 caller/receiver，资源效果指向 owner；在三者分离且 allowance 足够时，P1 可能不成立。"
+  },
+  "rejectedGeneralizations": [
+    {
+      "rule": "所有 FULL_RESTRICTED 地址都不能调用 approve。",
+      "reason": "源码允许 approve；只要后续敏感操作正确执行冻结规则，就不必禁止授权状态写入。"
+    },
+    {
+      "rule": "所有从 FULL_RESTRICTED 地址发起的 burn 都必须失败。",
+      "reason": "与管理员明确授权的份额销毁/重分配流程冲突。"
+    },
+    {
+      "rule": "函数中出现的所有地址都必须通过同一冻结检查。",
+      "reason": "主体是否受约束取决于操作与规则范围，不能由 address 类型或参数数量决定。"
+    }
+  ],
+  "ablation": [
+    {
+      "input": "源码、注释、父类和钩子",
+      "result": "可恢复 P1 这一较强候选，结合路径谓词可定位代理赎回缺口。",
+      "remaining": "仍需语义绑定与例外识别；不是机械读出检查条件。"
+    },
+    {
+      "input": "删除规范性注释，仅保留 set/check/effect 执行事实",
+      "result": "能识别转账和代理赎回在 owner 冻结覆盖上的差异；不足以独立裁定代理赎回一定违反设计。",
+      "remaining": "无法排除协议有意允许未受限代理处置受限持有人权益这一替代政策，须进一步补证或降置信。"
+    }
+  ],
+  "blockers": [
+    {
+      "priority": 1,
+      "point": "规范主体绑定",
+      "detail": "从角色所表达的禁止 unstake，推导其作用于权益持有人，而非只作用于直接 caller；这是本例最主要的自动规则恢复难点。"
+    },
+    {
+      "priority": 2,
+      "point": "操作及例外范围",
+      "detail": "普通资产兑付与管理员份额重分配都包含 burn；只按底层指令比较会错误禁止管理员合法操作。"
+    },
+    {
+      "priority": 3,
+      "point": "跨过程与别名",
+      "detail": "需要解析 super、继承、虚函数 hook，并在 caller == owner 等情况下共享身份状态；只看当前函数体或只匹配参数名不够。"
+    },
+    {
+      "priority": 4,
+      "point": "独立性与验证限度",
+      "detail": "已知漏洞上的人工恢复存在后见偏差；简化谓词反例验证不了自动提取规则的质量，也未覆盖 EVM 和外部资产合约。"
+    }
+  ],
+  "preliminaryConclusion": "本轮可以人工恢复有内部依据的候选规则，并在手工路径投影中定位已知 owner 冻结绕过；不能据此宣称自动检测方法已被验证。纯 set/check/effect 事实不足以保证唯一恢复协议预期。",
+  "predicateProbeFile": "predicate-probe.json",
+  "numericWitness": {
+    "kind": "source_walked_and_arithmetic_checked_not_evm",
+    "preState": "Alice 与 Carol 各持有 100e18 份额，总份额与 totalAssets 均为 200e18；无未归属奖励，MIN_SHARES 为 1e18，零地址未受限，底层代币向 Bob 的转账能够成功。",
+    "transactions": [
+      "正常用户先完成存款；合法管理员为 Alice 授予 FULL_RESTRICTED。",
+      "Alice 调用 approve(Bob, 100e18)，写入 allowance，冻结状态不变。",
+      "Bob 调用 redeem(100e18, Bob, Alice)。"
+    ],
+    "expectedImplementationEffect": "caller/receiver 未受限、allowance 足够、burn hook 放行；兑付 100e18 底层资产，剩余供给 100e18 满足最小供给条件。",
+    "caveat": "该叙述只对照本地源码与所列前提，未运行链上或 EVM 交易。"
+  }
+}
+

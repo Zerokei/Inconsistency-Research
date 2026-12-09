@@ -1,0 +1,113 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed the supplied implementations, interfaces and import mappings for ownership, delegation, configuration, callback and execution authorization. Two supported root causes were identified.",
+  "findings": [
+    {
+      "id": "AUTH-01",
+      "title": "Former proxy owners can change vault automation and management",
+      "authorization_rule": "Only the current vault owner, or the current owner of its owning proxy, may configure vault automation and management.",
+      "rule_basis": "Explicit owner-only requirements in unit_007.sol and unit_018.sol; proxy ownership is transferable through unit_059.sol.",
+      "locations": [
+        {
+          "file": "unit_007.sol",
+          "line": 36,
+          "evidence": "setAutomation accepts the caller when getCurrentProxy(msg.sender) equals vaultOwner."
+        },
+        {
+          "file": "unit_018.sol",
+          "line": 37,
+          "evidence": "setManagement uses the same registry-based ownership decision."
+        },
+        {
+          "file": "unit_061.sol",
+          "line": 33,
+          "evidence": "getCurrentProxy returns the stored mapping without checking the proxy's current owner."
+        },
+        {
+          "file": "unit_059.sol",
+          "line": 122,
+          "evidence": "transferOwnership changes owner without updating the registry."
+        }
+      ],
+      "reachable_path": [
+        "Owner A deploys registered proxy P, which owns a vault.",
+        "A transfers P to B; the registry still maps A to P.",
+        "A calls setAutomation or setManagement for P's vault.",
+        "The registry comparison passes and the new configuration is committed despite A no longer owning P."
+      ],
+      "preconditions": [
+        "Proxy ownership has been transferred.",
+        "The former owner's registry entry has not subsequently been replaced.",
+        "Submitted configuration satisfies the remaining validation, including manager whitelisting for management."
+      ],
+      "impact": "A former owner can disable automation or replace automation limits, fees and destinations, or appoint a whitelisted manager and change management constraints for the new owner's vault.",
+      "counterevidence_considered": [
+        "Proxy execute and permission setters correctly check the current owner, but these configuration calls bypass those entry points.",
+        "Manager whitelisting limits manager selection but does not authenticate the vault owner.",
+        "Deploying another registered proxy for A replaces the stale entry, but transfer does not require that repair.",
+        "No retained configuration authority for former owners is documented."
+      ],
+      "root_cause": "B2: a historical registry association is treated as evidence of current proxy ownership, propagating into unauthorized configuration decisions.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-02",
+      "title": "Empty-vault proceeds are sent to the action contract instead of the owner",
+      "authorization_rule": "The empty-vault workflow must return the remaining withdrawn collateral to the vault owner after flashloan repayment.",
+      "rule_basis": "unit_001.sol lines 11 and 38 explicitly promise withdrawing collateral for the owner without additional capital.",
+      "locations": [
+        {
+          "file": "unit_001.sol",
+          "line": 85,
+          "evidence": "The action contract calls mimoProxy.execute to delegate emptyVaultOperation."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 128,
+          "evidence": "emptyVaultOperation transfers the entire withdrawAmount to msg.sender, which is the action contract during this callback."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 96,
+          "evidence": "executeOperation checks repayment coverage and approves the pool, then returns without distributing surplus collateral to the owner."
+        },
+        {
+          "file": "unit_059.sol",
+          "line": 79,
+          "evidence": "execute uses delegatecall, preserving the action contract as msg.sender."
+        }
+      ],
+      "reachable_path": [
+        "An owner initiates an authorized empty-vault flashloan through their proxy.",
+        "The authenticated callback transfers loan collateral to the proxy and calls proxy.execute.",
+        "Delegated emptyVaultOperation repays the vault debt and withdraws all collateral.",
+        "The entire withdrawal is transferred to the action contract.",
+        "The pool receives its repayment; surplus collateral remains at the action contract rather than reaching the owner."
+      ],
+      "preconditions": [
+        "The proxy grants the action contract the required callback permission.",
+        "Swap, vault repayment, withdrawal and flashloan repayment succeed.",
+        "Withdrawn collateral exceeds the flashloan repayment."
+      ],
+      "impact": "A successful authorized empty-vault operation does not deliver the owner's residual collateral as promised. The proceeds leave the owner's proxy and remain in the shared action contract.",
+      "counterevidence_considered": [
+        "Sending repayment collateral to the action contract is necessary, but sending all collateral requires a subsequent owner payout that is absent.",
+        "Pool and initiator checks authenticate the callback but do not correct the beneficiary.",
+        "The owner's proxy multicall cannot directly transfer tokens held by the separate action contract.",
+        "This is not a claim that arbitrary callers can steal the surplus; unrelated action paths do not implement the promised owner payout."
+      ],
+      "root_cause": "B6: the workflow fails to preserve the owner as final beneficiary across the callback/delegatecall handoff, causing failure of the promised authorized payout.",
+      "confidence": "high"
+    }
+  ],
+  "uncertainties": [
+    "VaultsCore, vault data, tokens, aggregators and the lending pool are supplied as interfaces only; their implementation-level protections and behavior cannot be verified.",
+    "Daily-operation trackers are updated after external interactions. A committed quota bypass would require a suitable reentrant execution path and successful postconditions; the supplied external implementations do not establish that path.",
+    "Deployment addresses, actual envoy permissions and operational configurations were not supplied."
+  ],
+  "coverage_limits": [
+    "Static source review only; no tools or execution tests were used.",
+    "Reviewed proxy initialization, ownership transfer, permission checks, batching, registry behavior, action callbacks, automation and management gates, and DEX administration.",
+    "Interface-only components were not treated as evidence of missing implementation authorization."
+  ]
+}

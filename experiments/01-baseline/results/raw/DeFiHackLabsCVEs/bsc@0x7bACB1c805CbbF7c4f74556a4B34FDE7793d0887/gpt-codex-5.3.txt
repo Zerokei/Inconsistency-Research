@@ -1,0 +1,58 @@
+After reviewing the provided contracts in context (upgradeable delegator/proxy + admin module), I found **one meaningful access-control weakness** in the proxy surface itself.
+
+---
+
+### 1) `delegateToImplementation` — **public arbitrary delegatecall entry point**
+- **File:** `contracts/DelegatorInterface.sol`
+- **Function:** `delegateToImplementation(bytes memory data)`
+- **Lines:** ~`26-28` in `contracts/DelegatorInterface.sol` (same logic appears in flattened file)
+- **Issue type:** Access-control bypass surface / privilege boundary weakening
+
+#### Why this is a problem
+`delegateToImplementation` is `public` and has **no access restriction**, yet it executes:
+
+```solidity
+return delegateTo(implementation, data);
+```
+
+This allows **any external caller** to force a delegatecall with arbitrary calldata into the current implementation.
+
+While fallback already delegates, this explicit function creates an additional attack path that can bypass selector routing expectations (especially when proxy and implementation share/conflict selectors). In practice, admin-only controls in the delegator (e.g. `setImplementation`) can be undermined if the implementation exposes overlapping or storage-writing functions without strict checks.
+
+---
+
+### PoC (access-control bypass scenario)
+
+Assume current implementation has an unprotected function:
+```solidity
+function setImplementation(address newImpl) external {
+    implementation = newImpl; // writes slot 0
+}
+```
+
+Steps:
+1. Attacker cannot call proxy `setImplementation(...)` directly (blocked by `onlyAdmin` in `RewardVaultDelegator`).
+2. Attacker calls:
+   ```solidity
+   delegator.delegateToImplementation(
+       abi.encodeWithSignature("setImplementation(address)", attackerImpl)
+   );
+   ```
+3. Proxy delegatecalls implementation, implementation writes to proxy storage slot for `implementation`.
+4. Attacker upgrades proxy implementation without admin role.
+
+This is a direct privilege-boundary bypass enabled by unrestricted `delegateToImplementation`.
+
+---
+
+## Notes on other access-control points checked
+- `Adminable.setPendingAdmin` is properly restricted by `onlyAdmin`.
+- `Adminable.acceptAdmin` is properly restricted to `pendingAdmin`.
+- `RewardVaultDelegator.setImplementation` is properly restricted by `onlyAdmin`.
+
+---
+
+## Recommendation
+- Make `delegateToImplementation` **internal** (or remove it if not required externally).
+- If external exposure is needed, protect it with strict role checks (typically `onlyAdmin`) and/or callable only from controlled internal paths.
+- Keep proxy admin API isolated from arbitrary delegatecall entry points.

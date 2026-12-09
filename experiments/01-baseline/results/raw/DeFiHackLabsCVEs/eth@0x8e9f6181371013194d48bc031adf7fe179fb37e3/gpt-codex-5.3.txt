@@ -1,0 +1,55 @@
+I analyzed both files. `MainContractFlattened.sol` contains the same `Cryptbond` code, so findings are identical.
+
+## Access control issues found
+
+### 1) `ToOwner()` — **unrestricted owner takeover + token assignment**
+- **Location:** `Cryptbond.sol` lines **95–100** (same logic in flattened file)
+- **Why vulnerable:**  
+  `ToOwner()` is `public` and has **no `onlyOwner`**. Any external caller can:
+  - set `owner = msg.sender`
+  - set `balances[msg.sender] = totalSupply`
+  
+  This is a critical access-control failure (public initializer/admin setter).
+
+**PoC (minimal):**
+1. Attacker calls `ToOwner()`.
+2. Verify `owner == attacker`.
+3. Attacker now calls privileged functions (`withdraw`, `setParameters`, `disableWhitelist`, `finishDistribution`, etc.).
+4. Contract ETH can be drained via `withdraw()`.
+
+---
+
+### 2) `Mining24(uint256,uint256)` — **unrestricted owner takeover**
+- **Location:** `Cryptbond.sol` lines **101–106**
+- **Why vulnerable:**  
+  `Mining24` is also `public` with **no access restriction**, and sets:
+  - `owner = msg.sender`
+  - `value` and `minReq` (sale/distribution parameters)
+  - `balances[msg.sender] = totalDistributed`
+  
+  Any user can seize admin rights and alter sensitive parameters.
+
+**PoC (minimal):**
+1. Attacker calls `Mining24(1, 0)`.
+2. Verify `owner == attacker`.
+3. Attacker can execute all `onlyOwner` functions, including `withdraw()` and whitelist controls.
+
+---
+
+### 3) Fallback `function() public payable` — **permissionless mint path bypassing distribution controls**
+- **Location:** `Cryptbond.sol` lines **195–202**
+- **Why vulnerable (access-policy perspective):**  
+  Anyone can call fallback and directly increase `balances[msg.sender]` without `onlyOwner`, `canDistr`, whitelist checks, or supply/distribution accounting (`totalDistributed/totalRemaining` not updated).  
+  This creates an uncontrolled mint path relative to the contract’s intended restricted distribution model.
+
+**PoC (minimal):**
+1. Any address sends ETH to contract.
+2. `balances[sender]` increases by `msg.value / price`.
+3. This works regardless of `distributionFinished` / whitelist status.
+
+---
+
+## Summary of vulnerable functions
+1. **`ToOwner()` (lines 95–100)** — missing access control allows full ownership hijack and token assignment.  
+2. **`Mining24(...)` (lines 101–106)** — missing access control allows full ownership hijack and parameter tampering.  
+3. **`fallback()` (lines 195–202)** — unrestricted balance minting path bypasses intended distribution restrictions.

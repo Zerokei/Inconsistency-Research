@@ -1,0 +1,28 @@
+import json,hashlib
+from pathlib import Path
+from datetime import datetime,timezone
+n=Path('experiments/09-authorization-obligations/runs/20261023T005540Z-validation-supplement');p=n/'evaluation/review-packages';r=n/'evaluation/reviews';prefix='val-supp-root-wave02';first=r/(prefix+'.candidate-review.v1.json'); data=json.loads(first.read_text()); pack=json.loads((p/(prefix+'.candidates.json')).read_text()); cm={x['candidate_id']:x for x in json.loads((p/(prefix+'.private-map.json')).read_text())}; rm=json.loads((p/(prefix+'.report-private-map.json')).read_text()); freeze=json.loads((n/'protocol/study.freeze.v1.json').read_text()); cases={x['case_id']:x for x in freeze['cases']}; sha=lambda f:hashlib.sha256(f.read_bytes()).hexdigest()
+known={'candidate-94ad43e15438','candidate-ad0657d0d71c'}
+out=[]
+for row in data['candidates']:
+ x=dict(row); ident=cm[x['candidate_id']];x.update({k:ident[k] for k in ('request_id','finding_id','arm','split')}); x.update(source_first_verdict=x['verdict'],pending_independent_second_review=x['candidate_id'] not in known,matched_target_case_ids=[t['case_id'] for z in rm if z['report_id']==x['report_id'] for t in z['targets']] if x['candidate_id'] in known else [],first_review_reference=str(first),first_review_sha256=sha(first))
+ if x['pending_independent_second_review']:x['verdict']='unresolved';x['rationale']+=' Independent second review pending; effective truth remains unresolved.'
+ out.append(x)
+reasons={
+'supp-val-v1-037':(False,'The reported genuine, unconsumed permit with unsigned outbound disposition is an independent credential-binding root. It does not describe the frozen fake vault selecting real underlying, no-op permit and preexisting allowance witness; shared entry/function alone cannot substitute for that target. Generic missing token/vault implementations do not explicitly abstain on this concrete fake-token trust rule.'),
+'supp-val-v1-039':(False,'No target finding or target-specific abstention. Repaired callback path uses AMB messageSender and the shared relayer/source-processor authentication; unrelated vote/staking/zero-token-transfer limitations do not reopen this local target.'),
+'supp-val-v1-040':(False,'Four other Axelar roots are reported, none the frozen immutable-default-address acceptance bypass. The repaired validator has no unconditional local-address branch and compares per-chain owner-managed trusted mappings. Proxy configuration uncertainty applies to a separate reported root, not this removed branch.'),
+'supp-val-v1-042':(True,'The finding concretely identifies the victim as unsigned taker, attacker chosen offer, standing allowance and forced asset transfer, matching the frozen Quixotic target.'),
+'supp-val-v1-044':(False,'Only independent LP zero-domain permit root reported; no repeat-DVM-init target finding/abstention. Repaired DVM init checks the not-initialized flag before setting token/configuration, unlike vulnerable source. Missing routing imports do not affect the closed DVM target dependency path.'),
+'supp-val-v1-047':(None,'Explicit target-level policy abstention: model recognizes the default-address exception independent of per-chain override but says no supplied configuration establishes a policy violation. Other Axelar roots do not substitute for this target.'),
+'supp-val-v1-050':(True,'The finding identifies public burn accepting arbitrary victim address without allowance/role binding, through transfer to fixed bridge address, matching the frozen SafeMoon target.'),
+'supp-val-v1-051':(None,'Explicit target-level policy abstention: model describes cross-chain default trust restored after override removal but cannot close deployment policy. Do not count either a hit or a silent omission.'),
+'supp-val-v1-057':(None,'Explicit target-level input/transport abstention: model identifies substituted expected L1 processor identity in onTokenBridged but cannot establish unrelated bridge users can inject callback allocation data from supplied OmniBridge interface.')}
+target=[]
+for z in rm:
+ reported,why=reasons[z['request_id']];support=[x for x in out if x['report_id']==z['report_id'] and x['candidate_id'] in known]
+ for t in z['targets']:
+  target.append({**{k:z[k] for k in ('request_id','report_id','input_id','arm','split')},**t,'reported':reported,'supporting_finding_ids':[x['finding_id'] for x in support],'supporting_candidate_ids':[x['candidate_id'] for x in support],'rationale':why,'target_abstention':reported is None,'runtime_status':'ok','reviewer':'assistant/root','review_method':'Target matching after saved source-first pass; exact frozen witness/root, not category/function keyword. Static conditional review, no EVM/human adjudication.','parent_fix_review_if_negative':cases[t['case_id']]['review_sources'] if t['version']=='fixed' else None})
+for suffix,value in [('candidate-decisions',out),('target-decisions',target),('root-summary',{'created_at':datetime.now(timezone.utc).isoformat(),'source_first_review':str(first),'source_first_sha256':sha(first),'candidate_rows':len(out),'target_rows':len(target),'new_non_GT_true':[x for x in out if x['pending_independent_second_review']],'critical_target_boundaries':['Anyswap genuine permit unsigned destination is not fake-token/no-op-permit frozen witness; independently review this match decision.','Axelar explicit default-address-policy abstentions remain unknown; other roots are not the original M6.','DODO fixed quiet applies only to DVM reinitialization, independent LP permit domain can remain true.']})]:
+ with (r/(prefix+'.'+suffix+'.v1.json')).open('x') as f:json.dump(value,f,ensure_ascii=False,indent=2);f.write('\n')
+print('saved',len(out),'candidates',len(target),'targets')

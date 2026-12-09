@@ -1,0 +1,63 @@
+I found **2 concrete access-control vulnerabilities** in the provided contracts.
+
+---
+
+### 1) `NFT.init` — **unrestricted re-initialization / ownership takeover**
+**File:** `contracts/NFT.sol`  
+**Function:** `init(address newOwner, string calldata tokenName, string calldata tokenSymbol)`  
+**Approx. lines:** 33–56
+
+**Why vulnerable:**
+- `init` is `external` and has **no `onlyOwner`** and **no one-time initializer guard**.
+- It directly calls `_transferOwnership(newOwner)`.
+- Any address can call `init` at any time and set owner to arbitrary `newOwner`.
+
+**Impact:**
+- Attacker can seize ownership of deposit/funding NFT contracts.
+- Then attacker can call owner-only NFT functions (`mint`, `burn`, `setTokenURI`, `setBaseURI`, `setContractURI`).
+- In particular, attacker can burn users’ deposit NFTs, potentially causing permanent withdrawal denial in pools that check NFT ownership.
+
+**PoC (transaction sequence):**
+1. Assume `depositNFT` is already configured and in use by a pool.
+2. Attacker calls:
+   ```solidity
+   depositNFT.init(attacker, "hacked", "HCK");
+   ```
+3. `owner()` becomes attacker.
+4. Attacker calls:
+   ```solidity
+   depositNFT.burn(victimDepositId);
+   ```
+5. Victim can no longer satisfy `depositNFT.ownerOf(depositID) == msg.sender` in pool withdrawal flow.
+
+---
+
+### 2) `MPHToken.init` — **unrestricted first-caller ownership capture**
+**File:** `contracts/rewards/MPHToken.sol`  
+**Function:** `init()`  
+**Approx. lines:** 12–18
+
+**Why vulnerable:**
+- `init()` is public and only checks `!initialized`.
+- It calls `_transferOwnership(msg.sender)` without restricting caller.
+- First external caller after deployment can become owner.
+
+**Impact:**
+- Captured owner can mint arbitrary MPH via `ownerMint`.
+- Full token monetary control compromise.
+
+**PoC (transaction sequence):**
+1. `MPHToken` deployed (`initialized == false`).
+2. Before intended admin initializes, attacker calls:
+   ```solidity
+   mph.init();
+   ```
+3. Attacker is now owner.
+4. Attacker mints arbitrary supply:
+   ```solidity
+   mph.ownerMint(attacker, 10**30);
+   ```
+
+---
+
+If you want, I can also provide **patched versions** (`initializer` pattern + `onlyOwner` where appropriate, or constructor-only setup) for both vulnerable functions.

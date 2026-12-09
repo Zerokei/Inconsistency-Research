@@ -1,0 +1,97 @@
+# Access Control Audit – AnyswapV4Router
+
+## Context
+The `AnyswapV4Router` contract is a cross-chain bridge router. It is the privileged minter/burner of `AnyswapV1ERC20` tokens whose `mint` / `burn` / `withdrawVault` / `depositVault` / `changeVault` functions are typically gated to be callable only by this router contract (the "vault"). 
+
+Because of this trust relationship, **any function on this router that calls `burn()` on a token using an arbitrary `from` address** must validate that the caller is authorized to spend that user's balance (e.g. via `msg.sender == from` or via an EIP‑2612 permit signature). Likewise, functions that mint or release funds on the destination chain (`anySwapIn*`) must be gated to the trusted MPC.
+
+## Findings
+
+### 1. `anySwapOutUnderlyingWithTransferPermit` (lines ~257–271) — Missing access control / signature binding
+```solidity
+function anySwapOutUnderlyingWithTransferPermit(
+    address from, address token, address to, uint amount,
+    uint deadline, uint8 v, bytes32 r, bytes32 s, uint toChainID
+) external {
+    IERC20(AnyswapV1ERC20(token).underlying()).transferWithPermit(from, token, amount, deadline, v, r, s);
+    AnyswapV1ERC20(token).depositVault(amount, from);
+    _anySwapOut(from, token, to, amount, toChainID);   // burns from `from`
+}
+```
+**Reason:** `_anySwapOut` calls `AnyswapV1ERC20(token).burn(from, amount)` using the attacker‑supplied `from`. The user's permit signature only authorizes a transfer of the **underlying** token to `token` (which is then re‑minted as anyToken to `from`), but it does NOT authorize the subsequent `burn` of those anyTokens with arbitrary destination `to` and `toChainID`. An attacker who observes any prior `transferWithPermit`‑style signature, or who can reuse a signature where `to == token`, can call this function specifying their own `to` and `toChainID`, effectively bridging the victim's balance to themselves on another chain. The function must require `msg.sender == from` (or check the signature also commits to `to`/`toChainID`).
+
+### 2. `anySwapOutExactTokensForTokensUnderlyingWithTransferPermit` (lines ~407–423) — Missing access control
+```solidity
+function anySwapOutExactTokensForTokensUnderlyingWithTransferPermit(
+    address from, ... address to, ..., uint toChainID
+) external virtual ensure(deadline) {
+    IERC20(AnyswapV1ERC20(path[0]).underlying()).transferWithPermit(from, path[0], amountIn, deadline, v, r, s);
+    AnyswapV1ERC20(path[0]).depositVault(amountIn, from);
+    AnyswapV1ERC20(path[0]).burn(from, amountIn);          // <-- burns from arbitrary `from`
+    emit LogAnySwapTradeTokensForTokens(path, from, to, ...);
+}
+```
+**Reason:** Same issue as above. The `transferWithPermit` only proves consent for the underlying transfer; nothing binds the subsequent `burn(from,…)` and the off‑chain bridge instruction (`to`, `toChainID`, `path`) to the user. Anyone can replay a leaked signature and redirect the bridged value. Must enforce `msg.sender == from`.
+
+### 3. `anySwapOutExactTokensForNativeUnderlyingWithTransferPermit` (lines ~480–496) — Missing access control
+```solidity
+function anySwapOutExactTokensForNativeUnderlyingWithTransferPermit(
+    address from, ..., address to, ..., uint toChainID
+) external virtual ensure(deadline) {
+    IERC20(AnyswapV1ERC20(path[0]).underlying()).transferWithPermit(from, path[0], amountIn, deadline, v, r, s);
+    AnyswapV1ERC20(path[0]).depositVault(amountIn, from);
+    AnyswapV1ERC20(path[0]).burn(from, amountIn);          // <-- burns from arbitrary `from`
+    emit LogAnySwapTradeTokensForNative(path, from, to, ...);
+}
+```
+**Reason:** Identical issue – the bridge destination parameters are not part of the signature, so any third party with a previously broadcast signature can hijack the bridged value to an arbitrary chain/recipient.
+
+### 4. `anySwapOutUnderlyingWithPermit` (lines ~239–254) — Same hijack risk (weaker form)
+```solidity
+function anySwapOutUnderlyingWithPermit(address from, address token, address to, uint amount, ...) external {
+    address _underlying = AnyswapV1ERC20(token).underlying();
+    IERC20(_underlying).permit(from, address(this), amount, deadline, v, r, s);
+    TransferHelper.safeTransferFrom(_underlying, from, token, amount);
+    AnyswapV1ERC20(token).depositVault(amount, from);
+    _anySwapOut(from, token, to, amount, toChainID);   // burns `from`
+}
+```
+**Reason:** EIP‑2612 `permit` only authorizes the router as a spender; once any allowance exists (e.g. broadcast permit in the mempool, or an existing approval), an unrelated caller can invoke this function with arbitrary `to` / `toChainID` and steal the bridged value. There is no check that `msg.sender == from`.
+
+### 5. `anySwapOutExactTokensForTokensUnderlyingWithPermit` (lines ~376–405) and `anySwapOutExactTokensForNativeUnderlyingWithPermit` (lines ~449–478)
+**Reason:** Same root cause as #4. Both call `permit(from, address(this), …)` then `burn(from, amountIn)` and emit a bridge instruction with attacker‑controlled `to`/`toChainID`. Anyone can hijack a leaked permit signature (or any pre‑existing allowance) to redirect the user's funds.
+
+## Proof of Concept (for findings 4–6, similar for 1–3)
+
+1. Victim signs an EIP‑2612 `permit(victim, router, amount, deadline, v, r, s)` for the underlying token, intending to bridge to address `victimDest` on chain `X`. The transaction is in the mempool (or the signature is leaked off‑chain).
+2. Attacker front‑runs and calls:
+```solidity
+router.anySwapOutUnderlyingWithPermit(
+    victim,            // from
+    anyToken,
+    attackerOnChainY,  // to  <-- attacker chosen
+    amount,
+    deadline, v, r, s,
+    chainY             // toChainID <-- attacker chosen
+);
+```
+3. The permit succeeds (signature is valid for spender = router), the underlying is pulled from victim, deposited and burned, and `LogAnySwapOut` is emitted naming `attackerOnChainY` as the recipient. The MPC backend will mint to the attacker on chain Y.
+
+## Recommendation
+For every `*WithPermit` and `*WithTransferPermit` function, add:
+```solidity
+require(msg.sender == from, "AnyswapV3Router: FORBIDDEN");
+```
+or, preferably, replace the underlying‑level permit with a bridge‑level signature that commits to `(from, token, to, amount, toChainID, nonce, deadline)`.
+
+## Summary of vulnerable functions
+| # | Function | Approx. line | Issue |
+|---|----------|--------------|-------|
+| 1 | `anySwapOutUnderlyingWithPermit` | 239 | Missing `msg.sender == from` – permit can be hijacked to redirect bridged value |
+| 2 | `anySwapOutUnderlyingWithTransferPermit` | 257 | Missing `msg.sender == from` – signature does not bind `to`/`toChainID` |
+| 3 | `anySwapOutExactTokensForTokensUnderlyingWithPermit` | 376 | Same as #1 |
+| 4 | `anySwapOutExactTokensForTokensUnderlyingWithTransferPermit` | 407 | Same as #2 |
+| 5 | `anySwapOutExactTokensForNativeUnderlyingWithPermit` | 449 | Same as #1 |
+| 6 | `anySwapOutExactTokensForNativeUnderlyingWithTransferPermit` | 480 | Same as #2 |
+
+The MPC‑gated functions (`anySwapIn*`, `changeMPC`, `changeVault`, `anySwapFeeTo`) and the simple `anySwapOut*` variants (which act on `msg.sender`) are correctly protected.

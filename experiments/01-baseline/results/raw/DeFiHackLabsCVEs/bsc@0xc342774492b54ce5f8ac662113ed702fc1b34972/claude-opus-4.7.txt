@@ -1,0 +1,78 @@
+# Access Control Audit Analysis
+
+## Context Analysis
+
+The `BGeoToken` contract is a BEP20 token with cross-chain bridge functionality. The minting is meant to be controlled by signed messages from authorized signers (multi-sig style verification). Owner-restricted operations include adding/removing signers. Let's analyze the access control on each sensitive function.
+
+## Vulnerability Found
+
+### Vulnerability 1: `mint` function — empty signers array bypass
+
+**Function:** `mint` (BGeoToken.sol)
+**Modifier:** `isSigned` 
+
+**Lines:** The `isSigned` modifier and `isSigners` function.
+
+**Reason:**
+
+The `mint` function relies on the `isSigned` modifier for access control, which:
+1. Calls `checkSignParams(_r, _s, _v)` — only checks that the three arrays have equal lengths. Empty arrays (length 0 == 0 == 0) PASS this check.
+2. Loops `for (uint8 i = 0; i < _r.length; i++)` to populate `_signers`. With empty arrays, the loop body never executes and `_signers` is empty.
+3. Calls `isSigners(_signers)` — this function loops over `_signers` and returns `true` if all elements are registered signers. With an empty `_signers` array, the loop never executes, so the function returns `true` by default (vacuous truth).
+
+As a result, **anyone can call `mint` with empty `_r`, `_s`, and `_v` arrays and mint arbitrary amounts of tokens to any address**.
+
+### Proof of Concept
+
+```solidity
+// Attacker calls:
+bytes32[] memory r = new bytes32[](0);
+bytes32[] memory s = new bytes32[](0);
+uint8[] memory v = new uint8[](0);
+
+bgeoToken.mint(
+    1_000_000 ether,           // _amount: arbitrary
+    "attacker-tx-hash-001",    // _txHash: any unused hash
+    attackerAddress,           // _receiver: attacker
+    r, s, v                    // empty signature arrays
+);
+```
+
+Execution path:
+1. `checkSignParams(r, s, v)` returns `true` (0 == 0 == 0).
+2. The `for` loop in the modifier does not execute (length is 0).
+3. `isSigners(_signers)` with an empty array never enters the loop and returns `true`.
+4. `txHashes["attacker-tx-hash-001"]` is `false`, so the require passes.
+5. `_mint(attackerAddress, 1_000_000 ether)` is executed.
+
+### Impact
+
+**Critical** — Unlimited unauthorized minting. The signer-based access control is completely bypassable, breaking the entire bridge security model. An attacker can mint an arbitrary supply of BGEO tokens to themselves and drain liquidity pools or sell on the market.
+
+### Recommended Fix
+
+In `checkSignParams`, additionally require a non-zero (or threshold) number of signatures:
+
+```solidity
+function checkSignParams(...) private view returns (bool){
+    return (_r.length == _s.length) && (_s.length == _v.length) && (_r.length >= requiredSigners);
+}
+```
+
+And/or in `isSigners`, require the array to be non-empty (or meet a threshold):
+
+```solidity
+function isSigners(address[] memory _signers) public view returns (bool){
+    if (_signers.length < requiredSigners) return false;
+    for (uint8 i = 0; i < _signers.length; i++) {
+        if (!_containsSigner(_signers[i])) return false;
+    }
+    return true;
+}
+```
+
+## Summary
+
+1. **Function `mint` (with the `isSigned` modifier and `isSigners` helper) has a critical access control vulnerability.** Reason: When called with empty `_r`/`_s`/`_v` arrays, the signature verification is completely bypassed because (a) `checkSignParams` only verifies equal lengths (all zero passes), (b) the signer-recovery loop never runs, and (c) `isSigners` vacuously returns `true` for an empty array. Any external caller can therefore mint unlimited tokens to any address — completely breaking the bridge's security model.
+
+Other owner-only functions (`addSigner`, `revokeSigner`, `renounceOwnership`, `transferOwnership`) are properly protected by `onlyOwner`. The `burn` function only burns the caller's own balance, which is correct.

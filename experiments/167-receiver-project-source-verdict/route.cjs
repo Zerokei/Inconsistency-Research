@@ -1,0 +1,34 @@
+'use strict';
+const fs=require('node:fs');
+const path=require('node:path');
+const {createHash}=require('node:crypto');
+const assert=require('node:assert/strict');
+const {loadSources}=require('../116-cross-contract-source-authorization/build.cjs');
+const {build}=require('../149-receiver-declaration-evidence/build.cjs');
+const {buildCertificates}=require('../159-receiver-storage-partition/partition.cjs');
+const v166=require('../166-receiver-project-source-context/manifest.json');
+const baseline=require('../166-receiver-project-source-context/results.json');
+const [expected]=require('../166-receiver-project-source-context/target-packets.json');
+const hash=x=>createHash('sha256').update(x).digest('hex');
+const data=v166.supplement;
+const db=require('../119-source-authorization-workload/inventory.json');
+const sources=loadSources(db.projects.find(p=>p.project_id===data.project));
+const extra=fs.readFileSync(path.resolve(__dirname,'../..',data.path));
+assert.equal(hash(extra),data.sha256);
+sources.push({path:data.path,sha256:data.sha256,text:extra.toString('utf8'),target_scope:null});
+const action=process.argv[2];
+const gate=build(data.project,sources,{mode:'apply',live:action==='run',receipts:path.join(__dirname,'decider-receipts')});
+assert.equal(gate.decider.decisions.length,1);
+const [decision]=gate.decider.decisions;
+assert.equal(decision.task_id,expected.id);
+const [proof]=buildCertificates(sources,[expected]);
+assert.equal(proof.certificate,null,'A source-bound partition review would require its own reserved model calls');
+const [entry]=[...gate.packets,...gate.decider.deferredPackets];
+assert.deepEqual(entry,expected);
+assert.equal(baseline.find(r=>r.variant==='supplemented').queued_target,1);
+const report={task:entry.id,decider_request_sha256:decision.request_sha256,status:decision.status,
+  choice:decision.choice??null,decider_route:decision.route,queued:gate.packets.length,
+  packet_sha256:hash(JSON.stringify(entry)),partition_certificate:proof.certificate};
+if(action==='prepare') console.log(JSON.stringify({...report,status:null,choice:null,decider_route:null,queued:null}));
+else if (action==='run' || action==='verify') console.log(JSON.stringify(report));
+else throw Error('Use prepare, run or verify');

@@ -1,0 +1,79 @@
+I reviewed the access-control surfaces across the provided files, focusing on externally callable state-mutating functions and whether caller restrictions match the privilege required.
+
+## Findings
+
+### 1) `BranchPort.replenishReserves` — missing caller authorization  
+**File:** `BranchPort.sol` (`src/ulysses-omnichain/BranchPort.sol`)  
+**Function:** `replenishReserves(address _strategy, address _token, uint256 _amount)`  
+**Line:** ~`function declaration in BranchPort, right after manage()` (approx. mid contract)
+
+**Why this is an access-control issue:**  
+This function can trigger `IPortStrategy(_strategy).withdraw(...)` and mutate debt accounting, but has **no role check** (`onlyOwner`, `requiresCoreRouter`, `requiresPortStrategy`, etc.). Any external account can call it as long as `_strategy/_token` are whitelisted.
+
+Even if this doesn’t directly transfer funds to attacker, it gives arbitrary users control over strategy reserve-replenishment timing and amount, which is privileged operational behavior.
+
+**PoC idea:**
+1. Assume `_strategy` and `_token` are valid and strategy has deployable funds.
+2. Attacker calls:
+   ```solidity
+   branchPort.replenishReserves(strategy, token, type(uint256).max);
+   ```
+3. Call succeeds; strategy funds are force-withdrawn into port up to lacking reserves and debt mappings are changed, despite attacker being unprivileged.
+
+---
+
+### 2) `RootBridgeAgent.retrySettlement` — unauthorized third-party settlement retry/control  
+**File:** `RootBridgeAgent.sol` (`src/ulysses-omnichain/RootBridgeAgent.sol`)  
+**Function:** `retrySettlement(uint32 _settlementNonce, uint128 _remoteExecutionGas)`  
+**Line:** ~in USER EXTERNAL FUNCTIONS block (approx. early-middle of RootBridgeAgent contract)
+
+**Why this is an access-control issue:**  
+`retrySettlement` is publicly callable and does not verify caller is settlement owner (or authorized account).  
+It calls `_retrySettlement`, which updates settlement state and re-initiates cross-chain flow. An arbitrary address can force retries and influence gas-related settlement fields via provided params.
+
+Given settlement handling is user-specific state, this should be owner/authorized-only or explicitly protected as trusted-keeper path.
+
+**PoC idea:**
+1. A failed settlement exists for Alice: `getSettlement[nonce].owner == Alice`.
+2. Bob (unauthorized) calls:
+   ```solidity
+   rootBridgeAgent.retrySettlement{value: minGas}(nonce, 0);
+   ```
+3. Retry executes and settlement state is modified/retriggered by Bob, not Alice.
+
+---
+
+### 3) `UniswapV3Staker.stakeToken` / `restakeToken` — no ownership check on deposited NFT restaking  
+**File:** `UniswapV3Staker.sol`  
+**Functions:**  
+- `stakeToken(uint256 tokenId)`  
+- `restakeToken(uint256 tokenId)`  
+**Line:** ~stake/unstake section near end of contract
+
+**Why this is an access-control issue:**  
+Both paths can end in `_stakeToken(...)` without checking `msg.sender == deposits[tokenId].owner`.  
+This lets arbitrary users re-stake someone else’s deposited NFT (when currently unstaked), and `_stakeToken` may auto-attach owner boost to gauge (`gauge.attachUser(tokenOwner)`), affecting owner’s boost lock/state.
+
+This is privilege over another user’s position state and should be owner-only (or approved operator).
+
+**PoC idea:**
+1. Alice has deposited NFT `tokenId` in staker and it is currently unstaked.
+2. Bob calls:
+   ```solidity
+   uniswapV3Staker.stakeToken(tokenId);
+   ```
+   (or `restakeToken(tokenId)` when applicable)
+3. Stake succeeds though Bob is not owner; Alice’s NFT/boost state is changed by unauthorized caller.
+
+---
+
+## Summary (vulnerable functions)
+
+1. `BranchPort.replenishReserves` (BranchPort.sol, around function declaration after `manage`)  
+   - Missing caller restriction for privileged strategy-withdraw/debt operations.
+
+2. `RootBridgeAgent.retrySettlement` (RootBridgeAgent.sol, user external section)  
+   - Missing ownership/authorization checks for settlement retry/state mutation.
+
+3. `UniswapV3Staker.stakeToken` and `UniswapV3Staker.restakeToken` (UniswapV3Staker.sol, staking section)  
+   - Missing deposit-owner check enables unauthorized staking/state changes of others’ deposited NFTs.

@@ -1,0 +1,272 @@
+{
+  "schema_version": 1,
+  "revision": 2,
+  "findings": [
+    {
+      "id": "H-04",
+      "description": "非 owner 调用 `MIMOProxy.execute(target, data)` 时，代码用 `calldataload(data.offset)` 取前四字节并据此检查 `_permissions[msg.sender][target][selector]`，但没有要求动态 bytes 长度至少为四字节。通过精心构造外层 calldata，可使零长度 `data` 的偏移位置后方仍有已授权 selector：鉴权读取该尾随值并通过，后续 `delegatecall(data)` 却只传入声明长度内的空字节，触发目标的空数据入口（无 `receive()` 时为 `fallback()`）。因此，拥有同一目标某函数 selector 权限的 envoy 可能执行未获授权的空数据处理逻辑。需要目标空 calldata 路径存在且成功；owner 未变检查仍在，具体影响取决于目标逻辑。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "envoy 获得目标某个 selector 权限不应自动授权目标的空 calldata 入口；这是函数级权限配置语义。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "statement": "`receive()` 或 `fallback()` 的具体可执行后果取决于被 delegatecall 的目标实现及其代理存储布局；不同目标影响不同。",
+          "affects": "impact",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/MIMOProxy.sol",
+          "contract": "MIMOProxy",
+          "function": "execute(address,bytes)",
+          "start_line": 603,
+          "end_line": 650,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MIMOProxy.sol",
+          "contract": "MIMOProxy",
+          "function": "setPermission(address,address,bytes4,bool)",
+          "start_line": 653,
+          "end_line": 663,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MIMOProxy.sol",
+            "sha256": "bf6239cb7bfc7630c00bc57238045bde869430b4f1cdcc5600915ffea542b1e0"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/MIMOProxy.sol",
+          "sha256": "bf6239cb7bfc7630c00bc57238045bde869430b4f1cdcc5600915ffea542b1e0",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 603,
+          "end_line": 650,
+          "quote": "  function execute(address target, bytes calldata data) public payable override returns (bytes memory response) {\n    // Check that the caller is either the owner or an envoy.\n    if (owner != msg.sender) {\n      bytes4 selector;\n      assembly {\n        selector := calldataload(data.offset)\n      }\n      if (!_permissions[msg.sender][target][selector]) {\n        revert CustomErrors.EXECUTION_NOT_AUTHORIZED(owner, msg.sender, target, selector);\n      }\n    }\n\n    // Check that the target is a valid contract.\n    if (target.code.length == 0) {\n      revert CustomErrors.TARGET_INVALID(target);\n    }\n\n    // Save the owner address in memory. This local variable cannot be modified during the DELEGATECALL.\n    address owner_ = owner;\n\n    // Reserve some gas to ensure that the function has enough to finish the execution.\n    uint256 stipend = gasleft() - minGasReserve;\n\n    // Delegate call to the target contract.\n    bool success;\n    (success, response) = target.delegatecall{ gas: stipend }(data);\n\n    // Check that the owner has not been changed.\n    if (owner_ != owner) {\n      revert CustomErrors.OWNER_CHANGED(owner_, owner);\n    }\n\n    // Log the execution.\n    emit Execute(target, data, response);\n\n    // Check if the call was successful or not.\n    if (!success) {\n      // If there is return data, the call reverted with a reason or a custom error.\n      if (response.length > 0) {\n        assembly {\n          let returndata_size := mload(response)\n          revert(add(32, response), returndata_size)\n        }\n      } else {\n        revert CustomErrors.EXECUTION_REVERTED();\n      }\n    }\n  }",
+          "supports": [
+            "root_cause",
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/MIMOProxy.sol",
+          "sha256": "bf6239cb7bfc7630c00bc57238045bde869430b4f1cdcc5600915ffea542b1e0",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 653,
+          "end_line": 663,
+          "quote": "  function setPermission(\n    address envoy,\n    address target,\n    bytes4 selector,\n    bool permission\n  ) public override {\n    if (owner != msg.sender) {\n      revert CustomErrors.NOT_OWNER(owner, msg.sender);\n    }\n    _permissions[envoy][target][selector] = permission;\n  }",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "7c51295b1bb9dbec25d82007d06b8481b91e689927251f8330b9ada13623029c",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "execute() 在非 owner 分支通过 calldataload(data.offset) 读取 selector，并查询 _permissions[msg.sender][target][selector]。data.offset 本身指向 bytes 内容的正确起点，问题是没有验证 data.length 至少为四；EVM 原始读取不受 Solidity bytes 切片长度限制。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_3",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "91b4fc02a2edcf17b021376d58be549ebb534af80b3afece5ef6bfff0e9cd885",
+        "note": "已核对 selector 汇编读取、权限映射键、实际 delegatecall 对 bytes calldata 的长度语义、目标代码检查、owner 不变检查及失败回滚。可利用尾随 calldata 构造需按 ABI 实际编码验证；此处沿用原分析限定条件，未声称可任意执行目标任意函数。"
+      }
+    },
+    {
+      "id": "AC-INIT-01",
+      "description": "MIMOProxy.initialize() 是不校验调用者身份的 external 初始化入口，initializer 只限制初始化次数，首次成功调用者会被写入 owner。在预期归其他用户使用的实例尚未初始化、且部署流程没有通过原子初始化或其他调用者约束消除抢占窗口时，第三方可抢先调用 initialize() 取得 owner，随后通过 execute(target,data) 执行其指定合约的 delegatecall 或设置操作权限，控制该实例所承载的资产或业务权限。已初始化实例不能借此重复初始化；实际部署是否存在该窗口、实例所承载的资产或权限尚未核实。这是用户人工确认并纳入 GT 的初始化授权漏洞。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "当实例预期归特定用户或部署方使用时，第三方先行初始化取得 owner 跨越预期所有权边界。该前提明确保留在漏洞描述中。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-init"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "statement": "尚未核实实际工厂、代理或部署脚本是否将创建与初始化原子完成，以及目标实例是否实际暴露可抢先初始化的窗口。此项作为利用条件保留，按用户决定正常纳入 GT。",
+          "affects": "exploitability",
+          "evidence_ids": [
+            "E-init",
+            "E-once"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "statement": "具体资产损失或业务权限影响取决于被抢占实例持有的资产、被授予的外部权限及后续使用流程；未独立验证历史损失或严重程度。",
+          "affects": "impact",
+          "evidence_ids": [
+            "E-execute",
+            "E-delegate"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/MIMOProxy.sol",
+          "contract": "MIMOProxy",
+          "function": "initialize()",
+          "start_line": 578,
+          "end_line": 582,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MIMOProxy.sol",
+          "contract": "Initializable",
+          "function": "initializer",
+          "start_line": 306,
+          "end_line": 317,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MIMOProxy.sol",
+          "contract": "MIMOProxy",
+          "function": "execute(address,bytes)",
+          "start_line": 603,
+          "end_line": 650,
+          "role": "affected_operation"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MIMOProxy.sol",
+            "sha256": "bf6239cb7bfc7630c00bc57238045bde869430b4f1cdcc5600915ffea542b1e0"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-init",
+          "kind": "source",
+          "path": "buggy/MIMOProxy.sol",
+          "sha256": "bf6239cb7bfc7630c00bc57238045bde869430b4f1cdcc5600915ffea542b1e0",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 578,
+          "end_line": 582,
+          "quote": "  function initialize() external initializer {\n    minGasReserve = 5_000;\n    owner = msg.sender;\n    emit TransferOwnership(address(0), msg.sender);\n  }",
+          "supports": [
+            "root_cause",
+            "authorization_boundary",
+            "path"
+          ]
+        },
+        {
+          "id": "E-once",
+          "kind": "source",
+          "path": "buggy/MIMOProxy.sol",
+          "sha256": "bf6239cb7bfc7630c00bc57238045bde869430b4f1cdcc5600915ffea542b1e0",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 306,
+          "end_line": 317,
+          "quote": "    modifier initializer() {\n        bool isTopLevelCall = _setInitializedVersion(1);\n        if (isTopLevelCall) {\n            _initializing = true;\n        }\n        _;\n        if (isTopLevelCall) {\n            _initializing = false;\n            emit Initialized(1);\n        }\n    }\n",
+          "supports": [
+            "root_cause",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-version",
+          "kind": "source",
+          "path": "buggy/MIMOProxy.sol",
+          "sha256": "bf6239cb7bfc7630c00bc57238045bde869430b4f1cdcc5600915ffea542b1e0",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 371,
+          "end_line": 375,
+          "quote": "        } else {\n            require(_initialized < version, \"Initializable: contract is already initialized\");\n            _initialized = version;\n            return true;\n        }",
+          "supports": [
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-execute",
+          "kind": "source",
+          "path": "buggy/MIMOProxy.sol",
+          "sha256": "bf6239cb7bfc7630c00bc57238045bde869430b4f1cdcc5600915ffea542b1e0",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 603,
+          "end_line": 613,
+          "quote": "  function execute(address target, bytes calldata data) public payable override returns (bytes memory response) {\n    // Check that the caller is either the owner or an envoy.\n    if (owner != msg.sender) {\n      bytes4 selector;\n      assembly {\n        selector := calldataload(data.offset)\n      }\n      if (!_permissions[msg.sender][target][selector]) {\n        revert CustomErrors.EXECUTION_NOT_AUTHORIZED(owner, msg.sender, target, selector);\n      }\n    }",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-delegate",
+          "kind": "source",
+          "path": "buggy/MIMOProxy.sol",
+          "sha256": "bf6239cb7bfc7630c00bc57238045bde869430b4f1cdcc5600915ffea542b1e0",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 626,
+          "end_line": 633,
+          "quote": "    // Delegate call to the target contract.\n    bool success;\n    (success, response) = target.delegatecall{ gas: stipend }(data);\n\n    // Check that the owner has not been changed.\n    if (owner_ != owner) {\n      revert CustomErrors.OWNER_CHANGED(owner_, owner);\n    }",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        }
+      ],
+      "review": {
+        "status": "human_reviewed",
+        "review_type": "human",
+        "reviewer": "user",
+        "reviewed_at": "2026-10-31T03:38:32.493028Z",
+        "reviewed_content_sha256": "01db49c2a94623c3870abe424cada6e7c4a2783f899fd82ff924c0814f937224",
+        "note": "用户逐条审核后确认本项为 TP，并进一步明确：所有已确认 TP 均须报告并纳入 groundtruth；部署条件和可报可不报的审计价值说明不构成 FP 或剔除理由。该决定适用于此条事实及其明确的利用条件。"
+      }
+    }
+  ]
+}

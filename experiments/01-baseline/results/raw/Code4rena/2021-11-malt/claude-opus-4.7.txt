@@ -1,0 +1,67 @@
+Analyzing the Bonding contract for access control issues:
+
+## Key observations:
+
+### 1. `bondToAccount` function (line ~63-72)
+
+```solidity
+function bondToAccount(address account, uint256 amount) public {
+    if (msg.sender != offering) {
+      _notSameBlock();
+    }
+    require(amount > 0, "Cannot bond 0");
+
+    miningService.onBond(account, amount);
+
+    _bond(account, amount);
+}
+```
+
+This function has a critical access control issue. It allows ANY caller to bond tokens to an arbitrary `account` address. Looking at `_bond`:
+
+```solidity
+function _bond(address account, uint256 amount) internal {
+    stakeToken.safeTransferFrom(msg.sender, address(this), amount);
+    _addToBonded(account, amount);
+    ...
+}
+```
+
+The `safeTransferFrom` pulls tokens from `msg.sender`, but `_addToBonded` credits the bond to `account`. This means an attacker can grief any user by:
+- Calling `bondToAccount(victim, amount)` with their own tokens
+- The tokens get bonded to the victim's account
+- The victim now has bonded LP tokens they didn't bond themselves
+
+This is problematic because:
+1. **Griefing vector**: An attacker could artificially inflate a victim's `bondedEpoch` (if 0) or otherwise interfere with the victim's accounting.
+2. **The attacker can affect the victim's `bondedEpoch`** — since `_addToBonded` sets `userState[account].bondedEpoch = dao.epoch()` only when it's 0. If a victim has never bonded before, an attacker can set their `bondedEpoch` artificially.
+3. Even more importantly, since the victim now controls these bonded tokens (via `unbond`), an attacker could potentially use this for token laundering or manipulating mining rewards distribution.
+4. The function is intended for use by the `offering` contract (judging by the `offering` check), but it's `public` with no role check.
+
+### 2. `setCurrentEpoch` (line ~286)
+
+```solidity
+function setCurrentEpoch(uint256 _epoch) public onlyRole(ADMIN_ROLE, ...) {
+    _currentEpoch = _epoch;
+}
+```
+
+While this has admin protection, manually setting `_currentEpoch` without updating `epochState` could corrupt accounting. This is a privileged function but worth noting.
+
+## Output:
+
+**1. Function `bondToAccount` (lines ~63-72) has an access control issue.**
+
+**Reason:** The function is `public` and allows any caller to bond LP tokens to an arbitrary `account` address. Although the tokens are pulled from `msg.sender`, the bonded balance, bondedEpoch, and mining rewards accrual are credited to the arbitrary `account` parameter. This enables griefing attacks where:
+- An attacker can set/lock a victim's `bondedEpoch` to an unfavorable value (since it only sets when 0).
+- An attacker can manipulate the victim's bonded balance and reward accounting in `miningService.onBond()`.
+- The function appears intended only for the `offering` contract (as suggested by the `if (msg.sender != offering)` check that skips reentrancy protection), but lacks an actual access restriction.
+
+The fix should be either:
+- Restrict `bondToAccount` to only `offering` (and have `bond()` use an internal helper), OR
+- Force `account = msg.sender` for non-offering callers.
+
+Specifically, the function should include a check like:
+```solidity
+require(msg.sender == offering || msg.sender == account, "Not authorized");
+```

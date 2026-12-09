@@ -1,0 +1,156 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "findings": [
+    {
+      "id": "M-03",
+      "description": "用户可获准让另一 Profile 使用其 wrapped FollowNFT 建立关注；该 Profile owner 或授权执行者调用 LensHub.unfollow 时已通过 Hub 身份检查，但 FollowNFT.unfollow 又要求其持有 NFT 或取得通用 NFT 操作授权。只获关注使用授权的用户因此无法自行取消对应关注。项目修复保留 Hub 鉴权并移除多余 NFT 控制权检查，支持该授权边界解释。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "关注 NFT 持有人明确通过 approveFollow 授权特定 Profile 使用 wrapped token；该许可不等于受托 Profile owner 还须取得 token 的通用 NFT 授权，依据两层现有授权模型及本地分析记载的最终修复推断。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-code-1",
+            "E-analysis"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/FollowNFT.sol",
+          "contract": "FollowNFT",
+          "function": "unfollow(uint256,address)",
+          "start_line": 4027,
+          "end_line": 4052,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/LensHub.cdef6ebc.sol",
+          "contract": "LensHub",
+          "function": "unfollow(uint256,uint256[])",
+          "start_line": 368,
+          "end_line": 379,
+          "role": "context"
+        },
+        {
+          "path": "buggy/FollowNFT.sol",
+          "contract": "FollowNFT",
+          "function": "approveFollow(uint256,uint256)",
+          "start_line": 4065,
+          "end_line": 4077,
+          "role": "context"
+        },
+        {
+          "path": "buggy/FollowNFT.sol",
+          "contract": "FollowNFT",
+          "function": "_followWithWrappedToken(uint256,address,uint256,address)",
+          "start_line": 4235,
+          "end_line": 4263,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/FollowNFT.sol",
+            "sha256": "b015f9b6c478fbe091a4338e4f7d1756aa651884c98bfd6cd34e63eca7ea043e"
+          },
+          {
+            "path": "buggy/LensHub.cdef6ebc.sol",
+            "sha256": "0a69be693b2404f2e467f5f6786cf8ed2508d33c0522c10f9cffed6112673424"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/FollowNFT.sol",
+          "sha256": "b015f9b6c478fbe091a4338e4f7d1756aa651884c98bfd6cd34e63eca7ea043e",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 4027,
+          "end_line": 4052,
+          "quote": "    function unfollow(uint256 unfollowerProfileId, address transactionExecutor) external override onlyHub {\n        uint256 followTokenId = _followTokenIdByFollowerProfileId[unfollowerProfileId];\n        if (followTokenId == 0) {\n            revert NotFollowing();\n        }\n        address followTokenOwner = _unsafeOwnerOf(followTokenId);\n        if (followTokenOwner == address(0)) {\n            // Follow token is unwrapped.\n            // Unfollowing and allowing recovery.\n            _unfollow({unfollower: unfollowerProfileId, followTokenId: followTokenId});\n            _followDataByFollowTokenId[followTokenId].profileIdAllowedToRecover = unfollowerProfileId;\n        } else {\n            // Follow token is wrapped.\n            address unfollowerProfileOwner = IERC721(HUB).ownerOf(unfollowerProfileId);\n            // Follower profile owner or its approved delegated executor must hold the token or be approved-for-all.\n            if (\n                (followTokenOwner != unfollowerProfileOwner) &&\n                (followTokenOwner != transactionExecutor) &&\n                !isApprovedForAll(followTokenOwner, transactionExecutor) &&\n                !isApprovedForAll(followTokenOwner, unfollowerProfileOwner)\n            ) {\n                revert DoesNotHavePermissions();\n            }\n            _unfollow({unfollower: unfollowerProfileId, followTokenId: followTokenId});\n        }\n    }",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/LensHub.cdef6ebc.sol",
+          "sha256": "0a69be693b2404f2e467f5f6786cf8ed2508d33c0522c10f9cffed6112673424",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 368,
+          "end_line": 379,
+          "quote": "    function unfollow(uint256 unfollowerProfileId, uint256[] calldata idsOfProfilesToUnfollow)\n        external\n        override\n        whenNotPaused\n        onlyProfileOwnerOrDelegatedExecutor(msg.sender, unfollowerProfileId)\n    {\n        FollowLib.unfollow({\n            unfollowerProfileId: unfollowerProfileId,\n            idsOfProfilesToUnfollow: idsOfProfilesToUnfollow,\n            transactionExecutor: msg.sender\n        });\n    }",
+          "supports": [
+            "authorization_boundary",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/FollowNFT.sol",
+          "sha256": "b015f9b6c478fbe091a4338e4f7d1756aa651884c98bfd6cd34e63eca7ea043e",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 4065,
+          "end_line": 4077,
+          "quote": "    function approveFollow(uint256 followerProfileId, uint256 followTokenId) external override {\n        if (!IERC721Timestamped(HUB).exists(followerProfileId)) {\n            revert Errors.TokenDoesNotExist();\n        }\n        address followTokenOwner = _unsafeOwnerOf(followTokenId);\n        if (followTokenOwner == address(0)) {\n            revert OnlyWrappedFollowTokens();\n        }\n        if (followTokenOwner != msg.sender && !isApprovedForAll(followTokenOwner, msg.sender)) {\n            revert DoesNotHavePermissions();\n        }\n        _approveFollow(followerProfileId, followTokenId);\n    }",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-code-4",
+          "kind": "source",
+          "path": "buggy/FollowNFT.sol",
+          "sha256": "b015f9b6c478fbe091a4338e4f7d1756aa651884c98bfd6cd34e63eca7ea043e",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 4235,
+          "end_line": 4263,
+          "quote": "    function _followWithWrappedToken(\n        uint256 followerProfileId,\n        address transactionExecutor,\n        uint256 followTokenId,\n        address followTokenOwner\n    ) internal returns (uint256) {\n        bool isFollowApproved = _followApprovalByFollowTokenId[followTokenId] == followerProfileId;\n        address followerProfileOwner = IERC721(HUB).ownerOf(followerProfileId);\n        if (\n            !isFollowApproved &&\n            followTokenOwner != followerProfileOwner &&\n            followTokenOwner != transactionExecutor &&\n            !isApprovedForAll(followTokenOwner, transactionExecutor) &&\n            !isApprovedForAll(followTokenOwner, followerProfileOwner)\n        ) {\n            revert DoesNotHavePermissions();\n        }\n        // The transactionExecutor is allowed to write the follower in that wrapped token.\n        if (isFollowApproved) {\n            // The `_followApprovalByFollowTokenId` was used, and now it needs to be cleared.\n            _approveFollow(0, followTokenId);\n        }\n        _replaceFollower({\n            currentFollowerProfileId: _followDataByFollowTokenId[followTokenId].followerProfileId,\n            newFollowerProfileId: followerProfileId,\n            followTokenId: followTokenId\n        });\n        return followTokenId;\n    }",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "2f6e40f9741bd779f4c6c365b1300a8fbda69c21d16bc32bd4174adeb1ffc4e8",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "Alice 持有一个 wrapped FollowNFT，调用 approveFollow(bobProfileId, tokenId)。Bob 随后为自己的 Profile 调用 Hub.follow()。Hub 的 Profile 身份检查和 FollowNFT._followWithWrappedToken() 的专项授权检查均通过，关注成功，NFT 仍属于 Alice。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_2",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "d49f01df34059f7a0b7cc27c2af37ab3a28df36da6edc0e665d806fa2f8e615d",
+        "note": "已核对授权记录、Hub 与 FollowNFT 两层权限，以及来源分析记载的修复方向；具体是否已部署修复不在此确认。"
+      }
+    }
+  ]
+}

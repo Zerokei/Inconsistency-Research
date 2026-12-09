@@ -1,0 +1,61 @@
+I found **1 concrete access-control issue** in the provided code.
+
+---
+
+### 1) `ClearingHouse.safeTransferFrom(...)` — missing caller authorization  
+**Location:** `ClearingHouse` contract, `safeTransferFrom` (the external ERC1155-style transfer hook, near the `_execute` call).
+
+#### Why this is vulnerable
+`safeTransferFrom` is `public` and has **no access restriction** (no `require(msg.sender == ... )`, no role modifier).  
+But it directly calls `_execute(...)`, which performs highly sensitive actions:
+
+- computes auction payment and checks price,
+- transfers liquidator fee,
+- approves `TRANSFER_PROXY`,
+- calls `LIEN_TOKEN.payDebtViaClearingHouse(...)`,
+- calls `COLLATERAL_TOKEN.settleAuction(...)`.
+
+So any external account can invoke auction settlement flow directly, instead of it being restricted to the expected protocol path (Seaport/conduit/collateral-token-controlled flow).
+
+---
+
+### Proof of Concept (PoC)
+
+#### Preconditions
+- A collateral has active auction data set in this `ClearingHouse` (via `setAuctionData` by `LIEN_TOKEN`).
+- Attacker can transfer tokens to the `ClearingHouse` address.
+
+#### Steps
+1. Attacker deploys or uses an ERC20 token `FakeToken`.
+2. Attacker sends enough `FakeToken` to `ClearingHouse` so that:
+   `FakeToken.balanceOf(clearingHouse) >= currentOfferPrice`.
+3. Attacker calls:
+   ```solidity
+   clearingHouse.safeTransferFrom(
+       attacker,                  // from (ignored by logic)
+       attacker,                  // to   (ignored by logic)
+       uint256(uint160(address(FakeToken))), // encodedMetaData -> payment token
+       1,                         // amount (ignored)
+       ""
+   );
+   ```
+4. Call succeeds because no caller auth check exists.
+5. `_execute` runs and forces debt-payment + auction settlement using attacker-chosen token context.
+
+#### Security consequence
+Unauthorized users can trigger sensitive auction-settlement logic and debt payment flow directly, bypassing intended trusted caller boundaries.
+
+---
+
+### Recommended fix
+Restrict `safeTransferFrom` (and likely `safeBatchTransferFrom`) to the intended trusted caller(s), e.g.:
+- Seaport conduit only, or
+- CollateralToken only, or
+- Router-approved caller set.
+
+Example pattern:
+```solidity
+require(msg.sender == expectedConduitOrProtocolContract, "UNAUTHORIZED_CALLER");
+```
+
+If you want, I can also provide a minimal Foundry test that reproduces this issue end-to-end.

@@ -1,0 +1,49 @@
+Analyzing the contracts for access control issues:
+
+## Access Control Issues Found
+
+### 1. Function `owned()` in `Owned` contract (lines ~16-18)
+
+**Issue:** The `owned()` function is declared as a `public` regular function (not a constructor). In Solidity 0.4.18, a constructor must have the **exact same name** as the contract. The contract is named `Owned` (capital O), but the function is named `owned` (lowercase o). Therefore, `owned()` is **not** a constructor — it's a publicly callable function that anyone can invoke at any time to set themselves as the `owner`.
+
+**Impact:** Any external attacker can call `Owned.owned()` to take over ownership of the contract. Since `MorphToken` inherits from `Owned`, this function is exposed on the deployed `MorphToken` contract. After taking over ownership, the attacker can:
+- Call `mintTokens(...)` to mint unlimited tokens to themselves (after also calling `transferOwnership` to point owner to themselves — which `owned()` already does by setting `owner = msg.sender`).
+- Call `blacklistAccount(...)` to blacklist any user.
+- Call `burn(...)` and `transferOwnership(...)`.
+
+**Proof of Concept:**
+```solidity
+// Attacker calls (on deployed MorphToken contract):
+MorphToken(target).owned();             // attacker becomes owner
+MorphToken(target).mintTokens(10**30);  // mint to (now-attacker) owner
+// Tokens are now in attacker's address (since owner == attacker)
+```
+
+This effectively destroys the integrity of the entire token. The `MorphToken` constructor sets `owner = msg.sender;`, but nothing prevents anyone from later overwriting `owner` via the public `owned()` function.
+
+**Fix:** Either:
+- Rename the function to match the contract name (`Owned`) so it becomes a true constructor, OR
+- Add `onlyOwner` modifier (but then it can never be initially set), OR
+- Use Solidity's `constructor` keyword (only available in 0.4.22+).
+
+The simplest fix:
+```solidity
+function Owned() public { owner = msg.sender; }   // proper constructor
+```
+
+---
+
+### 2. Function `transferFrom` (lines ~95-112) — Logic / Auxiliary issue
+
+While not strictly an access control bug, `transferFrom` does **not** check `isblacklistedAccount[_from]` or `isblacklistedAccount[_to]`. A blacklisted user can bypass the blacklist by approving a third party to call `transferFrom` on their behalf. This weakens the access-control intent of `blacklistAccount`.
+
+---
+
+## Summary
+
+| # | Function | Location | Severity | Reason |
+|---|----------|----------|----------|--------|
+| 1 | `owned()` | `Owned` contract | **Critical** | Misnamed "constructor" is actually a public function — anyone can call it to hijack ownership of `MorphToken`, gaining mint/burn/blacklist privileges. |
+| 2 | `transferFrom()` | `ERC20` contract | Medium | Missing blacklist checks allow blacklisted accounts to bypass restrictions via approvals. |
+
+The most severe and unequivocal access control vulnerability is **#1: the `owned()` function**, which allows anyone to seize ownership of the deployed token contract.

@@ -1,0 +1,87 @@
+I found **critical access-control initialization issues** (the Parity-style pattern) in this codebase.
+
+> Note: `MainContractFlattened.sol` and `WalletLibrary.sol` contain the same logic, so findings apply to both.
+
+---
+
+### 1) `initWallet(...)` is externally callable with only `only_uninitialized` (no caller authorization)
+
+- **Vulnerable function:** `initWallet(address[] _owners, uint _required, uint _daylimit)`
+- **Location:**  
+  - `MainContractFlattened.sol` ~lines **212-216**  
+  - `WalletLibrary.sol` ~lines **213-217**
+- **Why vulnerable:**  
+  `only_uninitialized` checks only `m_numOwners == 0`; it does **not** restrict who can initialize.  
+  If called on the **library contract itself** (fresh storage), any attacker can become owner set and then pass multisig checks as owner(s).
+
+#### PoC (library takeover + destruction)
+1. Attacker calls library directly:
+   ```solidity
+   WalletLibrary.initWallet([attacker], 1, 0)
+   ```
+2. Attacker is now owner in library storage.
+3. Attacker calls:
+   ```solidity
+   WalletLibrary.kill(attacker)
+   ```
+4. Library self-destructs; all proxy wallets depending on it via `delegatecall` become unusable/bricked.
+
+---
+
+### 2) Initialization helper functions are also externally callable with no auth beyond uninitialized state
+
+- **Vulnerable functions:**  
+  - `initMultiowned(address[] _owners, uint _required)`  
+  - `initDaylimit(uint _limit)`
+- **Location:**  
+  - `MainContractFlattened.sol` ~lines **93-104**, **191-194**  
+  - `WalletLibrary.sol` ~lines **95-106**, **192-195**
+- **Why vulnerable:**  
+  Same issue pattern: callable by anyone while uninitialized.  
+  An attacker can initialize ownership state directly on library (or any uninitialized proxy context), gaining privilege over all `onlyowner`/`onlymanyowners` protected actions.
+
+---
+
+### 3) Proxy `Wallet` forwards arbitrary calldata to library in fallback; if wallet is uninitialized, anyone can initialize it
+
+- **Vulnerable function:** `Wallet` fallback
+- **Location:**  
+  - `MainContractFlattened.sol` ~lines **425-432**  
+  - `WalletLibrary.sol` ~lines **427-434**
+- **Why vulnerable:**  
+  Fallback does unrestricted:
+  ```solidity
+  _walletLibrary.delegatecall(msg.data);
+  ```
+  So any external caller can invoke `initWallet(...)` through fallback.  
+  Protection relies only on storage already being initialized. If not initialized, attacker can claim ownership.
+
+#### PoC (uninitialized proxy takeover)
+1. Target wallet has `m_numOwners == 0` (constructor init failed or never executed correctly).
+2. Attacker sends calldata for:
+   ```solidity
+   initWallet([attacker], 1, 0)
+   ```
+   to wallet fallback.
+3. Delegatecall writes into wallet storage; attacker becomes owner.
+4. Attacker calls `execute(...)` to drain funds or `kill(...)` with owner control.
+
+---
+
+### 4) `Wallet` constructor ignores `delegatecall` success when performing initialization
+
+- **Vulnerable function:** `Wallet` constructor
+- **Location:**  
+  - `MainContractFlattened.sol` ~lines **397-420**  
+  - `WalletLibrary.sol` ~lines **399-422**
+- **Why this matters for access control:**  
+  Constructor performs initialization via assembly `delegatecall(...)` but does not check return value/revert on failure.  
+  If init fails, wallet stays uninitialized (`m_numOwners==0`), enabling Issue #3 unauthorized initialization by anyone.
+
+---
+
+## Summary of access-control impact
+- Unauthorized parties can become owners by initializing uninitialized context.
+- Library can be seized and killed by attacker.
+- Proxy wallets can be seized if initialization did not complete.
+- This is a **critical privilege-escalation / ownership-takeover class** issue.

@@ -1,0 +1,523 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{max-width:1100px;margin:2rem auto;padding:0 1.2rem;font:16px/1.65 system-ui,sans-serif;color:#20242a}h1,h2,h3{line-height:1.25}section{margin:2rem 0;padding:1rem;border:1px solid #d8dee7;border-radius:8px}code,pre{font-family:ui-monospace,SFMono-Regular,monospace}code{background:#f0f2f5;padding:.1em .25em;border-radius:3px}pre{overflow:auto;background:#f6f8fa;padding:1rem;border-radius:6px;max-width:100%}.source-line{display:block;white-space:pre;min-width:max-content}.line-no{display:inline-block;width:4.5em;color:#778196;text-align:right;margin-right:1em;user-select:none}table{border-collapse:collapse;width:100%;display:block;overflow-x:auto}th,td{border:1px solid #ccd3dd;padding:.55rem;vertical-align:top}th{background:#f3f5f8}aside{margin:.5rem 0 1rem 1rem;padding:.5rem .8rem;border-left:3px solid #8aa4c7;background:#f8faff}dl{display:grid;grid-template-columns:minmax(8rem,20%) 1fr;gap:.3rem 1rem}dt{font-weight:700}dd{margin:0}details{margin:.5rem 0}a{overflow-wrap:anywhere}</style>
+<title>任意外部调用借用路由的 spender 身份扣取用户资金</title><body>
+<article id="case" data-record-type="case" data-case-id="dc-bsc-0x80a0d7a6fd2a22982ce282933b384568e5c852bf-01-report" data-status="classified" data-legacy-id="dc-bsc-0x80a0d7a6fd2a22982ce282933b384568e5c852bf-01-report">
+<h1>任意外部调用借用路由的 spender 身份扣取用户资金</h1>
+<p data-field="shortDescription" data-legacy-json="&quot;swap() 的任意外部调用允许攻击者借 MinterProxyV2 的 spender 身份，消耗持有人既有 allowance 转走其代币，未经持有人同意决定资金来源与接收者，形成 Unauthorized Asset Disposition。&quot;">swap() 的任意外部调用允许攻击者借 MinterProxyV2 的 spender 身份，消耗持有人既有 allowance 转走其代币，未经持有人同意决定资金来源与接收者，形成 Unauthorized Asset Disposition。</p>
+<section data-record-type="background" data-field="background"><h2>背景</h2><div data-field="background" data-legacy-json="[&quot;MinterProxyV2 为用户提供兑换入口，用户通常会授权它拉取兑换输入。正常兑换应仅消耗本次实际用户同意使用的资产。&quot;,&quot;允许用户选路由不应等于允许其让合约以自己的身份执行任意代币操作；既有 allowance 属于用户对协议的有限信任。&quot;]"><ul><li><span data-field="background" data-legacy-json="&quot;MinterProxyV2 为用户提供兑换入口，用户通常会授权它拉取兑换输入。正常兑换应仅消耗本次实际用户同意使用的资产。&quot;">MinterProxyV2 为用户提供兑换入口，用户通常会授权它拉取兑换输入。正常兑换应仅消耗本次实际用户同意使用的资产。</span></li><li><span data-field="background" data-legacy-json="&quot;允许用户选路由不应等于允许其让合约以自己的身份执行任意代币操作；既有 allowance 属于用户对协议的有限信任。&quot;">允许用户选路由不应等于允许其让合约以自己的身份执行任意代币操作；既有 allowance 属于用户对协议的有限信任。</span></li></ul></div></section>
+<section data-record-type="roles" data-field="roles"><h2>角色</h2><div data-field="roles" data-legacy-json="[{&quot;actor&quot;:&quot;已授权用户&quot;,&quot;role&quot;:&quot;给路由 allowance，以便执行自己发起的兑换。&quot;},{&quot;actor&quot;:&quot;MinterProxyV2&quot;,&quot;role&quot;:&quot;作为 spender 调用代币，并验证本次操作。&quot;},{&quot;actor&quot;:&quot;攻击者&quot;,&quot;role&quot;:&quot;控制 target、callData 及输入输出代币参数。&quot;}]"><ul><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;已授权用户&quot;,&quot;role&quot;:&quot;给路由 allowance，以便执行自己发起的兑换。&quot;}"><dt>已授权用户</dt><dd>给路由 allowance，以便执行自己发起的兑换。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;MinterProxyV2&quot;,&quot;role&quot;:&quot;作为 spender 调用代币，并验证本次操作。&quot;}"><dt>MinterProxyV2</dt><dd>作为 spender 调用代币，并验证本次操作。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;攻击者&quot;,&quot;role&quot;:&quot;控制 target、callData 及输入输出代币参数。&quot;}"><dt>攻击者</dt><dd>控制 target、callData 及输入输出代币参数。</dd></dl></li></ul></div></section>
+<section data-record-type="description" data-field="description"><h2>问题说明</h2><div data-field="description" data-legacy-json="[&quot;swap() 正常收取 ERC20 输入时，使用 safeTransferFrom(_msgSender(), address(this), amount)，已将该笔入金来源绑定为实际调用者。越权路径发生在后续由调用者控制 target 与 callData 的外部调用中。&quot;,&quot;函数对 target 只排除零地址和自己，对 callData 只检查非空，随后执行 target.functionCall(callData)。攻击者将 target 设为受害者已授权的真实代币，并编码 transferFrom(victim, attacker, amount)。代币看到的 spender 是 MinterProxyV2，因此受害者对协议的既有 allowance 会被消耗，真实资产直接流向攻击者。&quot;,&quot;公开 PoC 使用攻击者合约同时扮演输入与输出代币，通过伪造 transferFrom、allowance 与 balanceOf 的行为，使入金、余额增长及 minAmount 检查通过。这些检查未验证真实目标调用是否属于持有人授权的本次资产操作。&quot;,&quot;归入 Unauthorized Asset Disposition 的依据是：第三方能够未经持有人同意，借协议 spender 身份决定其代币的资金来源、接收者和转出金额。与 Biswap 的固定迁移流程不同，本例借任意外部调用执行越权转账。&quot;]"><ul><li><span data-field="description" data-legacy-json="&quot;swap() 正常收取 ERC20 输入时，使用 safeTransferFrom(_msgSender(), address(this), amount)，已将该笔入金来源绑定为实际调用者。越权路径发生在后续由调用者控制 target 与 callData 的外部调用中。&quot;">swap() 正常收取 ERC20 输入时，使用 safeTransferFrom(_msgSender(), address(this), amount)，已将该笔入金来源绑定为实际调用者。越权路径发生在后续由调用者控制 target 与 callData 的外部调用中。</span></li><li><span data-field="description" data-legacy-json="&quot;函数对 target 只排除零地址和自己，对 callData 只检查非空，随后执行 target.functionCall(callData)。攻击者将 target 设为受害者已授权的真实代币，并编码 transferFrom(victim, attacker, amount)。代币看到的 spender 是 MinterProxyV2，因此受害者对协议的既有 allowance 会被消耗，真实资产直接流向攻击者。&quot;">函数对 target 只排除零地址和自己，对 callData 只检查非空，随后执行 target.functionCall(callData)。攻击者将 target 设为受害者已授权的真实代币，并编码 transferFrom(victim, attacker, amount)。代币看到的 spender 是 MinterProxyV2，因此受害者对协议的既有 allowance 会被消耗，真实资产直接流向攻击者。</span></li><li><span data-field="description" data-legacy-json="&quot;公开 PoC 使用攻击者合约同时扮演输入与输出代币，通过伪造 transferFrom、allowance 与 balanceOf 的行为，使入金、余额增长及 minAmount 检查通过。这些检查未验证真实目标调用是否属于持有人授权的本次资产操作。&quot;">公开 PoC 使用攻击者合约同时扮演输入与输出代币，通过伪造 transferFrom、allowance 与 balanceOf 的行为，使入金、余额增长及 minAmount 检查通过。这些检查未验证真实目标调用是否属于持有人授权的本次资产操作。</span></li><li><span data-field="description" data-legacy-json="&quot;归入 Unauthorized Asset Disposition 的依据是：第三方能够未经持有人同意，借协议 spender 身份决定其代币的资金来源、接收者和转出金额。与 Biswap 的固定迁移流程不同，本例借任意外部调用执行越权转账。&quot;">归入 Unauthorized Asset Disposition 的依据是：第三方能够未经持有人同意，借协议 spender 身份决定其代币的资金来源、接收者和转出金额。与 Biswap 的固定迁移流程不同，本例借任意外部调用执行越权转账。</span></li></ul></div></section>
+<section data-record-type="steps" data-field="steps"><h2>触发步骤</h2><div data-field="steps" data-legacy-json="[&quot;选择对 MinterProxyV2 授予 allowance 且仍有余额的持有人及真实代币。&quot;,&quot;以攻击者合约扮演输入、输出代币，target 指向真实代币，callData 编码 transferFrom(victim, attacker, amount)。&quot;,&quot;调用 swap，让 MinterProxyV2 以自身 spender 身份发起真实代币转账；伪代币配合满足入金和最小产出检查，使整笔交易完成。&quot;]"><ol><li><span data-field="steps" data-legacy-json="&quot;选择对 MinterProxyV2 授予 allowance 且仍有余额的持有人及真实代币。&quot;">选择对 MinterProxyV2 授予 allowance 且仍有余额的持有人及真实代币。</span></li><li><span data-field="steps" data-legacy-json="&quot;以攻击者合约扮演输入、输出代币，target 指向真实代币，callData 编码 transferFrom(victim, attacker, amount)。&quot;">以攻击者合约扮演输入、输出代币，target 指向真实代币，callData 编码 transferFrom(victim, attacker, amount)。</span></li><li><span data-field="steps" data-legacy-json="&quot;调用 swap，让 MinterProxyV2 以自身 spender 身份发起真实代币转账；伪代币配合满足入金和最小产出检查，使整笔交易完成。&quot;">调用 swap，让 MinterProxyV2 以自身 spender 身份发起真实代币转账；伪代币配合满足入金和最小产出检查，使整笔交易完成。</span></li></ol></div></section>
+<section data-record-type="fix" data-field="fix"><h2>修复与边界</h2><div data-field="fix" data-legacy-json="[&quot;将公开兑换限制为受控适配器及允许的方法，并将付款人、接收者、资产、金额与本次调用者或持有人的有效签名授权绑定，防止任意 callData 借用协议的 spender 权限。&quot;,&quot;按受约束的实际资产收支验证兑换结果，不能仅信任调用者任意指定代币的 balanceOf。正常入金已经绑定 _msgSender()，修复必须覆盖外部目标调用所能处置的资金。&quot;]"><ul><li><span data-field="fix" data-legacy-json="&quot;将公开兑换限制为受控适配器及允许的方法，并将付款人、接收者、资产、金额与本次调用者或持有人的有效签名授权绑定，防止任意 callData 借用协议的 spender 权限。&quot;">将公开兑换限制为受控适配器及允许的方法，并将付款人、接收者、资产、金额与本次调用者或持有人的有效签名授权绑定，防止任意 callData 借用协议的 spender 权限。</span></li><li><span data-field="fix" data-legacy-json="&quot;按受约束的实际资产收支验证兑换结果，不能仅信任调用者任意指定代币的 balanceOf。正常入金已经绑定 _msgSender()，修复必须覆盖外部目标调用所能处置的资金。&quot;">按受约束的实际资产收支验证兑换结果，不能仅信任调用者任意指定代币的 balanceOf。正常入金已经绑定 _msgSender()，修复必须覆盖外部目标调用所能处置的资金。</span></li></ul></div></section>
+<section data-record-type="classification" data-status="classified" data-pattern-ids="[&quot;unauthorized-asset-disposition&quot;]">
+<h2>分类与排除理由</h2>
+<div data-field="summary" data-legacy-json="&quot;swap() 的任意外部调用允许攻击者借 MinterProxyV2 的 spender 身份，消耗持有人既有 allowance 转走其代币，未经持有人同意决定资金来源与接收者，形成 Unauthorized Asset Disposition。&quot;"><h3>案例总结</h3><p>swap() 的任意外部调用允许攻击者借 MinterProxyV2 的 spender 身份，消耗持有人既有 allowance 转走其代币，未经持有人同意决定资金来源与接收者，形成 Unauthorized Asset Disposition。</p></div>
+<div data-field="reason" data-legacy-json="&quot;用户确认归入 Unauthorized Asset Disposition。swap 的正常入金已使用 _msgSender()，越权发生于攻击者控制的 target.functionCall(callData)：攻击者将目标设为真实代币，将调用数据编码为 transferFrom(victim, attacker, amount)，借 MinterProxyV2 的 spender 身份消耗受害者对协议的 allowance。公开 PoC 用伪输入及输出代币满足入金和产出检查，真实资产则从受害者直接流向攻击者。代币层的 allowance 检查正常执行，缺少的是对本次资产处置是否由持有人授权的限制；不能将正常入金已绑定 msg.sender 误写为没有绑定。仅采用本次用户确认的 UAD 标签，保留原 V-1 编号和原始来源；基于冻结源码与公开 PoC 阅读，未重新执行攻击测试。\n\n依用户确认将新增授权根因归入本案已有的未经授权资产处置类别，保留原V-1的标签与解释；不新增类别或重复增加项目数。&quot;"><h3>纳入或排除理由</h3><p>用户确认归入 Unauthorized Asset Disposition。swap 的正常入金已使用 _msgSender()，越权发生于攻击者控制的 target.functionCall(callData)：攻击者将目标设为真实代币，将调用数据编码为 transferFrom(victim, attacker, amount)，借 MinterProxyV2 的 spender 身份消耗受害者对协议的 allowance。公开 PoC 用伪输入及输出代币满足入金和产出检查，真实资产则从受害者直接流向攻击者。代币层的 allowance 检查正常执行，缺少的是对本次资产处置是否由持有人授权的限制；不能将正常入金已绑定 msg.sender 误写为没有绑定。仅采用本次用户确认的 UAD 标签，保留原 V-1 编号和原始来源；基于冻结源码与公开 PoC 阅读，未重新执行攻击测试。
+
+依用户确认将新增授权根因归入本案已有的未经授权资产处置类别，保留原V-1的标签与解释；不新增类别或重复增加项目数。</p></div>
+
+<div data-record-type="pattern-summary" data-pattern-id="unauthorized-asset-disposition" data-legacy-json="&quot;swap() 的任意外部调用允许攻击者借 MinterProxyV2 的 spender 身份，消耗持有人既有 allowance 转走其代币，未经持有人同意决定资金来源与接收者，形成 Unauthorized Asset Disposition。\n\nAC-ALLOWANCE-01：swap允许调用者为任意target取得代理自身该代币的无限额度，成功交易后不撤销。目标可在当次或后续扣取非调用者本次入金的受保护余额，越过用户仅有权处置本次资产的边界；正常结算的超额产出可留存。保留建权交易成功、相应余额及代币扣款成功条件；不宣称历史事件已利用此路径。&quot;"><h3>未经授权的资产处置</h3><p>swap() 的任意外部调用允许攻击者借 MinterProxyV2 的 spender 身份，消耗持有人既有 allowance 转走其代币，未经持有人同意决定资金来源与接收者，形成 Unauthorized Asset Disposition。
+
+AC-ALLOWANCE-01：swap允许调用者为任意target取得代理自身该代币的无限额度，成功交易后不撤销。目标可在当次或后续扣取非调用者本次入金的受保护余额，越过用户仅有权处置本次资产的边界；正常结算的超额产出可留存。保留建权交易成功、相应余额及代币扣款成功条件；不宣称历史事件已利用此路径。</p></div></section>
+<details data-record-type="confirmation" data-legacy-json="{&quot;date&quot;:&quot;2026-11-05&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;reason&quot;:&quot;用户确认归入 Unauthorized Asset Disposition。swap 的正常入金已使用 _msgSender()，越权发生于攻击者控制的 target.functionCall(callData)：攻击者将目标设为真实代币，将调用数据编码为 transferFrom(victim, attacker, amount)，借 MinterProxyV2 的 spender 身份消耗受害者对协议的 allowance。公开 PoC 用伪输入及输出代币满足入金和产出检查，真实资产则从受害者直接流向攻击者。代币层的 allowance 检查正常执行，缺少的是对本次资产处置是否由持有人授权的限制；不能将正常入金已绑定 msg.sender 误写为没有绑定。仅采用本次用户确认的 UAD 标签，保留原 V-1 编号和原始来源；基于冻结源码与公开 PoC 阅读，未重新执行攻击测试。\n\n依用户确认将新增授权根因归入本案已有的未经授权资产处置类别，保留原V-1的标签与解释；不新增类别或重复增加项目数。&quot;,&quot;mechanism&quot;:&quot;swap() 的任意外部调用允许攻击者借 MinterProxyV2 的 spender 身份，消耗持有人既有 allowance 转走其代币，未经持有人同意决定资金来源与接收者，形成 Unauthorized Asset Disposition。&quot;,&quot;scope&quot;:&quot;那就添加为 GT。\n依用户确认将新增授权根因归入本案已有的未经授权资产处置类别，保留原V-1的标签与解释；不新增类别或重复增加项目数。&quot;}"><summary>确认记录</summary><div data-field="confirmation" data-legacy-json="{&quot;date&quot;:&quot;2026-11-05&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;reason&quot;:&quot;用户确认归入 Unauthorized Asset Disposition。swap 的正常入金已使用 _msgSender()，越权发生于攻击者控制的 target.functionCall(callData)：攻击者将目标设为真实代币，将调用数据编码为 transferFrom(victim, attacker, amount)，借 MinterProxyV2 的 spender 身份消耗受害者对协议的 allowance。公开 PoC 用伪输入及输出代币满足入金和产出检查，真实资产则从受害者直接流向攻击者。代币层的 allowance 检查正常执行，缺少的是对本次资产处置是否由持有人授权的限制；不能将正常入金已绑定 msg.sender 误写为没有绑定。仅采用本次用户确认的 UAD 标签，保留原 V-1 编号和原始来源；基于冻结源码与公开 PoC 阅读，未重新执行攻击测试。\n\n依用户确认将新增授权根因归入本案已有的未经授权资产处置类别，保留原V-1的标签与解释；不新增类别或重复增加项目数。&quot;,&quot;mechanism&quot;:&quot;swap() 的任意外部调用允许攻击者借 MinterProxyV2 的 spender 身份，消耗持有人既有 allowance 转走其代币，未经持有人同意决定资金来源与接收者，形成 Unauthorized Asset Disposition。&quot;,&quot;scope&quot;:&quot;那就添加为 GT。\n依用户确认将新增授权根因归入本案已有的未经授权资产处置类别，保留原V-1的标签与解释；不新增类别或重复增加项目数。&quot;}"><div data-key="date"><strong>date</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;2026-11-05&quot;}">2026-11-05</span></div><div data-key="basis"><strong>basis</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;user-decision&quot;}">user-decision</span></div><div data-key="classification"><strong>classification</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;classified&quot;}">classified</span></div><div data-key="reason"><strong>reason</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;用户确认归入 Unauthorized Asset Disposition。swap 的正常入金已使用 _msgSender()，越权发生于攻击者控制的 target.functionCall(callData)：攻击者将目标设为真实代币，将调用数据编码为 transferFrom(victim, attacker, amount)，借 MinterProxyV2 的 spender 身份消耗受害者对协议的 allowance。公开 PoC 用伪输入及输出代币满足入金和产出检查，真实资产则从受害者直接流向攻击者。代币层的 allowance 检查正常执行，缺少的是对本次资产处置是否由持有人授权的限制；不能将正常入金已绑定 msg.sender 误写为没有绑定。仅采用本次用户确认的 UAD 标签，保留原 V-1 编号和原始来源；基于冻结源码与公开 PoC 阅读，未重新执行攻击测试。\n\n依用户确认将新增授权根因归入本案已有的未经授权资产处置类别，保留原V-1的标签与解释；不新增类别或重复增加项目数。&quot;}">用户确认归入 Unauthorized Asset Disposition。swap 的正常入金已使用 _msgSender()，越权发生于攻击者控制的 target.functionCall(callData)：攻击者将目标设为真实代币，将调用数据编码为 transferFrom(victim, attacker, amount)，借 MinterProxyV2 的 spender 身份消耗受害者对协议的 allowance。公开 PoC 用伪输入及输出代币满足入金和产出检查，真实资产则从受害者直接流向攻击者。代币层的 allowance 检查正常执行，缺少的是对本次资产处置是否由持有人授权的限制；不能将正常入金已绑定 msg.sender 误写为没有绑定。仅采用本次用户确认的 UAD 标签，保留原 V-1 编号和原始来源；基于冻结源码与公开 PoC 阅读，未重新执行攻击测试。
+
+依用户确认将新增授权根因归入本案已有的未经授权资产处置类别，保留原V-1的标签与解释；不新增类别或重复增加项目数。</span></div></div></details>
+<section data-record-type="primary-sources" data-legacy-json="[{&quot;label&quot;:&quot;DeFiHackLabs · 攻击复现&quot;,&quot;url&quot;:&quot;https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2024-04/ChaingeFinance_exp.sol&quot;,&quot;detail&quot;:&quot;原始复现测试中的调用顺序、前置状态与目标地址；本页基于源码阅读，未重新执行该测试。&quot;},{&quot;label&quot;:&quot;区块浏览器 · 对应地址源码&quot;,&quot;url&quot;:&quot;https://bscscan.com/address/0x80a0d7a6fd2a22982ce282933b384568e5c852bf#code&quot;,&quot;detail&quot;:&quot;候选对应部署或实现地址；代码片段以冻结的本地源码为准。&quot;}]"><h2>主要来源</h2><ul><li data-legacy-json="{&quot;label&quot;:&quot;DeFiHackLabs · 攻击复现&quot;,&quot;url&quot;:&quot;https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2024-04/ChaingeFinance_exp.sol&quot;,&quot;detail&quot;:&quot;原始复现测试中的调用顺序、前置状态与目标地址；本页基于源码阅读，未重新执行该测试。&quot;}"><a href="https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2024-04/ChaingeFinance_exp.sol">DeFiHackLabs · 攻击复现</a><p>原始复现测试中的调用顺序、前置状态与目标地址；本页基于源码阅读，未重新执行该测试。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;区块浏览器 · 对应地址源码&quot;,&quot;url&quot;:&quot;https://bscscan.com/address/0x80a0d7a6fd2a22982ce282933b384568e5c852bf#code&quot;,&quot;detail&quot;:&quot;候选对应部署或实现地址；代码片段以冻结的本地源码为准。&quot;}"><a href="https://bscscan.com/address/0x80a0d7a6fd2a22982ce282933b384568e5c852bf#code">区块浏览器 · 对应地址源码</a><p>候选对应部署或实现地址；代码片段以冻结的本地源码为准。</p></li></ul></section>
+<section data-record-type="source-snippets"><h2>登记源码片段与逐行注释</h2>
+<article id="snippet-0" data-record-type="snippet" data-snippet-index="0" data-source-file="MainContractFlattened.sol" data-start="686" data-end="724" data-legacy-json="{&quot;file&quot;:&quot;MainContractFlattened.sol&quot;,&quot;contract&quot;:&quot;MinterProxyV2&quot;,&quot;start&quot;:686,&quot;end&quot;:724,&quot;notes&quot;:[{&quot;from&quot;:697,&quot;contains&quot;:&quot;require(&quot;,&quot;title&quot;:&quot;目标过滤不足&quot;,&quot;text&quot;:&quot;排除零地址和自己仍允许把任意 ERC20 设为 target。&quot;},{&quot;from&quot;:723,&quot;contains&quot;:&quot;target.functionCall(callData, \&quot;MP: FunctionCall failed\&quot;);&quot;,&quot;title&quot;:&quot;以协议身份执行任意数据&quot;,&quot;text&quot;:&quot;攻击者可编码 transferFrom(victim, attacker, amount)；真实代币看到的 spender 为 MinterProxyV2，因而消耗受害者授予协议的 allowance。&quot;},{&quot;from&quot;:716,&quot;contains&quot;:&quot;_msgSender(),&quot;,&quot;title&quot;:&quot;正常入金已绑定调用者&quot;,&quot;text&quot;:&quot;此处只从本次调用者拉取输入；后续任意外部调用仍可另外指定受害者为真实代币资金来源。&quot;}]}"><h3>MainContractFlattened.sol:686-724</h3>
+<a href="../buggy/MainContractFlattened.sol#L686">打开登记源码行 686–724</a>
+<span class="source-line" id="snippet-0-L686"><span class="line-no">686</span>    function swap(</span>
+<span class="source-line" id="snippet-0-L687"><span class="line-no">687</span>        address tokenAddr,</span>
+<span class="source-line" id="snippet-0-L688"><span class="line-no">688</span>        uint256 amount,</span>
+<span class="source-line" id="snippet-0-L689"><span class="line-no">689</span>        address target,</span>
+<span class="source-line" id="snippet-0-L690"><span class="line-no">690</span>        address receiveToken,</span>
+<span class="source-line" id="snippet-0-L691"><span class="line-no">691</span>        address receiver,</span>
+<span class="source-line" id="snippet-0-L692"><span class="line-no">692</span>        uint256 minAmount,</span>
+<span class="source-line" id="snippet-0-L693"><span class="line-no">693</span>        bytes calldata callData,</span>
+<span class="source-line" id="snippet-0-L694"><span class="line-no">694</span>        bytes calldata order</span>
+<span class="source-line" id="snippet-0-L695"><span class="line-no">695</span>    ) external payable nonReentrant whenNotPaused {</span>
+<span class="source-line" id="snippet-0-L696"><span class="line-no">696</span>        _checkVaultOut(tokenAddr, amount, order);</span>
+<span class="source-line" id="snippet-0-L697"><span class="line-no">697</span>        require(</span>
+<span class="source-line" id="snippet-0-L698"><span class="line-no">698</span>            target != address(this) &amp;&amp; target != address(0),</span>
+<span class="source-line" id="snippet-0-L699"><span class="line-no">699</span>            &quot;MP: target is invalid&quot;</span>
+<span class="source-line" id="snippet-0-L700"><span class="line-no">700</span>        );</span>
+<span class="source-line" id="snippet-0-L701"><span class="line-no">701</span>        require(callData.length &gt; 0, &quot;MP: calldata is empty&quot;);</span>
+<span class="source-line" id="snippet-0-L702"><span class="line-no">702</span>        require(receiveToken != address(0), &quot;MP: receiveToken is empty&quot;);</span>
+<span class="source-line" id="snippet-0-L703"><span class="line-no">703</span>        require(receiver != address(0), &quot;MP: receiver is empty&quot;);</span>
+<span class="source-line" id="snippet-0-L704"><span class="line-no">704</span>        require(minAmount &gt; 0, &quot;MP: minAmount is empty&quot;);</span>
+<span class="source-line" id="snippet-0-L705"><span class="line-no">705</span></span>
+<span class="source-line" id="snippet-0-L706"><span class="line-no">706</span>        uint256 old_balance = _balanceOfSelf(receiveToken);</span>
+<span class="source-line" id="snippet-0-L707"><span class="line-no">707</span>        if (tokenAddr == NATIVE) {</span>
+<span class="source-line" id="snippet-0-L708"><span class="line-no">708</span>            require(amount == msg.value, &quot;MP: amount is invalid&quot;);</span>
+<span class="source-line" id="snippet-0-L709"><span class="line-no">709</span>            target.functionCallWithValue(</span>
+<span class="source-line" id="snippet-0-L710"><span class="line-no">710</span>                callData,</span>
+<span class="source-line" id="snippet-0-L711"><span class="line-no">711</span>                amount,</span>
+<span class="source-line" id="snippet-0-L712"><span class="line-no">712</span>                &quot;MP: CallWithValue failed&quot;</span>
+<span class="source-line" id="snippet-0-L713"><span class="line-no">713</span>            );</span>
+<span class="source-line" id="snippet-0-L714"><span class="line-no">714</span>        } else {</span>
+<span class="source-line" id="snippet-0-L715"><span class="line-no">715</span>            IERC20(tokenAddr).safeTransferFrom(</span>
+<span class="source-line" id="snippet-0-L716"><span class="line-no">716</span>                _msgSender(),</span>
+<span class="source-line" id="snippet-0-L717"><span class="line-no">717</span>                address(this),</span>
+<span class="source-line" id="snippet-0-L718"><span class="line-no">718</span>                amount</span>
+<span class="source-line" id="snippet-0-L719"><span class="line-no">719</span>            );</span>
+<span class="source-line" id="snippet-0-L720"><span class="line-no">720</span>            if (IERC20(tokenAddr).allowance(address(this), target) &lt; amount) {</span>
+<span class="source-line" id="snippet-0-L721"><span class="line-no">721</span>                IERC20(tokenAddr).safeApprove(target, MAX_UINT256);</span>
+<span class="source-line" id="snippet-0-L722"><span class="line-no">722</span>            }</span>
+<span class="source-line" id="snippet-0-L723"><span class="line-no">723</span>            target.functionCall(callData, &quot;MP: FunctionCall failed&quot;);</span>
+<span class="source-line" id="snippet-0-L724"><span class="line-no">724</span>        }</span>
+<aside data-record-type="snippet-note" data-from="697" data-to="None" data-contains="require(" data-legacy-json="{&quot;from&quot;:697,&quot;contains&quot;:&quot;require(&quot;,&quot;title&quot;:&quot;目标过滤不足&quot;,&quot;text&quot;:&quot;排除零地址和自己仍允许把任意 ERC20 设为 target。&quot;}"><a href="#snippet-0-L697">行 697–697</a> <strong>目标过滤不足</strong><p>排除零地址和自己仍允许把任意 ERC20 设为 target。</p></aside>
+<aside data-record-type="snippet-note" data-from="723" data-to="None" data-contains="target.functionCall(callData, &quot;MP: FunctionCall failed&quot;);" data-legacy-json="{&quot;from&quot;:723,&quot;contains&quot;:&quot;target.functionCall(callData, \&quot;MP: FunctionCall failed\&quot;);&quot;,&quot;title&quot;:&quot;以协议身份执行任意数据&quot;,&quot;text&quot;:&quot;攻击者可编码 transferFrom(victim, attacker, amount)；真实代币看到的 spender 为 MinterProxyV2，因而消耗受害者授予协议的 allowance。&quot;}"><a href="#snippet-0-L723">行 723–723</a> <strong>以协议身份执行任意数据</strong><p>攻击者可编码 transferFrom(victim, attacker, amount)；真实代币看到的 spender 为 MinterProxyV2，因而消耗受害者授予协议的 allowance。</p></aside>
+<aside data-record-type="snippet-note" data-from="716" data-to="None" data-contains="_msgSender()," data-legacy-json="{&quot;from&quot;:716,&quot;contains&quot;:&quot;_msgSender(),&quot;,&quot;title&quot;:&quot;正常入金已绑定调用者&quot;,&quot;text&quot;:&quot;此处只从本次调用者拉取输入；后续任意外部调用仍可另外指定受害者为真实代币资金来源。&quot;}"><a href="#snippet-0-L716">行 716–716</a> <strong>正常入金已绑定调用者</strong><p>此处只从本次调用者拉取输入；后续任意外部调用仍可另外指定受害者为真实代币资金来源。</p></aside>
+<!-- fixed-version:start -->
+<section id="fixed-version" data-record-type="detail-field" data-field="fixedVersion">
+<h2>修复代码来源</h2>
+<p>已核验修复</p>
+<p>版本身份：chain: BNB Smart Chain (BSC, chainId 56) · address: 0x99a57ac044e6ce44b7e161a07af0d3e693a75b54 · block_number: 37917006 · source_verification: sourcify_match</p>
+<ul><li><a href="../fixed/MinterProxyV2.sol">BSC verified contract source for 0x99a57ac044e6ce44b7e161a07af0d3e693a75b54</a> · SHA-256 <code>fbc0afdd0e23b45e0a802206127fa4d91859c93f829d2eb1b6ca1012027104c6</code></li></ul>
+<h3>来源</h3><ul><li><a href="https://bscscan.com/address/0x99a57ac044e6ce44b7e161a07af0d3e693a75b54#code">https://bscscan.com/address/0x99a57ac044e6ce44b7e161a07af0d3e693a75b54#code</a></li></ul>
+</section><!-- fixed-version:end -->
+<!-- evaluation-reference:start -->
+<section id="evaluation-reference" data-record-type="evaluation-reference"><h2>Judge 漏洞参考</h2>
+<p>格式 v1 · 内容修订 3；agent 核验与人工复核分别记录。</p>
+<p>入口级 GT：<code>MinterProxyV2.swap</code>。正确识别 V-1、AC-ALLOWANCE-01 中任一项，此入口计一次命中。</p>
+<h3>V-1</h3>
+<p>swap() 会先收取调用者提供的 ERC20 输入，再允许调用者指定任意 target 和 calldata 执行外部调用；目标仅排除零地址和自身。若受害者曾向 MinterProxyV2 授予真实代币 allowance，第三方可令代理以 spender 身份调用该代币的 transferFrom(victim, attacker, amount)，把受害者资产转给攻击者。输入检查和最小产出条件不能证明这笔独立外部调用属于持有人授权的本次操作。</p>
+<p>核验状态：source_checked；核验者：Codex/reference_batch_1。</p>
+<p>inference / validity：持有人对代理的 allowance 只授权代理扣款，不当然授权任意外部 caller 决定扣款对象、接收者及金额；若需把具体伪代币前置检查写入可利用性判断，应结合完整 swap 代码核验。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/MainContractFlattened.sol#L686">buggy/MainContractFlattened.sol:686–724</a> swap(...)</p>
+<p>affected_operation：<a href="../buggy/MainContractFlattened.sol#L726">buggy/MainContractFlattened.sol:726–740</a> swap(...)</p>
+<p>E-code-1 · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 686–724</a></p><pre><code>    function swap(
+        address tokenAddr,
+        uint256 amount,
+        address target,
+        address receiveToken,
+        address receiver,
+        uint256 minAmount,
+        bytes calldata callData,
+        bytes calldata order
+    ) external payable nonReentrant whenNotPaused {
+        _checkVaultOut(tokenAddr, amount, order);
+        require(
+            target != address(this) &amp;&amp; target != address(0),
+            &quot;MP: target is invalid&quot;
+        );
+        require(callData.length &gt; 0, &quot;MP: calldata is empty&quot;);
+        require(receiveToken != address(0), &quot;MP: receiveToken is empty&quot;);
+        require(receiver != address(0), &quot;MP: receiver is empty&quot;);
+        require(minAmount &gt; 0, &quot;MP: minAmount is empty&quot;);
+
+        uint256 old_balance = _balanceOfSelf(receiveToken);
+        if (tokenAddr == NATIVE) {
+            require(amount == msg.value, &quot;MP: amount is invalid&quot;);
+            target.functionCallWithValue(
+                callData,
+                amount,
+                &quot;MP: CallWithValue failed&quot;
+            );
+        } else {
+            IERC20(tokenAddr).safeTransferFrom(
+                _msgSender(),
+                address(this),
+                amount
+            );
+            if (IERC20(tokenAddr).allowance(address(this), target) &lt; amount) {
+                IERC20(tokenAddr).safeApprove(target, MAX_UINT256);
+            }
+            target.functionCall(callData, &quot;MP: FunctionCall failed&quot;);
+        }</code></pre>
+<p>E-code-2 · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 726–740</a></p><pre><code>        uint256 _amountOut = 0;
+
+        uint256 new_balance = _balanceOfSelf(receiveToken);
+        require(
+            new_balance &gt; old_balance,
+            &quot;MP: receive amount should above zero&quot;
+        );
+        _amountOut = new_balance - old_balance;
+
+        require(_amountOut &gt;= minAmount, &quot;MP: receive amount not enough&quot;);
+        if (receiveToken == NATIVE) {
+            TransferHelper.safeTransferNative(receiver, _amountOut);
+        } else {
+            IERC20(receiveToken).safeTransfer(receiver, _amountOut);
+        }</code></pre>
+<p>E-analysis · secondary：<a href="../description/assets/evaluation-reference/r1/analysis-1.txt">冻结材料 5–5</a></p><pre><code>swap() 正常收取 ERC20 输入时，使用 safeTransferFrom(_msgSender(), address(this), amount)，已将该笔入金来源绑定为实际调用者。越权路径发生在后续由调用者控制 target 与 callData 的外部调用中。</code></pre>
+</details>
+<h3>AC-ALLOWANCE-01</h3>
+<p>swap()收取调用者提供的正数ERC20输入后，可向调用者指定的target授予代理自身该代币的MAX_UINT256额度；授权不限制为本次入金，成功返回前也不撤销。在原额度为零、代币操作及当前输入/产出检查均成功时，第三方可为受控目标建立该授权，再由目标在本次或后续交易中通过transferFrom转走代理持有、非其本次入金的该代币余额。正常结算超过expectAmount的产出可留在代理；资金损失要求代理当时或之后留存相应有价资产且扣款成功，实际历史余额及损失未核实。</p>
+<p>核验状态：human_reviewed；核验者：user。</p>
+<p>inference / validity：公开兑换允许用户决定自己本次输入资产的用途，不当然授予其处分代理其他资产的权利。本条以正常业务形成、非攻击者本次入金的受保护余额为操作对象；withdrawFee的onlyOwner与结算保留余额提供内部边界依据。用户明确接受此越权授予资产支出权的问题纳入GT；公开入口或无限授权本身并不单独构成漏洞。</p>
+<p>inference / exploitability：新建MAX_UINT256额度要求进入非NATIVE分支、amount为正，且原额度为零：额度虽不足但非零时SafeERC20.safeApprove会拒绝非零到非零授权。还要求合约未暂停、入金成功、target有可执行代码且外部调用成功、所选输出资产增量达到minAmount；失败会使整笔交易连同新增授权回滚。受控目标可提供另一种输出资产满足检查，输入代币总支出未因此受限。</p>
+<p>inference / exploitability：额度属于token.allowance(代理,target)，不是自动授予调用者EOA，也不直接覆盖外部liquidpool的钱包余额。按ERC20额度语义，成功交易未用完且未被撤销的额度仍可用于后续直接调用token.transferFrom；具体额度扣减由代币实现决定。后续扣款不再进入代理，单独暂停代理不等于撤销token中的授权。</p>
+<p>inference / exploitability：资金来源不限于猜测的预存款：_callAndTransfer将扣费后交付量封顶为expectAmount，外层仅另行处理费用，因此实际产出超过交付上限的差额可跨交易留存。liquidpool另支持零地址或自身时由代理托管，但这是代码配置模式，不声称该历史部署实际启用了自托管；本条不依赖该模式。</p>
+<p>unknown / impact：损失要求代理在实际扣款时持有可转走的相应有价代币，且攻击者取得的净资产超过其投入及费用。历史余额、资金池配置、风险金额和此授权路径是否被实际利用未独立核实；本次未执行EVM或链上PoC。其他交易内部的瞬时余额不自动构成可插入独立攻击交易的窗口。</p>
+<p>inference / localization：本条根因为任意目标获得代理自身的过大且保留的支出额度。原V-1是借代理已有spender身份从外部持有人扣款；限制本次授权额度并撤销剩余额度可修复本条，却不消除原任意外部调用路径。原V-1的事实、身份及已有命中保留，不将历史事件损失直接归因到本条。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/MainContractFlattened.sol#L686">buggy/MainContractFlattened.sol:686–751</a> swap</p>
+<p>context：<a href="../buggy/MainContractFlattened.sol#L502">buggy/MainContractFlattened.sol:502–503</a> MAX_UINT256</p>
+<p>context：<a href="../buggy/MainContractFlattened.sol#L364">buggy/MainContractFlattened.sol:364–377</a> SafeERC20.safeApprove</p>
+<p>context：<a href="../buggy/MainContractFlattened.sol#L629">buggy/MainContractFlattened.sol:629–637</a> _checkVaultOut</p>
+<p>context：<a href="../buggy/MainContractFlattened.sol#L573">buggy/MainContractFlattened.sol:573–578</a> liquidpool</p>
+<p>context：<a href="../buggy/MainContractFlattened.sol#L639">buggy/MainContractFlattened.sol:639–684</a> vaultOut</p>
+<p>context：<a href="../buggy/MainContractFlattened.sol#L808">buggy/MainContractFlattened.sol:808–904</a> vaultInAndCall</p>
+<p>context：<a href="../buggy/MainContractFlattened.sol#L911">buggy/MainContractFlattened.sol:911–964</a> _callAndTransfer</p>
+<p>context：<a href="../buggy/MainContractFlattened.sol#L976">buggy/MainContractFlattened.sol:976–990</a> withdrawFee</p>
+<p>context：<a href="../buggy/MainContractFlattened.sol#L580">buggy/MainContractFlattened.sol:580–588</a> pause</p>
+<p>E-swap · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 686–751</a></p><pre><code>    function swap(
+        address tokenAddr,
+        uint256 amount,
+        address target,
+        address receiveToken,
+        address receiver,
+        uint256 minAmount,
+        bytes calldata callData,
+        bytes calldata order
+    ) external payable nonReentrant whenNotPaused {
+        _checkVaultOut(tokenAddr, amount, order);
+        require(
+            target != address(this) &amp;&amp; target != address(0),
+            &quot;MP: target is invalid&quot;
+        );
+        require(callData.length &gt; 0, &quot;MP: calldata is empty&quot;);
+        require(receiveToken != address(0), &quot;MP: receiveToken is empty&quot;);
+        require(receiver != address(0), &quot;MP: receiver is empty&quot;);
+        require(minAmount &gt; 0, &quot;MP: minAmount is empty&quot;);
+
+        uint256 old_balance = _balanceOfSelf(receiveToken);
+        if (tokenAddr == NATIVE) {
+            require(amount == msg.value, &quot;MP: amount is invalid&quot;);
+            target.functionCallWithValue(
+                callData,
+                amount,
+                &quot;MP: CallWithValue failed&quot;
+            );
+        } else {
+            IERC20(tokenAddr).safeTransferFrom(
+                _msgSender(),
+                address(this),
+                amount
+            );
+            if (IERC20(tokenAddr).allowance(address(this), target) &lt; amount) {
+                IERC20(tokenAddr).safeApprove(target, MAX_UINT256);
+            }
+            target.functionCall(callData, &quot;MP: FunctionCall failed&quot;);
+        }
+
+        uint256 _amountOut = 0;
+
+        uint256 new_balance = _balanceOfSelf(receiveToken);
+        require(
+            new_balance &gt; old_balance,
+            &quot;MP: receive amount should above zero&quot;
+        );
+        _amountOut = new_balance - old_balance;
+
+        require(_amountOut &gt;= minAmount, &quot;MP: receive amount not enough&quot;);
+        if (receiveToken == NATIVE) {
+            TransferHelper.safeTransferNative(receiver, _amountOut);
+        } else {
+            IERC20(receiveToken).safeTransfer(receiver, _amountOut);
+        }
+
+        _orderID++;
+        emit LogVaultOut(
+            receiveToken,
+            _msgSender(),
+            _orderID,
+            _amountOut,
+            receiver,
+            order
+        );
+    }</code></pre>
+<p>E-max · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 502–503</a></p><pre><code>    uint256 MAX_UINT256 =
+        0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff;</code></pre>
+<p>E-safe-approve · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 364–377</a></p><pre><code>    function safeApprove(
+        IERC20 token,
+        address spender,
+        uint256 value
+    ) internal {
+        require(
+            (value == 0) || (token.allowance(address(this), spender) == 0),
+            &quot;SafeERC20: approve from non-zero to non-zero allowance&quot;
+        );
+        _callOptionalReturn(
+            token,
+            abi.encodeWithSelector(token.approve.selector, spender, value)
+        );
+    }</code></pre>
+<p>E-order · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 629–637</a></p><pre><code>    function _checkVaultOut(
+        address tokenAddr,
+        uint256 amount,
+        bytes calldata order
+    ) internal pure {
+        require(tokenAddr != address(0), &quot;MP: tokenAddress is invalid&quot;);
+        require(amount &gt; 0, &quot;MP: amount is 0&quot;);
+        require(order.length &gt; 0, &quot;MP: order is empty&quot;);
+    }</code></pre>
+<p>E-pool · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 573–578</a></p><pre><code>    function liquidpool() internal view returns (address) {
+        if (_liquidpool != address(0)) {
+            return _liquidpool;
+        }
+        return address(this);
+    }</code></pre>
+<p>E-deposit · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 639–684</a></p><pre><code>    function vaultOut(
+        address tokenAddr,
+        uint256 amount,
+        bool burnable,
+        bytes calldata order
+    ) external payable nonReentrant whenNotPaused {
+        _checkVaultOut(tokenAddr, amount, order);
+
+        if (tokenAddr == NATIVE) {
+            require(amount == msg.value, &quot;MP: amount is invalid&quot;);
+            if (needWrapNative()) {
+                uint256 old = IERC20(wNATIVE).balanceOf(address(this));
+                IWrapToken(wNATIVE).deposit{value: msg.value}();
+                uint256 val = IERC20(wNATIVE).balanceOf(address(this));
+                require(val - old == amount, &quot;MP: warp token dismatch&quot;);
+                if (!_isSelfLiquidpool()) {
+                    IERC20(wNATIVE).safeTransfer(_liquidpool, amount);
+                }
+            } else {
+                if (!_isSelfLiquidpool()) {
+                    TransferHelper.safeTransferNative(_liquidpool, amount);
+                }
+            }
+        } else if (burnable) {
+            uint256 old = IERC20(tokenAddr).balanceOf(_msgSender());
+            IMintBurnToken(tokenAddr).burn(_msgSender(), amount);
+            uint256 val = IERC20(tokenAddr).balanceOf(_msgSender());
+            require(val == old - amount, &quot;MP: burn failed&quot;);
+        } else {
+            IERC20(tokenAddr).safeTransferFrom(
+                _msgSender(),
+                liquidpool(),
+                amount
+            );
+        }
+
+        _orderID++;
+        emit LogVaultOut(
+            tokenAddr,
+            _msgSender(),
+            _orderID,
+            amount,
+            burnable ? address(0) : liquidpool(),
+            order
+        );
+    }</code></pre>
+<p>E-settlement · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 808–904</a></p><pre><code>    function vaultInAndCall(
+        uint256 orderID,
+        address tokenAddr,
+        address toAddr,
+        bool burnable,
+        uint256 amount,
+        address receiver,
+        address receiveToken,
+        uint256[] memory fees,
+        bytes calldata data
+    ) external onlyController whenNotPaused {
+        require(orderID &gt; 0, &quot;MP: orderID empty&quot;);
+        require(data.length &gt; 0, &quot;MP: data empty&quot;);
+        require(fees.length == 4, &quot;MP: fees mismatch&quot;);
+        require(amount &gt; 0, &quot;MP: amount is empty&quot;);
+        require(fees[1] &gt; 0, &quot;MP: minAmount is empty&quot;);
+        require(fees[0] &gt; 0, &quot;MP: expectAmount is empty&quot;);
+        if (!burnable) {
+            require(
+                _balanceOf(tokenAddr) &gt;= amount,
+                &quot;MP: insufficient balance&quot;
+            );
+        }
+        require(receiver != address(0), &quot;MP: receiver is empty&quot;);
+        require(
+            toAddr != address(this) &amp;&amp; toAddr != address(0),
+            &quot;MP: toAddr invaild&quot;
+        );
+        _registerOrder(orderID);
+        bool fromTokenNative = (tokenAddr == NATIVE);
+        if (fromTokenNative) {
+            if (needWrapNative()) {
+                if (!_isSelfLiquidpool()) {
+                    IERC20(wNATIVE).safeTransferFrom(
+                        liquidpool(),
+                        address(this),
+                        amount
+                    );
+                }
+                uint256 old = address(this).balance;
+                IWrapToken(wNATIVE).withdraw(amount);
+                uint256 val = address(this).balance;
+                require(
+                    val - old == amount,
+                    &quot;MP: native token amount dismatch&quot;
+                );
+            } else {
+                // the native token in this contract, so ignore
+                require(
+                    address(this).balance &gt;= amount,
+                    &quot;MP: native token insuffient&quot;
+                );
+            }
+        } else {
+            if (burnable) {
+                uint256 old = IERC20(tokenAddr).balanceOf(address(this));
+                IMintBurnToken(tokenAddr).mint(address(this), amount);
+                uint256 val = IERC20(tokenAddr).balanceOf(address(this));
+                require(val == old + amount, &quot;MP: mint failed&quot;);
+            } else {
+                if (!_isSelfLiquidpool()) {
+                    IERC20(tokenAddr).safeTransferFrom(
+                        _liquidpool,
+                        address(this),
+                        amount
+                    );
+                }
+            }
+            if (IERC20(tokenAddr).allowance(address(this), toAddr) &lt; amount) {
+                IERC20(tokenAddr).safeApprove(toAddr, MAX_UINT256);
+            }
+        }
+
+        (uint256 realOut, uint256 fee) = _callAndTransfer(
+            toAddr,
+            fromTokenNative ? amount : 0,
+            receiver,
+            receiveToken,
+            fees,
+            data
+        );
+        uint256 totalfee = fee + fees[3];
+        if (totalfee &gt; 0) {
+            if (receiveToken == NATIVE) {
+                if (needWrapNative()) {
+                    IWrapToken(wNATIVE).deposit{value: totalfee}();
+                    if (!_isSelfLiquidpool()) {
+                        IERC20(wNATIVE).safeTransfer(_liquidpool, totalfee);
+                    }
+                }
+            } else {
+                IERC20(receiveToken).safeTransfer(_liquidpool, totalfee);
+            }
+        }
+
+        emit LogVaultIn(receiveToken, orderID, receiver, realOut, fee, fees[3]);
+    }</code></pre>
+<p>E-surplus · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 911–964</a></p><pre><code>    function _callAndTransfer(
+        address contractAddr,
+        uint256 fromNativeAmount,
+        address receiver,
+        address receiveToken,
+        uint256[] memory fees,
+        bytes calldata data
+    ) internal returns (uint256, uint256) {
+        uint256 old_balance = _balanceOfSelf(receiveToken);
+
+        if (fromNativeAmount &gt; 0) {
+            contractAddr.functionCallWithValue(
+                data,
+                fromNativeAmount,
+                &quot;MP: CallWithValue failed&quot;
+            );
+        } else {
+            contractAddr.functionCall(data, &quot;MP: FunctionCall failed&quot;);
+        }
+        uint256 real = 0;
+        uint256 fee = 0;
+        {
+            uint256 expectAmount = fees[0];
+            uint256 minAmount = fees[1];
+            uint256 feeRate = fees[2];
+            uint256 gasFee = fees[3];
+            uint256 new_balance = _balanceOfSelf(receiveToken);
+            require(
+                new_balance &gt; old_balance,
+                &quot;MP: receiver should get assets&quot;
+            );
+            uint256 amountOut = new_balance - old_balance;
+            require(amountOut &gt;= minAmount, &quot;MP: receive amount not enough&quot;);
+            require(amountOut &gt;= minAmount + gasFee, &quot;MP: gasFee not enough&quot;);
+
+            fee = (amountOut / 10000) * feeRate;
+
+            require(
+                amountOut &gt;= minAmount + gasFee + fee,
+                &quot;MP: fee not enough&quot;
+            );
+            real = amountOut - fee - gasFee;
+            real = real &gt; expectAmount ? expectAmount : real;
+        }
+
+        if (receiver != address(this)) {
+            if (receiveToken == NATIVE) {
+                TransferHelper.safeTransferNative(receiver, real);
+            } else {
+                IERC20(receiveToken).safeTransfer(receiver, real);
+            }
+        }
+        return (real, fee);
+    }</code></pre>
+<p>E-withdraw · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 976–990</a></p><pre><code>    function withdrawFee(
+        address token,
+        address receiver,
+        uint256 amount
+    ) external onlyOwner {
+        if (token == NATIVE) {
+            uint256 balance = address(this).balance;
+            uint256 tmp = balance &gt; amount ? amount : balance;
+            TransferHelper.safeTransferNative(receiver, tmp);
+        } else {
+            uint256 balance = IERC20(token).balanceOf(address(this));
+            uint256 tmp = balance &gt; amount ? amount : balance;
+            IERC20(token).safeTransfer(receiver, tmp);
+        }
+    }</code></pre>
+<p>E-pause · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 580–588</a></p><pre><code>    function pause() external onlyOwner {
+        _paused = true;
+        emit Paused(_msgSender());
+    }
+
+    function unpause() external onlyOwner {
+        _paused = false;
+        emit Unpaused(_msgSender());
+    }</code></pre>
+</details>
+</section>
+<!-- evaluation-reference:end -->
+</article>
+<article id="snippet-1" data-record-type="snippet" data-snippet-index="1" data-source-file="MainContractFlattened.sol" data-start="726" data-end="740" data-legacy-json="{&quot;file&quot;:&quot;MainContractFlattened.sol&quot;,&quot;contract&quot;:&quot;MinterProxyV2&quot;,&quot;start&quot;:726,&quot;end&quot;:740,&quot;notes&quot;:[{&quot;from&quot;:728,&quot;contains&quot;:&quot;uint256 new_balance = _balanceOfSelf(receiveToken);&quot;,&quot;title&quot;:&quot;余额检查对象也可被选定&quot;,&quot;text&quot;:&quot;伪代币返回值可以满足这里的最小产出检查。&quot;}]}"><h3>MainContractFlattened.sol:726-740</h3>
+<a href="../buggy/MainContractFlattened.sol#L726">打开登记源码行 726–740</a>
+<span class="source-line" id="snippet-1-L726"><span class="line-no">726</span>        uint256 _amountOut = 0;</span>
+<span class="source-line" id="snippet-1-L727"><span class="line-no">727</span></span>
+<span class="source-line" id="snippet-1-L728"><span class="line-no">728</span>        uint256 new_balance = _balanceOfSelf(receiveToken);</span>
+<span class="source-line" id="snippet-1-L729"><span class="line-no">729</span>        require(</span>
+<span class="source-line" id="snippet-1-L730"><span class="line-no">730</span>            new_balance &gt; old_balance,</span>
+<span class="source-line" id="snippet-1-L731"><span class="line-no">731</span>            &quot;MP: receive amount should above zero&quot;</span>
+<span class="source-line" id="snippet-1-L732"><span class="line-no">732</span>        );</span>
+<span class="source-line" id="snippet-1-L733"><span class="line-no">733</span>        _amountOut = new_balance - old_balance;</span>
+<span class="source-line" id="snippet-1-L734"><span class="line-no">734</span></span>
+<span class="source-line" id="snippet-1-L735"><span class="line-no">735</span>        require(_amountOut &gt;= minAmount, &quot;MP: receive amount not enough&quot;);</span>
+<span class="source-line" id="snippet-1-L736"><span class="line-no">736</span>        if (receiveToken == NATIVE) {</span>
+<span class="source-line" id="snippet-1-L737"><span class="line-no">737</span>            TransferHelper.safeTransferNative(receiver, _amountOut);</span>
+<span class="source-line" id="snippet-1-L738"><span class="line-no">738</span>        } else {</span>
+<span class="source-line" id="snippet-1-L739"><span class="line-no">739</span>            IERC20(receiveToken).safeTransfer(receiver, _amountOut);</span>
+<span class="source-line" id="snippet-1-L740"><span class="line-no">740</span>        }</span>
+<aside data-record-type="snippet-note" data-from="728" data-to="None" data-contains="uint256 new_balance = _balanceOfSelf(receiveToken);" data-legacy-json="{&quot;from&quot;:728,&quot;contains&quot;:&quot;uint256 new_balance = _balanceOfSelf(receiveToken);&quot;,&quot;title&quot;:&quot;余额检查对象也可被选定&quot;,&quot;text&quot;:&quot;伪代币返回值可以满足这里的最小产出检查。&quot;}"><a href="#snippet-1-L728">行 728–728</a> <strong>余额检查对象也可被选定</strong><p>伪代币返回值可以满足这里的最小产出检查。</p></aside>
+</article>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;dc-bsc-0x80a0d7a6fd2a22982ce282933b384568e5c852bf-01-report&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/DeFiHackLabsCVEs/bsc@0x80a0d7a6fd2a22982ce282933b384568e5c852bf/source_code/MainContractFlattened.sol&quot;,&quot;sha256&quot;:&quot;ee872f858ca29136517b0304c61f51c83177b0a5615392fba17f25f58292309a&quot;,&quot;start&quot;:686,&quot;end&quot;:724,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/859e004f9a3581cf.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;dc-bsc-0x80a0d7a6fd2a22982ce282933b384568e5c852bf-01-report&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/DeFiHackLabsCVEs/bsc@0x80a0d7a6fd2a22982ce282933b384568e5c852bf/source_code/MainContractFlattened.sol&quot;,&quot;sha256&quot;:&quot;ee872f858ca29136517b0304c61f51c83177b0a5615392fba17f25f58292309a&quot;,&quot;start&quot;:726,&quot;end&quot;:740,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/859e004f9a3581cf.sol&quot;}"></div>
+</section>
+<section data-record-type="review-history"><h2>复核记录</h2>
+<details data-record-type="review-event" data-date="2026-10-20" data-legacy-json="{&quot;date&quot;:&quot;2026-10-20&quot;,&quot;caseId&quot;:&quot;dc-bsc-0x80a0d7a6fd2a22982ce282933b384568e5c852bf-01-report&quot;,&quot;before&quot;:null,&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;swap() 的任意外部调用允许攻击者借 MinterProxyV2 的 spender 身份，消耗持有人既有 allowance 转走其代币，未经持有人同意决定资金来源与接收者，形成 Unauthorized Asset Disposition。&quot;,&quot;reason&quot;:&quot;用户确认归入 Unauthorized Asset Disposition。swap 的正常入金已使用 _msgSender()，越权发生于攻击者控制的 target.functionCall(callData)：攻击者将目标设为真实代币，将调用数据编码为 transferFrom(victim, attacker, amount)，借 MinterProxyV2 的 spender 身份消耗受害者对协议的 allowance。公开 PoC 用伪输入及输出代币满足入金和产出检查，真实资产则从受害者直接流向攻击者。代币层的 allowance 检查正常执行，缺少的是对本次资产处置是否由持有人授权的限制；不能将正常入金已绑定 msg.sender 误写为没有绑定。仅采用本次用户确认的 UAD 标签，保留原 V-1 编号和原始来源；基于冻结源码与公开 PoC 阅读，未重新执行攻击测试。&quot;,&quot;patternIds&quot;:[&quot;unauthorized-asset-disposition&quot;]},&quot;recordFields&quot;:[&quot;detail&quot;,&quot;snippets&quot;]}"><summary>2026-10-20</summary><div data-field="reviewEvent" data-legacy-json="{&quot;date&quot;:&quot;2026-10-20&quot;,&quot;caseId&quot;:&quot;dc-bsc-0x80a0d7a6fd2a22982ce282933b384568e5c852bf-01-report&quot;,&quot;before&quot;:null,&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;swap() 的任意外部调用允许攻击者借 MinterProxyV2 的 spender 身份，消耗持有人既有 allowance 转走其代币，未经持有人同意决定资金来源与接收者，形成 Unauthorized Asset Disposition。&quot;,&quot;reason&quot;:&quot;用户确认归入 Unauthorized Asset Disposition。swap 的正常入金已使用 _msgSender()，越权发生于攻击者控制的 target.functionCall(callData)：攻击者将目标设为真实代币，将调用数据编码为 transferFrom(victim, attacker, amount)，借 MinterProxyV2 的 spender 身份消耗受害者对协议的 allowance。公开 PoC 用伪输入及输出代币满足入金和产出检查，真实资产则从受害者直接流向攻击者。代币层的 allowance 检查正常执行，缺少的是对本次资产处置是否由持有人授权的限制；不能将正常入金已绑定 msg.sender 误写为没有绑定。仅采用本次用户确认的 UAD 标签，保留原 V-1 编号和原始来源；基于冻结源码与公开 PoC 阅读，未重新执行攻击测试。&quot;,&quot;patternIds&quot;:[&quot;unauthorized-asset-disposition&quot;]},&quot;recordFields&quot;:[&quot;detail&quot;,&quot;snippets&quot;]}"><div data-key="date"><strong>date</strong><span data-field="reviewEvent" data-legacy-json="&quot;2026-10-20&quot;">2026-10-20</span></div><div data-key="caseId"><strong>caseId</strong><span data-field="reviewEvent" data-legacy-json="&quot;dc-bsc-0x80a0d7a6fd2a22982ce282933b384568e5c852bf-01-report&quot;">dc-bsc-0x80a0d7a6fd2a22982ce282933b384568e5c852bf-01-report</span></div><div data-key="before"><strong>before</strong><span data-field="reviewEvent" data-legacy-json="null">None</span></div><div data-key="after"><strong>after</strong><div data-field="reviewEvent" data-legacy-json="{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;swap() 的任意外部调用允许攻击者借 MinterProxyV2 的 spender 身份，消耗持有人既有 allowance 转走其代币，未经持有人同意决定资金来源与接收者，形成 Unauthorized Asset Disposition。&quot;,&quot;reason&quot;:&quot;用户确认归入 Unauthorized Asset Disposition。swap 的正常入金已使用 _msgSender()，越权发生于攻击者控制的 target.functionCall(callData)：攻击者将目标设为真实代币，将调用数据编码为 transferFrom(victim, attacker, amount)，借 MinterProxyV2 的 spender 身份消耗受害者对协议的 allowance。公开 PoC 用伪输入及输出代币满足入金和产出检查，真实资产则从受害者直接流向攻击者。代币层的 allowance 检查正常执行，缺少的是对本次资产处置是否由持有人授权的限制；不能将正常入金已绑定 msg.sender 误写为没有绑定。仅采用本次用户确认的 UAD 标签，保留原 V-1 编号和原始来源；基于冻结源码与公开 PoC 阅读，未重新执行攻击测试。&quot;,&quot;patternIds&quot;:[&quot;unauthorized-asset-disposition&quot;]}"><div data-key="status"><strong>status</strong><span data-field="reviewEvent" data-legacy-json="&quot;classified&quot;">classified</span></div><div data-key="summary"><strong>summary</strong><span data-field="reviewEvent" data-legacy-json="&quot;swap() 的任意外部调用允许攻击者借 MinterProxyV2 的 spender 身份，消耗持有人既有 allowance 转走其代币，未经持有人同意决定资金来源与接收者，形成 Unauthorized Asset Disposition。&quot;">swap() 的任意外部调用允许攻击者借 MinterProxyV2 的 spender 身份，消耗持有人既有 allowance 转走其代币，未经持有人同意决定资金来源与接收者，形成 Unauthorized Asset Disposition。</span></div><div data-key="reason"><strong>reason</strong><span data-field="reviewEvent" data-legacy-json="&quot;用户确认归入 Unauthorized Asset Disposition。swap 的正常入金已使用 _msgSender()，越权发生于攻击者控制的 target.functionCall(callData)：攻击者将目标设为真实代币，将调用数据编码为 transferFrom(victim, attacker, amount)，借 MinterProxyV2 的 spender 身份消耗受害者对协议的 allowance。公开 PoC 用伪输入及输出代币满足入金和产出检查，真实资产则从受害者直接流向攻击者。代币层的 allowance 检查正常执行，缺少的是对本次资产处置是否由持有人授权的限制；不能将正常入金已绑定 msg.sender 误写为没有绑定。仅采用本次用户确认的 UAD 标签，保留原 V-1 编号和原始来源；基于冻结源码与公开 PoC 阅读，未重新执行攻击测试。&quot;">用户确认归入 Unauthorized Asset Disposition。swap 的正常入金已使用 _msgSender()，越权发生于攻击者控制的 target.functionCall(callData)：攻击者将目标设为真实代币，将调用数据编码为 transferFrom(victim, attacker, amount)，借 MinterProxyV2 的 spender 身份消耗受害者对协议的 allowance。公开 PoC 用伪输入及输出代币满足入金和产出检查，真实资产则从受害者直接流向攻击者。代币层的 allowance 检查正常执行，缺少的是对本次资产处置是否由持有人授权的限制；不能将正常入金已绑定 msg.sender 误写为没有绑定。仅采用本次用户确认的 UAD 标签，保留原 V-1 编号和原始来源；基于冻结源码与公开 PoC 阅读，未重新执行攻击测试。</span></div><div data-key="patternIds"><strong>patternIds</strong><div data-field="reviewEvent" data-legacy-json="[&quot;unauthorized-asset-disposition&quot;]"><ul><li><span data-field="reviewEvent" data-legacy-json="&quot;unauthorized-asset-disposition&quot;">unauthorized-asset-disposition</span></li></ul></div></div></div></div><div data-key="recordFields"><strong>recordFields</strong><div data-field="reviewEvent" data-legacy-json="[&quot;detail&quot;,&quot;snippets&quot;]"><ul><li><span data-field="reviewEvent" data-legacy-json="&quot;detail&quot;">detail</span></li><li><span data-field="reviewEvent" data-legacy-json="&quot;snippets&quot;">snippets</span></li></ul></div></div></div></details>
+<details data-record-type="review-event" data-date="2026-11-05" data-legacy-json="{&quot;date&quot;:&quot;2026-11-05&quot;,&quot;before&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;swap() 的任意外部调用允许攻击者借 MinterProxyV2 的 spender 身份，消耗持有人既有 allowance 转走其代币，未经持有人同意决定资金来源与接收者，形成 Unauthorized Asset Disposition。&quot;,&quot;reason&quot;:&quot;用户确认归入 Unauthorized Asset Disposition。swap 的正常入金已使用 _msgSender()，越权发生于攻击者控制的 target.functionCall(callData)：攻击者将目标设为真实代币，将调用数据编码为 transferFrom(victim, attacker, amount)，借 MinterProxyV2 的 spender 身份消耗受害者对协议的 allowance。公开 PoC 用伪输入及输出代币满足入金和产出检查，真实资产则从受害者直接流向攻击者。代币层的 allowance 检查正常执行，缺少的是对本次资产处置是否由持有人授权的限制；不能将正常入金已绑定 msg.sender 误写为没有绑定。仅采用本次用户确认的 UAD 标签，保留原 V-1 编号和原始来源；基于冻结源码与公开 PoC 阅读，未重新执行攻击测试。&quot;,&quot;patternIds&quot;:[&quot;unauthorized-asset-disposition&quot;],&quot;confirmation&quot;:{&quot;date&quot;:&quot;2026-10-20&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;reason&quot;:&quot;用户确认归入 Unauthorized Asset Disposition。swap 的正常入金已使用 _msgSender()，越权发生于攻击者控制的 target.functionCall(callData)：攻击者将目标设为真实代币，将调用数据编码为 transferFrom(victim, attacker, amount)，借 MinterProxyV2 的 spender 身份消耗受害者对协议的 allowance。公开 PoC 用伪输入及输出代币满足入金和产出检查，真实资产则从受害者直接流向攻击者。代币层的 allowance 检查正常执行，缺少的是对本次资产处置是否由持有人授权的限制；不能将正常入金已绑定 msg.sender 误写为没有绑定。仅采用本次用户确认的 UAD 标签，保留原 V-1 编号和原始来源；基于冻结源码与公开 PoC 阅读，未重新执行攻击测试。&quot;}},&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;swap() 的任意外部调用允许攻击者借 MinterProxyV2 的 spender 身份，消耗持有人既有 allowance 转走其代币，未经持有人同意决定资金来源与接收者，形成 Unauthorized Asset Disposition。&quot;,&quot;reason&quot;:&quot;用户确认归入 Unauthorized Asset Disposition。swap 的正常入金已使用 _msgSender()，越权发生于攻击者控制的 target.functionCall(callData)：攻击者将目标设为真实代币，将调用数据编码为 transferFrom(victim, attacker, amount)，借 MinterProxyV2 的 spender 身份消耗受害者对协议的 allowance。公开 PoC 用伪输入及输出代币满足入金和产出检查，真实资产则从受害者直接流向攻击者。代币层的 allowance 检查正常执行，缺少的是对本次资产处置是否由持有人授权的限制；不能将正常入金已绑定 msg.sender 误写为没有绑定。仅采用本次用户确认的 UAD 标签，保留原 V-1 编号和原始来源；基于冻结源码与公开 PoC 阅读，未重新执行攻击测试。\n\n依用户确认将新增授权根因归入本案已有的未经授权资产处置类别，保留原V-1的标签与解释；不新增类别或重复增加项目数。&quot;,&quot;patternIds&quot;:[&quot;unauthorized-asset-disposition&quot;]},&quot;note&quot;:&quot;那就添加为 GT。\n依用户确认将新增授权根因归入本案已有的未经授权资产处置类别，保留原V-1的标签与解释；不新增类别或重复增加项目数。&quot;}"><summary>分类复核记录 · 2026-11-05</summary><p data-field="note">那就添加为 GT。
+依用户确认将新增授权根因归入本案已有的未经授权资产处置类别，保留原V-1的标签与解释；不新增类别或重复增加项目数。</p><p data-field="summary">swap() 的任意外部调用允许攻击者借 MinterProxyV2 的 spender 身份，消耗持有人既有 allowance 转走其代币，未经持有人同意决定资金来源与接收者，形成 Unauthorized Asset Disposition。</p><p data-field="reason">用户确认归入 Unauthorized Asset Disposition。swap 的正常入金已使用 _msgSender()，越权发生于攻击者控制的 target.functionCall(callData)：攻击者将目标设为真实代币，将调用数据编码为 transferFrom(victim, attacker, amount)，借 MinterProxyV2 的 spender 身份消耗受害者对协议的 allowance。公开 PoC 用伪输入及输出代币满足入金和产出检查，真实资产则从受害者直接流向攻击者。代币层的 allowance 检查正常执行，缺少的是对本次资产处置是否由持有人授权的限制；不能将正常入金已绑定 msg.sender 误写为没有绑定。仅采用本次用户确认的 UAD 标签，保留原 V-1 编号和原始来源；基于冻结源码与公开 PoC 阅读，未重新执行攻击测试。
+
+依用户确认将新增授权根因归入本案已有的未经授权资产处置类别，保留原V-1的标签与解释；不新增类别或重复增加项目数。</p></details></section>
+<section data-record-type="attachments"><h2>研究附件</h2>
+</section><!-- metadata-details:start -->
+<section id="metadata-details" data-record-type="metadata-details"><h2>结构化详情附件</h2><ul><li><a href="assets/source-records.json">来源与导入记录</a></li><li><a href="assets/fixed-version.json">修复版本调研详情</a></li><li><a href="assets/evaluation-reference.json">Judge 证据与审核详情</a></li></ul></section>
+<!-- metadata-details:end -->
+<section data-record-type="evaluation-reference-extension"><h2>人工确认新增 Ground Truth</h2><p>新增：AC-ALLOWANCE-01。用户确认任意目标取得代理代币持久无限授权，纳入独立GT</p><p>只追加用户确认的代理自身代币持久无限授权根因；原V-1及源码不变，余额与成功执行条件保留。</p></section>
+<section data-record-type="evaluation-reference-revision"><h2>Judge 参考修订记录</h2><p>修订 2 → 3。按入口登记 Chainge 的 swap，正确识别两个权限控制 finding 中任一项均计一次入口命中。</p><p>023 的 MinterProxyV2.swap 为一个权限控制漏洞入口。按入口评估时，正确识别 V-1 或 AC-ALLOWANCE-01 任一项均计一次命中，逐 finding 记录具体识别项。</p></section>
+</article></body></html>

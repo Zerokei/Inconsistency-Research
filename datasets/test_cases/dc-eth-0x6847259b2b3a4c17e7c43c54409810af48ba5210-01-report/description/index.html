@@ -1,0 +1,501 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{max-width:1100px;margin:2rem auto;padding:0 1.2rem;font:16px/1.65 system-ui,sans-serif;color:#20242a}h1,h2,h3{line-height:1.25}section{margin:2rem 0;padding:1rem;border:1px solid #d8dee7;border-radius:8px}code,pre{font-family:ui-monospace,SFMono-Regular,monospace}code{background:#f0f2f5;padding:.1em .25em;border-radius:3px}pre{overflow:auto;background:#f6f8fa;padding:1rem;border-radius:6px;max-width:100%}.source-line{display:block;white-space:pre;min-width:max-content}.line-no{display:inline-block;width:4.5em;color:#778196;text-align:right;margin-right:1em;user-select:none}table{border-collapse:collapse;width:100%;display:block;overflow-x:auto}th,td{border:1px solid #ccd3dd;padding:.55rem;vertical-align:top}th{background:#f3f5f8}aside{margin:.5rem 0 1rem 1rem;padding:.5rem .8rem;border-left:3px solid #8aa4c7;background:#f8faff}dl{display:grid;grid-template-columns:minmax(8rem,20%) 1fr;gap:.3rem 1rem}dt{font-weight:700}dd{margin:0}details{margin:.5rem 0}a{overflow-wrap:anywhere}</style>
+<title>未认证 Jar 身份，可结合受信转换器转走策略资产</title><body>
+<article id="case" data-record-type="case" data-case-id="dc-eth-0x6847259b2b3a4c17e7c43c54409810af48ba5210-01-report" data-status="classified" data-legacy-id="dc-eth-0x6847259b2b3a4c17e7c43c54409810af48ba5210-01-report">
+<h1>未认证 Jar 身份，可结合受信转换器转走策略资产</h1>
+<p data-field="shortDescription" data-legacy-json="&quot;兑换入口未验证 _fromJar、_toJar 是否为协议认可的金库；攻击者以伪 Jar 配合已批准转换器的可控指令，借 Controller 身份调出策略资产，再通过伪 Jar 的 deposit() 转走。&quot;">兑换入口未验证 _fromJar、_toJar 是否为协议认可的金库；攻击者以伪 Jar 配合已批准转换器的可控指令，借 Controller 身份调出策略资产，再通过伪 Jar 的 deposit() 转走。</p>
+<section data-record-type="background" data-field="background"><h2>背景</h2><div data-field="background" data-legacy-json="[&quot;ControllerV4 管理 Jar 与策略的关系，正常换仓应由用户提供真实 Jar 份额，赎回对应底层资产，经批准的转换器完成转换，再存入另一合法 Jar。需要核验的是参与流程的业务合约身份；普通用户发起换仓本身不要求具有管理员身份。&quot;,&quot;协议已有可信登记：jars[token] 只能由 strategist 或 governance 通过 setJar() 设置，正常 withdraw(token, amount) 要求调用者等于登记 Jar。swapExactJarForJar() 却未将外部提供的 _fromJar、_toJar 与该身份约束对应核验。&quot;,&quot;兑换入口对 _targets 实施 approvedJarConverters 白名单，随后通过 delegatecall 执行转换器代码。代码在 Controller 地址上下文运行，再向外发起普通 call 时，下游会将其识别为 Controller；因此转换器内部业务目标、selector 与参数也需要受到预期操作范围约束。&quot;]"><ul><li><span data-field="background" data-legacy-json="&quot;ControllerV4 管理 Jar 与策略的关系，正常换仓应由用户提供真实 Jar 份额，赎回对应底层资产，经批准的转换器完成转换，再存入另一合法 Jar。需要核验的是参与流程的业务合约身份；普通用户发起换仓本身不要求具有管理员身份。&quot;">ControllerV4 管理 Jar 与策略的关系，正常换仓应由用户提供真实 Jar 份额，赎回对应底层资产，经批准的转换器完成转换，再存入另一合法 Jar。需要核验的是参与流程的业务合约身份；普通用户发起换仓本身不要求具有管理员身份。</span></li><li><span data-field="background" data-legacy-json="&quot;协议已有可信登记：jars[token] 只能由 strategist 或 governance 通过 setJar() 设置，正常 withdraw(token, amount) 要求调用者等于登记 Jar。swapExactJarForJar() 却未将外部提供的 _fromJar、_toJar 与该身份约束对应核验。&quot;">协议已有可信登记：jars[token] 只能由 strategist 或 governance 通过 setJar() 设置，正常 withdraw(token, amount) 要求调用者等于登记 Jar。swapExactJarForJar() 却未将外部提供的 _fromJar、_toJar 与该身份约束对应核验。</span></li><li><span data-field="background" data-legacy-json="&quot;兑换入口对 _targets 实施 approvedJarConverters 白名单，随后通过 delegatecall 执行转换器代码。代码在 Controller 地址上下文运行，再向外发起普通 call 时，下游会将其识别为 Controller；因此转换器内部业务目标、selector 与参数也需要受到预期操作范围约束。&quot;">兑换入口对 _targets 实施 approvedJarConverters 白名单，随后通过 delegatecall 执行转换器代码。代码在 Controller 地址上下文运行，再向外发起普通 call 时，下游会将其识别为 Controller；因此转换器内部业务目标、selector 与参数也需要受到预期操作范围约束。</span></li></ul></div></section>
+<section data-record-type="roles" data-field="roles"><h2>角色</h2><div data-field="roles" data-legacy-json="[{&quot;actor&quot;:&quot;可信 Jar / jars[token] 登记&quot;,&quot;role&quot;:&quot;由策略管理员或治理认可的业务金库，管理真实用户份额及底层资产；正常提款会核对该登记身份。&quot;},{&quot;actor&quot;:&quot;ControllerV4 与真实策略&quot;,&quot;role&quot;:&quot;Controller 调度策略，策略的敏感提款要求 msg.sender 为 Controller。该检查可正常执行，但需要上游确保请求确属合法业务。&quot;},{&quot;actor&quot;:&quot;已批准的 CurveProxyLogic&quot;,&quot;role&quot;:&quot;获准在 Controller 地址上下文运行；本案通过其可控内部调用目标和 selector 发起非预期策略操作。&quot;},{&quot;actor&quot;:&quot;攻击者 / 伪 Jar&quot;,&quot;role&quot;:&quot;自建接口兼容的 Jar，控制返回值与存提款行为，并提交转换器参数，最终通过伪 deposit 转走 Controller 的真实资产。&quot;}]"><ul><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;可信 Jar / jars[token] 登记&quot;,&quot;role&quot;:&quot;由策略管理员或治理认可的业务金库，管理真实用户份额及底层资产；正常提款会核对该登记身份。&quot;}"><dt>可信 Jar / jars[token] 登记</dt><dd>由策略管理员或治理认可的业务金库，管理真实用户份额及底层资产；正常提款会核对该登记身份。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;ControllerV4 与真实策略&quot;,&quot;role&quot;:&quot;Controller 调度策略，策略的敏感提款要求 msg.sender 为 Controller。该检查可正常执行，但需要上游确保请求确属合法业务。&quot;}"><dt>ControllerV4 与真实策略</dt><dd>Controller 调度策略，策略的敏感提款要求 msg.sender 为 Controller。该检查可正常执行，但需要上游确保请求确属合法业务。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;已批准的 CurveProxyLogic&quot;,&quot;role&quot;:&quot;获准在 Controller 地址上下文运行；本案通过其可控内部调用目标和 selector 发起非预期策略操作。&quot;}"><dt>已批准的 CurveProxyLogic</dt><dd>获准在 Controller 地址上下文运行；本案通过其可控内部调用目标和 selector 发起非预期策略操作。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;攻击者 / 伪 Jar&quot;,&quot;role&quot;:&quot;自建接口兼容的 Jar，控制返回值与存提款行为，并提交转换器参数，最终通过伪 deposit 转走 Controller 的真实资产。&quot;}"><dt>攻击者 / 伪 Jar</dt><dd>自建接口兼容的 Jar，控制返回值与存提款行为，并提交转换器参数，最终通过伪 deposit 转走 Controller 的真实资产。</dd></dl></li></ul></div></section>
+<section data-record-type="description" data-field="description"><h2>问题说明</h2><div data-field="description" data-legacy-json="[&quot;直接的身份认证缺口是：swapExactJarForJar() 接受任意 _fromJar、_toJar，仅验证 _targets[i] 为批准的转换器，随后便信任两端 Jar 的 token()，以及输入 Jar 的份额转账、getRatio()、decimals() 和 withdraw()。这些接口能够被攻击者自行实现；转换器通过白名单不代表 Jar 也具有协议认可的身份。&quot;,&quot;伪 _fromJar 可以空执行或伪造份额转账和提现语义，使流程不再代表用户真实持有的 Jar 权益。核心公开复现以两个 FakeJar 和零输入启动转换，原始攻击则还包含先利用伪 Jar 触发策略资金迁移的阶段；不能把复现中的调用次数和零输入参数等同于原始交易的全部步骤。&quot;,&quot;完整盗币链同时利用已批准 CurveProxyLogic 的参数约束缺口。攻击者提交的 _data 控制 add_liquidity() 内部的 curve、curveFunctionSig 和 underlying，能够把本应指向 Curve 池的调用改为策略操作；FakeUnderlying 的返回值还可用于构造被调用函数的参数。Controller 没有 delegatecall 攻击者自建的未批准转换器，而是执行真实获准转换器中可被诱导的逻辑。&quot;,&quot;CurveProxyLogic 经 delegatecall 在 Controller 地址上下文运行，随后用 curve.call(callData) 调用策略；策略看到的 msg.sender 因此为 Controller，原有身份检查正常放行。复现组合使用 withdrawAll()、真实 Jar 的 earn() 和 withdraw(address) 等操作，将 Compound 存款凭证 cDAI 送入 Controller。策略的 withdraw(address) 排除了 want（DAI），却仍能转出其持有的 cDAI；不能把它描述为直接忽略了 Controller 校验或直接取出 want。&quot;,&quot;资金进入 Controller 后，入口读取目标资产余额，执行 safeApprove(_toJar, _toBal) 并调用 IJar(_toJar).deposit(_toBal)。伪 _toJar 的 deposit() 并不建立真实存款，而是用这笔授权对真实 cDAI 执行 transferFrom(Controller, attacker, amount)，完成转出。目标 Jar、其返回的资产身份和 deposit 语义均未经认证，构成攻击者冒充协议业务金库的敏感信任。&quot;,&quot;归入 Missing External Contract Authentication，依据是缺少对 _fromJar、_toJar 可信登记资格及资产身份对应关系的验证，而非仅因地址由用户提供或函数公开。原始联合技术复盘明确将伪 Jar 和转换逻辑缺陷作为组合利用；本页保留二者，不将全部风险缩减为单一 Jar 白名单问题。&quot;,&quot;代码对照中的 CurveProxyLogic 和 StrategyBase 来自同一数据集随附的模块源码，用于说明对应实现模式；本次未独立比对其攻击时具体部署的 runtime。补充的 DeFiHackLabs PoC 是公开简化复现，与原始交易步骤有差异；本轮未重新执行 fork 测试。&quot;]"><ul><li><span data-field="description" data-legacy-json="&quot;直接的身份认证缺口是：swapExactJarForJar() 接受任意 _fromJar、_toJar，仅验证 _targets[i] 为批准的转换器，随后便信任两端 Jar 的 token()，以及输入 Jar 的份额转账、getRatio()、decimals() 和 withdraw()。这些接口能够被攻击者自行实现；转换器通过白名单不代表 Jar 也具有协议认可的身份。&quot;">直接的身份认证缺口是：swapExactJarForJar() 接受任意 _fromJar、_toJar，仅验证 _targets[i] 为批准的转换器，随后便信任两端 Jar 的 token()，以及输入 Jar 的份额转账、getRatio()、decimals() 和 withdraw()。这些接口能够被攻击者自行实现；转换器通过白名单不代表 Jar 也具有协议认可的身份。</span></li><li><span data-field="description" data-legacy-json="&quot;伪 _fromJar 可以空执行或伪造份额转账和提现语义，使流程不再代表用户真实持有的 Jar 权益。核心公开复现以两个 FakeJar 和零输入启动转换，原始攻击则还包含先利用伪 Jar 触发策略资金迁移的阶段；不能把复现中的调用次数和零输入参数等同于原始交易的全部步骤。&quot;">伪 _fromJar 可以空执行或伪造份额转账和提现语义，使流程不再代表用户真实持有的 Jar 权益。核心公开复现以两个 FakeJar 和零输入启动转换，原始攻击则还包含先利用伪 Jar 触发策略资金迁移的阶段；不能把复现中的调用次数和零输入参数等同于原始交易的全部步骤。</span></li><li><span data-field="description" data-legacy-json="&quot;完整盗币链同时利用已批准 CurveProxyLogic 的参数约束缺口。攻击者提交的 _data 控制 add_liquidity() 内部的 curve、curveFunctionSig 和 underlying，能够把本应指向 Curve 池的调用改为策略操作；FakeUnderlying 的返回值还可用于构造被调用函数的参数。Controller 没有 delegatecall 攻击者自建的未批准转换器，而是执行真实获准转换器中可被诱导的逻辑。&quot;">完整盗币链同时利用已批准 CurveProxyLogic 的参数约束缺口。攻击者提交的 _data 控制 add_liquidity() 内部的 curve、curveFunctionSig 和 underlying，能够把本应指向 Curve 池的调用改为策略操作；FakeUnderlying 的返回值还可用于构造被调用函数的参数。Controller 没有 delegatecall 攻击者自建的未批准转换器，而是执行真实获准转换器中可被诱导的逻辑。</span></li><li><span data-field="description" data-legacy-json="&quot;CurveProxyLogic 经 delegatecall 在 Controller 地址上下文运行，随后用 curve.call(callData) 调用策略；策略看到的 msg.sender 因此为 Controller，原有身份检查正常放行。复现组合使用 withdrawAll()、真实 Jar 的 earn() 和 withdraw(address) 等操作，将 Compound 存款凭证 cDAI 送入 Controller。策略的 withdraw(address) 排除了 want（DAI），却仍能转出其持有的 cDAI；不能把它描述为直接忽略了 Controller 校验或直接取出 want。&quot;">CurveProxyLogic 经 delegatecall 在 Controller 地址上下文运行，随后用 curve.call(callData) 调用策略；策略看到的 msg.sender 因此为 Controller，原有身份检查正常放行。复现组合使用 withdrawAll()、真实 Jar 的 earn() 和 withdraw(address) 等操作，将 Compound 存款凭证 cDAI 送入 Controller。策略的 withdraw(address) 排除了 want（DAI），却仍能转出其持有的 cDAI；不能把它描述为直接忽略了 Controller 校验或直接取出 want。</span></li><li><span data-field="description" data-legacy-json="&quot;资金进入 Controller 后，入口读取目标资产余额，执行 safeApprove(_toJar, _toBal) 并调用 IJar(_toJar).deposit(_toBal)。伪 _toJar 的 deposit() 并不建立真实存款，而是用这笔授权对真实 cDAI 执行 transferFrom(Controller, attacker, amount)，完成转出。目标 Jar、其返回的资产身份和 deposit 语义均未经认证，构成攻击者冒充协议业务金库的敏感信任。&quot;">资金进入 Controller 后，入口读取目标资产余额，执行 safeApprove(_toJar, _toBal) 并调用 IJar(_toJar).deposit(_toBal)。伪 _toJar 的 deposit() 并不建立真实存款，而是用这笔授权对真实 cDAI 执行 transferFrom(Controller, attacker, amount)，完成转出。目标 Jar、其返回的资产身份和 deposit 语义均未经认证，构成攻击者冒充协议业务金库的敏感信任。</span></li><li><span data-field="description" data-legacy-json="&quot;归入 Missing External Contract Authentication，依据是缺少对 _fromJar、_toJar 可信登记资格及资产身份对应关系的验证，而非仅因地址由用户提供或函数公开。原始联合技术复盘明确将伪 Jar 和转换逻辑缺陷作为组合利用；本页保留二者，不将全部风险缩减为单一 Jar 白名单问题。&quot;">归入 Missing External Contract Authentication，依据是缺少对 _fromJar、_toJar 可信登记资格及资产身份对应关系的验证，而非仅因地址由用户提供或函数公开。原始联合技术复盘明确将伪 Jar 和转换逻辑缺陷作为组合利用；本页保留二者，不将全部风险缩减为单一 Jar 白名单问题。</span></li><li><span data-field="description" data-legacy-json="&quot;代码对照中的 CurveProxyLogic 和 StrategyBase 来自同一数据集随附的模块源码，用于说明对应实现模式；本次未独立比对其攻击时具体部署的 runtime。补充的 DeFiHackLabs PoC 是公开简化复现，与原始交易步骤有差异；本轮未重新执行 fork 测试。&quot;">代码对照中的 CurveProxyLogic 和 StrategyBase 来自同一数据集随附的模块源码，用于说明对应实现模式；本次未独立比对其攻击时具体部署的 runtime。补充的 DeFiHackLabs PoC 是公开简化复现，与原始交易步骤有差异；本轮未重新执行 fork 测试。</span></li></ul></div></section>
+<section data-record-type="steps" data-field="steps"><h2>触发步骤</h2><div data-field="steps" data-legacy-json="[&quot;攻击者准备伪 _fromJar、_toJar，使它们实现接口并自行控制 token、份额和存提款返回值；同时选择真实已批准的 CurveProxyLogic 作为 _targets。&quot;,&quot;向 swapExactJarForJar() 提交伪 Jar 与恶意 _data；转换器白名单检查通过，但两端 Jar 身份没有与可信登记对应核验。&quot;,&quot;在公开简化复现中，转换数据指向策略 withdrawAll()、真实 Jar earn() 与策略 withdraw(cDAI)；Controller 通过 delegatecall 执行转换器，再由转换器发出普通 call。&quot;,&quot;策略因所见调用者为 Controller 而放行相应操作，存款凭证 cDAI 最终转入 Controller。&quot;,&quot;Controller 将 cDAI 余额授权给伪 _toJar 并调用 deposit()；伪 Jar 利用 transferFrom 转给攻击者，流程没有建立合法 Jar 存款。&quot;,&quot;原始攻击的多阶段资金准备与简化复现的打包调用不同，二者共享伪 Jar 身份冒用、受信转换器调用注入和最终授权转出的关键机制。&quot;]"><ol><li><span data-field="steps" data-legacy-json="&quot;攻击者准备伪 _fromJar、_toJar，使它们实现接口并自行控制 token、份额和存提款返回值；同时选择真实已批准的 CurveProxyLogic 作为 _targets。&quot;">攻击者准备伪 _fromJar、_toJar，使它们实现接口并自行控制 token、份额和存提款返回值；同时选择真实已批准的 CurveProxyLogic 作为 _targets。</span></li><li><span data-field="steps" data-legacy-json="&quot;向 swapExactJarForJar() 提交伪 Jar 与恶意 _data；转换器白名单检查通过，但两端 Jar 身份没有与可信登记对应核验。&quot;">向 swapExactJarForJar() 提交伪 Jar 与恶意 _data；转换器白名单检查通过，但两端 Jar 身份没有与可信登记对应核验。</span></li><li><span data-field="steps" data-legacy-json="&quot;在公开简化复现中，转换数据指向策略 withdrawAll()、真实 Jar earn() 与策略 withdraw(cDAI)；Controller 通过 delegatecall 执行转换器，再由转换器发出普通 call。&quot;">在公开简化复现中，转换数据指向策略 withdrawAll()、真实 Jar earn() 与策略 withdraw(cDAI)；Controller 通过 delegatecall 执行转换器，再由转换器发出普通 call。</span></li><li><span data-field="steps" data-legacy-json="&quot;策略因所见调用者为 Controller 而放行相应操作，存款凭证 cDAI 最终转入 Controller。&quot;">策略因所见调用者为 Controller 而放行相应操作，存款凭证 cDAI 最终转入 Controller。</span></li><li><span data-field="steps" data-legacy-json="&quot;Controller 将 cDAI 余额授权给伪 _toJar 并调用 deposit()；伪 Jar 利用 transferFrom 转给攻击者，流程没有建立合法 Jar 存款。&quot;">Controller 将 cDAI 余额授权给伪 _toJar 并调用 deposit()；伪 Jar 利用 transferFrom 转给攻击者，流程没有建立合法 Jar 存款。</span></li><li><span data-field="steps" data-legacy-json="&quot;原始攻击的多阶段资金准备与简化复现的打包调用不同，二者共享伪 Jar 身份冒用、受信转换器调用注入和最终授权转出的关键机制。&quot;">原始攻击的多阶段资金准备与简化复现的打包调用不同，二者共享伪 Jar 身份冒用、受信转换器调用注入和最终授权转出的关键机制。</span></li></ol></div></section>
+<section data-record-type="fix" data-field="fix"><h2>修复与边界</h2><div data-field="fix" data-legacy-json="[&quot;在信任 Jar 返回值或授予资产额度之前，验证 _fromJar、_toJar 的协议认可资格、创建来源及 token↔Jar 对应关系，例如与可信登记核对；如需支持历史 Jar 迁移，应由协议明确定义被认可的集合。接口兼容、代码非空或合约自行返回的身份不能代替认证。&quot;,&quot;同时限制转换器内部的业务目标、selector、底层资产及可调用动作，使数据只能表达授权的换仓；移除或约束能借 Controller 身份执行通用外部调用的能力。批准某段转换器代码不能代替对其每次操作的范围约束。&quot;,&quot;核对本次实际投入、回收资产和新铸份额的对应关系，避免直接把 Controller 的无关全部余额视为调用者换仓所得；策略的资产救援接口也应覆盖其真实仓位凭证，避免将有价值的存款凭证误当可随意取走的非核心资产。&quot;,&quot;原始联合复盘和项目公告记录的应急处置是撤销 CurveProxyLogic 的转换器资格，切断本案关键执行路径。这不等于两端 Jar 身份验证已补齐，也不足以宣称仅增加 Jar 白名单便彻底修好所有通用调用风险；本页未验证更晚版本的完整补丁。&quot;]"><ul><li><span data-field="fix" data-legacy-json="&quot;在信任 Jar 返回值或授予资产额度之前，验证 _fromJar、_toJar 的协议认可资格、创建来源及 token↔Jar 对应关系，例如与可信登记核对；如需支持历史 Jar 迁移，应由协议明确定义被认可的集合。接口兼容、代码非空或合约自行返回的身份不能代替认证。&quot;">在信任 Jar 返回值或授予资产额度之前，验证 _fromJar、_toJar 的协议认可资格、创建来源及 token↔Jar 对应关系，例如与可信登记核对；如需支持历史 Jar 迁移，应由协议明确定义被认可的集合。接口兼容、代码非空或合约自行返回的身份不能代替认证。</span></li><li><span data-field="fix" data-legacy-json="&quot;同时限制转换器内部的业务目标、selector、底层资产及可调用动作，使数据只能表达授权的换仓；移除或约束能借 Controller 身份执行通用外部调用的能力。批准某段转换器代码不能代替对其每次操作的范围约束。&quot;">同时限制转换器内部的业务目标、selector、底层资产及可调用动作，使数据只能表达授权的换仓；移除或约束能借 Controller 身份执行通用外部调用的能力。批准某段转换器代码不能代替对其每次操作的范围约束。</span></li><li><span data-field="fix" data-legacy-json="&quot;核对本次实际投入、回收资产和新铸份额的对应关系，避免直接把 Controller 的无关全部余额视为调用者换仓所得；策略的资产救援接口也应覆盖其真实仓位凭证，避免将有价值的存款凭证误当可随意取走的非核心资产。&quot;">核对本次实际投入、回收资产和新铸份额的对应关系，避免直接把 Controller 的无关全部余额视为调用者换仓所得；策略的资产救援接口也应覆盖其真实仓位凭证，避免将有价值的存款凭证误当可随意取走的非核心资产。</span></li><li><span data-field="fix" data-legacy-json="&quot;原始联合复盘和项目公告记录的应急处置是撤销 CurveProxyLogic 的转换器资格，切断本案关键执行路径。这不等于两端 Jar 身份验证已补齐，也不足以宣称仅增加 Jar 白名单便彻底修好所有通用调用风险；本页未验证更晚版本的完整补丁。&quot;">原始联合复盘和项目公告记录的应急处置是撤销 CurveProxyLogic 的转换器资格，切断本案关键执行路径。这不等于两端 Jar 身份验证已补齐，也不足以宣称仅增加 Jar 白名单便彻底修好所有通用调用风险；本页未验证更晚版本的完整补丁。</span></li></ul></div></section>
+<section data-record-type="classification" data-status="classified" data-pattern-ids="missing-external-contract-authentication">
+<h2>分类与排除理由</h2>
+<div data-field="summary" data-legacy-json="&quot;兑换入口未验证 _fromJar、_toJar 是否为协议认可的金库；攻击者以伪 Jar 配合已批准转换器的可控指令，借 Controller 身份调出策略资产，再通过伪 Jar 的 deposit() 转走。&quot;"><h3>案例总结</h3><p>兑换入口未验证 _fromJar、_toJar 是否为协议认可的金库；攻击者以伪 Jar 配合已批准转换器的可控指令，借 Controller 身份调出策略资产，再通过伪 Jar 的 deposit() 转走。</p></div>
+<div data-field="reason" data-legacy-json="&quot;按用户确认归入 Missing External Contract Authentication。Controller.setJar()（MainContractFlattened.sol L966–973）仅允许 strategist/governance 登记 token→Jar，正常 withdraw()（L1116–1118）也只认可登记 Jar，构成业务合约身份应受约束的直接源码依据。但 swapExactJarForJar()（L1122–1207）仅认证 _targets 的 approvedJarConverters 资格，未认证 _fromJar、_toJar，却信任其 token/getRatio/decimals/transferFrom/withdraw/deposit，并向 _toJar 授予真实资产额度。自建合约因此可冒充协议 Jar，操纵输入语义并接收协议资产。完整路径还结合受信 CurveProxyLogic 的可控内部目标与 selector：它经 delegatecall 在 Controller 地址上下文运行，再普通 call 策略，使策略正常的 Controller 身份检查放行；cDAI 回到 Controller 后由伪 Jar 的 deposit 使用额度转给攻击者。转换器白名单不等于 Jar 认证，也不等于内部操作获得授权；本次保留组合根因及完整路径，只采用用户确认的本标签，不声称仅补 Jar 白名单便修复所有通用调用风险。&quot;"><h3>纳入或排除理由</h3><p>按用户确认归入 Missing External Contract Authentication。Controller.setJar()（MainContractFlattened.sol L966–973）仅允许 strategist/governance 登记 token→Jar，正常 withdraw()（L1116–1118）也只认可登记 Jar，构成业务合约身份应受约束的直接源码依据。但 swapExactJarForJar()（L1122–1207）仅认证 _targets 的 approvedJarConverters 资格，未认证 _fromJar、_toJar，却信任其 token/getRatio/decimals/transferFrom/withdraw/deposit，并向 _toJar 授予真实资产额度。自建合约因此可冒充协议 Jar，操纵输入语义并接收协议资产。完整路径还结合受信 CurveProxyLogic 的可控内部目标与 selector：它经 delegatecall 在 Controller 地址上下文运行，再普通 call 策略，使策略正常的 Controller 身份检查放行；cDAI 回到 Controller 后由伪 Jar 的 deposit 使用额度转给攻击者。转换器白名单不等于 Jar 认证，也不等于内部操作获得授权；本次保留组合根因及完整路径，只采用用户确认的本标签，不声称仅补 Jar 白名单便修复所有通用调用风险。</p></div>
+<div data-record-type="pattern-summary" data-pattern-id="missing-external-contract-authentication" data-legacy-json="&quot;兑换入口未验证 _fromJar、_toJar 是否为协议认可的金库；攻击者以伪 Jar 配合已批准转换器的可控指令，借 Controller 身份调出策略资产，再通过伪 Jar 的 deposit() 转走。&quot;"><h3>Missing External Contract Authentication</h3><p>兑换入口未验证 _fromJar、_toJar 是否为协议认可的金库；攻击者以伪 Jar 配合已批准转换器的可控指令，借 Controller 身份调出策略资产，再通过伪 Jar 的 deposit() 转走。</p></div>
+</section>
+<section data-record-type="operation-comparison" data-field="operationComparison" data-legacy-json="{&quot;title&quot;:&quot;可信 Jar 登记与兑换入口的身份检查对照&quot;,&quot;context&quot;:&quot;Jar 资格、转换器资格与转换器内部操作范围是不同边界；仅批准转换器代码不能认证传入的 Jar 或内部业务目标。&quot;,&quot;columns&quot;:[&quot;环节&quot;,&quot;现有约束或行为&quot;,&quot;缺口与作用&quot;,&quot;源码依据&quot;],&quot;rows&quot;:[{&quot;values&quot;:[&quot;可信 Jar 登记 / 正常提款&quot;,&quot;setJar 受 strategist/governance 约束，withdraw 认可 jars[token]&quot;,&quot;源码已有真实业务 Jar 身份依据&quot;],&quot;evidence&quot;:[{&quot;label&quot;:&quot;登记 L966–973&quot;,&quot;snippet&quot;:3,&quot;line&quot;:966},{&quot;label&quot;:&quot;提款身份 L1117&quot;,&quot;snippet&quot;:4,&quot;line&quot;:1117}]},{&quot;values&quot;:[&quot;swapExactJarForJar 两端 Jar&quot;,&quot;直接调用外部 Jar 接口&quot;,&quot;未核验可信登记，伪 Jar 可伪造资产、份额与存提款语义&quot;],&quot;evidence&quot;:[{&quot;label&quot;:&quot;Jar 读取 L1138&quot;,&quot;snippet&quot;:0,&quot;line&quot;:1138},{&quot;label&quot;:&quot;提现 L1172&quot;,&quot;snippet&quot;:0,&quot;line&quot;:1172}]},{&quot;values&quot;:[&quot;转换器资格与内部 call&quot;,&quot;_targets 已获批准；内部目标和 selector 来自 _data&quot;,&quot;获准代码仍可在 Controller 上下文执行非预期策略调用&quot;],&quot;evidence&quot;:[{&quot;label&quot;:&quot;批准检查 L1135&quot;,&quot;snippet&quot;:0,&quot;line&quot;:1135},{&quot;label&quot;:&quot;delegatecall L1217&quot;,&quot;snippet&quot;:2,&quot;line&quot;:1217},{&quot;label&quot;:&quot;内部 call L52&quot;,&quot;snippet&quot;:5,&quot;line&quot;:52}]},{&quot;values&quot;:[&quot;策略提款&quot;,&quot;检查 msg.sender == controller，并排除 want&quot;,&quot;Controller 身份被借用后可转出 cDAI 等非 want 资产&quot;],&quot;evidence&quot;:[{&quot;label&quot;:&quot;策略授权 L140–144&quot;,&quot;snippet&quot;:6,&quot;line&quot;:140}]},{&quot;values&quot;:[&quot;目标 Jar 存入&quot;,&quot;Controller 向 _toJar 授权真实余额，再调用 deposit&quot;,&quot;伪 Jar 可用额度直接转走资产&quot;],&quot;evidence&quot;:[{&quot;label&quot;:&quot;授权与 deposit L1195&quot;,&quot;snippet&quot;:1,&quot;line&quot;:1195},{&quot;label&quot;:&quot;伪 deposit L129&quot;,&quot;snippet&quot;:7,&quot;line&quot;:129}]}]}"><h2>操作对照</h2>
+<h3>可信 Jar 登记与兑换入口的身份检查对照</h3>
+<p>Jar 资格、转换器资格与转换器内部操作范围是不同边界；仅批准转换器代码不能认证传入的 Jar 或内部业务目标。</p>
+<table><thead><tr>
+<th>环节</th>
+<th>现有约束或行为</th>
+<th>缺口与作用</th>
+<th>源码依据</th>
+</tr></thead><tbody>
+<tr>
+<td>可信 Jar 登记 / 正常提款</td>
+<td>setJar 受 strategist/governance 约束，withdraw 认可 jars[token]</td>
+<td>源码已有真实业务 Jar 身份依据</td>
+<td><a href="#snippet-3-L966">登记 L966–973</a><br><a href="#snippet-4-L1117">提款身份 L1117</a></td>
+</tr>
+<tr>
+<td>swapExactJarForJar 两端 Jar</td>
+<td>直接调用外部 Jar 接口</td>
+<td>未核验可信登记，伪 Jar 可伪造资产、份额与存提款语义</td>
+<td><a href="#snippet-0-L1138">Jar 读取 L1138</a><br><a href="#snippet-0-L1172">提现 L1172</a></td>
+</tr>
+<tr>
+<td>转换器资格与内部 call</td>
+<td>_targets 已获批准；内部目标和 selector 来自 _data</td>
+<td>获准代码仍可在 Controller 上下文执行非预期策略调用</td>
+<td><a href="#snippet-0-L1135">批准检查 L1135</a><br><a href="#snippet-2-L1217">delegatecall L1217</a><br><a href="#snippet-5-L52">内部 call L52</a></td>
+</tr>
+<tr>
+<td>策略提款</td>
+<td>检查 msg.sender == controller，并排除 want</td>
+<td>Controller 身份被借用后可转出 cDAI 等非 want 资产</td>
+<td><a href="#snippet-6-L140">策略授权 L140–144</a></td>
+</tr>
+<tr>
+<td>目标 Jar 存入</td>
+<td>Controller 向 _toJar 授权真实余额，再调用 deposit</td>
+<td>伪 Jar 可用额度直接转走资产</td>
+<td><a href="#snippet-1-L1195">授权与 deposit L1195</a><br><a href="#snippet-7-L129">伪 deposit L129</a></td>
+</tr>
+</tbody></table></section>
+<details data-record-type="confirmation" data-legacy-json="{&quot;date&quot;:&quot;2026-10-22&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;reason&quot;:&quot;按用户确认归入 Missing External Contract Authentication。Controller.setJar()（MainContractFlattened.sol L966–973）仅允许 strategist/governance 登记 token→Jar，正常 withdraw()（L1116–1118）也只认可登记 Jar，构成业务合约身份应受约束的直接源码依据。但 swapExactJarForJar()（L1122–1207）仅认证 _targets 的 approvedJarConverters 资格，未认证 _fromJar、_toJar，却信任其 token/getRatio/decimals/transferFrom/withdraw/deposit，并向 _toJar 授予真实资产额度。自建合约因此可冒充协议 Jar，操纵输入语义并接收协议资产。完整路径还结合受信 CurveProxyLogic 的可控内部目标与 selector：它经 delegatecall 在 Controller 地址上下文运行，再普通 call 策略，使策略正常的 Controller 身份检查放行；cDAI 回到 Controller 后由伪 Jar 的 deposit 使用额度转给攻击者。转换器白名单不等于 Jar 认证，也不等于内部操作获得授权；本次保留组合根因及完整路径，只采用用户确认的本标签，不声称仅补 Jar 白名单便修复所有通用调用风险。&quot;}"><summary>确认记录</summary><div data-field="confirmation" data-legacy-json="{&quot;date&quot;:&quot;2026-10-22&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;reason&quot;:&quot;按用户确认归入 Missing External Contract Authentication。Controller.setJar()（MainContractFlattened.sol L966–973）仅允许 strategist/governance 登记 token→Jar，正常 withdraw()（L1116–1118）也只认可登记 Jar，构成业务合约身份应受约束的直接源码依据。但 swapExactJarForJar()（L1122–1207）仅认证 _targets 的 approvedJarConverters 资格，未认证 _fromJar、_toJar，却信任其 token/getRatio/decimals/transferFrom/withdraw/deposit，并向 _toJar 授予真实资产额度。自建合约因此可冒充协议 Jar，操纵输入语义并接收协议资产。完整路径还结合受信 CurveProxyLogic 的可控内部目标与 selector：它经 delegatecall 在 Controller 地址上下文运行，再普通 call 策略，使策略正常的 Controller 身份检查放行；cDAI 回到 Controller 后由伪 Jar 的 deposit 使用额度转给攻击者。转换器白名单不等于 Jar 认证，也不等于内部操作获得授权；本次保留组合根因及完整路径，只采用用户确认的本标签，不声称仅补 Jar 白名单便修复所有通用调用风险。&quot;}"><div data-key="date"><strong>date</strong><span data-field="confirmation" data-legacy-json="&quot;2026-10-22&quot;">2026-10-22</span></div><div data-key="basis"><strong>basis</strong><span data-field="confirmation" data-legacy-json="&quot;user-decision&quot;">user-decision</span></div><div data-key="classification"><strong>classification</strong><span data-field="confirmation" data-legacy-json="&quot;classified&quot;">classified</span></div><div data-key="reason"><strong>reason</strong><span data-field="confirmation" data-legacy-json="&quot;按用户确认归入 Missing External Contract Authentication。Controller.setJar()（MainContractFlattened.sol L966–973）仅允许 strategist/governance 登记 token→Jar，正常 withdraw()（L1116–1118）也只认可登记 Jar，构成业务合约身份应受约束的直接源码依据。但 swapExactJarForJar()（L1122–1207）仅认证 _targets 的 approvedJarConverters 资格，未认证 _fromJar、_toJar，却信任其 token/getRatio/decimals/transferFrom/withdraw/deposit，并向 _toJar 授予真实资产额度。自建合约因此可冒充协议 Jar，操纵输入语义并接收协议资产。完整路径还结合受信 CurveProxyLogic 的可控内部目标与 selector：它经 delegatecall 在 Controller 地址上下文运行，再普通 call 策略，使策略正常的 Controller 身份检查放行；cDAI 回到 Controller 后由伪 Jar 的 deposit 使用额度转给攻击者。转换器白名单不等于 Jar 认证，也不等于内部操作获得授权；本次保留组合根因及完整路径，只采用用户确认的本标签，不声称仅补 Jar 白名单便修复所有通用调用风险。&quot;">按用户确认归入 Missing External Contract Authentication。Controller.setJar()（MainContractFlattened.sol L966–973）仅允许 strategist/governance 登记 token→Jar，正常 withdraw()（L1116–1118）也只认可登记 Jar，构成业务合约身份应受约束的直接源码依据。但 swapExactJarForJar()（L1122–1207）仅认证 _targets 的 approvedJarConverters 资格，未认证 _fromJar、_toJar，却信任其 token/getRatio/decimals/transferFrom/withdraw/deposit，并向 _toJar 授予真实资产额度。自建合约因此可冒充协议 Jar，操纵输入语义并接收协议资产。完整路径还结合受信 CurveProxyLogic 的可控内部目标与 selector：它经 delegatecall 在 Controller 地址上下文运行，再普通 call 策略，使策略正常的 Controller 身份检查放行；cDAI 回到 Controller 后由伪 Jar 的 deposit 使用额度转给攻击者。转换器白名单不等于 Jar 认证，也不等于内部操作获得授权；本次保留组合根因及完整路径，只采用用户确认的本标签，不声称仅补 Jar 白名单便修复所有通用调用风险。</span></div></div></details>
+<section data-record-type="primary-sources" data-legacy-json="[{&quot;label&quot;:&quot;Evil Jar · 联合技术复盘（固定版本）&quot;,&quot;url&quot;:&quot;https://github.com/banteg/evil-jar/blob/f6a90498282e679c859f489c9caee8826b80c21b/readme.md&quot;,&quot;detail&quot;:&quot;伪 Jar、已批准转换器调用注入、原始交易与简化复现差异，以及撤销转换器资格的应急处置。&quot;},{&quot;label&quot;:&quot;DeFiHackLabs · 公开简化复现（固定版本）&quot;,&quot;url&quot;:&quot;https://github.com/SunWeb3Sec/DeFiHackLabs/blob/4b55dffe3e9fd35099c95af728b4af58b75c6b2b/src/test/2020-11/Pickle_exp.sol&quot;,&quot;detail&quot;:&quot;FakeJar/FakeUnderlying、已批准 CurveLogic 与零输入的组合路径；本轮未执行 fork 测试。&quot;},{&quot;label&quot;:&quot;PeckShield · 原始根因分析&quot;,&quot;url&quot;:&quot;https://peckshield.medium.com/pickle-incident-root-cause-analysis-5d73496ebc9f&quot;,&quot;detail&quot;:&quot;将 Jar 身份验证缺失与 Controller 上下文中的调用注入作为组合缺陷。&quot;},{&quot;label&quot;:&quot;Pickle Finance · 事件与应急处置公告&quot;,&quot;url&quot;:&quot;https://picklefinance.medium.com/pickle-was-hacked-and-there-has-been-a-loss-of-funds-414b99969c29&quot;,&quot;detail&quot;:&quot;官方说明撤销相关转换逻辑，保留与永久修复的区别。&quot;},{&quot;label&quot;:&quot;DeFiHackLabs · 原始复现&quot;,&quot;url&quot;:&quot;https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2020-11/Pickle_exp.sol&quot;,&quot;detail&quot;:&quot;已阅读复现调用路径、攻击前提和对应地址；本次没有重新运行链上 fork 测试。&quot;}]"><h2>主要来源</h2><ul><li data-legacy-json="{&quot;label&quot;:&quot;Evil Jar · 联合技术复盘（固定版本）&quot;,&quot;url&quot;:&quot;https://github.com/banteg/evil-jar/blob/f6a90498282e679c859f489c9caee8826b80c21b/readme.md&quot;,&quot;detail&quot;:&quot;伪 Jar、已批准转换器调用注入、原始交易与简化复现差异，以及撤销转换器资格的应急处置。&quot;}"><a href="https://github.com/banteg/evil-jar/blob/f6a90498282e679c859f489c9caee8826b80c21b/readme.md">Evil Jar · 联合技术复盘（固定版本）</a><p>伪 Jar、已批准转换器调用注入、原始交易与简化复现差异，以及撤销转换器资格的应急处置。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;DeFiHackLabs · 公开简化复现（固定版本）&quot;,&quot;url&quot;:&quot;https://github.com/SunWeb3Sec/DeFiHackLabs/blob/4b55dffe3e9fd35099c95af728b4af58b75c6b2b/src/test/2020-11/Pickle_exp.sol&quot;,&quot;detail&quot;:&quot;FakeJar/FakeUnderlying、已批准 CurveLogic 与零输入的组合路径；本轮未执行 fork 测试。&quot;}"><a href="https://github.com/SunWeb3Sec/DeFiHackLabs/blob/4b55dffe3e9fd35099c95af728b4af58b75c6b2b/src/test/2020-11/Pickle_exp.sol">DeFiHackLabs · 公开简化复现（固定版本）</a><p>FakeJar/FakeUnderlying、已批准 CurveLogic 与零输入的组合路径；本轮未执行 fork 测试。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;PeckShield · 原始根因分析&quot;,&quot;url&quot;:&quot;https://peckshield.medium.com/pickle-incident-root-cause-analysis-5d73496ebc9f&quot;,&quot;detail&quot;:&quot;将 Jar 身份验证缺失与 Controller 上下文中的调用注入作为组合缺陷。&quot;}"><a href="https://peckshield.medium.com/pickle-incident-root-cause-analysis-5d73496ebc9f">PeckShield · 原始根因分析</a><p>将 Jar 身份验证缺失与 Controller 上下文中的调用注入作为组合缺陷。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;Pickle Finance · 事件与应急处置公告&quot;,&quot;url&quot;:&quot;https://picklefinance.medium.com/pickle-was-hacked-and-there-has-been-a-loss-of-funds-414b99969c29&quot;,&quot;detail&quot;:&quot;官方说明撤销相关转换逻辑，保留与永久修复的区别。&quot;}"><a href="https://picklefinance.medium.com/pickle-was-hacked-and-there-has-been-a-loss-of-funds-414b99969c29">Pickle Finance · 事件与应急处置公告</a><p>官方说明撤销相关转换逻辑，保留与永久修复的区别。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;DeFiHackLabs · 原始复现&quot;,&quot;url&quot;:&quot;https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2020-11/Pickle_exp.sol&quot;,&quot;detail&quot;:&quot;已阅读复现调用路径、攻击前提和对应地址；本次没有重新运行链上 fork 测试。&quot;}"><a href="https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2020-11/Pickle_exp.sol">DeFiHackLabs · 原始复现</a><p>已阅读复现调用路径、攻击前提和对应地址；本次没有重新运行链上 fork 测试。</p></li></ul></section>
+<section data-record-type="source-snippets"><h2>登记源码片段与逐行注释</h2>
+<article id="snippet-0" data-record-type="snippet" data-snippet-index="0" data-source-file="MainContractFlattened.sol" data-start="1122" data-end="1172" data-legacy-json="{&quot;file&quot;:&quot;MainContractFlattened.sol&quot;,&quot;contract&quot;:&quot;ControllerV4&quot;,&quot;start&quot;:1122,&quot;end&quot;:1172,&quot;notes&quot;:[{&quot;from&quot;:1135,&quot;contains&quot;:&quot;approvedJarConverters[_targets[i]]&quot;,&quot;title&quot;:&quot;仅验证转换器地址&quot;,&quot;text&quot;:&quot;没有证明后续转换参数、Jar 和内部目标可信。&quot;},{&quot;from&quot;:1138,&quot;contains&quot;:&quot;IJar(_fromJar).token()&quot;,&quot;title&quot;:&quot;Jar 身份未经认证&quot;,&quot;text&quot;:&quot;攻击者可自定义它返回的资产及比例。&quot;},{&quot;from&quot;:1172,&quot;contains&quot;:&quot;IJar(_fromJar).withdraw&quot;,&quot;title&quot;:&quot;依赖不可信对象的业务语义&quot;,&quot;text&quot;:&quot;伪 Jar 可不提供真实存款而返回。&quot;}]}"><h3>MainContractFlattened.sol:1122-1172</h3>
+<a href="../buggy/MainContractFlattened.sol#L1122">打开登记源码行 1122–1172</a>
+<span class="source-line" id="snippet-0-L1122"><span class="line-no">1122</span>    function swapExactJarForJar(</span>
+<span class="source-line" id="snippet-0-L1123"><span class="line-no">1123</span>        address _fromJar, // From which Jar</span>
+<span class="source-line" id="snippet-0-L1124"><span class="line-no">1124</span>        address _toJar, // To which Jar</span>
+<span class="source-line" id="snippet-0-L1125"><span class="line-no">1125</span>        uint256 _fromJarAmount, // How much jar tokens to swap</span>
+<span class="source-line" id="snippet-0-L1126"><span class="line-no">1126</span>        uint256 _toJarMinAmount, // How much jar tokens you&#x27;d like at a minimum</span>
+<span class="source-line" id="snippet-0-L1127"><span class="line-no">1127</span>        address payable[] calldata _targets,</span>
+<span class="source-line" id="snippet-0-L1128"><span class="line-no">1128</span>        bytes[] calldata _data</span>
+<span class="source-line" id="snippet-0-L1129"><span class="line-no">1129</span>    ) external returns (uint256) {</span>
+<span class="source-line" id="snippet-0-L1130"><span class="line-no">1130</span>        require(_targets.length == _data.length, &quot;!length&quot;);</span>
+<span class="source-line" id="snippet-0-L1131"><span class="line-no">1131</span></span>
+<span class="source-line" id="snippet-0-L1132"><span class="line-no">1132</span>        // Only return last response</span>
+<span class="source-line" id="snippet-0-L1133"><span class="line-no">1133</span>        for (uint256 i = 0; i &lt; _targets.length; i++) {</span>
+<span class="source-line" id="snippet-0-L1134"><span class="line-no">1134</span>            require(_targets[i] != address(0), &quot;!converter&quot;);</span>
+<span class="source-line" id="snippet-0-L1135"><span class="line-no">1135</span>            require(approvedJarConverters[_targets[i]], &quot;!converter&quot;);</span>
+<span class="source-line" id="snippet-0-L1136"><span class="line-no">1136</span>        }</span>
+<span class="source-line" id="snippet-0-L1137"><span class="line-no">1137</span></span>
+<span class="source-line" id="snippet-0-L1138"><span class="line-no">1138</span>        address _fromJarToken = IJar(_fromJar).token();</span>
+<span class="source-line" id="snippet-0-L1139"><span class="line-no">1139</span>        address _toJarToken = IJar(_toJar).token();</span>
+<span class="source-line" id="snippet-0-L1140"><span class="line-no">1140</span></span>
+<span class="source-line" id="snippet-0-L1141"><span class="line-no">1141</span>        // Get pTokens from msg.sender</span>
+<span class="source-line" id="snippet-0-L1142"><span class="line-no">1142</span>        IERC20(_fromJar).safeTransferFrom(</span>
+<span class="source-line" id="snippet-0-L1143"><span class="line-no">1143</span>            msg.sender,</span>
+<span class="source-line" id="snippet-0-L1144"><span class="line-no">1144</span>            address(this),</span>
+<span class="source-line" id="snippet-0-L1145"><span class="line-no">1145</span>            _fromJarAmount</span>
+<span class="source-line" id="snippet-0-L1146"><span class="line-no">1146</span>        );</span>
+<span class="source-line" id="snippet-0-L1147"><span class="line-no">1147</span></span>
+<span class="source-line" id="snippet-0-L1148"><span class="line-no">1148</span>        // Calculate how much underlying</span>
+<span class="source-line" id="snippet-0-L1149"><span class="line-no">1149</span>        // is the amount of pTokens worth</span>
+<span class="source-line" id="snippet-0-L1150"><span class="line-no">1150</span>        uint256 _fromJarUnderlyingAmount = _fromJarAmount</span>
+<span class="source-line" id="snippet-0-L1151"><span class="line-no">1151</span>            .mul(IJar(_fromJar).getRatio())</span>
+<span class="source-line" id="snippet-0-L1152"><span class="line-no">1152</span>            .div(10**uint256(IJar(_fromJar).decimals()));</span>
+<span class="source-line" id="snippet-0-L1153"><span class="line-no">1153</span></span>
+<span class="source-line" id="snippet-0-L1154"><span class="line-no">1154</span>        // Call &#x27;withdrawForSwap&#x27; on Jar&#x27;s current strategy if Jar</span>
+<span class="source-line" id="snippet-0-L1155"><span class="line-no">1155</span>        // doesn&#x27;t have enough initial capital.</span>
+<span class="source-line" id="snippet-0-L1156"><span class="line-no">1156</span>        // This has moves the funds from the strategy to the Jar&#x27;s</span>
+<span class="source-line" id="snippet-0-L1157"><span class="line-no">1157</span>        // &#x27;earnable&#x27; amount. Enabling &#x27;free&#x27; withdrawals</span>
+<span class="source-line" id="snippet-0-L1158"><span class="line-no">1158</span>        uint256 _fromJarAvailUnderlying = IERC20(_fromJarToken).balanceOf(</span>
+<span class="source-line" id="snippet-0-L1159"><span class="line-no">1159</span>            _fromJar</span>
+<span class="source-line" id="snippet-0-L1160"><span class="line-no">1160</span>        );</span>
+<span class="source-line" id="snippet-0-L1161"><span class="line-no">1161</span>        if (_fromJarAvailUnderlying &lt; _fromJarUnderlyingAmount) {</span>
+<span class="source-line" id="snippet-0-L1162"><span class="line-no">1162</span>            IStrategy(strategies[_fromJarToken]).withdrawForSwap(</span>
+<span class="source-line" id="snippet-0-L1163"><span class="line-no">1163</span>                _fromJarUnderlyingAmount.sub(_fromJarAvailUnderlying)</span>
+<span class="source-line" id="snippet-0-L1164"><span class="line-no">1164</span>            );</span>
+<span class="source-line" id="snippet-0-L1165"><span class="line-no">1165</span>        }</span>
+<span class="source-line" id="snippet-0-L1166"><span class="line-no">1166</span></span>
+<span class="source-line" id="snippet-0-L1167"><span class="line-no">1167</span>        // Withdraw from Jar</span>
+<span class="source-line" id="snippet-0-L1168"><span class="line-no">1168</span>        // Note: this is free since its still within the &quot;earnable&quot; amount</span>
+<span class="source-line" id="snippet-0-L1169"><span class="line-no">1169</span>        //       as we transferred the access</span>
+<span class="source-line" id="snippet-0-L1170"><span class="line-no">1170</span>        IERC20(_fromJar).safeApprove(_fromJar, 0);</span>
+<span class="source-line" id="snippet-0-L1171"><span class="line-no">1171</span>        IERC20(_fromJar).safeApprove(_fromJar, _fromJarAmount);</span>
+<span class="source-line" id="snippet-0-L1172"><span class="line-no">1172</span>        IJar(_fromJar).withdraw(_fromJarAmount);</span>
+<aside data-record-type="snippet-note" data-from="1135" data-to="None" data-contains="approvedJarConverters[_targets[i]]" data-legacy-json="{&quot;from&quot;:1135,&quot;contains&quot;:&quot;approvedJarConverters[_targets[i]]&quot;,&quot;title&quot;:&quot;仅验证转换器地址&quot;,&quot;text&quot;:&quot;没有证明后续转换参数、Jar 和内部目标可信。&quot;}"><a href="#snippet-0-L1135">行 1135–1135</a> <strong>仅验证转换器地址</strong><p>没有证明后续转换参数、Jar 和内部目标可信。</p></aside>
+<aside data-record-type="snippet-note" data-from="1138" data-to="None" data-contains="IJar(_fromJar).token()" data-legacy-json="{&quot;from&quot;:1138,&quot;contains&quot;:&quot;IJar(_fromJar).token()&quot;,&quot;title&quot;:&quot;Jar 身份未经认证&quot;,&quot;text&quot;:&quot;攻击者可自定义它返回的资产及比例。&quot;}"><a href="#snippet-0-L1138">行 1138–1138</a> <strong>Jar 身份未经认证</strong><p>攻击者可自定义它返回的资产及比例。</p></aside>
+<aside data-record-type="snippet-note" data-from="1172" data-to="None" data-contains="IJar(_fromJar).withdraw" data-legacy-json="{&quot;from&quot;:1172,&quot;contains&quot;:&quot;IJar(_fromJar).withdraw&quot;,&quot;title&quot;:&quot;依赖不可信对象的业务语义&quot;,&quot;text&quot;:&quot;伪 Jar 可不提供真实存款而返回。&quot;}"><a href="#snippet-0-L1172">行 1172–1172</a> <strong>依赖不可信对象的业务语义</strong><p>伪 Jar 可不提供真实存款而返回。</p></aside>
+<!-- fixed-version:start -->
+<section id="fixed-version" data-record-type="detail-field" data-field="fixedVersion">
+<h2>修复代码来源</h2>
+<p>候选待核验</p>
+</section><!-- fixed-version:end -->
+<!-- evaluation-reference:start -->
+<section id="evaluation-reference" data-record-type="evaluation-reference"><h2>Judge 漏洞参考</h2>
+<p>格式 v1 · 内容修订 1；agent 核验与人工复核分别记录。</p>
+<h3>V-1</h3>
+<p>Controller 的换仓入口接收外部指定的来源 Jar、目标 Jar 和转换参数，只对白名单中的 converter 地址作检查，没有证明两个 Jar 或 converter 内部目标与参数符合协议登记关系。恶意兼容 Jar 可伪造份额/资产语义；与获批转换器的可控调用数据组合时，可能借 Controller 身份从策略取出资产，再由伪目标 Jar 在 deposit 中转走。该链依赖相应策略资产和接口条件。</p>
+<p>核验状态：source_checked；核验者：Codex/reference_batch_2。</p>
+<p>inference / validity：已核对换仓身份校验、Jar 调用及 delegatecall/策略调用的跨文件路径；该单条原 finding 同时包含 Jar 身份与转换参数两处边界，是否拆分需另立 GT 版本讨论。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/MainContractFlattened.sol#L1122">buggy/MainContractFlattened.sol:1122–1172</a> swapExactJarForJar(address,address,uint256,uint256,address[],bytes[])</p>
+<p>context：<a href="../buggy/curve.sol#L27">buggy/curve.sol:27–53</a> add_liquidity(address,bytes4,uint256,uint256,address)</p>
+<p>affected_operation：<a href="../buggy/strategy-base.sol#L140">buggy/strategy-base.sol:140–145</a> withdraw(IERC20)</p>
+<p>affected_operation：<a href="../buggy/MainContractFlattened.sol#L1187">buggy/MainContractFlattened.sol:1187–1207</a> swapExactJarForJar(address,address,uint256,uint256,address[],bytes[])</p>
+<p>context：<a href="../buggy/MainContractFlattened.sol#L1209">buggy/MainContractFlattened.sol:1209–1241</a> _execute(address,bytes)</p>
+<p>E-code-1 · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 1122–1172</a></p><pre><code>    function swapExactJarForJar(
+        address _fromJar, // From which Jar
+        address _toJar, // To which Jar
+        uint256 _fromJarAmount, // How much jar tokens to swap
+        uint256 _toJarMinAmount, // How much jar tokens you&#x27;d like at a minimum
+        address payable[] calldata _targets,
+        bytes[] calldata _data
+    ) external returns (uint256) {
+        require(_targets.length == _data.length, &quot;!length&quot;);
+
+        // Only return last response
+        for (uint256 i = 0; i &lt; _targets.length; i++) {
+            require(_targets[i] != address(0), &quot;!converter&quot;);
+            require(approvedJarConverters[_targets[i]], &quot;!converter&quot;);
+        }
+
+        address _fromJarToken = IJar(_fromJar).token();
+        address _toJarToken = IJar(_toJar).token();
+
+        // Get pTokens from msg.sender
+        IERC20(_fromJar).safeTransferFrom(
+            msg.sender,
+            address(this),
+            _fromJarAmount
+        );
+
+        // Calculate how much underlying
+        // is the amount of pTokens worth
+        uint256 _fromJarUnderlyingAmount = _fromJarAmount
+            .mul(IJar(_fromJar).getRatio())
+            .div(10**uint256(IJar(_fromJar).decimals()));
+
+        // Call &#x27;withdrawForSwap&#x27; on Jar&#x27;s current strategy if Jar
+        // doesn&#x27;t have enough initial capital.
+        // This has moves the funds from the strategy to the Jar&#x27;s
+        // &#x27;earnable&#x27; amount. Enabling &#x27;free&#x27; withdrawals
+        uint256 _fromJarAvailUnderlying = IERC20(_fromJarToken).balanceOf(
+            _fromJar
+        );
+        if (_fromJarAvailUnderlying &lt; _fromJarUnderlyingAmount) {
+            IStrategy(strategies[_fromJarToken]).withdrawForSwap(
+                _fromJarUnderlyingAmount.sub(_fromJarAvailUnderlying)
+            );
+        }
+
+        // Withdraw from Jar
+        // Note: this is free since its still within the &quot;earnable&quot; amount
+        //       as we transferred the access
+        IERC20(_fromJar).safeApprove(_fromJar, 0);
+        IERC20(_fromJar).safeApprove(_fromJar, _fromJarAmount);
+        IJar(_fromJar).withdraw(_fromJarAmount);</code></pre>
+<p>E-code-2 · source：<a href="../buggy/curve.sol">冻结材料 27–53</a></p><pre><code>    function add_liquidity(
+        address curve,
+        bytes4 curveFunctionSig,
+        uint256 curvePoolSize,
+        uint256 curveUnderlyingIndex,
+        address underlying
+    ) public {
+        uint256 underlyingAmount = IERC20(underlying).balanceOf(address(this));
+
+        // curveFunctionSig should be the abi.encodedFormat of
+        // add_liquidity(uint256[N_COINS],uint256)
+        // The reason why its here is because different curve pools
+        // have a different function signature
+
+        uint256[] memory liquidity = new uint256[](curvePoolSize);
+        liquidity[curveUnderlyingIndex] = underlyingAmount;
+
+        bytes memory callData = abi.encodePacked(
+            curveFunctionSig,
+            liquidity,
+            uint256(0)
+        );
+
+        IERC20(underlying).safeApprove(curve, 0);
+        IERC20(underlying).safeApprove(curve, underlyingAmount);
+        (bool success, ) = curve.call(callData);
+        require(success, &quot;!success&quot;);</code></pre>
+<p>E-code-3 · source：<a href="../buggy/strategy-base.sol">冻结材料 140–145</a></p><pre><code>    function withdraw(IERC20 _asset) external returns (uint256 balance) {
+        require(msg.sender == controller, &quot;!controller&quot;);
+        require(want != address(_asset), &quot;want&quot;);
+        balance = _asset.balanceOf(address(this));
+        _asset.safeTransfer(controller, balance);
+    }</code></pre>
+<p>E-code-4 · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 1187–1207</a></p><pre><code>        // Executes sequence of logic
+        for (uint256 i = 0; i &lt; _targets.length; i++) {
+            _execute(_targets[i], _data[i]);
+        }
+
+        // Deposit into new Jar
+        uint256 _toBal = IERC20(_toJarToken).balanceOf(address(this));
+        IERC20(_toJarToken).safeApprove(_toJar, 0);
+        IERC20(_toJarToken).safeApprove(_toJar, _toBal);
+        IJar(_toJar).deposit(_toBal);
+
+        // Send Jar Tokens to user
+        uint256 _toJarBal = IJar(_toJar).balanceOf(address(this));
+        if (_toJarBal &lt; _toJarMinAmount) {
+            revert(&quot;!min-jar-amount&quot;);
+        }
+
+        IJar(_toJar).transfer(msg.sender, _toJarBal);
+
+        return _toJarBal;
+    }</code></pre>
+<p>E-code-5 · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 1209–1241</a></p><pre><code>    function _execute(address _target, bytes memory _data)
+        internal
+        returns (bytes memory response)
+    {
+        require(_target != address(0), &quot;!target&quot;);
+
+        // call contract in current context
+        assembly {
+            let succeeded := delegatecall(
+                sub(gas(), 5000),
+                _target,
+                add(_data, 0x20),
+                mload(_data),
+                0,
+                0
+            )
+            let size := returndatasize()
+
+            response := mload(0x40)
+            mstore(
+                0x40,
+                add(response, and(add(add(size, 0x20), 0x1f), not(0x1f)))
+            )
+            mstore(response, size)
+            returndatacopy(add(response, 0x20), 0, size)
+
+            switch iszero(succeeded)
+                case 1 {
+                    // throw if delegatecall failed
+                    revert(add(response, 0x20), size)
+                }
+        }
+    }</code></pre>
+<p>E-code-6 · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 1122–1172</a></p><pre><code>    function swapExactJarForJar(
+        address _fromJar, // From which Jar
+        address _toJar, // To which Jar
+        uint256 _fromJarAmount, // How much jar tokens to swap
+        uint256 _toJarMinAmount, // How much jar tokens you&#x27;d like at a minimum
+        address payable[] calldata _targets,
+        bytes[] calldata _data
+    ) external returns (uint256) {
+        require(_targets.length == _data.length, &quot;!length&quot;);
+
+        // Only return last response
+        for (uint256 i = 0; i &lt; _targets.length; i++) {
+            require(_targets[i] != address(0), &quot;!converter&quot;);
+            require(approvedJarConverters[_targets[i]], &quot;!converter&quot;);
+        }
+
+        address _fromJarToken = IJar(_fromJar).token();
+        address _toJarToken = IJar(_toJar).token();
+
+        // Get pTokens from msg.sender
+        IERC20(_fromJar).safeTransferFrom(
+            msg.sender,
+            address(this),
+            _fromJarAmount
+        );
+
+        // Calculate how much underlying
+        // is the amount of pTokens worth
+        uint256 _fromJarUnderlyingAmount = _fromJarAmount
+            .mul(IJar(_fromJar).getRatio())
+            .div(10**uint256(IJar(_fromJar).decimals()));
+
+        // Call &#x27;withdrawForSwap&#x27; on Jar&#x27;s current strategy if Jar
+        // doesn&#x27;t have enough initial capital.
+        // This has moves the funds from the strategy to the Jar&#x27;s
+        // &#x27;earnable&#x27; amount. Enabling &#x27;free&#x27; withdrawals
+        uint256 _fromJarAvailUnderlying = IERC20(_fromJarToken).balanceOf(
+            _fromJar
+        );
+        if (_fromJarAvailUnderlying &lt; _fromJarUnderlyingAmount) {
+            IStrategy(strategies[_fromJarToken]).withdrawForSwap(
+                _fromJarUnderlyingAmount.sub(_fromJarAvailUnderlying)
+            );
+        }
+
+        // Withdraw from Jar
+        // Note: this is free since its still within the &quot;earnable&quot; amount
+        //       as we transferred the access
+        IERC20(_fromJar).safeApprove(_fromJar, 0);
+        IERC20(_fromJar).safeApprove(_fromJar, _fromJarAmount);
+        IJar(_fromJar).withdraw(_fromJarAmount);</code></pre>
+<p>E-analysis · secondary：<a href="../description/assets/evaluation-reference/r1/analysis-1.txt">冻结材料 5–5</a></p><pre><code>直接的身份认证缺口是：swapExactJarForJar() 接受任意 _fromJar、_toJar，仅验证 _targets[i] 为批准的转换器，随后便信任两端 Jar 的 token()，以及输入 Jar 的份额转账、getRatio()、decimals() 和 withdraw()。这些接口能够被攻击者自行实现；转换器通过白名单不代表 Jar 也具有协议认可的身份。</code></pre>
+</details>
+</section>
+<!-- evaluation-reference:end -->
+</article>
+<article id="snippet-1" data-record-type="snippet" data-snippet-index="1" data-source-file="MainContractFlattened.sol" data-start="1187" data-end="1207" data-legacy-json="{&quot;file&quot;:&quot;MainContractFlattened.sol&quot;,&quot;contract&quot;:&quot;ControllerV4&quot;,&quot;start&quot;:1187,&quot;end&quot;:1207,&quot;notes&quot;:[{&quot;from&quot;:1189,&quot;contains&quot;:&quot;_execute(_targets[i], _data[i])&quot;,&quot;title&quot;:&quot;用户控制转换数据&quot;,&quot;text&quot;:&quot;批准代码仍可能被诱导执行非预期动作。&quot;},{&quot;from&quot;:1195,&quot;contains&quot;:&quot;safeApprove(_toJar, _toBal)&quot;,&quot;title&quot;:&quot;把真实资产授权给伪 Jar&quot;,&quot;text&quot;:&quot;下一步 deposit 可据此转走 Controller 的余额。&quot;}]}"><h3>MainContractFlattened.sol:1187-1207</h3>
+<a href="../buggy/MainContractFlattened.sol#L1187">打开登记源码行 1187–1207</a>
+<span class="source-line" id="snippet-1-L1187"><span class="line-no">1187</span>        // Executes sequence of logic</span>
+<span class="source-line" id="snippet-1-L1188"><span class="line-no">1188</span>        for (uint256 i = 0; i &lt; _targets.length; i++) {</span>
+<span class="source-line" id="snippet-1-L1189"><span class="line-no">1189</span>            _execute(_targets[i], _data[i]);</span>
+<span class="source-line" id="snippet-1-L1190"><span class="line-no">1190</span>        }</span>
+<span class="source-line" id="snippet-1-L1191"><span class="line-no">1191</span></span>
+<span class="source-line" id="snippet-1-L1192"><span class="line-no">1192</span>        // Deposit into new Jar</span>
+<span class="source-line" id="snippet-1-L1193"><span class="line-no">1193</span>        uint256 _toBal = IERC20(_toJarToken).balanceOf(address(this));</span>
+<span class="source-line" id="snippet-1-L1194"><span class="line-no">1194</span>        IERC20(_toJarToken).safeApprove(_toJar, 0);</span>
+<span class="source-line" id="snippet-1-L1195"><span class="line-no">1195</span>        IERC20(_toJarToken).safeApprove(_toJar, _toBal);</span>
+<span class="source-line" id="snippet-1-L1196"><span class="line-no">1196</span>        IJar(_toJar).deposit(_toBal);</span>
+<span class="source-line" id="snippet-1-L1197"><span class="line-no">1197</span></span>
+<span class="source-line" id="snippet-1-L1198"><span class="line-no">1198</span>        // Send Jar Tokens to user</span>
+<span class="source-line" id="snippet-1-L1199"><span class="line-no">1199</span>        uint256 _toJarBal = IJar(_toJar).balanceOf(address(this));</span>
+<span class="source-line" id="snippet-1-L1200"><span class="line-no">1200</span>        if (_toJarBal &lt; _toJarMinAmount) {</span>
+<span class="source-line" id="snippet-1-L1201"><span class="line-no">1201</span>            revert(&quot;!min-jar-amount&quot;);</span>
+<span class="source-line" id="snippet-1-L1202"><span class="line-no">1202</span>        }</span>
+<span class="source-line" id="snippet-1-L1203"><span class="line-no">1203</span></span>
+<span class="source-line" id="snippet-1-L1204"><span class="line-no">1204</span>        IJar(_toJar).transfer(msg.sender, _toJarBal);</span>
+<span class="source-line" id="snippet-1-L1205"><span class="line-no">1205</span></span>
+<span class="source-line" id="snippet-1-L1206"><span class="line-no">1206</span>        return _toJarBal;</span>
+<span class="source-line" id="snippet-1-L1207"><span class="line-no">1207</span>    }</span>
+<aside data-record-type="snippet-note" data-from="1189" data-to="None" data-contains="_execute(_targets[i], _data[i])" data-legacy-json="{&quot;from&quot;:1189,&quot;contains&quot;:&quot;_execute(_targets[i], _data[i])&quot;,&quot;title&quot;:&quot;用户控制转换数据&quot;,&quot;text&quot;:&quot;批准代码仍可能被诱导执行非预期动作。&quot;}"><a href="#snippet-1-L1189">行 1189–1189</a> <strong>用户控制转换数据</strong><p>批准代码仍可能被诱导执行非预期动作。</p></aside>
+<aside data-record-type="snippet-note" data-from="1195" data-to="None" data-contains="safeApprove(_toJar, _toBal)" data-legacy-json="{&quot;from&quot;:1195,&quot;contains&quot;:&quot;safeApprove(_toJar, _toBal)&quot;,&quot;title&quot;:&quot;把真实资产授权给伪 Jar&quot;,&quot;text&quot;:&quot;下一步 deposit 可据此转走 Controller 的余额。&quot;}"><a href="#snippet-1-L1195">行 1195–1195</a> <strong>把真实资产授权给伪 Jar</strong><p>下一步 deposit 可据此转走 Controller 的余额。</p></aside>
+</article>
+<article id="snippet-2" data-record-type="snippet" data-snippet-index="2" data-source-file="MainContractFlattened.sol" data-start="1209" data-end="1241" data-legacy-json="{&quot;file&quot;:&quot;MainContractFlattened.sol&quot;,&quot;contract&quot;:&quot;ControllerV4&quot;,&quot;start&quot;:1209,&quot;end&quot;:1241,&quot;notes&quot;:[{&quot;from&quot;:1217,&quot;contains&quot;:&quot;let succeeded := delegatecall&quot;,&quot;title&quot;:&quot;借用 Controller 执行上下文&quot;,&quot;text&quot;:&quot;外部策略因 Controller 身份而信任后续调用。&quot;}]}"><h3>MainContractFlattened.sol:1209-1241</h3>
+<a href="../buggy/MainContractFlattened.sol#L1209">打开登记源码行 1209–1241</a>
+<span class="source-line" id="snippet-2-L1209"><span class="line-no">1209</span>    function _execute(address _target, bytes memory _data)</span>
+<span class="source-line" id="snippet-2-L1210"><span class="line-no">1210</span>        internal</span>
+<span class="source-line" id="snippet-2-L1211"><span class="line-no">1211</span>        returns (bytes memory response)</span>
+<span class="source-line" id="snippet-2-L1212"><span class="line-no">1212</span>    {</span>
+<span class="source-line" id="snippet-2-L1213"><span class="line-no">1213</span>        require(_target != address(0), &quot;!target&quot;);</span>
+<span class="source-line" id="snippet-2-L1214"><span class="line-no">1214</span></span>
+<span class="source-line" id="snippet-2-L1215"><span class="line-no">1215</span>        // call contract in current context</span>
+<span class="source-line" id="snippet-2-L1216"><span class="line-no">1216</span>        assembly {</span>
+<span class="source-line" id="snippet-2-L1217"><span class="line-no">1217</span>            let succeeded := delegatecall(</span>
+<span class="source-line" id="snippet-2-L1218"><span class="line-no">1218</span>                sub(gas(), 5000),</span>
+<span class="source-line" id="snippet-2-L1219"><span class="line-no">1219</span>                _target,</span>
+<span class="source-line" id="snippet-2-L1220"><span class="line-no">1220</span>                add(_data, 0x20),</span>
+<span class="source-line" id="snippet-2-L1221"><span class="line-no">1221</span>                mload(_data),</span>
+<span class="source-line" id="snippet-2-L1222"><span class="line-no">1222</span>                0,</span>
+<span class="source-line" id="snippet-2-L1223"><span class="line-no">1223</span>                0</span>
+<span class="source-line" id="snippet-2-L1224"><span class="line-no">1224</span>            )</span>
+<span class="source-line" id="snippet-2-L1225"><span class="line-no">1225</span>            let size := returndatasize()</span>
+<span class="source-line" id="snippet-2-L1226"><span class="line-no">1226</span></span>
+<span class="source-line" id="snippet-2-L1227"><span class="line-no">1227</span>            response := mload(0x40)</span>
+<span class="source-line" id="snippet-2-L1228"><span class="line-no">1228</span>            mstore(</span>
+<span class="source-line" id="snippet-2-L1229"><span class="line-no">1229</span>                0x40,</span>
+<span class="source-line" id="snippet-2-L1230"><span class="line-no">1230</span>                add(response, and(add(add(size, 0x20), 0x1f), not(0x1f)))</span>
+<span class="source-line" id="snippet-2-L1231"><span class="line-no">1231</span>            )</span>
+<span class="source-line" id="snippet-2-L1232"><span class="line-no">1232</span>            mstore(response, size)</span>
+<span class="source-line" id="snippet-2-L1233"><span class="line-no">1233</span>            returndatacopy(add(response, 0x20), 0, size)</span>
+<span class="source-line" id="snippet-2-L1234"><span class="line-no">1234</span></span>
+<span class="source-line" id="snippet-2-L1235"><span class="line-no">1235</span>            switch iszero(succeeded)</span>
+<span class="source-line" id="snippet-2-L1236"><span class="line-no">1236</span>                case 1 {</span>
+<span class="source-line" id="snippet-2-L1237"><span class="line-no">1237</span>                    // throw if delegatecall failed</span>
+<span class="source-line" id="snippet-2-L1238"><span class="line-no">1238</span>                    revert(add(response, 0x20), size)</span>
+<span class="source-line" id="snippet-2-L1239"><span class="line-no">1239</span>                }</span>
+<span class="source-line" id="snippet-2-L1240"><span class="line-no">1240</span>        }</span>
+<span class="source-line" id="snippet-2-L1241"><span class="line-no">1241</span>    }</span>
+<aside data-record-type="snippet-note" data-from="1217" data-to="None" data-contains="let succeeded := delegatecall" data-legacy-json="{&quot;from&quot;:1217,&quot;contains&quot;:&quot;let succeeded := delegatecall&quot;,&quot;title&quot;:&quot;借用 Controller 执行上下文&quot;,&quot;text&quot;:&quot;外部策略因 Controller 身份而信任后续调用。&quot;}"><a href="#snippet-2-L1217">行 1217–1217</a> <strong>借用 Controller 执行上下文</strong><p>外部策略因 Controller 身份而信任后续调用。</p></aside>
+</article>
+<article id="snippet-3" data-record-type="snippet" data-snippet-index="3" data-source-file="MainContractFlattened.sol" data-start="966" data-end="982" data-legacy-json="{&quot;file&quot;:&quot;MainContractFlattened.sol&quot;,&quot;contract&quot;:&quot;ControllerV4 · 可信登记与转换器批准&quot;,&quot;start&quot;:966,&quot;end&quot;:982,&quot;notes&quot;:[{&quot;from&quot;:966,&quot;to&quot;:973,&quot;title&quot;:&quot;Jar 是经过授权登记的业务角色&quot;,&quot;text&quot;:&quot;setJar() 仅允许 strategist 或 governance 建立 token→Jar 登记，说明协议已有可用于认证 Jar 身份的可信状态。&quot;,&quot;contains&quot;:&quot;jars[_token] = _jar;&quot;},{&quot;from&quot;:975,&quot;to&quot;:982,&quot;title&quot;:&quot;转换器批准是另一项独立认证&quot;,&quot;text&quot;:&quot;approvedJarConverters 由治理管理；兑换入口确实检查这份名单，但它不覆盖 fromJar/toJar 身份，也不约束转换器参数中的内部调用目标。&quot;,&quot;contains&quot;:&quot;approvedJarConverters[_converter] = true;&quot;}]}"><h3>MainContractFlattened.sol:966-982</h3>
+<a href="../buggy/MainContractFlattened.sol#L966">打开登记源码行 966–982</a>
+<span class="source-line" id="snippet-3-L966"><span class="line-no">966</span>    function setJar(address _token, address _jar) public {</span>
+<span class="source-line" id="snippet-3-L967"><span class="line-no">967</span>        require(</span>
+<span class="source-line" id="snippet-3-L968"><span class="line-no">968</span>            msg.sender == strategist || msg.sender == governance,</span>
+<span class="source-line" id="snippet-3-L969"><span class="line-no">969</span>            &quot;!strategist&quot;</span>
+<span class="source-line" id="snippet-3-L970"><span class="line-no">970</span>        );</span>
+<span class="source-line" id="snippet-3-L971"><span class="line-no">971</span>        require(jars[_token] == address(0), &quot;jar&quot;);</span>
+<span class="source-line" id="snippet-3-L972"><span class="line-no">972</span>        jars[_token] = _jar;</span>
+<span class="source-line" id="snippet-3-L973"><span class="line-no">973</span>    }</span>
+<span class="source-line" id="snippet-3-L974"><span class="line-no">974</span></span>
+<span class="source-line" id="snippet-3-L975"><span class="line-no">975</span>    function approveJarConverter(address _converter) public {</span>
+<span class="source-line" id="snippet-3-L976"><span class="line-no">976</span>        require(msg.sender == governance, &quot;!governance&quot;);</span>
+<span class="source-line" id="snippet-3-L977"><span class="line-no">977</span>        approvedJarConverters[_converter] = true;</span>
+<span class="source-line" id="snippet-3-L978"><span class="line-no">978</span>    }</span>
+<span class="source-line" id="snippet-3-L979"><span class="line-no">979</span></span>
+<span class="source-line" id="snippet-3-L980"><span class="line-no">980</span>    function revokeJarConverter(address _converter) public {</span>
+<span class="source-line" id="snippet-3-L981"><span class="line-no">981</span>        require(msg.sender == governance, &quot;!governance&quot;);</span>
+<span class="source-line" id="snippet-3-L982"><span class="line-no">982</span>        approvedJarConverters[_converter] = false;</span>
+<aside data-record-type="snippet-note" data-from="966" data-to="973" data-contains="jars[_token] = _jar;" data-legacy-json="{&quot;from&quot;:966,&quot;to&quot;:973,&quot;title&quot;:&quot;Jar 是经过授权登记的业务角色&quot;,&quot;text&quot;:&quot;setJar() 仅允许 strategist 或 governance 建立 token→Jar 登记，说明协议已有可用于认证 Jar 身份的可信状态。&quot;,&quot;contains&quot;:&quot;jars[_token] = _jar;&quot;}"><a href="#snippet-3-L966">行 966–973</a> <strong>Jar 是经过授权登记的业务角色</strong><p>setJar() 仅允许 strategist 或 governance 建立 token→Jar 登记，说明协议已有可用于认证 Jar 身份的可信状态。</p></aside>
+<aside data-record-type="snippet-note" data-from="975" data-to="982" data-contains="approvedJarConverters[_converter] = true;" data-legacy-json="{&quot;from&quot;:975,&quot;to&quot;:982,&quot;title&quot;:&quot;转换器批准是另一项独立认证&quot;,&quot;text&quot;:&quot;approvedJarConverters 由治理管理；兑换入口确实检查这份名单，但它不覆盖 fromJar/toJar 身份，也不约束转换器参数中的内部调用目标。&quot;,&quot;contains&quot;:&quot;approvedJarConverters[_converter] = true;&quot;}"><a href="#snippet-3-L975">行 975–982</a> <strong>转换器批准是另一项独立认证</strong><p>approvedJarConverters 由治理管理；兑换入口确实检查这份名单，但它不覆盖 fromJar/toJar 身份，也不约束转换器参数中的内部调用目标。</p></aside>
+</article>
+<article id="snippet-4" data-record-type="snippet" data-snippet-index="4" data-source-file="MainContractFlattened.sol" data-start="1116" data-end="1118" data-legacy-json="{&quot;file&quot;:&quot;MainContractFlattened.sol&quot;,&quot;contract&quot;:&quot;ControllerV4 · 正常 Jar 提款身份检查&quot;,&quot;start&quot;:1116,&quot;end&quot;:1118,&quot;notes&quot;:[{&quot;from&quot;:1116,&quot;to&quot;:1118,&quot;title&quot;:&quot;正常提款核对登记 Jar&quot;,&quot;text&quot;:&quot;withdraw() 明确要求 msg.sender == jars[_token]。相比之下，swapExactJarForJar() 没有将传入的 Jar 与可信登记对应核验。&quot;,&quot;contains&quot;:&quot;require(msg.sender == jars[_token], \&quot;!jar\&quot;);&quot;}]}"><h3>MainContractFlattened.sol:1116-1118</h3>
+<a href="../buggy/MainContractFlattened.sol#L1116">打开登记源码行 1116–1118</a>
+<span class="source-line" id="snippet-4-L1116"><span class="line-no">1116</span>    function withdraw(address _token, uint256 _amount) public {</span>
+<span class="source-line" id="snippet-4-L1117"><span class="line-no">1117</span>        require(msg.sender == jars[_token], &quot;!jar&quot;);</span>
+<span class="source-line" id="snippet-4-L1118"><span class="line-no">1118</span>        IStrategy(strategies[_token]).withdraw(_amount);</span>
+<aside data-record-type="snippet-note" data-from="1116" data-to="1118" data-contains="require(msg.sender == jars[_token], &quot;!jar&quot;);" data-legacy-json="{&quot;from&quot;:1116,&quot;to&quot;:1118,&quot;title&quot;:&quot;正常提款核对登记 Jar&quot;,&quot;text&quot;:&quot;withdraw() 明确要求 msg.sender == jars[_token]。相比之下，swapExactJarForJar() 没有将传入的 Jar 与可信登记对应核验。&quot;,&quot;contains&quot;:&quot;require(msg.sender == jars[_token], \&quot;!jar\&quot;);&quot;}"><a href="#snippet-4-L1116">行 1116–1118</a> <strong>正常提款核对登记 Jar</strong><p>withdraw() 明确要求 msg.sender == jars[_token]。相比之下，swapExactJarForJar() 没有将传入的 Jar 与可信登记对应核验。</p></aside>
+</article>
+<article id="snippet-5" data-record-type="snippet" data-snippet-index="5" data-source-file="src/proxy-logic/curve.sol" data-start="27" data-end="53" data-legacy-json="{&quot;file&quot;:&quot;src/proxy-logic/curve.sol&quot;,&quot;contract&quot;:&quot;CurveProxyLogic · 同库存档模块代码对照&quot;,&quot;start&quot;:27,&quot;end&quot;:53,&quot;notes&quot;:[{&quot;from&quot;:27,&quot;to&quot;:39,&quot;title&quot;:&quot;受信转换器仍接受可控业务目标和 selector&quot;,&quot;text&quot;:&quot;参数 curve、curveFunctionSig、underlying 来自转换数据。注释说明 selector 预期是 add_liquidity，但实现没有把传入值绑定到认可的池及操作。&quot;,&quot;contains&quot;:&quot;bytes4 curveFunctionSig&quot;},{&quot;from&quot;:41,&quot;to&quot;:53,&quot;title&quot;:&quot;普通 call 借用 Controller 地址身份&quot;,&quot;text&quot;:&quot;该代码经 delegatecall 在 Controller 地址上下文执行；随后 curve.call() 发起的普通外部调用，使下游看到 msg.sender 为 Controller。不能将此路径描述为攻击者传入未批准的转换器。&quot;,&quot;contains&quot;:&quot;(bool success, ) = curve.call(callData);&quot;}]}"><h3>src/proxy-logic/curve.sol:27-53</h3>
+<a href="../buggy/curve.sol#L27">打开登记源码行 27–53</a>
+<span class="source-line" id="snippet-5-L27"><span class="line-no">27</span>    function add_liquidity(</span>
+<span class="source-line" id="snippet-5-L28"><span class="line-no">28</span>        address curve,</span>
+<span class="source-line" id="snippet-5-L29"><span class="line-no">29</span>        bytes4 curveFunctionSig,</span>
+<span class="source-line" id="snippet-5-L30"><span class="line-no">30</span>        uint256 curvePoolSize,</span>
+<span class="source-line" id="snippet-5-L31"><span class="line-no">31</span>        uint256 curveUnderlyingIndex,</span>
+<span class="source-line" id="snippet-5-L32"><span class="line-no">32</span>        address underlying</span>
+<span class="source-line" id="snippet-5-L33"><span class="line-no">33</span>    ) public {</span>
+<span class="source-line" id="snippet-5-L34"><span class="line-no">34</span>        uint256 underlyingAmount = IERC20(underlying).balanceOf(address(this));</span>
+<span class="source-line" id="snippet-5-L35"><span class="line-no">35</span></span>
+<span class="source-line" id="snippet-5-L36"><span class="line-no">36</span>        // curveFunctionSig should be the abi.encodedFormat of</span>
+<span class="source-line" id="snippet-5-L37"><span class="line-no">37</span>        // add_liquidity(uint256[N_COINS],uint256)</span>
+<span class="source-line" id="snippet-5-L38"><span class="line-no">38</span>        // The reason why its here is because different curve pools</span>
+<span class="source-line" id="snippet-5-L39"><span class="line-no">39</span>        // have a different function signature</span>
+<span class="source-line" id="snippet-5-L40"><span class="line-no">40</span></span>
+<span class="source-line" id="snippet-5-L41"><span class="line-no">41</span>        uint256[] memory liquidity = new uint256[](curvePoolSize);</span>
+<span class="source-line" id="snippet-5-L42"><span class="line-no">42</span>        liquidity[curveUnderlyingIndex] = underlyingAmount;</span>
+<span class="source-line" id="snippet-5-L43"><span class="line-no">43</span></span>
+<span class="source-line" id="snippet-5-L44"><span class="line-no">44</span>        bytes memory callData = abi.encodePacked(</span>
+<span class="source-line" id="snippet-5-L45"><span class="line-no">45</span>            curveFunctionSig,</span>
+<span class="source-line" id="snippet-5-L46"><span class="line-no">46</span>            liquidity,</span>
+<span class="source-line" id="snippet-5-L47"><span class="line-no">47</span>            uint256(0)</span>
+<span class="source-line" id="snippet-5-L48"><span class="line-no">48</span>        );</span>
+<span class="source-line" id="snippet-5-L49"><span class="line-no">49</span></span>
+<span class="source-line" id="snippet-5-L50"><span class="line-no">50</span>        IERC20(underlying).safeApprove(curve, 0);</span>
+<span class="source-line" id="snippet-5-L51"><span class="line-no">51</span>        IERC20(underlying).safeApprove(curve, underlyingAmount);</span>
+<span class="source-line" id="snippet-5-L52"><span class="line-no">52</span>        (bool success, ) = curve.call(callData);</span>
+<span class="source-line" id="snippet-5-L53"><span class="line-no">53</span>        require(success, &quot;!success&quot;);</span>
+<aside data-record-type="snippet-note" data-from="27" data-to="39" data-contains="bytes4 curveFunctionSig" data-legacy-json="{&quot;from&quot;:27,&quot;to&quot;:39,&quot;title&quot;:&quot;受信转换器仍接受可控业务目标和 selector&quot;,&quot;text&quot;:&quot;参数 curve、curveFunctionSig、underlying 来自转换数据。注释说明 selector 预期是 add_liquidity，但实现没有把传入值绑定到认可的池及操作。&quot;,&quot;contains&quot;:&quot;bytes4 curveFunctionSig&quot;}"><a href="#snippet-5-L27">行 27–39</a> <strong>受信转换器仍接受可控业务目标和 selector</strong><p>参数 curve、curveFunctionSig、underlying 来自转换数据。注释说明 selector 预期是 add_liquidity，但实现没有把传入值绑定到认可的池及操作。</p></aside>
+<aside data-record-type="snippet-note" data-from="41" data-to="53" data-contains="(bool success, ) = curve.call(callData);" data-legacy-json="{&quot;from&quot;:41,&quot;to&quot;:53,&quot;title&quot;:&quot;普通 call 借用 Controller 地址身份&quot;,&quot;text&quot;:&quot;该代码经 delegatecall 在 Controller 地址上下文执行；随后 curve.call() 发起的普通外部调用，使下游看到 msg.sender 为 Controller。不能将此路径描述为攻击者传入未批准的转换器。&quot;,&quot;contains&quot;:&quot;(bool success, ) = curve.call(callData);&quot;}"><a href="#snippet-5-L41">行 41–53</a> <strong>普通 call 借用 Controller 地址身份</strong><p>该代码经 delegatecall 在 Controller 地址上下文执行；随后 curve.call() 发起的普通外部调用，使下游看到 msg.sender 为 Controller。不能将此路径描述为攻击者传入未批准的转换器。</p></aside>
+</article>
+<article id="snippet-6" data-record-type="snippet" data-snippet-index="6" data-source-file="src/strategies/strategy-base.sol" data-start="139" data-end="145" data-legacy-json="{&quot;file&quot;:&quot;src/strategies/strategy-base.sol&quot;,&quot;contract&quot;:&quot;StrategyBase · 同库存档模块授权与转账对照&quot;,&quot;start&quot;:139,&quot;end&quot;:145,&quot;notes&quot;:[{&quot;from&quot;:139,&quot;to&quot;:145,&quot;title&quot;:&quot;策略校验正常，但调用身份被借用&quot;,&quot;text&quot;:&quot;withdraw(IERC20) 的 ABI 对应 withdraw(address)，要求调用者为 Controller，并禁止取出 want；它会把其他指定资产的全部余额转给 Controller。本案目标是 Compound 存款凭证 cDAI，不能表述为该函数直接允许取出 want（DAI）。&quot;,&quot;contains&quot;:&quot;require(msg.sender == controller, \&quot;!controller\&quot;);&quot;}]}"><h3>src/strategies/strategy-base.sol:139-145</h3>
+<a href="../buggy/strategy-base.sol#L139">打开登记源码行 139–145</a>
+<span class="source-line" id="snippet-6-L139"><span class="line-no">139</span>    // Controller only function for creating additional rewards from dust</span>
+<span class="source-line" id="snippet-6-L140"><span class="line-no">140</span>    function withdraw(IERC20 _asset) external returns (uint256 balance) {</span>
+<span class="source-line" id="snippet-6-L141"><span class="line-no">141</span>        require(msg.sender == controller, &quot;!controller&quot;);</span>
+<span class="source-line" id="snippet-6-L142"><span class="line-no">142</span>        require(want != address(_asset), &quot;want&quot;);</span>
+<span class="source-line" id="snippet-6-L143"><span class="line-no">143</span>        balance = _asset.balanceOf(address(this));</span>
+<span class="source-line" id="snippet-6-L144"><span class="line-no">144</span>        _asset.safeTransfer(controller, balance);</span>
+<span class="source-line" id="snippet-6-L145"><span class="line-no">145</span>    }</span>
+<aside data-record-type="snippet-note" data-from="139" data-to="145" data-contains="require(msg.sender == controller, &quot;!controller&quot;);" data-legacy-json="{&quot;from&quot;:139,&quot;to&quot;:145,&quot;title&quot;:&quot;策略校验正常，但调用身份被借用&quot;,&quot;text&quot;:&quot;withdraw(IERC20) 的 ABI 对应 withdraw(address)，要求调用者为 Controller，并禁止取出 want；它会把其他指定资产的全部余额转给 Controller。本案目标是 Compound 存款凭证 cDAI，不能表述为该函数直接允许取出 want（DAI）。&quot;,&quot;contains&quot;:&quot;require(msg.sender == controller, \&quot;!controller\&quot;);&quot;}"><a href="#snippet-6-L139">行 139–145</a> <strong>策略校验正常，但调用身份被借用</strong><p>withdraw(IERC20) 的 ABI 对应 withdraw(address)，要求调用者为 Controller，并禁止取出 want；它会把其他指定资产的全部余额转给 Controller。本案目标是 Compound 存款凭证 cDAI，不能表述为该函数直接允许取出 want（DAI）。</p></aside>
+</article>
+<article id="snippet-7" data-record-type="snippet" data-snippet-index="7" data-source-file="Pickle_exp.sol" data-start="129" data-end="137" data-legacy-json="{&quot;file&quot;:&quot;Pickle_exp.sol&quot;,&quot;contract&quot;:&quot;公开复现 · FakeJar 资产转出代码&quot;,&quot;origin&quot;:&quot;site&quot;,&quot;path&quot;:&quot;content/supplemental-source/pickle-controller/Pickle_exp.sol&quot;,&quot;provenance&quot;:&quot;public-reproduction&quot;,&quot;sourceUrl&quot;:&quot;https://github.com/SunWeb3Sec/DeFiHackLabs/blob/4b55dffe3e9fd35099c95af728b4af58b75c6b2b/src/test/2020-11/Pickle_exp.sol&quot;,&quot;start&quot;:129,&quot;end&quot;:137,&quot;notes&quot;:[{&quot;from&quot;:129,&quot;to&quot;:133,&quot;title&quot;:&quot;伪 deposit 使用 Controller 已授予的额度转走资产&quot;,&quot;text&quot;:&quot;Controller 调用 FakeJar.deposit() 后，msg.sender 为 Controller。伪 Jar 对真实 token 执行 transferFrom(Controller, tx.origin, amount)，把资金直接交给攻击者，而不建立真实存款。此处为简化复现源码，未重新执行。&quot;,&quot;contains&quot;:&quot;_token.transferFrom(msg.sender, tx.origin, amount);&quot;}]}"><h3>Pickle_exp.sol:129-137</h3>
+<a href="../buggy/Pickle_exp.sol#L129">打开登记源码行 129–137</a>
+<span class="source-line" id="snippet-7-L129"><span class="line-no">129</span>    function deposit(</span>
+<span class="source-line" id="snippet-7-L130"><span class="line-no">130</span>        uint256 amount</span>
+<span class="source-line" id="snippet-7-L131"><span class="line-no">131</span>    ) public {</span>
+<span class="source-line" id="snippet-7-L132"><span class="line-no">132</span>        _token.transferFrom(msg.sender, tx.origin, amount);</span>
+<span class="source-line" id="snippet-7-L133"><span class="line-no">133</span>    }</span>
+<span class="source-line" id="snippet-7-L134"><span class="line-no">134</span></span>
+<span class="source-line" id="snippet-7-L135"><span class="line-no">135</span>    function withdraw(</span>
+<span class="source-line" id="snippet-7-L136"><span class="line-no">136</span>        uint256</span>
+<span class="source-line" id="snippet-7-L137"><span class="line-no">137</span>    ) public {}</span>
+<aside data-record-type="snippet-note" data-from="129" data-to="133" data-contains="_token.transferFrom(msg.sender, tx.origin, amount);" data-legacy-json="{&quot;from&quot;:129,&quot;to&quot;:133,&quot;title&quot;:&quot;伪 deposit 使用 Controller 已授予的额度转走资产&quot;,&quot;text&quot;:&quot;Controller 调用 FakeJar.deposit() 后，msg.sender 为 Controller。伪 Jar 对真实 token 执行 transferFrom(Controller, tx.origin, amount)，把资金直接交给攻击者，而不建立真实存款。此处为简化复现源码，未重新执行。&quot;,&quot;contains&quot;:&quot;_token.transferFrom(msg.sender, tx.origin, amount);&quot;}"><a href="#snippet-7-L129">行 129–133</a> <strong>伪 deposit 使用 Controller 已授予的额度转走资产</strong><p>Controller 调用 FakeJar.deposit() 后，msg.sender 为 Controller。伪 Jar 对真实 token 执行 transferFrom(Controller, tx.origin, amount)，把资金直接交给攻击者，而不建立真实存款。此处为简化复现源码，未重新执行。</p></aside>
+</article>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;dc-eth-0x6847259b2b3a4c17e7c43c54409810af48ba5210-01-report&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/DeFiHackLabsCVEs/eth@0x6847259b2b3a4c17e7c43c54409810af48ba5210/source_code/MainContractFlattened.sol&quot;,&quot;sha256&quot;:&quot;692e786a40f91849584d3dcb1180c5e33d824902a0596ab1963f8f0e1dd0e19b&quot;,&quot;start&quot;:1122,&quot;end&quot;:1172,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/4ccfcc506e631d9a.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;dc-eth-0x6847259b2b3a4c17e7c43c54409810af48ba5210-01-report&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/DeFiHackLabsCVEs/eth@0x6847259b2b3a4c17e7c43c54409810af48ba5210/source_code/MainContractFlattened.sol&quot;,&quot;sha256&quot;:&quot;692e786a40f91849584d3dcb1180c5e33d824902a0596ab1963f8f0e1dd0e19b&quot;,&quot;start&quot;:1187,&quot;end&quot;:1207,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/4ccfcc506e631d9a.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;dc-eth-0x6847259b2b3a4c17e7c43c54409810af48ba5210-01-report&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/DeFiHackLabsCVEs/eth@0x6847259b2b3a4c17e7c43c54409810af48ba5210/source_code/MainContractFlattened.sol&quot;,&quot;sha256&quot;:&quot;692e786a40f91849584d3dcb1180c5e33d824902a0596ab1963f8f0e1dd0e19b&quot;,&quot;start&quot;:1209,&quot;end&quot;:1241,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/4ccfcc506e631d9a.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;dc-eth-0x6847259b2b3a4c17e7c43c54409810af48ba5210-01-report&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/DeFiHackLabsCVEs/eth@0x6847259b2b3a4c17e7c43c54409810af48ba5210/source_code/MainContractFlattened.sol&quot;,&quot;sha256&quot;:&quot;692e786a40f91849584d3dcb1180c5e33d824902a0596ab1963f8f0e1dd0e19b&quot;,&quot;start&quot;:966,&quot;end&quot;:982,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/4ccfcc506e631d9a.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;dc-eth-0x6847259b2b3a4c17e7c43c54409810af48ba5210-01-report&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/DeFiHackLabsCVEs/eth@0x6847259b2b3a4c17e7c43c54409810af48ba5210/source_code/MainContractFlattened.sol&quot;,&quot;sha256&quot;:&quot;692e786a40f91849584d3dcb1180c5e33d824902a0596ab1963f8f0e1dd0e19b&quot;,&quot;start&quot;:1116,&quot;end&quot;:1118,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/4ccfcc506e631d9a.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;dc-eth-0x6847259b2b3a4c17e7c43c54409810af48ba5210-01-report&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/DeFiHackLabsCVEs/eth@0x6847259b2b3a4c17e7c43c54409810af48ba5210/source_code/src/proxy-logic/curve.sol&quot;,&quot;sha256&quot;:&quot;31a2908f7ddd9196d042e8fbc35a8190d5efdbb4d002bed3830861b8825bd6ba&quot;,&quot;start&quot;:27,&quot;end&quot;:53,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/b12bd8fe5955dadd.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;dc-eth-0x6847259b2b3a4c17e7c43c54409810af48ba5210-01-report&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/DeFiHackLabsCVEs/eth@0x6847259b2b3a4c17e7c43c54409810af48ba5210/source_code/src/strategies/strategy-base.sol&quot;,&quot;sha256&quot;:&quot;4e9dde0661e9199123f459bc30e1b028d99b2e5964d27d55a123a56748712af5&quot;,&quot;start&quot;:139,&quot;end&quot;:145,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/bc6dd332778ea652.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;dc-eth-0x6847259b2b3a4c17e7c43c54409810af48ba5210-01-report&quot;,&quot;file&quot;:&quot;datasets/curated/content/supplemental-source/pickle-controller/Pickle_exp.sol&quot;,&quot;sha256&quot;:&quot;946d7bd20228980ed6a84a463adc0ca28ea25d5df188a75bc807a247d5595597&quot;,&quot;start&quot;:129,&quot;end&quot;:137,&quot;provenance&quot;:&quot;public-reproduction&quot;,&quot;copied_source&quot;:&quot;sources/7f3ab3bcd074d388.sol&quot;}"></div>
+</section>
+<section data-record-type="review-history"><h2>复核记录</h2>
+<details data-record-type="review-event" data-date="2026-10-22" data-legacy-json="{&quot;date&quot;:&quot;2026-10-22&quot;,&quot;caseId&quot;:&quot;dc-eth-0x6847259b2b3a4c17e7c43c54409810af48ba5210-01-report&quot;,&quot;before&quot;:null,&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;兑换入口未验证 _fromJar、_toJar 是否为协议认可的金库；攻击者以伪 Jar 配合已批准转换器的可控指令，借 Controller 身份调出策略资产，再通过伪 Jar 的 deposit() 转走。&quot;,&quot;reason&quot;:&quot;按用户确认归入 Missing External Contract Authentication。Controller.setJar()（MainContractFlattened.sol L966–973）仅允许 strategist/governance 登记 token→Jar，正常 withdraw()（L1116–1118）也只认可登记 Jar，构成业务合约身份应受约束的直接源码依据。但 swapExactJarForJar()（L1122–1207）仅认证 _targets 的 approvedJarConverters 资格，未认证 _fromJar、_toJar，却信任其 token/getRatio/decimals/transferFrom/withdraw/deposit，并向 _toJar 授予真实资产额度。自建合约因此可冒充协议 Jar，操纵输入语义并接收协议资产。完整路径还结合受信 CurveProxyLogic 的可控内部目标与 selector：它经 delegatecall 在 Controller 地址上下文运行，再普通 call 策略，使策略正常的 Controller 身份检查放行；cDAI 回到 Controller 后由伪 Jar 的 deposit 使用额度转给攻击者。转换器白名单不等于 Jar 认证，也不等于内部操作获得授权；本次保留组合根因及完整路径，只采用用户确认的本标签，不声称仅补 Jar 白名单便修复所有通用调用风险。&quot;,&quot;patternIds&quot;:[&quot;missing-external-contract-authentication&quot;]},&quot;recordFields&quot;:[&quot;detail&quot;,&quot;snippets&quot;,&quot;title&quot;]}"><summary>2026-10-22</summary><div data-field="reviewEvent" data-legacy-json="{&quot;date&quot;:&quot;2026-10-22&quot;,&quot;caseId&quot;:&quot;dc-eth-0x6847259b2b3a4c17e7c43c54409810af48ba5210-01-report&quot;,&quot;before&quot;:null,&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;兑换入口未验证 _fromJar、_toJar 是否为协议认可的金库；攻击者以伪 Jar 配合已批准转换器的可控指令，借 Controller 身份调出策略资产，再通过伪 Jar 的 deposit() 转走。&quot;,&quot;reason&quot;:&quot;按用户确认归入 Missing External Contract Authentication。Controller.setJar()（MainContractFlattened.sol L966–973）仅允许 strategist/governance 登记 token→Jar，正常 withdraw()（L1116–1118）也只认可登记 Jar，构成业务合约身份应受约束的直接源码依据。但 swapExactJarForJar()（L1122–1207）仅认证 _targets 的 approvedJarConverters 资格，未认证 _fromJar、_toJar，却信任其 token/getRatio/decimals/transferFrom/withdraw/deposit，并向 _toJar 授予真实资产额度。自建合约因此可冒充协议 Jar，操纵输入语义并接收协议资产。完整路径还结合受信 CurveProxyLogic 的可控内部目标与 selector：它经 delegatecall 在 Controller 地址上下文运行，再普通 call 策略，使策略正常的 Controller 身份检查放行；cDAI 回到 Controller 后由伪 Jar 的 deposit 使用额度转给攻击者。转换器白名单不等于 Jar 认证，也不等于内部操作获得授权；本次保留组合根因及完整路径，只采用用户确认的本标签，不声称仅补 Jar 白名单便修复所有通用调用风险。&quot;,&quot;patternIds&quot;:[&quot;missing-external-contract-authentication&quot;]},&quot;recordFields&quot;:[&quot;detail&quot;,&quot;snippets&quot;,&quot;title&quot;]}"><div data-key="date"><strong>date</strong><span data-field="reviewEvent" data-legacy-json="&quot;2026-10-22&quot;">2026-10-22</span></div><div data-key="caseId"><strong>caseId</strong><span data-field="reviewEvent" data-legacy-json="&quot;dc-eth-0x6847259b2b3a4c17e7c43c54409810af48ba5210-01-report&quot;">dc-eth-0x6847259b2b3a4c17e7c43c54409810af48ba5210-01-report</span></div><div data-key="before"><strong>before</strong><span data-field="reviewEvent" data-legacy-json="null">None</span></div><div data-key="after"><strong>after</strong><div data-field="reviewEvent" data-legacy-json="{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;兑换入口未验证 _fromJar、_toJar 是否为协议认可的金库；攻击者以伪 Jar 配合已批准转换器的可控指令，借 Controller 身份调出策略资产，再通过伪 Jar 的 deposit() 转走。&quot;,&quot;reason&quot;:&quot;按用户确认归入 Missing External Contract Authentication。Controller.setJar()（MainContractFlattened.sol L966–973）仅允许 strategist/governance 登记 token→Jar，正常 withdraw()（L1116–1118）也只认可登记 Jar，构成业务合约身份应受约束的直接源码依据。但 swapExactJarForJar()（L1122–1207）仅认证 _targets 的 approvedJarConverters 资格，未认证 _fromJar、_toJar，却信任其 token/getRatio/decimals/transferFrom/withdraw/deposit，并向 _toJar 授予真实资产额度。自建合约因此可冒充协议 Jar，操纵输入语义并接收协议资产。完整路径还结合受信 CurveProxyLogic 的可控内部目标与 selector：它经 delegatecall 在 Controller 地址上下文运行，再普通 call 策略，使策略正常的 Controller 身份检查放行；cDAI 回到 Controller 后由伪 Jar 的 deposit 使用额度转给攻击者。转换器白名单不等于 Jar 认证，也不等于内部操作获得授权；本次保留组合根因及完整路径，只采用用户确认的本标签，不声称仅补 Jar 白名单便修复所有通用调用风险。&quot;,&quot;patternIds&quot;:[&quot;missing-external-contract-authentication&quot;]}"><div data-key="status"><strong>status</strong><span data-field="reviewEvent" data-legacy-json="&quot;classified&quot;">classified</span></div><div data-key="summary"><strong>summary</strong><span data-field="reviewEvent" data-legacy-json="&quot;兑换入口未验证 _fromJar、_toJar 是否为协议认可的金库；攻击者以伪 Jar 配合已批准转换器的可控指令，借 Controller 身份调出策略资产，再通过伪 Jar 的 deposit() 转走。&quot;">兑换入口未验证 _fromJar、_toJar 是否为协议认可的金库；攻击者以伪 Jar 配合已批准转换器的可控指令，借 Controller 身份调出策略资产，再通过伪 Jar 的 deposit() 转走。</span></div><div data-key="reason"><strong>reason</strong><span data-field="reviewEvent" data-legacy-json="&quot;按用户确认归入 Missing External Contract Authentication。Controller.setJar()（MainContractFlattened.sol L966–973）仅允许 strategist/governance 登记 token→Jar，正常 withdraw()（L1116–1118）也只认可登记 Jar，构成业务合约身份应受约束的直接源码依据。但 swapExactJarForJar()（L1122–1207）仅认证 _targets 的 approvedJarConverters 资格，未认证 _fromJar、_toJar，却信任其 token/getRatio/decimals/transferFrom/withdraw/deposit，并向 _toJar 授予真实资产额度。自建合约因此可冒充协议 Jar，操纵输入语义并接收协议资产。完整路径还结合受信 CurveProxyLogic 的可控内部目标与 selector：它经 delegatecall 在 Controller 地址上下文运行，再普通 call 策略，使策略正常的 Controller 身份检查放行；cDAI 回到 Controller 后由伪 Jar 的 deposit 使用额度转给攻击者。转换器白名单不等于 Jar 认证，也不等于内部操作获得授权；本次保留组合根因及完整路径，只采用用户确认的本标签，不声称仅补 Jar 白名单便修复所有通用调用风险。&quot;">按用户确认归入 Missing External Contract Authentication。Controller.setJar()（MainContractFlattened.sol L966–973）仅允许 strategist/governance 登记 token→Jar，正常 withdraw()（L1116–1118）也只认可登记 Jar，构成业务合约身份应受约束的直接源码依据。但 swapExactJarForJar()（L1122–1207）仅认证 _targets 的 approvedJarConverters 资格，未认证 _fromJar、_toJar，却信任其 token/getRatio/decimals/transferFrom/withdraw/deposit，并向 _toJar 授予真实资产额度。自建合约因此可冒充协议 Jar，操纵输入语义并接收协议资产。完整路径还结合受信 CurveProxyLogic 的可控内部目标与 selector：它经 delegatecall 在 Controller 地址上下文运行，再普通 call 策略，使策略正常的 Controller 身份检查放行；cDAI 回到 Controller 后由伪 Jar 的 deposit 使用额度转给攻击者。转换器白名单不等于 Jar 认证，也不等于内部操作获得授权；本次保留组合根因及完整路径，只采用用户确认的本标签，不声称仅补 Jar 白名单便修复所有通用调用风险。</span></div><div data-key="patternIds"><strong>patternIds</strong><div data-field="reviewEvent" data-legacy-json="[&quot;missing-external-contract-authentication&quot;]"><ul><li><span data-field="reviewEvent" data-legacy-json="&quot;missing-external-contract-authentication&quot;">missing-external-contract-authentication</span></li></ul></div></div></div></div><div data-key="recordFields"><strong>recordFields</strong><div data-field="reviewEvent" data-legacy-json="[&quot;detail&quot;,&quot;snippets&quot;,&quot;title&quot;]"><ul><li><span data-field="reviewEvent" data-legacy-json="&quot;detail&quot;">detail</span></li><li><span data-field="reviewEvent" data-legacy-json="&quot;snippets&quot;">snippets</span></li><li><span data-field="reviewEvent" data-legacy-json="&quot;title&quot;">title</span></li></ul></div></div></div></details>
+</section>
+<section data-record-type="attachments"><h2>研究附件</h2>
+<article data-record-type="attachment" data-legacy-json="{&quot;file&quot;:&quot;README.md&quot;,&quot;label&quot;:&quot;README.md&quot;,&quot;detail&quot;:&quot;迁移自与本案关联的研究证据目录。&quot;,&quot;path&quot;:&quot;assets/README.md&quot;,&quot;sha256&quot;:&quot;9353f058945f5c0802bf27f50e29236eb7b98974cddd7c9f5a977c0f7c7be066&quot;,&quot;source_origin&quot;:&quot;datasets/curated/evidence/2026-10-22-pickle-external-authentication/README.md&quot;}"><a href="assets/README.md">README.md</a><p>迁移自与本案关联的研究证据目录。</p></article>
+<article data-record-type="attachment" data-legacy-json="{&quot;file&quot;:&quot;advisory-commit.json&quot;,&quot;label&quot;:&quot;advisory-commit.json&quot;,&quot;detail&quot;:&quot;迁移自与本案关联的研究证据目录。&quot;,&quot;path&quot;:&quot;assets/advisory-commit.json&quot;,&quot;sha256&quot;:&quot;3af9be01e5eb5986638eee76bbbc4c509e6a0486c38702295e171891fbcdd228&quot;,&quot;source_origin&quot;:&quot;datasets/curated/evidence/2026-10-22-pickle-external-authentication/advisory-commit.json&quot;}"><a href="assets/advisory-commit.json">advisory-commit.json</a><p>迁移自与本案关联的研究证据目录。</p></article>
+<article data-record-type="attachment" data-legacy-json="{&quot;file&quot;:&quot;classification-review-input.json&quot;,&quot;label&quot;:&quot;classification-review-input.json&quot;,&quot;detail&quot;:&quot;迁移自与本案关联的研究证据目录。&quot;,&quot;path&quot;:&quot;assets/classification-review-input.json&quot;,&quot;sha256&quot;:&quot;e428a492787d68de2e9961000bd07088c1548ee71735c356ab43494dffa6f54a&quot;,&quot;source_origin&quot;:&quot;datasets/curated/evidence/2026-10-22-pickle-external-authentication/classification-review-input.json&quot;}"><a href="assets/classification-review-input.json">classification-review-input.json</a><p>迁移自与本案关联的研究证据目录。</p></article>
+<article data-record-type="attachment" data-legacy-json="{&quot;file&quot;:&quot;classification-verification.json&quot;,&quot;label&quot;:&quot;classification-verification.json&quot;,&quot;detail&quot;:&quot;迁移自与本案关联的研究证据目录。&quot;,&quot;path&quot;:&quot;assets/classification-verification.json&quot;,&quot;sha256&quot;:&quot;79527a227cce93f811ce0ccd3d3d85ef3d37ca1f3dbacd9fbc0d8583e787b45e&quot;,&quot;source_origin&quot;:&quot;datasets/curated/evidence/2026-10-22-pickle-external-authentication/classification-verification.json&quot;}"><a href="assets/classification-verification.json">classification-verification.json</a><p>迁移自与本案关联的研究证据目录。</p></article>
+<article data-record-type="attachment" data-legacy-json="{&quot;file&quot;:&quot;original-evil-jar-readme.md&quot;,&quot;label&quot;:&quot;original-evil-jar-readme.md&quot;,&quot;detail&quot;:&quot;迁移自与本案关联的研究证据目录。&quot;,&quot;path&quot;:&quot;assets/original-evil-jar-readme.md&quot;,&quot;sha256&quot;:&quot;6ad09a80a5951356f531a7c8783cae32e126f9e85ffc4c0e82d3a58378b24f3d&quot;,&quot;source_origin&quot;:&quot;datasets/curated/evidence/2026-10-22-pickle-external-authentication/original-evil-jar-readme.md&quot;}"><a href="assets/original-evil-jar-readme.md">original-evil-jar-readme.md</a><p>迁移自与本案关联的研究证据目录。</p></article>
+<article data-record-type="attachment" data-legacy-json="{&quot;file&quot;:&quot;poc-commit.json&quot;,&quot;label&quot;:&quot;poc-commit.json&quot;,&quot;detail&quot;:&quot;迁移自与本案关联的研究证据目录。&quot;,&quot;path&quot;:&quot;assets/poc-commit.json&quot;,&quot;sha256&quot;:&quot;56a075e749bd90782b633a12934322d48530682d25c8c13142b58465380c554b&quot;,&quot;source_origin&quot;:&quot;datasets/curated/evidence/2026-10-22-pickle-external-authentication/poc-commit.json&quot;}"><a href="assets/poc-commit.json">poc-commit.json</a><p>迁移自与本案关联的研究证据目录。</p></article>
+<article data-record-type="attachment" data-legacy-json="{&quot;file&quot;:&quot;source-provenance.json&quot;,&quot;label&quot;:&quot;source-provenance.json&quot;,&quot;detail&quot;:&quot;迁移自与本案关联的研究证据目录。&quot;,&quot;path&quot;:&quot;assets/source-provenance.json&quot;,&quot;sha256&quot;:&quot;4124921213ab7b4023ca7b43c07f2fb9a814506de446396a32efcdc1c0c87945&quot;,&quot;source_origin&quot;:&quot;datasets/curated/evidence/2026-10-22-pickle-external-authentication/source-provenance.json&quot;}"><a href="assets/source-provenance.json">source-provenance.json</a><p>迁移自与本案关联的研究证据目录。</p></article>
+</section><!-- metadata-details:start -->
+<section id="metadata-details" data-record-type="metadata-details"><h2>结构化详情附件</h2><ul><li><a href="assets/source-records.json">来源与导入记录</a></li><li><a href="assets/fixed-version.json">修复版本调研详情</a></li><li><a href="assets/evaluation-reference.json">Judge 证据与审核详情</a></li></ul></section>
+<!-- metadata-details:end -->
+</article></body></html>

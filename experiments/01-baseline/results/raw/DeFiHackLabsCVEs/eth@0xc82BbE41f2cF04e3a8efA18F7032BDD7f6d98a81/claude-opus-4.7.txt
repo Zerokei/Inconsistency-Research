@@ -1,0 +1,45 @@
+# Access Control Audit Analysis
+
+## Contract Context
+
+This is a **Minimal Forwarder for GSNv2** (meta-transaction relayer). The contract's purpose is to:
+1. Accept signed `ForwardRequest` messages from users (off-chain signers).
+2. Verify the EIP-712 signature.
+3. Forward the call to the target contract `req.to`, appending `req.from` to the calldata so that the destination contract can extract the original sender.
+
+By design, **anyone (any relayer) should be able to call `execute`** — that is the entire point of a meta-transaction forwarder. Authorization is enforced cryptographically via the user's signature, not by `msg.sender`.
+
+## Function-by-Function Analysis
+
+### `getNonce(address from)` — view, public
+Read-only, no state changes. ✅ No access control needed.
+
+### `verify(...)` — view, public
+Read-only. ✅ No access control needed.
+
+### `execute(ForwardRequest calldata req, bytes calldata signature)` — payable, public
+This is the only state-changing function. Although it is unrestricted, this is intentional — the access control is delegated to the EIP-712 signature check (`require(verify(req, signature), ...)`):
+
+- `req.from` is verified to be the signer of the typed data containing `(from, to, value, gas, nonce, data)`.
+- The `_nonces[req.from]` mapping prevents replay.
+- The destination call uses `abi.encodePacked(req.data, req.from)` so trusted recipients can recover the original `from` from the trailing 20 bytes (ERC-2771 pattern).
+
+So the lack of an `onlyOwner`/`onlyRelayer` modifier is **not** an access-control bug.
+
+### Constructor / EIP712 base
+No restricted setters or admin mutators are exposed. There is no owner, no upgradability, no privileged role, no token movement or balance state — so there is nothing privileged that could be improperly exposed.
+
+## Conclusion
+
+**No access control vulnerabilities were identified in the Forwarder contract.**
+
+All state-modifying behavior is properly gated:
+- `execute` is permissionlessly callable by design (meta-tx relayer pattern), but is gated by an EIP-712 signature verification (`verify`) over the `from` address, plus a per-`from` monotonically increasing nonce to prevent replay.
+- There are no admin functions, no balance/mint functions, no ownership transfer functions, and no privileged setters that lack checks.
+
+### Notes (not access-control issues, but worth flagging for completeness)
+1. **Domain separator does not include the chain id in the cached check correctly?** — Actually, OZ's `EIP712` correctly rebuilds it on chain-id change, so cross-chain replay protection is intact.
+2. **Signed payload does not include `chainId`/`verifyingContract` directly** — these are included via the EIP-712 domain separator, so cross-domain replay is prevented.
+3. The `assert(gasleft() > req.gas / 63)` is a gas-griefing mitigation, not access control.
+
+**No access control issues found.**

@@ -1,0 +1,292 @@
+{
+  "caseId": "dc-eth-0x5a50c7d96fc68ea2f0bee06d86cd971c31f85604-01-report",
+  "status": "unclassified",
+  "patternIds": [],
+  "summary": "TokenSale 的 addMeByRC() 检查交易发起者是否为 owner，却将直接调用者登记为 RC。owner 被诱导经恶意合约触发该入口后，恶意合约可取得 claim() 权限，将 Sale 持有的配置代币转给指定地址。",
+  "reason": "本轮按用户请求仅更新漏洞描述、地址归属及源码证据，分类保持待定，不赋予 Pattern。已补齐实际 TokenSale 0xc1cf194c1449713bf811a93f4e1a6211c1713e34 的完整验证源码，交叉核对 Etherscan 与 Sourcify 的源码和 ABI。当前候选 0x5a50…5604 与原披露地址 0x403E…446A 实际都是 RC；二者构造参数均指向该 TokenSale，且成功创建交易中均由该 Sale 发出对应 NewRC 登记事件。原先因地址与独立合约混淆而暂缓的证据缺口已补齐，仍保留冻结候选键与地址用于追溯。真实缺陷位于关联 Sale.addMeByRC()：检查 tx.origin 的 owner 身份，却将 msg.sender 写入 rc，恶意中间合约可借 owner 发起的调用链取得角色，随后经正常 onlyRC 检查调用 claim() 转出配置代币。未把两个 RC 当作 TokenSale，未宣称任意攻击者可独立注册、owner 被替换或 claim() 缺少角色检查。未执行 EVM 攻击复现、核验最终补丁或确认历史盗币交易。",
+  "record": {
+    "project": "RC / TokenSale",
+    "audit": "DeFiHackLabsCVEs/eth@0x5a50C7D96fC68ea2F0bEE06D86CD971c31F85604",
+    "ref": "V-1",
+    "severity": "—",
+    "dataset": "DeFiHackLabsCVEs",
+    "candidateKeys": [
+      "DeFiHackLabsCVEs/eth@0x5a50C7D96fC68ea2F0bEE06D86CD971c31F85604#entry-01"
+    ],
+    "title": "TokenSale 混用交易发起者与角色接收者，恶意合约可借 owner 调用取得 RC 权限（CVE-2020-17753）",
+    "snippets": [
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "RC · 当前候选 5a50… 的正常自注册路径",
+        "start": 191,
+        "end": 211,
+        "notes": [
+          {
+            "from": 191,
+            "contains": "function RC(address _tokenSaleContract,",
+            "title": "RC 构造参数指定外部 TokenSale",
+            "text": "当前候选部署为 RC，不是 TokenSale。其保存的构造参数指向 c1cf…3e34；原披露列出的 403E… 也为 RC，并指向同一 Sale。"
+          },
+          {
+            "from": 201,
+            "contains": "tokenSaleContract = TokenSale(_tokenSaleContract);",
+            "title": "引用独立部署的 Sale",
+            "text": "类型转换建立跨合约调用引用，不会把 TokenSale 的函数加入 RC 自身 ABI。真实登记与代币库存位于 c1cf… 的 TokenSale。"
+          },
+          {
+            "from": 203,
+            "contains": "tokenSaleContract.addMeByRC();",
+            "title": "正常构造流程调用登记入口",
+            "text": "owner 发起 RC 部署时，新 RC 调用外部 Sale 自注册。两笔 RC 创建交易中，c1cf… 均发出对应 NewRC 事件，支持这一实际部署关系。"
+          }
+        ]
+      },
+      {
+        "file": "TokenSale.sol",
+        "contract": "TokenSale · 实际漏洞地址 c1cf…3e34 的角色登记",
+        "origin": "site",
+        "path": "content/supplemental-source/rc-tokensale/c1cf194c/TokenSale.sol",
+        "provenance": "verified-contract",
+        "sourceUrl": "https://etherscan.io/address/0xc1cf194c1449713bf811a93f4e1a6211c1713e34#code",
+        "start": 379,
+        "end": 385,
+        "notes": [
+          {
+            "from": 380,
+            "contains": "require(tx.origin == owner);",
+            "title": "检查交易发起者的管理员身份",
+            "text": "owner 被诱导发起经过恶意合约的交易时，交易源仍是 owner。该比较不能证明中间合约已获得明确的 RC 登记授权。"
+          },
+          {
+            "from": 382,
+            "contains": "rc[ msg.sender ]  = true;",
+            "title": "获授角色的是另一个主体",
+            "text": "写入的是直接调用者 msg.sender，而非被比较的交易源。恶意合约可借 owner 的调用链把自己登记为 RC；owner 本身未被替换。"
+          },
+          {
+            "from": 384,
+            "contains": "emit NewRC(msg.sender);",
+            "title": "部署登记事件的源码对应",
+            "text": "已核对 403E… 和 5a50… 的成功创建交易：均由实际 Sale c1cf… 发出 NewRC，分别登记这两个 RC。它们属于正常部署证据，不是恶意攻击交易。"
+          }
+        ]
+      },
+      {
+        "file": "TokenSale.sol",
+        "contract": "TokenSale · RC 权限消费",
+        "origin": "site",
+        "path": "content/supplemental-source/rc-tokensale/c1cf194c/TokenSale.sol",
+        "provenance": "verified-contract",
+        "sourceUrl": "https://etherscan.io/address/0xc1cf194c1449713bf811a93f4e1a6211c1713e34#code",
+        "start": 336,
+        "end": 339,
+        "notes": [
+          {
+            "from": 337,
+            "contains": "require( rc[msg.sender] );",
+            "title": "onlyRC 正常读取登记结果",
+            "text": "检查本身没有缺失。恶意合约先取得 rc=true 后，后续可自行通过角色检查；不需 owner 每次参与其 claim 调用。"
+          }
+        ]
+      },
+      {
+        "file": "TokenSale.sol",
+        "contract": "TokenSale · 配置代币的领取出口",
+        "origin": "site",
+        "path": "content/supplemental-source/rc-tokensale/c1cf194c/TokenSale.sol",
+        "provenance": "verified-contract",
+        "sourceUrl": "https://etherscan.io/address/0xc1cf194c1449713bf811a93f4e1a6211c1713e34#code",
+        "start": 420,
+        "end": 427,
+        "notes": [
+          {
+            "from": 420,
+            "contains": "function claim(address _buyer, uint256 _amount) onlyRC public returns(bool)",
+            "title": "角色可决定接收者和数量",
+            "text": "claim 受 onlyRC 保护，登记的 RC 可传入 buyer 和 amount。恶意合约取得该角色后即可使用相同入口。"
+          },
+          {
+            "from": 421,
+            "contains": "return tokenContract.transfer(_buyer, _amount);",
+            "title": "转出 Sale 所配置的代币",
+            "text": "资金来自 Sale 的配置代币库存，实际结果受余额及代币转账实现限制；不能扩大为任意代币或全部管理员权限。"
+          }
+        ]
+      },
+      {
+        "file": "TokenSale.sol",
+        "contract": "Ownable · 正常管理员身份检查对照",
+        "origin": "site",
+        "path": "content/supplemental-source/rc-tokensale/c1cf194c/TokenSale.sol",
+        "provenance": "verified-contract",
+        "sourceUrl": "https://etherscan.io/address/0xc1cf194c1449713bf811a93f4e1a6211c1713e34#code",
+        "start": 48,
+        "end": 68,
+        "notes": [
+          {
+            "from": 48,
+            "to": 49,
+            "contains": "owner = msg.sender;",
+            "title": "部署时初始化管理员",
+            "text": "owner 在构造流程设置。本例攻击是把恶意合约登记为 RC，并非覆盖 owner。"
+          },
+          {
+            "from": 55,
+            "to": 56,
+            "contains": "require(msg.sender == owner);",
+            "title": "正常管理入口比较直接调用者",
+            "text": "修复登记流程时需要让 owner 明确指定被授权的 RC。不能仅照搬此比较后仍登记 msg.sender，否则会只登记 owner 自己，破坏正常构造自注册。"
+          }
+        ]
+      }
+    ],
+    "evidenceFiles": [
+      {
+        "file": "address-source-verification.json",
+        "label": "三个部署地址的源码、ABI 与编译目标核验",
+        "detail": "分别保存两个 RC 和实际 TokenSale 的身份、构造参数、验证来源及声明比较；避免把打平文件中的独立合约误认为候选部署本身。"
+      },
+      {
+        "file": "deployment-linkage.json",
+        "label": "两笔 RC 创建交易的 NewRC 登记证据",
+        "detail": "成功创建交易的日志发出者均为 c1cf… TokenSale，登记对象分别是 403E… 与 5a50…；这是正常部署关系证据，非攻击复现。"
+      }
+    ],
+    "detail": {
+      "background": [
+        "TokenSale（CVE-2020-17753）管理代币销售库存，以 rc[address] 标记允许参与分发的 RC 合约。RC 是独立部署的业务合约，正常由 TokenSale 的 owner 发起部署，在构造函数中调用外部 Sale.addMeByRC() 完成自注册。",
+        "本候选登记地址 0x5a50C7D96fC68ea2F0bEE06D86CD971c31F85604 和原披露链接的 0x403E518F21F5Ce308085Dcf6637758C61f92446A 实际都部署为 RC。它们的 ABI 不包含 addMeByRC() 或 claim()，这两个函数属于共同关联的 TokenSale：0xc1cf194c1449713bf811a93f4e1a6211c1713e34。",
+        "两个 RC 的构造参数均指向该 Sale；其成功创建交易中，也均由该 Sale 发出登记对应 RC 的 NewRC 事件。实际 TokenSale 的完整验证源码共427行，已保存在本地，并在 Etherscan 与 Sourcify 之间交叉核对源码及 ABI。原候选键和地址保留用于追溯，漏洞代码以下以实际 TokenSale 为准。"
+      ],
+      "roles": [
+        {
+          "actor": "TokenSale owner",
+          "role": "控制正常管理操作，并在正常流程中发起 RC 部署。攻击需要其发起的交易经过恶意合约；owner 身份并未被覆盖。"
+        },
+        {
+          "actor": "合法 RC（403E…、5a50…）",
+          "role": "分别在构造时向同一个 c1cf… TokenSale 登记，经 onlyRC 访问分发等功能。两个 RC 之间没有直接互调证据。"
+        },
+        {
+          "actor": "实际 TokenSale（c1cf…）",
+          "role": "保存 RC 角色表与配置代币库存；登记检查、角色写入和后续 claim 出口均位于该部署。"
+        },
+        {
+          "actor": "攻击者控制的中间合约",
+          "role": "借 owner 发起的调用链把自身登记为 RC；登记后可由攻击者独立触发该合约调用 claim()，不再要求 owner 逐次参与。"
+        }
+      ],
+      "description": [
+        "实际 TokenSale.addMeByRC() 使用 require(tx.origin == owner) 判断整笔交易的最初发起者，随后却执行 rc[msg.sender] = true，把直接调用合约登记为 RC。用于证明授权的主体与实际获得角色的主体不同，owner 发起一条调用链并不代表其已批准链中的任意中间合约成为 RC。",
+        "正常路径是 owner 部署合法 RC，RC 构造函数调用 c1cf… Sale 自注册。攻击路径则是 owner 被诱导发起一笔进入恶意合约的交易，恶意合约再调用同一 Sale.addMeByRC()。此时 tx.origin 仍是 owner，msg.sender 却是恶意合约，因而检查通过并将恶意合约写入 RC 角色表。单纯访问网页或普通攻击者独立调用不满足该前提，必须形成上述 owner 发起的实际调用链。",
+        "登记完成后，攻击者可自行通过该恶意合约调用 claim(attacker, amount)。claim 的 onlyRC 仍正常检查 rc[msg.sender]，但读取到的是先前错误授予的角色；随后 tokenContract.transfer() 从 Sale 的配置代币库存向指定接收者转账。该后续调用不需要 owner 每次参与。",
+        "因此，核心缺陷位于角色授予时混用 tx.origin 与 msg.sender。claim() 没有缺少角色检查，owner 也没有被替换；代币流失是恶意合约先取得 RC 身份后的效果。影响范围是 Sale 所配置代币的库存，受余额和代币转账行为限制，不是对所有代币或全部管理员功能的控制。",
+        "地址关系已经通过完整验证源码、ABI、构造参数和两笔创建交易的 NewRC 事件补齐。原披露地址 403E… 与候选地址 5a50… 都属于 RC，实际漏洞部署为 c1cf… TokenSale，不能把同一打平文件中的 TokenSale 函数说成 RC 地址自身的入口。原披露 RC 附带的 TokenSale 声明与实际部署源码一致；当前候选附带版本仅有汇率函数参数名称差异，登记及 claim 逻辑一致。",
+        "上述攻击机制依据原始披露与对应源码核验。创建交易仅用于证明正常调用及角色登记关系，本轮没有执行 EVM 攻击复现、确认历史恶意盗币交易或核验项目方最终补丁；也不把 CVE 披露日期当作已确认的攻击日期。"
+      ],
+      "steps": [
+        "正常部署关系：owner 分别部署 403E… 与 5a50… RC，二者构造参数均指向 c1cf… TokenSale；Sale 在各自成功创建交易中发出 NewRC 事件登记该 RC。",
+        "攻击前提：owner 发起的交易被诱导进入攻击者控制的合约。恶意合约进一步调用实际 Sale.addMeByRC()，使交易源仍为 owner、直接调用者则为恶意合约。",
+        "Sale 检查 tx.origin == owner 后，把 msg.sender 对应的恶意合约写入 rc 角色表；该角色保留在状态中。",
+        "攻击者随后独立触发恶意合约调用 Sale.claim(attacker, amount)。onlyRC 读取已被错误建立的角色并放行，配置代币由 Sale 库存转向指定地址。此处是源码与披露支持的机制说明，非本轮 EVM 执行记录。"
+      ],
+      "operationComparison": {
+        "title": "正常自注册、恶意登记与角色消费的对照",
+        "context": "403E… 与 5a50… 为两个 RC 实例，共同调用 c1cf… TokenSale。登记检查读取交易源，角色写入及后续鉴权却依据直接调用者。",
+        "columns": [
+          "执行路径",
+          "被检查或写入的主体",
+          "实际结果",
+          "源码依据"
+        ],
+        "rows": [
+          {
+            "values": [
+              "owner 部署合法 RC → Sale.addMeByRC()",
+              "tx.origin=owner，msg.sender=新 RC",
+              "登记合法 RC；两笔创建交易的 NewRC 日志与构造参数均证明该跨合约关系。"
+            ],
+            "evidence": [
+              {"snippet": 0, "line": 201, "label": "绑定外部 Sale"},
+              {"snippet": 0, "line": 203, "label": "构造时自注册"},
+              {"snippet": 1, "line": 384, "label": "登记事件"}
+            ]
+          },
+          {
+            "values": [
+              "owner 调用恶意合约 → Sale.addMeByRC()",
+              "检查 tx.origin=owner，却登记 msg.sender=恶意合约",
+              "中间合约借 owner 调用链取得 RC 身份，缺少 owner 对该角色接收者的明确批准。"
+            ],
+            "evidence": [
+              {"snippet": 1, "line": 380, "label": "交易源检查"},
+              {"snippet": 1, "line": 382, "label": "直接调用者获权"}
+            ]
+          },
+          {
+            "values": [
+              "攻击者 → 已登记恶意合约 → Sale.claim()",
+              "onlyRC 检查 rc[msg.sender]",
+              "后续检查正常通过；恶意合约可指定接收者和数量，转出 Sale 配置代币，无需 owner 再次参与。"
+            ],
+            "evidence": [
+              {"snippet": 2, "line": 337, "label": "角色检查"},
+              {"snippet": 3, "line": 420, "label": "受限领取出口"},
+              {"snippet": 3, "line": 421, "label": "配置代币转出"}
+            ]
+          },
+          {
+            "values": [
+              "普通攻击者独立调用登记",
+              "tx.origin 并非 owner",
+              "现有检查会拒绝；不能将本例描述为任何人可无条件注册。"
+            ],
+            "evidence": [
+              {"snippet": 1, "line": 380, "label": "必要的 owner 调用链"}
+            ]
+          }
+        ]
+      },
+      "fix": [
+        "让 owner 明确批准指定 RC 地址，例如经 onlyOwner 保护的 setRC(address,bool) 登记或撤销，或使用受信部署工厂把创建与注册绑定。授权判断应与被批准的角色接收者建立明确关系。",
+        "不能只将 tx.origin 机械替换为 msg.sender，同时保留 rc[msg.sender] = true：这样会登记 owner 自己，并拒绝原来由 RC 构造函数发起的正常自注册。需要同时调整完整部署与登记流程。",
+        "上述为依据源码的修复方向，未核验项目方最终补丁。角色检查与代币转账出口仍应保留，不能以移除 onlyRC 解决正常注册流程的问题。"
+      ],
+      "primarySources": [
+        {
+          "label": "CVE 原始记录 · CVE-2020-17753",
+          "url": "https://www.cve.org/CVERecord?id=CVE-2020-17753",
+          "detail": "保留候选登记的原始来源；不把披露日期等同于实际攻击日期。"
+        },
+        {
+          "label": "原始披露 · Phishing.md",
+          "url": "https://github.com/hellowuzekai/blockchains/blob/master/Phishing.md",
+          "detail": "提供 owner 调用恶意合约、登记 RC、随后 claim 的攻击机制。其链接的 403E… 地址实际为 RC，已沿构造参数及创建日志定位共同关联的实际 TokenSale。"
+        },
+        {
+          "label": "实际 TokenSale · c1cf… 验证源码",
+          "url": "https://etherscan.io/address/0xc1cf194c1449713bf811a93f4e1a6211c1713e34#code",
+          "detail": "真正包含 addMeByRC、rc、onlyRC、claim 的部署；427行完整源码已保存本地。"
+        },
+        {
+          "label": "Sourcify · 实际 TokenSale 的完整验证记录",
+          "url": "https://sourcify.dev/server/v2/contract/1/0xc1cf194c1449713bf811a93f4e1a6211c1713e34?fields=all",
+          "detail": "编译目标 TokenSale.sol:TokenSale，solc0.4.21；源码及ABI与Etherscan交叉匹配。match允许CBOR元数据替换，不声称原始元数据逐字节一致。"
+        },
+        {
+          "label": "原披露 RC · 403E… 的成功创建交易",
+          "url": "https://etherscan.io/tx/0x0eab683355c9fe4fe977b860e43ee2d97f84314eaaddefb3760bb12aac007af9",
+          "detail": "区块5392280、日志索引42：c1cf…发出NewRC(403E…)；证明正常登记关系，非攻击交易。"
+        },
+        {
+          "label": "当前候选 RC · 5a50… 的成功创建交易",
+          "url": "https://etherscan.io/tx/0x7c93f3d7317e20e2a7ef0b13343799aaa19f666c4fa3ff5a72602dc69a6a42bd",
+          "detail": "区块5636634、日志索引62：同一c1cf…发出NewRC(5a50…)；与候选构造参数一致。"
+        }
+      ]
+    }
+  },
+  "evidence": {
+    "verification": "2026-10-22：本轮仅更新网站漏洞描述，保持unclassified和空Pattern列表。实际TokenSale完整源码、ABI、三个部署身份、构造参数及两个NewRC创建日志已核验。已区分原披露RC、当前候选RC和共同TokenSale，保留冻结候选身份。未重跑EVM、确认历史盗币交易、核验最终补丁或读取实时角色状态。"
+  }
+}

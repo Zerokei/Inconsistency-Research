@@ -1,0 +1,68 @@
+# Access Control Issue Analysis for IsolateLogic.sol
+
+## Vulnerability Found
+
+### Function: `executeIsolateRedeem`
+
+**Issue: Missing NFT owner validation and incorrect borrower accounting**
+
+The `executeIsolateRedeem` function has a critical access control issue: it does not verify that the caller (`params.msgSender`) is the owner of the NFT token being redeemed. Furthermore, it incorrectly decreases the borrow balance from `params.msgSender` instead of the actual NFT owner (`tokenData.owner`).
+
+**Vulnerable code:**
+```solidity
+// In executeIsolateRedeem - NO validation that msgSender is the NFT owner
+VaultLogic.erc20DecreaseIsolateScaledBorrow(debtGroupData, params.msgSender, vars.amountScaled);
+```
+
+**Contrast with the correctly implemented `executeIsolateLiquidate`:**
+```solidity
+// In executeIsolateLiquidate - correctly uses tokenData.owner
+VaultLogic.erc20DecreaseIsolateScaledBorrow(debtGroupData, tokenData.owner, loanData.scaledAmount);
+```
+
+**Impact:**
+1. Any user can call `executeIsolateRedeem` on someone else's loan during an auction
+2. The borrow is decreased from the caller's account instead of the actual NFT owner's account
+3. If the caller has no borrow in the group, the transaction reverts (underflow)
+4. If the caller has borrow in the same group, their balance is incorrectly reduced while the actual borrower's debt remains unchanged
+5. This creates an accounting inconsistency between loan data and user borrow balances
+
+**Proof of Concept:**
+```solidity
+// Setup:
+// 1. UserA deposits NFT as isolate collateral and borrows 100 WETH
+// 2. Loan health factor drops, auction starts, UserB places a bid
+// 3. UserC also has an isolate borrow of 50 WETH in the same debt group
+
+// Attack:
+// UserC (not the NFT owner) calls executeIsolateRedeem for UserA's loan
+// - UserC pays the redeem amount (e.g., 50 WETH based on redeemThreshold)
+// - UserC pays the bid fine to the first bidder
+// - VaultLogic.erc20DecreaseIsolateScaledBorrow decreases UserC's borrow by 50 WETH
+// - UserA's borrow remains at 100 WETH (unchanged!)
+// - Loan scaledAmount is reduced, loan status reset to ACTIVE
+
+// Result:
+// - UserC effectively repaid their own 50 WETH debt by paying for UserA's redeem
+// - UserA's debt is NOT reduced despite the loan's scaledAmount being decreased
+// - Accounting inconsistency: total group borrow doesn't match sum of user borrows
+```
+
+**Recommended Fix:**
+Add NFT owner validation in `executeIsolateRedeem`, similar to how other functions validate ownership:
+
+```solidity
+// Add this in the loop, before decreasing borrow:
+DataTypes.ERC721TokenData storage tokenData = VaultLogic.erc721GetTokenData(
+    nftAssetData,
+    params.nftTokenIds[vars.nidx]
+);
+require(tokenData.owner == params.msgSender, Errors.ISOLATE_LOAN_OWNER_NOT_MATCH);
+
+// Then use tokenData.owner instead of params.msgSender:
+VaultLogic.erc20DecreaseIsolateScaledBorrow(debtGroupData, tokenData.owner, vars.amountScaled);
+```
+
+---
+
+**Summary:** Function `executeIsolateRedeem` (approximately lines 950-1020) has an access control issue. Reason: The function does not validate that the caller is the NFT token owner, and incorrectly decreases the borrow balance from `params.msgSender` instead of `tokenData.owner`. This allows any user to redeem another user's NFT loan during auction, causing the borrow to be deducted from the wrong account and creating accounting inconsistencies. The fix should add an ownership check and use `tokenData.owner` for borrow accounting, consistent with the pattern used in `executeIsolateLiquidate`.

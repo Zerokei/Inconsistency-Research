@@ -1,0 +1,75 @@
+I reviewed the contracts in context (ERC20 with fee accumulation, swap/liquidity management, and dual privileged roles: `owner` and `_tokenOwner`).
+
+## Access control issues found
+
+> The same issues exist in **both** `SpaceGodzilla.sol` and `MainContractFlattened.sol` (duplicated code).
+
+---
+
+### 1) `swapAndLiquify()` — **public, no access restriction**
+- **Location:** `SpaceGodzilla.sol`, function `swapAndLiquify()` (around lines ~1200–1210 in the provided file)
+- **Why this is an access control issue:**
+  - It performs treasury-like operations on contract-held funds:
+    - reads full contract token balance,
+    - swaps tokens via router (`swapTokensForOther`),
+    - may add liquidity (`addLiquidityUsdt`).
+  - Any external account can trigger this sensitive flow at arbitrary times.
+  - This should typically be `internal`/`private` or restricted (`onlyOwner`/keeper role).
+- **PoC (unauthorized trigger):**
+  1. Contract accumulates fee tokens in `address(this)`.
+  2. Attacker calls `swapAndLiquify()` directly.
+  3. Contract executes swap/liquidity logic immediately, regardless of operator intent/timing.
+  4. Attacker can MEV/sandwich this forced swap timing for economic advantage.
+
+---
+
+### 2) `swapTokensForOther(uint256 tokenAmount)` — **public, no access restriction**
+- **Location:** `SpaceGodzilla.sol`, function `swapTokensForOther(uint256)` (around lines ~1212–1225)
+- **Why this is an access control issue:**
+  - Directly swaps contract tokens through DEX router and calls `warp.withdraw()`.
+  - Any caller can choose `tokenAmount` and force conversion of contract reserves.
+  - Sensitive fund-management action exposed to everyone.
+- **PoC (forced contract-asset swap):**
+  1. Assume `balanceOf(address(this)) >= X`.
+  2. Attacker calls `swapTokensForOther(X)`.
+  3. Contract swaps `X` tokens from its own balance to base token path and executes `warp.withdraw()`.
+  4. Unauthorized user controls execution timing/size of protocol swap.
+
+---
+
+### 3) `swapAndLiquifyStepv1()` — **public, no access restriction**
+- **Location:** `SpaceGodzilla.sol`, function `swapAndLiquifyStepv1()` (around lines ~1227–1232)
+- **Why this is an access control issue:**
+  - Uses entire current contract token/base-token balances and adds liquidity.
+  - Liquidity is minted to `_tokenOwner`, but **anyone** can trigger the action.
+  - This is an operational/admin function and should not be universally callable.
+- **PoC:**
+  1. Contract holds token + USDT balances.
+  2. Random EOA calls `swapAndLiquifyStepv1()`.
+  3. All current balances are used in `addLiquidityUsdt(...)` without owner authorization.
+
+---
+
+### 4) `rescueToken(address tokenAddress, uint256 tokens)` — **privileged role bypass/inconsistent control model**
+- **Location:** `SpaceGodzilla.sol`, function `rescueToken(...)` (around lines ~1248–1254)
+- **Why this is an access control issue:**
+  - It is not `onlyOwner`; instead it checks `require(_tokenOwner == msg.sender)`.
+  - `_tokenOwner` is a separate hidden privileged role, not tied to `owner()` updates.
+  - After ownership transfer/renounce, `_tokenOwner` can still extract tokens from the contract.
+  - This creates persistent privileged access outside the standard Ownable model.
+- **PoC:**
+  1. Deployer sets `_tokenOwner = A`.
+  2. Owner transfers ownership to `B` (or renounces ownership).
+  3. `A` (not current owner) calls `rescueToken(token, amount)` successfully.
+  4. `B` cannot revoke `A`’s rescue privilege (no setter for `_tokenOwner`).
+
+---
+
+## Summary
+Vulnerable functions:
+1. `swapAndLiquify()` — missing access restriction.
+2. `swapTokensForOther(uint256)` — missing access restriction.
+3. `swapAndLiquifyStepv1()` — missing access restriction.
+4. `rescueToken(address,uint256)` — non-standard immutable privileged role (`_tokenOwner`) bypassing `owner` governance.
+
+If you want, I can also provide a Foundry/Hardhat test script that demonstrates each PoC call path.

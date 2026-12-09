@@ -1,0 +1,54 @@
+After reviewing the provided contracts, the **access-control relevant issue** is in `SpotVault.redeem(...)`.
+
+---
+
+### 1) `redeem` — missing authorization/validation over privileged swap execution  
+**File:** `SpotVault.sol`  
+**Lines:** ~`264–339` (especially the loop around `281–297` where `ONE_INCH_AGG_ROUTER.functionCall(...)` is executed from user input)
+
+#### Why this is an access control issue
+`redeem` is public (intended), but it executes **user-supplied arbitrary router calldata** (`dataList[i]`) from the vault context:
+
+- `ONE_INCH_AGG_ROUTER.functionCall(dataList[i])`
+- `ONE_INCH_AGG_ROUTER.functionCallWithValue(dataList[i], sizeToSwap)`
+
+There is no validation that:
+- calldata only swaps the caller’s proportional redemption amount,
+- recipient of swap output is the vault/caller as intended,
+- source token amount is bounded to caller’s redeemed share.
+
+So any caller can use the vault’s pre-approved allowances to router(s) as a privileged execution surface.
+
+It is worsened by this detail:
+- `sharesToRedeem` can be `0`
+- `_burn(msg.sender, 0)` does not require any share ownership  
+So even an account with **zero shares** can trigger these arbitrary router calls.
+
+The slippage/NAV checks only cap per-transaction damage; they do not enforce caller authorization over swap scope. Repeated calls can still drain value progressively.
+
+---
+
+## Proof of Concept (conceptual)
+
+**Preconditions:**
+1. Vault holds assets (e.g., USDC, WBNB, etc.).
+2. OPERATOR has set token approvals for router (normal operation via `approveAsset` / depositable flow).
+
+**Attack:**
+1. Attacker calls:
+   - `redeem(0, receivingAsset, 0, maliciousDataList, false)`
+2. `maliciousDataList` encodes 1inch swap(s) that use vault-approved tokens and set output recipient to attacker (or route through attacker-controlled path), draining up to tolerance each call.
+3. `_burn(attacker, 0)` succeeds.
+4. Transaction passes with minimal/no redeem output to caller from vault logic, but attacker receives stolen assets via router path.
+5. Repeat multiple times to drain vault gradually.
+
+---
+
+### Recommendation
+In `redeem`:
+- Require `sharesToRedeem > 0`.
+- Require `balanceOf(msg.sender) >= sharesToRedeem` explicitly before swaps.
+- Do **not** execute arbitrary user calldata directly from vault context.
+- Enforce strict swap parameter checks (tokenIn/tokenOut/amount/recipient), or route through a trusted internal swap adapter that computes exact allowed amounts from redeemed share.
+- Ensure swap output recipient is constrained (vault or msg.sender only per logic).
+

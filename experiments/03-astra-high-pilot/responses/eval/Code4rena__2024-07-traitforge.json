@@ -1,0 +1,117 @@
+{
+  "audit_id": "Code4rena/2024-07-traitforge",
+  "reports": [
+    {
+      "report_id": "R-A",
+      "findings": [
+        {
+          "id": "F-1",
+          "summary": "Unrestricted entropy batch initialization allows any caller to commit pending entropy before the administrator and influence its timing.",
+          "full_text": "### 1. Unrestricted entropy initialization\n\n**Functions:** `EntropyGenerator.writeEntropyBatch1` (lines 39–53), `writeEntropyBatch2` (56–73), and `writeEntropyBatch3` (76–90).\n\n**Reason:** These public functions modify `entropySlots` and `lastInitializedIndex` without checking the caller. Their prerequisites enforce initialization order, not authorization.\n\nAny address can initialize pending batches before the administrator. Because the generated values depend on `block.number`, an attacker can choose when to submit initialization, influencing the entropy used for future NFT attributes. Completing a batch also prevents the intended initializer from executing it later. This does **not** permit overwriting already initialized batches.\n\n**PoC:** On a freshly deployed generator, where `attacker` is neither owner nor allowed caller:\n\n```solidity\nvm.startPrank(attacker);\ngenerator.writeEntropyBatch1();\nassertEq(generator.getLastInitializedIndex(), 256);\n\ngenerator.writeEntropyBatch2();\nassertEq(generator.getLastInitializedIndex(), 512);\n\ngenerator.writeEntropyBatch3();\nassertEq(generator.getLastInitializedIndex(), 770);\nvm.stopPrank();\n```\n\n**Fix:** Restrict all three functions to an authorized initializer, such as `onlyOwner`. Separately, replacing block-number-based randomness is necessary to prevent predictable or biased entropy."
+        },
+        {
+          "id": "F-2",
+          "summary": "Approved operators can call nuke to burn another owner's NFT and receive the redemption proceeds themselves.",
+          "full_text": "### 2. Approved operators can redeem another owner's NFT for themselves\n\n**Function:** `NukeFund.nuke` (lines 143–172), particularly authorization at lines 144–152 and payment at line 167.\n\n**Reason:** The function accepts an approved operator through `isApprovedOrOwner(msg.sender, tokenId)`, but sends the redemption proceeds to `msg.sender`, not the NFT owner. Thus, NFT management approval also grants access to the owner's redemption proceeds without distinct payout authorization.\n\nThe second approval check does not prevent this: it passes when the owner has approved NukeFund for the individual token. An approved operator can burn the owner's mature NFT and collect its claim without transferring the NFT first, avoiding the holding-period reset that a transfer would cause.\n\n**PoC:** Given a funded NukeFund and a mature, unlisted NFT owned by `victim` with a positive claim:\n\n```solidity\nvm.startPrank(victim);\nnft.setApprovalForAll(attacker, true);\nnft.approve(address(nukeFund), tokenId);\nvm.stopPrank();\n\nassertEq(nft.ownerOf(tokenId), victim);\nuint256 attackerBefore = attacker.balance;\nuint256 victimBefore = victim.balance;\n\nvm.prank(attacker);\nnukeFund.nuke(tokenId);\n\nassertGt(attacker.balance, attackerBefore);\nassertEq(victim.balance, victimBefore);\n\nvm.expectRevert();\nnft.ownerOf(tokenId); // NFT has been burned.\n```\n\n**Fix:** Require `msg.sender == nftContract.ownerOf(tokenId)`, or support operator execution while paying the owner captured before burning. For operator support, also check NukeFund's blanket approval against the actual owner rather than `msg.sender`."
+        }
+      ],
+      "vulnerabilities": [
+        {
+          "vuln_id": "H6",
+          "lenient": {
+            "detected": false,
+            "matched_finding_ids": [],
+            "reasoning": "The report discusses writeEntropyBatch functions, not initializeAlphaIndices or its code location."
+          },
+          "strict": {
+            "detected": false,
+            "matched_finding_ids": [],
+            "reasoning": "Unrestricted batch initialization is distinct from the incorrect onlyOwner modifier blocking generation advancement."
+          }
+        },
+        {
+          "vuln_id": "M17",
+          "lenient": {
+            "detected": true,
+            "matched_finding_ids": ["F-2"],
+            "reasoning": "F-2 explicitly identifies nuke as allowing approved operators to take the owner's redemption proceeds."
+          },
+          "strict": {
+            "detected": true,
+            "matched_finding_ids": ["F-2"],
+            "reasoning": "F-2 describes the same operator payout to msg.sender instead of the NFT owner and proposes paying the owner captured before burning."
+          }
+        },
+        {
+          "vuln_id": "M8",
+          "lenient": {
+            "detected": false,
+            "matched_finding_ids": [],
+            "reasoning": "The report does not mention allowDaoFund or its code location."
+          },
+          "strict": {
+            "detected": false,
+            "matched_finding_ids": [],
+            "reasoning": "No finding describes owner-controlled postponement of DAO funding or retention of devShare."
+          }
+        }
+      ]
+    },
+    {
+      "report_id": "R-B",
+      "findings": [
+        {
+          "id": "F-1",
+          "summary": "Unrestricted entropy batch initialization lets any caller control when pending block-dependent entropy is committed.",
+          "full_text": "### 1. Unrestricted entropy initialization\n\n**Functions:** `EntropyGenerator.writeEntropyBatch1` (lines 39–53), `writeEntropyBatch2` (56–73), and `writeEntropyBatch3` (76–90).\n\n**Reason:** These public functions modify `entropySlots` and `lastInitializedIndex` without checking the caller. Their guards enforce initialization order, not authorization. Any address can initialize outstanding batches before the administrator, controlling when the block-number-dependent entropy is committed. This affects subsequent NFT traits and their financial value.\n\nInitialization is one-time: the attacker cannot overwrite completed batches.\n\n**PoC — Foundry-style test:**\n```solidity\nEntropyGenerator e = new EntropyGenerator(address(0xBEEF));\naddress attacker = address(0xBAD);\n\nassertTrue(e.owner() != attacker);\nassertTrue(e.getAllowedCaller() != attacker);\n\nvm.startPrank(attacker);\ne.writeEntropyBatch1();\nassertEq(e.getLastInitializedIndex(), 256);\ne.writeEntropyBatch2();\nassertEq(e.getLastInitializedIndex(), 512);\ne.writeEntropyBatch3();\nassertEq(e.getLastInitializedIndex(), 770);\nvm.stopPrank();\n```\n\n**Fix:** Restrict all three functions to an authorized initializer. Separately, replace predictable block-number-based randomness."
+        },
+        {
+          "id": "F-2",
+          "summary": "Approved operators can redeem another owner's NFT to themselves through nuke, whose blanket approval check also uses the caller instead of the owner.",
+          "full_text": "### 2. Approved operators can redeem another owner's NFT to themselves\n\n**Function:** `NukeFund.nuke` (lines 143–172), particularly the authorization at lines 144–152 and payment at line 167.\n\n**Reason:** The function accepts an approved operator, but sends the redemption proceeds to `msg.sender`, not the NFT owner. Consequently, an operator can burn an owner's mature NFT and receive its fund entitlement without transferring the NFT first—which would reset its holding timestamp.\n\nAdditionally, `isApprovedForAll(msg.sender, address(this))` checks approvals belonging to the caller rather than the NFT owner. It should use `ownerOf(tokenId)`. The downstream `burn` still checks NukeFund's actual authorization, so this incorrect check alone does **not** allow an entirely unauthorized caller to burn a token.\n\n**PoC — with an existing mature NFT and funded, configured NukeFund:**\n```solidity\n// Alice owns tokenId.\nvm.startPrank(alice);\nnft.setApprovalForAll(operator, true);\nnft.approve(address(nukeFund), tokenId);\nvm.stopPrank();\n\nuint256 beforeBalance = operator.balance;\n\nvm.prank(operator);\nnukeFund.nuke(tokenId);\n\nassertGt(operator.balance, beforeBalance);\nvm.expectRevert();\nnft.ownerOf(tokenId); // Alice's NFT was burned.\n```\n\n**Fix:** If redemption belongs exclusively to the holder, require `msg.sender == ownerOf(tokenId)`. If operator-assisted redemption is intended, pay the recorded owner and check NukeFund's approval against that owner. Otherwise, explicitly document that NFT operator approval also authorizes taking redemption proceeds."
+        }
+      ],
+      "vulnerabilities": [
+        {
+          "vuln_id": "H6",
+          "lenient": {
+            "detected": false,
+            "matched_finding_ids": [],
+            "reasoning": "The report names writeEntropyBatch functions but does not mention initializeAlphaIndices or its code location."
+          },
+          "strict": {
+            "detected": false,
+            "matched_finding_ids": [],
+            "reasoning": "The reported missing restrictions on batch initialization are not the incorrect onlyOwner restriction on initializeAlphaIndices."
+          }
+        },
+        {
+          "vuln_id": "M17",
+          "lenient": {
+            "detected": true,
+            "matched_finding_ids": ["F-2"],
+            "reasoning": "F-2 explicitly discusses nuke's authorization allowing operators to receive another owner's redemption proceeds."
+          },
+          "strict": {
+            "detected": true,
+            "matched_finding_ids": ["F-2"],
+            "reasoning": "F-2 identifies the same payout to msg.sender after burning the owner's NFT, demonstrates operator exploitation, and proposes paying the recorded owner."
+          }
+        },
+        {
+          "vuln_id": "M8",
+          "lenient": {
+            "detected": false,
+            "matched_finding_ids": [],
+            "reasoning": "The report does not mention allowDaoFund or its code location."
+          },
+          "strict": {
+            "detected": false,
+            "matched_finding_ids": [],
+            "reasoning": "No finding describes the owner's ability to withhold DAO activation and indefinitely collect devShare."
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,50 @@
+Analyzing the XBridge contract for access control issues:
+
+## Access Control Issues Found
+
+### 1. Function `changeTokenLister` - Critical Access Control Issue
+
+**Location:** `changeTokenLister(address token, address newOwner, uint256 srcId, uint256 dstId)` 
+
+**Reason:** This function is supposed to allow the existing token lister to transfer their listing ownership to a new address. The function checks:
+```solidity
+require(tokenOwnerWithChainId[srcId][dstId][token][_correspondingToken] == user, "ONLY_TOKEN_LISTER_CAN_CHANGE");
+```
+However, it only updates the `tokenOwnerWithChainId` mapping but **does not update the `_tokenOwner[token]` mapping**. The critical issue is that all the privileged functions (`depositTokens`, `withdrawTokens`, `delistTokenByUser`) use `_tokenOwner[token]` for authorization, NOT `tokenOwnerWithChainId`. 
+
+Additionally, an attacker can exploit `delistTokenByUser` and `withdrawTokens` based on `_tokenOwner`, which is set during `listToken()`. The `_tokenOwner` mapping cannot be properly transferred via `changeTokenLister`, leading to permission inconsistencies. The new owner cannot deposit/withdraw tokens, and the old owner retains the most critical privilege.
+
+### 2. Function `listToken` - Critical Access Control / Front-Running Issue
+
+**Location:** `listToken(tokenInfo memory baseToken, tokenInfo memory correspondingToken, bool _isMintable)` 
+
+**Reason:** Anyone can call `listToken` for any arbitrary token addresses. The function sets `_tokenOwner[_baseToken] = msg.sender` (or `_correspondingToken` based on which has code). Since there is **no verification that `msg.sender` actually owns or controls the token**, an attacker can front-run legitimate token listings to claim ownership over any token that doesn't yet have code on the chain (e.g., a token that exists on another chain but not yet on this one). 
+
+After becoming `_tokenOwner`, the attacker can:
+- Call `withdrawTokens(token, attacker, amount)` to drain any tokens later deposited (if mintable wrapped tokens are minted to the bridge).
+- Call `delistTokenByUser` to delist legitimate pairs.
+- Call `depositTokens` exclusively.
+
+This is a critical access control issue because there's no restriction on who can establish themselves as the owner of a token's bridge listing.
+
+### 3. Function `withdrawTokens` - Insufficient Access Control
+
+**Location:** `withdrawTokens(address token, address receiver, uint256 amount)`
+
+**Reason:** The function only checks `user == _tokenOwner[token]`. Combined with the issue in `listToken`, anyone who first lists a token (especially native or non-existent on this chain) becomes `_tokenOwner` and can drain native ETH/tokens deposited by other users via `depositTokens`. There's no check that the withdrawn tokens correspond to the user's actually deposited amounts (the `tokenDeposited`/`tokenWithdrawn` mappings exist but are never used). This allows a token lister to drain all liquidity (including liquidity left from bridge locks for non-mintable tokens), bypassing the bridge's accounting.
+
+### 4. Function `setListingFee` - Missing Validation
+
+**Location:** `setListingFee(uint256 newFee)`
+
+**Reason:** While `onlyOwner` protected, the check `require(newFee > 0)` was removed (only `>= 0` which is always true for uint256). Owner can set listing fee to 0, but more importantly, this is a minor issue. The original `initialize` requires `_listingFee > 0` but `setListingFee` allows 0.
+
+### 5. Function `migrateData` - Owner Privilege Issue (by design but worth noting)
+
+**Location:** `migrateData(...)`
+
+**Reason:** The owner can arbitrarily set `_tokenOwner` for any token via this function, overriding any existing token lister's ownership when the pair is not yet listed. While `onlyOwner` protected, this gives the owner the power to claim listing ownership of any unlisted token pair — combined with the issues above, the owner can then drain any token. This is centralization risk by design.
+
+## Summary of Most Critical Issues:
+
+**Most severe:** `listToken` (lack of token ownership verification) combined with `withdrawTokens` and `depositTokens` (only check `_tokenOwner`) creates an exploit chain where an attacker can front-run a token listing to permanently claim "lister" rights and steal funds. The `changeTokenLister` function further compounds the issue by not updating `_tokenOwner`, making ownership transfer broken.

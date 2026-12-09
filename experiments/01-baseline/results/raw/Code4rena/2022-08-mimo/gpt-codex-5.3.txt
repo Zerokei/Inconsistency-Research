@@ -1,0 +1,51 @@
+I found **2 access-control issues** in the provided files.
+
+---
+
+### 1) `MIMOAutoAction.setAutomation` — unauthorized caller can set automation for non-existent/zero-owner vault IDs  
+**File:** `MIMOAutoAction.sol`  
+**Function:** `setAutomation(uint256 vaultId, AutomatedVault calldata autoParams)`  
+**Lines:** around the authorization check block in `setAutomation` (the block with `vaultOwner = a.vaultsData().vaultOwner(vaultId)` and `mimoProxy = proxyRegistry.getCurrentProxy(msg.sender)`).
+
+#### Why this is an access control issue
+The function intends to be callable only by vault owner (or owner’s proxy), but access check is:
+
+```solidity
+if (mimoProxy != vaultOwner && vaultOwner != msg.sender) revert;
+```
+
+If `vaultOwner == address(0)` (e.g., non-existent vaultId), and caller has no proxy (`mimoProxy == address(0)`), the condition is false and call is allowed.  
+So an arbitrary external user can write `_automatedVaults[vaultId]` for such IDs.
+
+This is missing a required guard like:
+- `require(vaultOwner != address(0))` / vault existence check, and
+- strict owner/proxy validation only for existing vaults.
+
+#### PoC
+1. Attacker uses an EOA that has no proxy in `proxyRegistry` (`getCurrentProxy(attacker) == 0`).
+2. Pick a `vaultId` that does not exist (`vaultOwner(vaultId) == 0`).
+3. Call `setAutomation(vaultId, autoParams)` with valid fee params.
+4. Call succeeds and `getAutomatedVault(vaultId)` returns attacker-set config.
+
+---
+
+### 2) `MIMOProxy.initialize` — unrestricted initializer allows first caller to become owner  
+**File:** `MIMOProxy.sol`  
+**Function:** `initialize()`  
+**Lines:** function body where `owner = msg.sender`.
+
+#### Why this is an access control issue
+`initialize()` sets privileged state (`owner`) but has no caller restriction (only `initializer`).  
+So **first caller** to any uninitialized `MIMOProxy` instance becomes owner.
+
+For clone flow this may be expected in factory tx, but as written it still allows takeover of any uninitialized instance (notably implementation/base contract if left callable).
+
+#### PoC
+1. Find/deploy an uninitialized `MIMOProxy`.
+2. Attacker calls `initialize()`.
+3. `owner` becomes attacker.
+4. Attacker now controls owner-only functions (`setPermission`, `transferOwnership`, `multicall`).
+
+---
+
+If you want, I can also provide patched code snippets for both issues.

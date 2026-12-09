@@ -1,0 +1,458 @@
+{
+  "job": "pending-c4-2024-12-bakerfi-3873b82ae8b3",
+  "cases": [
+    "pending_review/bakerfi-2024-12-h05"
+  ],
+  "alerts": [
+    {
+      "id": "aec8cf805c8cf2030f4d85a81411f5cfd47c6bd993b197a2ceeb6660ef6c3cb7",
+      "detector": "B1",
+      "contract": "MultiStrategyVault",
+      "entry": "initialize",
+      "line": 78,
+      "path": "contracts/core/MultiStrategyVault.sol",
+      "source_sha256": "158fc6507b7da1b34bc8207c7e3d40458378ff7e00b255d00710266403fcc005",
+      "task_id": "75fc6f183eaddcd415b632a1afd352496b73e57f8b9271033524d43f5bcfcdc1",
+      "answer": {
+        "opportunity_id": "af3c69e2fddfc0f31fede21a07270c2cf50708a05ccc8b8b6f625496ec5166d5",
+        "decisions": [
+          {
+            "entry_id": "4ef2cc806ddeb15073529353251f73b7b88848799937eb228304fd6f0b83d2ad",
+            "source": "established",
+            "preconditions": "`initialize` 是 public，执行顺序为：`initializer` 先检查初始化状态并将其标记为已初始化；随后 `_initializeBase`，再 `_initMultiStrategy`，再检查并写入 `_strategyAsset`，最后逐个检查策略资产并执行最大额度 `safeApprove`。成功要求 `initialOwner` 与 `weth` 非零；策略和权重数组非空、长度相等，权重总和大于 0 且不超过 10000；`iAsset` 非零且每个策略的 `asset()` 等于 `iAsset`。对已部署的合约实例，initializer 只允许首次顶层调用；任何后续检查或调用失败都会使整笔交易回滚，包括初始化标记及先前写入。",
+            "authorization": "源码没有要求 `msg.sender` 具有角色，也没有要求其等于 `initialOwner` 或由其授权。`_initializeBase` 将 ADMIN_ROLE、VAULT_MANAGER_ROLE 和 PAUSER_ROLE 授予参数 `initialOwner`，但这不验证调用者；initializer 只限制调用时机，不构成调用者授权。因而，在仍未初始化的实例上，缺乏相应授权的调用者可自行选择初始化参数。",
+            "effect": "该入口可决定此 MultiStrategyVault 实例的初始选择：ERC20 名称和符号、WETH、初始角色持有人、策略数组及权重、策略资产，以及对策略的最大额度授权。一次成功执行同时写入配置并消耗该实例的首次初始化机会；它没有独立的阶段转换入口。",
+            "evidence_ids": [
+              "4ef2cc806ddeb15073529353251f73b7b88848799937eb228304fd6f0b83d2ad"
+            ],
+            "creation_window": "unknown",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {
+        "pending_review/bakerfi-2024-12-h05": {
+          "basis": "报警关注 MultiStrategyVault 首次设置角色和策略数组时的调用者资格。登记根因涉及 借路由器获授的代币额度决定本次扣款与转移，所需授权约束不同。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "b3c9a880be623b2bd4d2dd3c3f312ce445d8bcf04897e1082443a14d1a17ffef",
+      "detector": "B1",
+      "contract": "Vault",
+      "entry": "initialize",
+      "line": 83,
+      "path": "contracts/core/Vault.sol",
+      "source_sha256": "0588ea14999749080a4d68d717ce93358eb303c624ebcd3c3c410dd8db459d1c",
+      "task_id": "39e6e206217aa162d396df9fc4fe4283ff6322b94e3a5fbc9d3cf096d0fc030c",
+      "answer": {
+        "opportunity_id": "7c143e9ae88a9503b0723dbc4de2ee583a9c0040027729987f12db235f333582",
+        "decisions": [
+          {
+            "entry_id": "2ef2ef917f58561f7b8b3580a3eca92dcf4692c9a1164cd88df2421990448b21",
+            "source": "established",
+            "preconditions": "在代理实例的存储中，`initializer` 允许顶层调用且 `_initialized < 1` 时执行；其完整条件还允许 `address(this)` 尚无代码且 `_initialized == 1` 时执行。调用须通过参数校验：`initialOwner` 和 `weth` 不得为零，`iAsset` 不得为零；这些检查失败会回滚本次调用及初始化状态写入。代理部署及其初始化调用路径未提供，故不能确认部署时是否已初始化。直接部署的 Vault 实现本体则在构造函数中调用 `_disableInitializers()`，不能据此推定代理存储也已禁用。",
+            "authorization": "`initialize` 为 `public`，源码未要求 `msg.sender` 持有角色或满足其他身份授权。`initializer` 只检查初始化状态；`_initializeBase` 将角色授予参数 `initialOwner`，但该参数由调用者提供，不能构成对调用者的授权。",
+            "effect": "在上述可执行的代理调用上下文中，未获授权的调用者可决定该 Vault 的初始 `initialOwner`（并使其取得 ADMIN、VAULT_MANAGER、PAUSER 角色）、token 名称和符号、WETH、非零 `iAsset` 及 `strategy`；成功执行同时写入这些配置并改变初始化机会的可用性。手续费、fee receiver 和 max deposit 则由初始化路径固定写入默认值，并非由调用者选择。初始化标记在函数体执行前写入；若后续检查失败，整笔调用回滚。普通已部署代理成功初始化后不满足再次初始化条件；源码另有部署期间 `address(this)` 无代码且 `_initialized == 1` 的放行分支，是否存在并如何调用该分支取决于未提供的创建路径。",
+            "evidence_ids": [
+              "2ef2ef917f58561f7b8b3580a3eca92dcf4692c9a1164cd88df2421990448b21"
+            ],
+            "creation_window": "unknown",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {
+        "pending_review/bakerfi-2024-12-h05": {
+          "basis": "报警关注 Vault 首次设置所有者、支付资产和策略时的调用者资格。登记根因涉及 借路由器获授的代币额度决定本次扣款与转移，所需授权约束不同。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          2
+        ]
+      ]
+    },
+    {
+      "id": "9e5b5ce19071f99459a9068ab76dfcec157ced39acb233c898fd53695f63a901",
+      "detector": "B1",
+      "contract": "VaultRouter",
+      "entry": "initialize",
+      "line": 49,
+      "path": "contracts/core/VaultRouter.sol",
+      "source_sha256": "82537946da592c4714e9d27b6f2438aae56dfe91b062cdc998e2fffa3c1d3cf1",
+      "task_id": "c15cfc611fa64104d845bbd5e8fd859d9c5235087c9e521fec3245ca4a30c6af",
+      "answer": {
+        "opportunity_id": "877a5297b449f11f697e9e2bfc9b8ae338f5ef395de57ac8353a36a8892ff301",
+        "decisions": [
+          {
+            "entry_id": "e51f3600fdad9a0904ba1833bf01602592801bd2f3d423977d8997d51d4f5549",
+            "source": "established",
+            "preconditions": "对外入口为 VaultRouter.initialize(initialOwner, weth)。依赖的 initializer 修饰器允许顶层调用时 _initialized < 1；另有分支允许 address(this) 尚非合约且 _initialized == 1。成功执行要求 weth 非零：_initUseWETH 先赋值，零地址检查随后 revert，届时此前写入和修饰器状态均回滚。成功后 _initialized 为 1。VaultRouter 构造函数调用 _disableInitializers()，关闭的是该实现合约自身的初始化状态；源码未提供代理或其他实例的创建路径，不能据此认定其他存储对象也已关闭。",
+            "authorization": "入口没有 caller 身份、owner、governor 或其他授权检查。initializer 限制的是初始化版本和执行阶段，不是调用者身份；内部的 onlyInitializing 也只要求初始化正在进行。因此，在修饰器允许的存储状态下，调用者无需被授权即可提供初始配置参数。",
+            "effect": "成功调用将调用者指定的 initialOwner 同时设为 Ownable owner 和 governor，并将调用者指定的非零 weth 写入 _wETH。一次成功执行既决定这些初始选择，也将该存储状态的初始化版本设为 1、消耗通常的首次初始化机会。若 weth 为零，整个调用回滚，不产生这些配置或机会消耗。",
+            "evidence_ids": [
+              "e51f3600fdad9a0904ba1833bf01602592801bd2f3d423977d8997d51d4f5549"
+            ],
+            "creation_window": "unknown",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {
+        "pending_review/bakerfi-2024-12-h05": {
+          "basis": "报警关注 VaultRouter 首次设置所有者与 WETH 组件时的调用者资格。登记根因涉及 借路由器获授的代币额度决定本次扣款与转移，所需授权约束不同。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          3
+        ]
+      ]
+    },
+    {
+      "id": "de2c173902ea9350d4d49af27b29a95217df9b98d80a5ef7e261ee83d46de5d7",
+      "detector": "B3",
+      "contract": "MultiStrategyVault",
+      "entry": "initialize",
+      "line": 78,
+      "path": "contracts/core/MultiStrategyVault.sol",
+      "source_sha256": "158fc6507b7da1b34bc8207c7e3d40458378ff7e00b255d00710266403fcc005",
+      "task_id": "30bfadc877f1e9324961596654f0a84a96a7d4da1ce9c8d8c908d9810705e046",
+      "answer": {
+        "address_role": "实际主体是首次成功调用 initialize 的 msg.sender；其提供 istrategies、iAsset 和 weth。",
+        "effect": "策略地址写入 _strategies，并获 iAsset 无限额度；后续资产分配会调用其 deploy。weth 也由调用者指定，非零检查后可在适用路径调用其 withdraw。",
+        "authorization": "后续策略管理由 VAULT_MANAGER_ROLE 控制；初始化把该角色授予调用者所选的 initialOwner，但未验证调用者有权选择该 owner 或配置目标。",
+        "legal_explanation": "最强合法解释是由可信部署者一次性初始化：initializer 限制只成功一次，且校验策略资产和权重。但这些条件不认证首位调用者；若代理尚未初始化，公开入口仍允许无相应权限者配置目标。实现合约构造时锁定初始化，不能据此排除代理存储中的此路径。",
+        "missing": "未见代理部署及初始化是否原子完成、入口当前初始化状态或预期部署者授权证据；结论以代理尚未初始化为前提。",
+        "verdict": "confirmed",
+        "source_lines": [
+          54,
+          55,
+          78,
+          83,
+          85,
+          86,
+          87,
+          88,
+          91,
+          94,
+          96,
+          98,
+          100,
+          455,
+          466,
+          473,
+          495,
+          499,
+          536,
+          947,
+          960,
+          9145,
+          9158,
+          2743,
+          2745,
+          2790
+        ]
+      },
+      "historical_matches": {
+        "pending_review/bakerfi-2024-12-h05": {
+          "basis": "报警关注 MultiStrategyVault 首次设置外部策略与代币额度的权限。登记根因涉及 借路由器获授的代币额度决定本次扣款与转移，所需授权约束不同。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "6bedca1c0b6bb4bd50d1a66e8595bd6b88144b8621f56da58e6c7b69ac136c6b",
+      "detector": "B3",
+      "contract": "Vault",
+      "entry": "initialize",
+      "line": 83,
+      "path": "contracts/core/Vault.sol",
+      "source_sha256": "0588ea14999749080a4d68d717ce93358eb303c624ebcd3c3c410dd8db459d1c",
+      "task_id": "a46c805a8a6fb8524959133b3e0dacc6b4f329d1abf5e1bfc322369fc836278d",
+      "answer": {
+        "address_role": "首次成功调用未初始化实例 initialize 的调用者可设置 _wETH；入口为 public，未要求任何既有角色。",
+        "effect": "weth 被写入 _wETH；后续 depositNative 对其调用 deposit，原生赎回路径经 unwrapETH 调用 balanceOf、withdraw，影响存取款路径。",
+        "authorization": "预期 ADMIN_ROLE 由 initialOwner 获得，但调用者自行提供 initialOwner 与 weth，且角色在赋值后才授予；没有证据将调用者绑定到授权。initializer 只限制初始化状态，不证明权限。",
+        "legal_explanation": "最强合法解释是一次性部署初始化；Vault 构造函数禁用实现合约初始化。但这不能排除代理等独立未初始化存储上的首次调用路径：代码没有限制谁先初始化。若 iAsset 与 weth 相符，所列原生资产路径会触达该目标。",
+        "missing": "须核实实际部署是否为代理、初始化是否原子完成及当前状态；还须核实目标代码及资产配置。直接部署的实现合约已锁定，不能据此推定实际部署状态。",
+        "verdict": "confirmed",
+        "source_lines": [
+          56,
+          57,
+          83,
+          90,
+          91,
+          92,
+          93,
+          94,
+          95,
+          954,
+          955,
+          958,
+          959,
+          960,
+          9145,
+          9148,
+          9151,
+          2743,
+          2744,
+          2745,
+          1071,
+          1073,
+          1160,
+          1173,
+          2786,
+          2790
+        ]
+      },
+      "historical_matches": {
+        "pending_review/bakerfi-2024-12-h05": {
+          "basis": "报警关注 Vault 首次设置原生代币存取所用 WETH 组件的权限。登记根因涉及 借路由器获授的代币额度决定本次扣款与转移，所需授权约束不同。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "45b96fb3ac08df51641223447ed500d2c89b139f283501f01879270eeb1829b9",
+      "detector": "B3",
+      "contract": "StrategyLeverageAAVEv3",
+      "entry": "initialize",
+      "line": 45,
+      "path": "contracts/core/strategies/StrategyLeverageAAVEv3.sol",
+      "source_sha256": "231dae68ffa5cb403a95c2a5d2416e5feda7a6c599963f793b51d742b92cb063",
+      "task_id": "a7b0eaf157f4a7f71e32824283bfb30d245421bbbc2cb4ac80ea3cc22f6d5264",
+      "answer": {
+        "address_role": "initialize 为 public；首次成功调用者可传入各目标地址。",
+        "effect": "初始化写入债务代币、预言机、闪贷方及 AAVE 池；后续分别用于资产转换、闪贷及 AAVE 供借还款，影响策略资金操作。",
+        "authorization": "后续 deploy、undeploy、harvest 限 owner，治理设置限 governor；但初始化用调用者提供的 initialOwner、initialGovernor 建立权限，未要求调用者已获独立授权，也未要求其身份与所设角色一致。",
+        "legal_explanation": "最强合法解释是可信部署者先初始化，且 initializer 仅能成功一次；实现合约构造时也禁用了初始化。但这些限制不能排除未初始化代理上的任意首调者：其可自设角色和目标。池地址还须通过 eMode 调用及回读检查，这只是路径条件，不证明授权。",
+        "missing": "未提供部署形态及实例初始化状态，故须核实目标实例是否为未初始化代理、谁先调用；代码支持在此前提下发生未授权配置。",
+        "verdict": "confirmed",
+        "source_lines": [
+          40,
+          41,
+          42,
+          45,
+          54,
+          55,
+          56,
+          57,
+          58,
+          87,
+          88,
+          98,
+          186,
+          187,
+          188,
+          194,
+          195,
+          202,
+          203,
+          2264,
+          2265,
+          2266,
+          2297,
+          2298,
+          2299,
+          3346,
+          3353,
+          3356,
+          3360,
+          3361,
+          3364,
+          3366,
+          3367,
+          3369,
+          3441,
+          3554,
+          3617,
+          3917
+        ]
+      },
+      "historical_matches": {
+        "pending_review/bakerfi-2024-12-h05": {
+          "basis": "报警关注 杠杆策略首次设置借贷和闪贷外部组件的权限。登记根因涉及 借路由器获授的代币额度决定本次扣款与转移，所需授权约束不同。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          3
+        ]
+      ]
+    },
+    {
+      "id": "73163923bcbbbe82cb30a8fc73a89a43b7dbce7353389831dbaae76373491fd9",
+      "detector": "E2",
+      "contract": "VaultRouter",
+      "entry": "execute(struct Command[])",
+      "line": 72,
+      "path": "contracts/core/MultiCommand.sol",
+      "source_sha256": "6f7532ee59fe50403a301ad5899b9e65a702e7223155e2e726d3570eb74bd077",
+      "task_id": "c794d6528b925437cdfb56c7bfe5916b337d89e2eb4b071167ecdc0087d7694d",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "msg.sender 是可由任意外部账户调用的指令提交者；address(this) 才是获代扣额度的执行者。",
+        "effect": "effect:17 可由调用者指定付款人、收款人及金额，成功时从付款人转至调用者指定的 to；effect:14 同样可被无关调用者触发。",
+        "authorization": "allowance(from,address(this)) 只核验付款人给路由合约的额度，不绑定 msg.sender 或收款人；没有主体授权检查。",
+        "legal_explanation": "持有人本人或有效代理可合法发起；但普通第三方也能通过公开入口提交指令，effect:17 的收款目的地并未获付款人确认，构成超越。permit 路径则由持有人签名限定代扣额度并转入合约，不消除该问题。",
+        "missing": "未见将调用者与付款人、授权代理或指定收款人关联的检查。",
+        "source_lines": [
+          72,
+          79,
+          246,
+          91,
+          93
+        ]
+      },
+      "historical_matches": {
+        "pending_review/bakerfi-2024-12-h05": {
+          "basis": "报警确认已有 ERC-20 额度下两条普通代扣指令的付款主体绑定，提到许可分支时未确认该分支存在同样的未授权业务处置。H-05 对应带许可的代扣指令。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "1eaf5bbce2efd197f2eb0ce69482b6830707a374b8d55c5b67cf83c33eee9b57",
+      "detector": "E3",
+      "contract": "MultiStrategyVault",
+      "entry": "initialize(address,string,string,address,contract IStrategy[],uint16[],address)",
+      "line": 78,
+      "path": "contracts/core/MultiStrategyVault.sol",
+      "source_sha256": "158fc6507b7da1b34bc8207c7e3d40458378ff7e00b255d00710266403fcc005",
+      "task_id": "f3eb57abc14ac556747947cf2d24db37373674855eb90b189b5e1827e5316c1e",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "msg.sender 是公开 initialize 的调用者；MultiStrategyVault 持有 iAsset 额度，策略地址是受益人，iAsset 合约执行 approve。",
+        "effect": "首次初始化成功且策略额度原为零时，调用者可选策略并令 vault 写入最大额度；策略资产须与 iAsset 相同。",
+        "authorization": "路径未检查调用者角色或其获 vault 授权；调用者还可自行提供 initialOwner，授予其管理角色并不能证明调用者先获授权。",
+        "legal_explanation": "initialize 按编译器声明为 public 函数而非构造器。初始化的一次性限制及资产匹配是约束，但未绑定调用者身份；safeApprove 只限制原额度为零或新额度为零，不能限制本次最大额度。",
+        "missing": "可见源码未显示工厂原子初始化、委托或其他外部授权约束；若存在，需另行核验。",
+        "source_lines": [
+          86,
+          96,
+          98,
+          50
+        ]
+      },
+      "historical_matches": {
+        "pending_review/bakerfi-2024-12-h05": {
+          "basis": "报警关注 MultiStrategyVault 初始化者可为所选策略建立最大额度。登记根因涉及 借路由器获授的代币额度决定本次扣款与转移，所需授权约束不同。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "536cb6518438bd9739b8304159d3a4bde93e6f75372151adb84a0188fabc730f",
+      "detector": "E3",
+      "contract": "Vault",
+      "entry": "depositNative(address)",
+      "line": 206,
+      "path": "contracts/core/VaultBase.sol",
+      "source_sha256": "4863fe4ae287721f68cdbdb2b4ad34a7d085440ad2dab5963628ee0ebd934270",
+      "task_id": "7630d5675acf02ae33fde7ce2a497c3dc8b43da4e44a03c54e895ef4719fe60c",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "编译器声明为 external 函数；普通调用者可进入，但受白名单、暂停及非重入条件约束。",
+        "effect": "effect:1 按计算所得 shares 铸给 receiver；上限却按 msg.sender 的余额和存款额核验。若上限保护受益人，第三方收款可越过其额度。effect:2 仅批准 assets 给策略。",
+        "authorization": "Vault 的存款政策通过白名单及额度检查授权；调用者提供 msg.value 并可指定 receiver。",
+        "legal_explanation": "调用者可将自有存款赠予他人，这是明确的合法路径；但赠与不能替代受益人应受的 Vault 每钱包上限。若该上限约束存款人而非受益人，则此点不成立。",
+        "missing": "未见策略实现；其返回的 deployedAmount 如何影响铸币量无法核实。",
+        "source_lines": [
+          208,
+          251,
+          253,
+          267,
+          124
+        ]
+      },
+      "historical_matches": {
+        "pending_review/bakerfi-2024-12-h05": {
+          "basis": "报警关注 原生资产存款时按付款人核验每钱包额度，却为所选接收地址记入份额。登记根因涉及 借路由器获授的代币额度决定本次扣款与转移，所需授权约束不同。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          15
+        ]
+      ]
+    },
+    {
+      "id": "28fed99ce61666b17e488fe748fcf22e400739271af3cd5808a75fbff7d7a10b",
+      "detector": "E3",
+      "contract": "VaultRouter",
+      "entry": "execute(struct Command[])",
+      "line": 72,
+      "path": "contracts/core/MultiCommand.sol",
+      "source_sha256": "6f7532ee59fe50403a301ad5899b9e65a702e7223155e2e726d3570eb74bd077",
+      "task_id": "720ef6d01e45b3981ff5b6aa18e6153297ac0ab2d1105a1ff942ca42fdc8ba53",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "编译器声明 execute 是 external 非构造函数；外部调用者提交 commands，VaultRouter 持有 allowance。",
+        "effect": "effect:1：exact-output 路径按 amountInMax 授权；若本次实际耗用较少，剩余额度仍可由路由合约支用。",
+        "authorization": "没有要求 VaultRouter 持有人另行授权调用者，也未将上限绑定到本次出资；仅要求路由已配置。",
+        "legal_explanation": "最强合法解释是用户以自有出资设定最大输入，经登记路由完成交换。但这只说明本次交易可耗用该上限，不能解释交易后遗留的支用权。effect:2 的 exact-input 授权与输入量相符；effect:3 的出资归属未绑定。",
+        "missing": "effect:3 的资产是否仅来自本次出资，片段未能确认；不影响 effect:1 的结论。",
+        "source_lines": [
+          72,
+          78,
+          83,
+          86,
+          93
+        ]
+      },
+      "historical_matches": {
+        "pending_review/bakerfi-2024-12-h05": {
+          "basis": "报警关注 路由为精确输出交易批准最大输入额度，并可能在该次交易后留存剩余额度。登记根因涉及 借路由器获授的代币额度决定本次扣款与转移，所需授权约束不同。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          25
+        ]
+      ]
+    }
+  ]
+}

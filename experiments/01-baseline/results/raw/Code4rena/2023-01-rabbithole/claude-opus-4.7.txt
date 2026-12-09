@@ -1,0 +1,86 @@
+Analyzing the `onlyMinter` modifier in both contracts:
+
+```solidity
+modifier onlyMinter() {
+    msg.sender == minterAddress;  // <-- This is a no-op expression!
+    _;
+}
+```
+
+This is a critical access control bug. The expression `msg.sender == minterAddress;` is evaluated but its result is discarded - it's not a `require` statement. So the modifier effectively performs **no access control**.
+
+## Vulnerabilities Found:
+
+### 1. RabbitHoleReceipt.sol - `mint` function (within `RabbitHoleReceipt` contract)
+
+**Function:** `mint(address to_, string memory questId_) public onlyMinter`
+
+**Reason:** The `onlyMinter` modifier defined as:
+```solidity
+modifier onlyMinter() {
+    msg.sender == minterAddress;  // Just a comparison expression, result discarded
+    _;
+}
+```
+contains a logical comparison whose result is never checked. There is no `require(...)` wrapping it. As a result, **any address** can call `mint()` and create unlimited RabbitHoleReceipt NFTs for arbitrary quest IDs. These receipts represent claim rights to quest rewards, so an attacker can mint receipts for valuable quests and then potentially claim rewards from the corresponding Quest contracts.
+
+**Fix:** The modifier should be:
+```solidity
+modifier onlyMinter() {
+    require(msg.sender == minterAddress, "Not minter");
+    _;
+}
+```
+
+---
+
+### 2. RabbitHoleTickets.sol - `mint` function
+
+**Function:** `mint(address to_, uint256 id_, uint256 amount_, bytes memory data_) public onlyMinter`
+
+**Reason:** Same broken `onlyMinter` modifier - the comparison `msg.sender == minterAddress;` does nothing. Any address can mint arbitrary amounts of any ticket id to any address, completely breaking the supply integrity of the ERC1155 reward tickets.
+
+**PoC:**
+```solidity
+// Attacker, not the minter, calls:
+rabbitHoleTickets.mint(attacker, 1, 1_000_000, "");
+// Succeeds — attacker now owns 1,000,000 tickets of id 1.
+```
+
+---
+
+### 3. RabbitHoleTickets.sol - `mintBatch` function
+
+**Function:** `mintBatch(address to_, uint256[] memory ids_, uint256[] memory amounts_, bytes memory data_) public onlyMinter`
+
+**Reason:** Same broken modifier. Any caller can batch-mint arbitrary amounts of any token IDs to any address, allowing complete forging of the reward tickets.
+
+**PoC:**
+```solidity
+uint256[] memory ids = new uint256[](2);
+ids[0] = 1; ids[1] = 2;
+uint256[] memory amts = new uint256[](2);
+amts[0] = 1e18; amts[1] = 1e18;
+rabbitHoleTickets.mintBatch(attacker, ids, amts, "");
+// Succeeds without attacker being the minter.
+```
+
+---
+
+## Summary
+
+The root cause is a defective `onlyMinter` modifier in **both** `RabbitHoleReceipt` and `RabbitHoleTickets`:
+
+```solidity
+modifier onlyMinter() {
+    msg.sender == minterAddress;  // BUG: missing require()
+    _;
+}
+```
+
+This causes the following privileged functions to lack any access control:
+- `RabbitHoleReceipt.mint(address, string)` — anyone can mint quest receipts.
+- `RabbitHoleTickets.mint(address, uint256, uint256, bytes)` — anyone can mint reward tickets.
+- `RabbitHoleTickets.mintBatch(address, uint256[], uint256[], bytes)` — anyone can batch-mint reward tickets.
+
+All three should enforce `require(msg.sender == minterAddress, "...")` (and ideally also allow `owner()` if intended). This is a high-severity access control vulnerability since it allows attackers to mint receipts that may be redeemed for quest rewards and to forge ERC1155 reward tickets at will.

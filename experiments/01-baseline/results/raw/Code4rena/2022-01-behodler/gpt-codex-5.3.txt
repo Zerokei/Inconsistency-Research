@@ -1,0 +1,59 @@
+Access-control review found **4 meaningful issues**.
+
+> Line numbers are based on the provided flattened snippets and may shift slightly.
+
+---
+
+1. **`Governable.endConfiguration()`**  
+   **File:** `BurnFlashStakeDeposit.sol` and `FlashGovernanceArbiter.sol` (Governable section, ~line 185)  
+   **Issue:** No access control (`public`), yet it flips the global `configured` gate permanently to `true`.  
+   **Why vulnerable:** Any address can prematurely end setup and force governance checks on all `onlySuccessfulProposal` / `governanceApproved` flows, potentially bricking intended initialization.
+
+   **PoC (conceptual):**
+   1. Deploy governed contract (`configured=false` by default).
+   2. Before team completes setup, attacker calls `endConfiguration()`.
+   3. Setup functions relying on unconfigured mode are now blocked / altered.
+
+---
+
+2. **`Governable.setDAO(address dao)`**  
+   **File:** `BurnFlashStakeDeposit.sol` and `FlashGovernanceArbiter.sol` (Governable section, ~line 224-230)  
+   **Issue:** Authorization condition allows **any caller while `configured == false`**:
+   ```solidity
+   require(DAO == address(0) || msg.sender == DAO || !configured, "EK");
+   ```
+   **Why vulnerable:** Before configuration is finalized, attacker can replace DAO with malicious DAO, then lock it in (e.g., by calling `endConfiguration`), effectively hijacking governance trust root.
+
+   **PoC (conceptual):**
+   1. Attacker deploys fake DAO contract.
+   2. Calls `setDAO(fakeDAO)` while `configured=false`.
+   3. Calls `endConfiguration()`.
+   4. Contract now trusts attacker-controlled DAO for proposal legitimacy checks.
+
+---
+
+3. **`BurnFlashStakeDeposit.parameterize(...)`**  
+   **File:** `BurnFlashStakeDeposit.sol` (BurnFlashStakeDeposit contract, ~line 377-391)  
+   **Issue:** Critical proposal execution parameters are mutable by anyone (`public`) with only `notCurrent` check.  
+   **Why vulnerable:** No proposer/DAO/owner restriction on values that determine who/what gets slashed and which arbiter/target is used. This is governance-parameter hijack risk outside the active-vote window.
+
+   **PoC (conceptual):**
+   1. Proposal contract is deployed/whitelisted.
+   2. Attacker calls `parameterize(...)` with attacker-chosen `user/asset/amount/flashGoverner/targetContract`.
+   3. DAO later executes proposal and uses attacker-injected parameters.
+
+---
+
+4. **`FlashGovernanceArbiter.assertGovernanceApproved(address sender, address target, bool emergency)`**  
+   **File:** `FlashGovernanceArbiter.sol` (FlashGovernanceArbiter contract, function near start of contract body)  
+   **Issue:** No check that `sender == msg.sender`.  
+   **Why vulnerable:** Any caller can trigger `transferFrom(sender, ...)` for another user who approved the arbiter, forcing that user’s deposit lock and creating pending decisions without their consent.
+
+   **PoC (conceptual):**
+   1. Victim has approved arbiter token allowance.
+   2. Attacker calls `assertGovernanceApproved(victim, someTarget, false)`.
+   3. Arbiter pulls victim tokens and locks them in `pendingFlashDecision[someTarget][victim]`.
+
+---
+
+If you want, I can also provide **recommended fixes** (minimal patch diff style) for each function.

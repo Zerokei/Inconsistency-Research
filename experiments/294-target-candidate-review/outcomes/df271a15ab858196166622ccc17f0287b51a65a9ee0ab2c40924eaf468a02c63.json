@@ -1,0 +1,108 @@
+{
+  "detector": "A2",
+  "status": "confirmed",
+  "stages": [
+    {
+      "stage": "decider",
+      "model": "perplexity/pplx-decider-v1.3:free",
+      "request_sha256": "8ced7d4471582c8a031f1b1a1b1d54859cb90ebf8ebf340d53c2a428f767aca2",
+      "cache_key": "215d89680767826089c8e801e0618aca2f35010a41a1d4758325c52979fd90ca",
+      "transport": "curl",
+      "transport_attempts": [
+        {
+          "curl_exit": 0,
+          "http": 200,
+          "uploaded": 15406,
+          "tls": 0.098503
+        }
+      ],
+      "source": "live",
+      "choice": "concern",
+      "gate": {
+        "action": "review",
+        "requires_complete_context": true,
+        "context_incomplete": false,
+        "context_truncated": false
+      }
+    },
+    {
+      "stage": "taint",
+      "model": "gpt-6-luna",
+      "request_sha256": "a6d695c916a07ecb7445fcd0d3b7cfe12d5b962c11d7eb9d3fa555f807823705",
+      "cache_key": "4a6cecdaf3af7047410aedb220ab983c0f99e96d548f42e5bb8516b262eb7fa1",
+      "transport": "curl",
+      "max_output_tokens": 20000,
+      "reasoning": {
+        "effort": "high"
+      },
+      "transport_attempts": [
+        {
+          "curl_exit": 0,
+          "http": 200,
+          "uploaded": 56220,
+          "tls": 0.10064
+        }
+      ],
+      "source": "live"
+    }
+  ],
+  "answer": {
+    "task_id": "xcc116-6c70e5607fdc9c1c870b2c46",
+    "effects": [
+      {
+        "effect": "独立调用 Vader.redeemToMember(member) 可烧毁 Vader 持有的 USDV 并向 member 铸造 VADER，而调用者没有在该调用中转入 USDV。",
+        "obligation": "正常流程将用户发起的 redeemForMember(member, amount) 与先转入 USDV、再请求 Vader 兑换相连；但源码没有建立“每次兑换必须有正额转入”这一排他授权义务，也没有证明 Vader 余额中既有 USDV 的权利归属。",
+        "authorized_sources": "USDV.redeemForMember 是公开入口：先调用 _transfer(msg.sender, VADER, amount)，再调用 Vader.redeemToMember(member)。member 由调用者选择，故源码不支持只有受益人本人可指定 member 的义务。关键是 _transfer 在 amount 为 0 时不执行余额变更；之后仍会调用 Vader，并在返回后记录 lastBlock。因此正常上游也可公开提交“无正额转入但兑换 Vader 现有余额”的同类效果。",
+        "current_checks": "Vader 入口的 flashProof 只要求 isMature()；该检查读取 tx.origin 的 lastBlock 与 blockDelay。入口没有检查 msg.sender 是否为 USDV，也没有参数金额或当次转入凭据。若 minting 为 true，入口读取 Vader 持有的 USDV 全额、销毁该余额，再按 Router 报价铸币。",
+        "entry_difference": "独立入口省略 USDV 上游调用；但它所产生的无正额转入兑换，并非独立入口才可实现，USDV.redeemForMember(member, 0) 也能走到同一接收端效果。故不能仅凭独立路径把该效果归因为绕过了排他付款授权。",
+        "repair_and_legal_paths": "在 Vader 加 msg.sender == USDV 可阻断独立直接调用，并保留已展示的 USDV 调用路径（假设地址配置及接口绑定正确）。但这不会禁止 USDV 的 amount=0 路径；若政策要求正额付款，仍需在上游及接收端建立与实际转入金额相绑定的校验。源码未证明此类政策，也未证明 Vader 余额的归属。",
+        "conditions_or_gaps": "是否存在余额、minting 是否启用、报价是否产生非零铸币量及实际部署地址均未知。USDV.VADER 与 Vader.USDV 的实际配置值未提供；本结论不认定实际部署中发生过兑换，也不认定既有余额属于某个用户。",
+        "verdict": "excluded",
+        "evidence_ids": [
+          "evidence-0001",
+          "evidence-0002",
+          "evidence-0005",
+          "evidence-0012",
+          "evidence-0033",
+          "evidence-0038"
+        ]
+      },
+      {
+        "effect": "独立兑换不写入 USDV 的 lastBlock，因而同一 tx.origin 可在配置的 blockDelay 内继续提交后续兑换；正常上游兑换会写入该状态并阻止该后续调用。",
+        "obligation": "源码明确将 isMature 的检查注释为阻止同区块 flash attack，并以 lastBlock[tx.origin] + blockDelay <= block.number 决定能否继续。正常调用在 Vader 返回后写入 lastBlock[tx.origin] = block.number；这是与入口检查配套、影响后续操作的协议约束。",
+        "authorized_sources": "符合成熟条件的用户可通过 USDV.redeemForMember 发起兑换；上游把调用转给配置的 Vader，成功返回后记录该用户 tx.origin 的区块。该状态与调用者同一 tx.origin 绑定，但不是随请求传给 Vader 的凭据；正常路径依赖后续写入，独立路径没有该写入。",
+        "current_checks": "Vader 的 flashProof 在每次调用时检查 isMature，但自身不更新 lastBlock，也不要求 msg.sender 为 USDV。USDV 的 lastBlock 写入位于接收端调用之后，正常路径会执行该写入；独立调用 Vader 后不会执行。",
+        "entry_difference": "在同一起始状态下，正常路径可用 USDV.redeemForMember(member, 0) 作为比较：USDV 的零额 _transfer 不改余额，但仍调用 Vader，随后写入 lastBlock。独立调用 Vader 可执行同一接收端兑换，却遗漏该写入。若 blockDelay > 0，且由同一 tx.origin 在同一交易中先独立调用 Vader、再调用 USDV 兑换，后一个调用可因旧 lastBlock 仍满足 isMature 而通过；正常上游先兑换则会更新 lastBlock，后一个调用会失败。若后一个调用失败，交易回滚；此处所述独立序列在所列条件下可提交。",
+        "repair_and_legal_paths": "最小修复是在 Vader 入口要求 msg.sender == USDV，使已展示的正常上游在 Vader 返回后执行配套写入，并阻止该独立路径。此修复保留来源中展示的 USDV 入口；源码没有证明不存在其他合法接收端调用者，若要保留它们需先取得相应调用路径及其等价 cooldown 写入的证据。",
+        "conditions_or_gaps": "条件性结论：USDV.VADER 指向该 Vader，Vader.USDV 指向该 USDV，typed interface 的 redeemToMember(address) 绑定假设成立；blockDelay > 0、起始 tx.origin 满足成熟条件，且交易能按所述顺序调用。要使首个兑换产生非零业务变化，还需 minting 开启、Vader 有 USDV 余额且兑换计算结果非零。源码未提供实际部署地址、配置值或实际交易证据；依赖记录将接口解析标为 partial_interface_hypothesis。",
+        "verdict": "confirmed",
+        "evidence_ids": [
+          "evidence-0001",
+          "evidence-0002",
+          "evidence-0005",
+          "evidence-0007",
+          "evidence-0010",
+          "evidence-0034",
+          "evidence-0038"
+        ]
+      },
+      {
+        "effect": "独立兑换导致同一合法主体之后从 USDV 自己的余额发起 redeemForMember 时失败。",
+        "obligation": "要确认该失败，须证明独立入口改变了该主体后续兑换所读取的状态，或使其无法满足后续操作条件；不能仅凭 Vader 合约余额或总供应量变化推断用户失去后续使用能力。",
+        "authorized_sources": "USDV 的公开 redeemForMember 会从 msg.sender 转出其指定 amount，再请求 Vader 兑换；Vader 的独立入口所示写入是 USDV 余额、VADER 总供应量及受益人余额，并不写入该用户的 USDV 余额或 USDV.lastBlock。",
+        "current_checks": "后续 USDV 兑换仍受其调用者余额、transfer、Vader 的成熟检查及其他运行条件约束。独立入口没有写入 lastBlock；这会放宽而非加严同一 tx.origin 的成熟检查。Vader 既有 USDV 余额被烧毁，不等于该用户自己的 USDV 余额被扣除。",
+        "entry_difference": "在其余条件相同且该用户有足够 USDV、成熟检查通过、外部依赖正常的前提下，后续 USDV.redeemForMember 仍会转入该用户指定的 amount 并调用 Vader。独立调用本身没有证明会使这一步失败；实际余额及配置未知，不能据此断言整个兑换功能不可用。",
+        "repair_and_legal_paths": "若问题是 cooldown 配套状态缺失，按上一项在接收端限制为配置的 USDV 调用可保留已展示的正常路径。该修复不是恢复用户余额的手段；源码也没有证明余额需要恢复或存在不可恢复损失。",
+        "conditions_or_gaps": "本项仅裁决“独立调用导致该用户后续自己的 USDV 兑换失败”这一具体失败主张；不裁决未证明归属的 Vader 既有 USDV 余额能否由其他主体合法使用。后续交易的实际外部调用及账户余额未提供。",
+        "verdict": "excluded",
+        "evidence_ids": [
+          "evidence-0001",
+          "evidence-0002",
+          "evidence-0010",
+          "evidence-0030",
+          "evidence-0038"
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,62 @@
+Looking at this contract suite, I'll focus on the `Pools.sol` contract as indicated by the file name, and examine all the functions for access control issues.
+
+## Analysis of Pools.sol
+
+The `Pools` contract has critical functions that should be restricted to the `ROUTER` (since the Router is the entry point that handles user funds and accounting properly). Let me examine each function:
+
+### Critical Issues Found:
+
+**1. `init` function** - Has `inited` check but no owner check (acceptable pattern as long as called immediately after deploy).
+
+**2. `lockUnits` function (line ~216)** - **CRITICAL ACCESS CONTROL ISSUE**
+```solidity
+function lockUnits(uint units, address token, address member) external {
+    mapTokenMember_Units[token][member] -= units;
+    mapTokenMember_Units[token][msg.sender] += units;       // Assign to protocol
+}
+```
+This function allows ANYONE to steal liquidity units from any member. An attacker can call this with any victim's address and any amount of units, transferring those units to themselves. There is no check that `msg.sender` is the ROUTER or any authorized lending contract.
+
+**3. `unlockUnits` function (line ~221)** - **CRITICAL ACCESS CONTROL ISSUE**
+```solidity
+function unlockUnits(uint units, address token, address member) external {
+    mapTokenMember_Units[token][msg.sender] -= units;      
+    mapTokenMember_Units[token][member] += units;
+}
+```
+While this one debits the caller's units, in combination with `lockUnits`, the unrestricted access to both creates massive vulnerability. Should also be restricted.
+
+**4. `removeLiquidity` function** - Uses `tx.origin` to determine the member, which is dangerous and not proper access control. Anyone can call this on behalf of `tx.origin` (phishing risk), but more importantly, since `Router.removeLiquidity` doesn't pass `msg.sender`, Pool relies on `tx.origin`.
+
+**5. `burnSynth` / `mintSynth` / `swap`** - Use `address(this)` balance changes via `getAddedAmount`. These are pull-based but don't restrict callers — anyone can call them and direct outputs to any `member` address. However, since they only work with funds already deposited into the contract, the risk is mainly that anyone can trigger conversions of any synths/tokens sitting in the pool. The `member` parameter allows redirecting outputs.
+
+**6. `sync` function** - Anyone can call sync, this is by design (anyone can donate), so probably acceptable.
+
+### Proof of Concept for `lockUnits`:
+
+```solidity
+// Attacker steals victim's liquidity units
+contract Attacker {
+    function steal(address pools, address token, address victim) external {
+        uint victimUnits = iPOOLS(pools).getMemberUnits(token, victim);
+        // Call lockUnits as anyone - no access control!
+        iPOOLS(pools).lockUnits(victimUnits, token, victim);
+        // Now attacker has all of victim's units, can call removeLiquidityDirectly
+        iPOOLS(pools).removeLiquidityDirectly(USDV, token, 10000);
+    }
+}
+```
+
+## Output
+
+1. **Function `lockUnits` (lines ~216-219) has critical access control issues.** Reason: This function transfers liquidity units from any `member` to `msg.sender` without restricting who can call it. There is no `onlyROUTER` or equivalent modifier. An attacker can call `lockUnits(victimUnits, token, victim)` to steal all of any victim's liquidity units, then call `removeLiquidityDirectly` to drain the underlying tokens from the pool. The function is intended to be called only by an authorized lending router (as indicated by the comment "Assign units to callee (ie, a LendingRouter)"), but there is no enforcement.
+
+2. **Function `unlockUnits` (lines ~221-224) has access control issues.** Reason: Although this one debits caller's units (so cannot directly steal), it should also be restricted to authorized lending router only, otherwise it can be used to manipulate accounting in unintended ways (e.g., bypass intended lending state machine). Should have `onlyROUTER` modifier.
+
+3. **Function `removeLiquidity` (lines ~106-108) has access control issues.** Reason: It uses `tx.origin` as the member identifier rather than `msg.sender` from a trusted router. Any contract or user can call this and remove liquidity belonging to `tx.origin`, enabling phishing-based liquidity drains. It should restrict caller to ROUTER or use `msg.sender` from a verified router.
+
+4. **Functions `mintSynth`, `burnSynth`, `swap`, `addLiquidity` (LP/Synth functions)** - These functions accept an arbitrary `member` parameter and rely on pre-deposited balances. While not strictly a unit-stealing issue, they lack access control to restrict callers to ROUTER. An attacker monitoring deposits to the Pools contract could front-run and direct outputs to themselves. Should be `onlyROUTER`.
+
+5. **Function `init` (lines ~62-69)** has typical re-init protection but no owner restriction — anyone can call it first and front-run the legitimate deployer to set malicious VADER/USDV/ROUTER/FACTORY addresses, hijacking the entire pool contract.
+
+The most critical and easily exploitable is **`lockUnits`** which allows direct theft of any LP's units.

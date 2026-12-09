@@ -1,0 +1,49 @@
+# 实验 125 · 从剩余候选中抽取 24 个对照入口
+
+registry_version 235。实验 120 的 167 个候选接收入口扣除 11 个已知开发目标，156 个入口构成抽样框。使用冻结的数据清单 SHA-256 作种子，按 SHA-256(种子 + 换行 + 任务 ID) 升序取前 24 个，以哈希排序实现可复现的伪随机无放回抽样。未使用身份检查、storage、项目名或旧对照标签选样；同一入口有多条调用边时，以包内边序号独立哈希选一条展示。每个入口在该抽样设计下的纳入概率为 24/156。全部抽中项都列入下表。
+
+样本覆盖 11 个源码包。2023-05 Maia 有 6 份，Centrifuge 和 2021-11 Vader 各有 4 份，合计 14/24。3 个入口也在前次定向举例中。各入口权重相同；大项目及共享同一 modifier 的函数可多次出现。统计单位是入口，目标总体限于这 156 个进入队列的入口。
+
+人工沿具体接收实现检查，19/24 个入口在相关操作前会拒绝不符合指定地址或协议角色的 caller，其中 12 个按地址条件（含 DAO 或 DEPLOYER 二选一）、7 个按名单。另有 1 个会拒绝与特定用户没有已有 gauge 关系的 caller，因其授权随用户变化，单列；若把这一种也算作身份门，则为 20/24。其余 4 个分别是按调用者分账、按 tx.origin 选成员、基于实收余额、身份比较结果未被执行。入口门是否生效、角色是否属于特定 A、授权配置能否由外人取得，是不同判断；本轮只对第一项逐行编码，未给整项候选判定漏洞／正常。源码中的接口调用按冻结候选的实现解释，实际部署未核验。
+
+以窄口径 19/24 估计入口门的出现率为 79.2%。按简单随机无放回抽样反演双侧等尾超几何检验，总体 95% 区间为 93–143/156（59.6%–91.7%）。该区间只反映抽样误差，不包含单人源码判读误差。实验 124 在同一批 24 个入口中识别出 6 个，均与人工的 19 个重合，整包暂缓 0 个。全体 156 份的程序计数则为 39 个识别、9 个暂缓。该抽样使用同一冻结数据，不能替代项目留出评估。
+
+## 全部调用与证据
+
+点 A.f 查看调用点，点 B.g 查看入口，点核对项查看具体判断依据。最后一列为实验 124 的结果。
+
+| 抽签序号 | 源码包 | A.f | B.g | 人工核对 | 124 识别到门 |
+|---:|---|---|---|---|---|
+| 1 | 2023-05-maia | [BaseV2GaugeFactory.createGauge](../../datasets/test_cases/maia-2023-05-m19/buggy/UniswapV3Staker.sol#L8684) | [BaseV2GaugeManager.addGauge](../../datasets/test_cases/maia-2023-05-m19/buggy/UniswapV3Staker.sol#L8945) | [角色名单](../../datasets/test_cases/maia-2023-05-m19/buggy/UniswapV3Staker.sol#L9006)。管理器核验调用者在活跃 Gauge 工厂名单中。 | 是 |
+| 2 | 2024-07-traitforge | [TraitForgeNft._incrementGeneration](../../datasets/test_cases/traitforge-h6/buggy/EntropyGenerator.sol#L4690) | [EntropyGenerator.initializeAlphaIndices](../../datasets/test_cases/traitforge-h6/buggy/EntropyGenerator.sol#L3809) | [指定地址](../../datasets/test_cases/traitforge-h6/buggy/EntropyGenerator.sol#L83)。whenNotPaused 后的 onlyOwner 在写入索引前核验调用者。 | 否 |
+| 3 | 2021-07-spartan | [Dao.depositLPForMember](../../datasets/test_cases/spartan-m3/buggy/Dao.sol#L520) | [DaoVault.depositLP](../../datasets/test_cases/spartan-m3/buggy/Dao.sol#L1116) | [指定地址](../../datasets/test_cases/spartan-m3/buggy/Dao.sol#L1107)。调用者须等于 DAO 注册表返回的地址或 DEPLOYER；允许两个来源。 | 否 |
+| 4 | vader | [Router.removeLiquidity](../../datasets/test_cases/vader-h14/buggy/Pools.sol#L2526) | [Pools.removeLiquidity](../../datasets/test_cases/vader-h14/buggy/Pools.sol#L644) | [交易发起人](../../datasets/test_cases/vader-h14/buggy/Pools.sol#L650)。移除份额按 tx.origin 选成员，未将直接 caller 限定为 Router。 | 否 |
+| 5 | 2023-09-maia | [RootPort.initializeCore](../../datasets/test_cases/maia-2023-09-h2/buggy/RootPort.sol#L2647) | [RootBridgeAgent.syncBranchBridgeAgent](../../datasets/test_cases/maia-2023-09-h2/buggy/maia-2023-09-RootBridgeAgent.f5ba4de6.sol#L1176) | [指定地址](../../datasets/test_cases/maia-2023-09-h2/buggy/maia-2023-09-RootBridgeAgent.f5ba4de6.sol#L1227)。requiresPort 将调用者与 localPortAddress 比较。 | 否 |
+| 6 | 2023-09-centrifuge | [LiquidityPool.withdraw](../../datasets/test_cases/centrifuge-m4/buggy/centrifuge-LiquidityPool.sol#L181) | [InvestmentManager.processWithdraw](../../datasets/test_cases/centrifuge-m4/buggy/InvestmentManager.sol#L781) | [角色名单](../../datasets/test_cases/centrifuge-m4/buggy/InvestmentManager.sol#L115)。auth 要求 wards[msg.sender] == 1；后续按用户及调用者对应的池读取订单。 | 否 |
+| 7 | 2023-05-maia | [BaseV2GaugeFactory.addBribeToGauge](../../datasets/test_cases/maia-2023-05-m19/buggy/UniswapV3Staker.sol#L8711) | [BribesFactory.addGaugetoFlywheel](../../datasets/test_cases/maia-2023-05-m19/buggy/UniswapV3Staker.sol#L9142) | [角色名单](../../datasets/test_cases/maia-2023-05-m19/buggy/UniswapV3Staker.sol#L9176)。向 gaugeManager 查询调用者是否为活跃工厂，未登记则拒绝。 | 否 |
+| 8 | 2023-09-centrifuge | [LiquidityPool.decreaseDepositRequest](../../datasets/test_cases/centrifuge-m4/buggy/centrifuge-LiquidityPool.sol#L248) | [InvestmentManager.decreaseDepositRequest](../../datasets/test_cases/centrifuge-m4/buggy/InvestmentManager.sol#L440) | [角色名单](../../datasets/test_cases/centrifuge-m4/buggy/InvestmentManager.sol#L115)。auth 先核验 wards，再把 msg.sender 当作对应的流动性池。 | 否 |
+| 9 | pt-v5-vault | [Vault._mint](../../datasets/test_cases/vault-h4/buggy/Vault.sol#L13335) | [TwabController.mint](../../datasets/test_cases/vault-h4/buggy/Vault.sol#L6352) | [按调用者分账](../../datasets/test_cases/vault-h4/buggy/Vault.sol#L6353)。把 msg.sender 传为 vault 账本键，其他调用者写入各自账本。 | 否 |
+| 10 | 2021-11-vader | [VaderRouterV2._swap](../../datasets/test_cases/vader-v2-h21/buggy/VaderPoolV2.sol#L6666) | [VaderPoolV2.doubleSwap](../../datasets/test_cases/vader-v2-h21/buggy/VaderPoolV2.sol#L5432) | [指定地址](../../datasets/test_cases/vader-v2-h21/buggy/VaderPoolV2.sol#L5703)。onlyRouter 经 _onlyRouter 检查 msg.sender == router，再执行交换。 | 否 |
+| 11 | 2021-11-vader | [Vader.setComponents](../../datasets/test_cases/vader-v2-h21/buggy/VaderPoolV2.sol#L12193) | [LinearVesting.begin](../../datasets/test_cases/vader-v2-h21/buggy/VaderPoolV2.sol#L12558) | [指定地址](../../datasets/test_cases/vader-v2-h21/buggy/VaderPoolV2.sol#L89)。onlyOwner 核验调用者，启动后放弃所有权。 | 是 |
+| 12 | 2024-01-curves | [Curves._transferFees](../../datasets/test_cases/curves-h4/buggy/FeeSplitter.sol#L1629) | [FeeSplitter.onBalanceChange](../../datasets/test_cases/curves-h4/buggy/FeeSplitter.sol#L1368) | [比较未强制](../../datasets/test_cases/curves-h4/buggy/FeeSplitter.sol#L15)。onlyManager 对比较结果未作拒绝处理，不能计为生效身份门。 | 否 |
+| 13 | vader | [Vault.harvest](../../datasets/test_cases/vader-h14/buggy/Pools.sol#L3806) | [Pools.mintSynth](../../datasets/test_cases/vader-h14/buggy/Pools.sol#L710) | [实收余额](../../datasets/test_cases/vader-h14/buggy/Pools.sol#L759)。按实收余额与已记账余额的差计算输入，未见接收入口限制特定上游。 | 否 |
+| 14 | 2024-07-traitforge | [TraitForgeNft.startAirdrop](../../datasets/test_cases/traitforge-h6/buggy/EntropyGenerator.sol#L4434) | [Airdrop.startAirdrop](../../datasets/test_cases/traitforge-h6/buggy/EntropyGenerator.sol#L2622) | [指定地址](../../datasets/test_cases/traitforge-h6/buggy/EntropyGenerator.sol#L83)。暂停检查与重入保护之后仍要经过 onlyOwner，才会启动空投。 | 否 |
+| 15 | 2023-05-maia | [BaseV2GaugeManager.addGauge](../../datasets/test_cases/maia-2023-05-m19/buggy/UniswapV3Staker.sol#L8947) | [bHermesBoost.addGauge](../../datasets/test_cases/maia-2023-05-m19/buggy/UniswapV3Staker.sol#L7665) | [指定地址](../../datasets/test_cases/maia-2023-05-m19/buggy/UniswapV3Staker.sol#L524)。继承的 onlyOwner 在汇编中比较 caller() 与存储的 owner，不符即回退。 | 否 |
+| 16 | 2021-11-vader | [VaderPoolFactory.toggleQueue](../../datasets/test_cases/vader-v2-h21/buggy/VaderPoolV2.sol#L7697) | [VaderPool.toggleQueue](../../datasets/test_cases/vader-v2-h21/buggy/VaderPoolV2.sol#L7514) | [指定地址](../../datasets/test_cases/vader-v2-h21/buggy/VaderPoolV2.sol#L89)。继承的 onlyOwner 限定调用者，随后翻转队列状态。 | 是 |
+| 17 | 2023-05-maia | [UniswapV3Staker._unstakeToken](../../datasets/test_cases/maia-2023-05-m19/buggy/UniswapV3Staker.sol#L10038) | [UniswapV3Gauge.detachUser](../../datasets/test_cases/maia-2023-05-m19/buggy/UniswapV3Staker.sol#L8400) | [指定地址](../../datasets/test_cases/maia-2023-05-m19/buggy/UniswapV3Staker.sol#L9248)。具体接收合约覆写 onlyStrategy，将 caller 与 uniswapV3Staker 比较。 | 否 |
+| 18 | 2023-05-maia | [CoreBranchRouter._toggleBranchBridgeAgentFactory](../../datasets/test_cases/maia-2023-05-h24/buggy/CoreBranchRouter.sol#L1653) | [BranchPort.toggleBridgeAgentFactory](../../datasets/test_cases/maia-2023-05-h1/buggy/BranchPort.sol#L1407) | [指定地址](../../datasets/test_cases/maia-2023-05-h1/buggy/BranchPort.sol#L1488)。requiresCoreRouter 要求调用者等于登记的 coreBranchRouterAddress。 | 是 |
+| 19 | 2023-05-maia | [BaseV2Gauge.detachUser](../../datasets/test_cases/maia-2023-05-m19/buggy/UniswapV3Staker.sol#L8401) | [bHermesBoost.detach](../../datasets/test_cases/maia-2023-05-m19/buggy/UniswapV3Staker.sol#L7544) | [用户与调用者的关系](../../datasets/test_cases/maia-2023-05-m19/buggy/UniswapV3Staker.sol#L7545)。从该用户关联的 gauge 集合中移除 msg.sender，移除失败就回退。约束的是该用户与 caller 的已有关系。 | 否 |
+| 20 | 2021-11-unlock | [MixinPurchase.purchase](../../datasets/test_cases/unlock-m8/buggy/PublicLock.sol#L3017) | [Unlock.recordKeyPurchase](../../datasets/test_cases/unlock-m8/buggy/Unlock.ec41eada.sol#L289) | [角色名单](../../datasets/test_cases/unlock-m8/buggy/Unlock.ec41eada.sol#L59)。onlyFromDeployedLock 检查 locks[msg.sender].deployed。 | 否 |
+| 21 | 2023-09-centrifuge | [LiquidityPool.requestRedeem](../../datasets/test_cases/centrifuge-m4/buggy/centrifuge-LiquidityPool.sol#L232) | [InvestmentManager.requestRedeem](../../datasets/test_cases/centrifuge-m4/buggy/InvestmentManager.sol#L414) | [角色名单](../../datasets/test_cases/centrifuge-m4/buggy/InvestmentManager.sol#L115)。提交赎回请求须通过 wards 角色检查；池身份同时由 msg.sender 确定。 | 否 |
+| 22 | 2021-06-gro | [DepositHandler._invest](../../datasets/test_cases/gro-h3/buggy/Controller.sol#L2013) | [LifeGuard3Pool.investSingle](../../datasets/test_cases/gro-h3/buggy/Controller.sol#L4342) | [指定地址](../../datasets/test_cases/gro-h3/buggy/Controller.sol#L4347)。入口内 require 将调用者限定为 depositHandler。 | 是 |
+| 23 | 2023-09-centrifuge | [LiquidityPool.decreaseRedeemRequest](../../datasets/test_cases/centrifuge-m4/buggy/centrifuge-LiquidityPool.sol#L254) | [InvestmentManager.decreaseRedeemRequest](../../datasets/test_cases/centrifuge-m4/buggy/InvestmentManager.sol#L453) | [角色名单](../../datasets/test_cases/centrifuge-m4/buggy/InvestmentManager.sol#L115)。取消部分赎回请求也须先通过 wards 角色检查。 | 否 |
+| 24 | 2021-11-vader | [VaderRouterV2.removeLiquidity](../../datasets/test_cases/vader-v2-h21/buggy/VaderPoolV2.sol#L6566) | [VaderPoolV2.burn](../../datasets/test_cases/vader-v2-h21/buggy/VaderPoolV2.sol#L6075) | [指定地址](../../datasets/test_cases/vader-v2-h21/buggy/VaderPoolV2.sol#L5703)。burn 使用继承的 onlyRouter，比较调用者与 router。 | 是 |
+
+## 复核
+
+抽样前选定数量和数据清单种子。人工核查及程序对照由同一工作会话完成，未经第二位审稿人盲审。源码与任务包哈希沿用实验 119、120、121。抽样和评估均为离线操作。
+
+```sh
+node experiments/125-receiver-control-sample/draw.cjs /path/to/120-packets | diff - experiments/125-receiver-control-sample/sample.json
+node experiments/125-receiver-control-sample/score.cjs | diff - experiments/125-receiver-control-sample/results.json
+```

@@ -1,0 +1,255 @@
+{
+  "job": "formal-c4-pooltogether-july",
+  "cases": [
+    "test_cases/pooltogether-prize-m6",
+    "test_cases/vault-h4"
+  ],
+  "alerts": [
+    {
+      "id": "8eb5d6208fb6e02c049b84214671873a9be59ea09f5c892c110c7918b730d23a",
+      "detector": "A2",
+      "contract": "TwabController",
+      "entry": "mint(address,uint96)",
+      "line": 457,
+      "path": "twab-controller/src/TwabController.sol",
+      "source_sha256": "079d1f4a4cf7f78856fd524c9705a8ec8e74a8322cb63e6c551ef6cbca90c73e",
+      "task_id": "b91e826b977297279f43fab5565784ec1a68655abec461679215df42d5f4aec1",
+      "answer": {
+        "task_id": "xcc116-0d34de1bcc61df32fdf19e82",
+        "effects": [
+          {
+            "effect": "直接调用者命名空间中的 TWAB 余额及总供应量记录被铸增",
+            "obligation": "TwabController 记录以调用者地址作为隐含的 vault 键。Vault 的 `_mint` 将 ERC20 铸造与 Controller 的 `mint` 配套调用；按此集成关系，Controller 记录应对应相应 Vault 的真实份额变化，而非仅凭调用者指定收款人和数量就增加记录。",
+            "authorized_sources": "正常 Vault 铸造入口提供了相应业务依据：存款路径先处理资产并调用 `_mint`；`mintYieldFee` 检查抵押状态及可用费用；清算路径检查 LiquidationPair、代币及可清算收益后才铸造。凭据是这些业务检查及其同交易内的 `_mint`，不是绑定到 Controller 调用本身的签名凭据。",
+            "current_checks": "Controller 的 `mint` 未检查调用者身份、资产、permit 或相应 Vault 业务条件；它把 `msg.sender` 作为 `_vault` 传入 `_transferBalance`。从零地址铸造时，后者会增加收款人余额，并在相应分支增加总供应量记录；正数且收款地址非零时产生该余额增量。TwabLib 检查余额增量运算，但不验证铸造授权。",
+            "entry_difference": "Vault 上游调用 Controller 时，命名空间是 Vault 地址，且由 Vault 的存款、费用或清算业务为 `_mint` 提供依据。独立进入只能写入独立调用者自己的命名空间，不能指定另一个既有 Vault 地址；在该命名空间中，它可绕过上述配套业务检查直接提交 TWAB 记录。源码不证明实际部署中该调用者是否为配置的 Vault，或其命名空间是否被下游使用。",
+            "repair_and_legal_paths": "可在 Controller 侧要求调用者属于经配置授权的 Vault，并保留所有合法 Vault 的调用；仅限制为单一所有者会有破坏多 Vault 合法调用的风险。输入源码未显示 Vault 注册或授权名单机制，因此实施该修复所需的登记方式及合法 Vault 集合仍须配置事实支持。",
+            "conditions_or_gaps": "确认的是源码允许独立调用提交调用者自身命名空间的 TWAB 余额/总供应量记录，并且该路径缺少与 Vault 真实份额铸造相绑定的凭据；不据此断言实际部署发生过调用、该调用者是受支持的 Vault，或记录已产生奖励等下游后果。正数、非零收款地址及其他 TWAB 运算可成功是提交余额增量的条件。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0004",
+              "evidence-0005",
+              "evidence-0006",
+              "evidence-0008",
+              "evidence-0009",
+              "evidence-0010",
+              "evidence-0021",
+              "evidence-0028",
+              "evidence-0030",
+              "evidence-0034"
+            ]
+          },
+          {
+            "effect": "无关独立调用者直接改变既有配置 Vault 的 TWAB 余额或总供应量记录",
+            "obligation": "既有 Vault 的 TWAB 记录按 Vault 地址隔离；Vault 配置其 Controller，并通过自身铸造路径更新该命名空间。保护该既有对象的记录，不等于禁止任意地址创建自己的命名空间。",
+            "authorized_sources": "Vault 构造时接收并保存 Controller；Vault 的 `_mint` 调用 Controller 时以 Vault 合约作为调用者，因此其记录落在该 Vault 地址下。",
+            "current_checks": "Controller 的 `mint` 没有可由调用者指定的 `_vault` 参数，键值由 `msg.sender` 决定。`_transferBalance` 对传入的 `_vault` 更新对应用户和总供应量记录。",
+            "entry_difference": "独立调用者只能更新自己的键；它不能用该入口把记录写到另一 Vault 的键下。若调用者本身就是该 Vault，则属于该 Vault 地址发起的调用，输入未显示可由外部主体冒充该合约的路径。",
+            "repair_and_legal_paths": "无需为防止无关外部调用者改写其他 Vault 的命名空间而添加跨 Vault 参数校验；若要限制前一项所述的自有命名空间铸增，应另行授权调用者。",
+            "conditions_or_gaps": "该排除仅针对调用者与目标既有 Vault 地址不同的情形。源码未证明任何部署的 Vault 会暴露未审查的任意 Controller 调用路径。",
+            "verdict": "excluded",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0021",
+              "evidence-0022"
+            ]
+          },
+          {
+            "effect": "独立铸增记录导致某项具体后续合法操作失败，或使调用者命名空间获得下游权益",
+            "obligation": "若要确认该效果，须证明某个合法主体可在同一对象上执行具体后续操作，并证明该操作读取这些记录或因其改变而失败，或证明下游把该命名空间用于权益分配。",
+            "authorized_sources": "源码展示了 Vault 的 sponsor 流程：先经存款铸造份额，再在需要时把接收者委托至 sponsorship 地址。它没有证明独立 Controller 铸造会改变该 Vault 键下的状态。",
+            "current_checks": "独立 Controller 调用以调用者地址作为 Vault 键；Vault 的 `_sponsor` 则以 Vault 自身地址查询并更新委托状态。给定材料未提供从该独立命名空间到某项下游领取或使用操作的具体调用链及失败分支。",
+            "entry_difference": "正常 sponsor 路径在同一交易中执行存款及必要的委托更新；独立 Controller 调用不执行这两个步骤，但写入的是调用者自己的命名空间，而非既有 Vault 的命名空间。因此不能据此认定该 Vault 的合法主体后续 sponsor 操作会失败，也不能认定整个功能不可用。",
+            "repair_and_legal_paths": "若要裁定具体后续影响，需提供消费 TWAB 记录的后续入口、其主体资格和对象配置，以及该入口读取余额/观察记录并决定成功或失败的源码；还需核对其他可通过分支、回滚及任何可补办的步骤。",
+            "conditions_or_gaps": "缺少下游权益或具体后续操作的证据，也缺少该调用者命名空间在实际配置中被下游接受的事实。故不能建立后续失败或权益取得的结论；所需最少证据是相应的消费入口及将该命名空间接入该入口的配置关系。",
+            "verdict": "unresolved",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0014",
+              "evidence-0015",
+              "evidence-0016",
+              "evidence-0051",
+              "evidence-0052"
+            ]
+          }
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          2
+        ]
+      ]
+    },
+    {
+      "id": "31303634c36145187aa678ee1d80e3840bcd64b5ee31702674a0d47736947de1",
+      "detector": "B1",
+      "contract": "PrizePool",
+      "entry": "setDrawManager",
+      "line": 299,
+      "path": "prize-pool/src/PrizePool.sol",
+      "source_sha256": "4e27eb466bad2ea6b948c01c4054ebadaeb19f7025e65e41f70f38e4e1e30adf",
+      "task_id": "5e49e90bce916ed5dde2ff8c83847f243efb267ccfc3b226390a8c667962b415",
+      "answer": {
+        "opportunity_id": "1fd844d7acd72e93519ba0eec1ec4e4380d087fd0d738bcd65a56c55c8f9aa87",
+        "decisions": [
+          {
+            "entry_id": "454f22a7e3b5ed1f7d764eeb",
+            "source": "established",
+            "preconditions": "同一 PrizePool 实例的 drawManager 当前为 address(0) 时，任何主体都可调用 setDrawManager(_drawManager)。函数先检查 drawManager != address(0)：若为真则回滚；否则写入参数并发出事件。若参数也是 address(0)，写入后仍为零，首设机会仍开放；若参数非零，写入成功后该入口后续调用均回滚。构造函数在创建时先写入 params.drawManager：非零值会使运行期首设机会已关闭；零值则留下运行期机会。源码未显示该入口有身份修饰器或其他调用授权检查。",
+            "authorization": "对运行期 setDrawManager 调用，源码未要求调用者是既有 drawManager、部署者或其他授权主体；只有“当前值仍为零”的状态条件。构造函数可以通过 params.drawManager 在创建时完成初始选择，但这不为创建后、值仍为零时的任意调用者提供授权。",
+            "effect": "调用者可把其选择的地址写入受保护的初始 drawManager 配置，并以非零写入消耗同一实例的首设机会。该值还被 onlyDrawManager 用作 withdrawReserve 与 closeDraw 的调用者身份判定，因此写入会决定这些操作获准的主体。若构造时已写入非零地址，或先前已有成功的非零设置，则本入口不能改变配置。",
+            "evidence_ids": [
+              "454f22a7e3b5ed1f7d764eeb",
+              "d99f0f8b3090856141926e09",
+              "ea48899163bcd0d97a767608",
+              "222552909651dced5fde65f1",
+              "e74708b391a443b9a5eb5aa2"
+            ],
+            "creation_window": "open_under_source_conditions",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "3dc34e4e3cd159220fd4ebd326661c32eaaf6475e59428f1f99818448f407000",
+      "detector": "E3",
+      "contract": "Vault",
+      "entry": "mintYieldFee(uint256,address)",
+      "line": 394,
+      "path": "vault/src/Vault.sol",
+      "source_sha256": "88a1ece0cf91937751d6aff6ee0a289987ff77e4d394fed7caf1a93c27475151",
+      "task_id": "8caa2c870b0e769f148fd3fe58d9c6a35904a4887b4c9310fe7eed65a9aa4bd9",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "入口声明为 external；msg.sender 可发起调用，Vault 再以自身身份调用 TwabController 执行 mint。",
+        "effect": "成功时向 _recipient 记入 uint96(_shares) 份额；仅限抵押充足且不超过累计费用余额。",
+        "authorization": "费用余额记为应归 yieldFeeRecipient；该地址由 onlyOwner 入口设置。",
+        "legal_explanation": "调用者可自行指定 _recipient，源码未将其绑定到指定费用受益人或要求其授权，故满足成功条件时可把份额授予其他地址，超出既定受益范围。",
+        "missing": "未见本入口校验调用者授权或受益人委托；源码外协议若存在，无法由此确认。",
+        "source_lines": [
+          396,
+          399,
+          704,
+          848,
+          1123
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "f6b617adf842353d24c1418c848908b7744663ce4fbce46c2362733cb57e62e9",
+      "detector": "E3",
+      "contract": "Vault",
+      "entry": "deposit(uint256,address)",
+      "line": 407,
+      "path": "vault/src/Vault.sol",
+      "source_sha256": "88a1ece0cf91937751d6aff6ee0a289987ff77e4d394fed7caf1a93c27475151",
+      "task_id": "b8c8a87f59a27e6a92d4f199461d993b152689d46bd5a5132957a1a7a0dee114",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "入口为 public deposit；msg.sender 可指定 _assets、_receiver。Vault 执行存入，TwabController 按 Vault 请求铸造。",
+        "effect": "若 Vault 已持有底层资产，调用者可仅补足差额，却按完整 _assets 获得对应 _shares；收益库也以 Vault 为受益人存入完整金额。",
+        "authorization": "公开存款允许调用者用自己的出资取得份额并指定受益人，但不见其获准动用 Vault 既有余额。",
+        "legal_explanation": "余额不足时仅转入差额，之后仍按全额存入并铸造份额；故既有余额非调用者出资时，铸造超出其授权。",
+        "missing": "未见具体 IERC4626 实现；裁决依据是本合约本地差额与铸造路径。",
+        "source_lines": [
+          407,
+          942,
+          955,
+          959,
+          960
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "d844aca2fe0217b1c0f0294be93a44e1ec94907df43b718443a0b5c094aa065e",
+      "detector": "E3",
+      "contract": "Vault",
+      "entry": "mint(uint256,address)",
+      "line": 440,
+      "path": "vault/src/Vault.sol",
+      "source_sha256": "88a1ece0cf91937751d6aff6ee0a289987ff77e4d394fed7caf1a93c27475151",
+      "task_id": "c6ab78e7470580705260fb8382aad204f8fc5191a6c2b2424e7993a81c35a21b",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "编译器声明确认入口是 public 函数 mint(uint256,address)，普通调用者可指定受益人。",
+        "effect": "若 Vault 已有非本次调用者出资且未获其授权的底层资产，转入金额可少于 _assets；仍按全额 _assets 存入收益库，并向 _receiver 发行 _shares。",
+        "authorization": "调用者仅授权其本人出资；源码未将既有余额归属或授权绑定到本次存入和发行。",
+        "legal_explanation": "公开 mint 允许出资人指定他人收取份额；若既有余额属于调用者或经合法授权，则该路径可正当。但这不能授权挪用他人资产。",
+        "missing": "源码未给出预存余额的来源；确认结论限于该余额属于他人且无授权的成功路径。",
+        "source_lines": [
+          932,
+          443,
+          955,
+          959,
+          1123
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          3
+        ]
+      ]
+    },
+    {
+      "id": "07ccfe09b6620141f5e90122a50893af831f51de41e99f69b37cc12655714e37",
+      "detector": "E3",
+      "contract": "Vault",
+      "entry": "sponsor(uint256,address)",
+      "line": 480,
+      "path": "vault/src/Vault.sol",
+      "source_sha256": "88a1ece0cf91937751d6aff6ee0a289987ff77e4d394fed7caf1a93c27475151",
+      "task_id": "5768f6dc10d62bae5af57f53faea4f8ad0ff40587d8f5a441d068ea4a3527dda",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "编译器声明入口为 external；msg.sender 是请求人，Vault 实际存款并发行权益。",
+        "effect": "_assets 换算为 shares 后铸给请求人指定的 _receiver。若 Vault 既有资产足以覆盖 _assets，转入资产的条件不成立，但仍会存入 yieldVault 并铸份额；yieldVault 的返回值未用于发行数量。",
+        "authorization": "请求人出资可支持其指定受益人；Vault 的存款、发行权限不等于请求人有权支配 Vault 既有资产。",
+        "legal_explanation": "正常成功路径在余额充足时不要求本次调用人出资，却仍由其决定受益人及份额范围，超出其出资所能证明的授权。",
+        "missing": "未见既有余额的来源或其分配授权；若存在另行明示的有效授权，可能改变该余额的归属判断。",
+        "source_lines": [
+          411,
+          942,
+          959,
+          960,
+          458
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          5
+        ]
+      ]
+    }
+  ]
+}

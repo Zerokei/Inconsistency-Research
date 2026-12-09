@@ -1,0 +1,368 @@
+{
+  "job": "deployment-773e4885d4024c5c",
+  "cases": [
+    "test_cases/dc-bsc-0x0288fba0bf19072d30490a0f3c81cd9b0634258a-01-report"
+  ],
+  "alerts": [
+    {
+      "id": "14967a20f107e489c0674dfb04c843774adfc04a3a6787669ad3b6b517d681db",
+      "detector": "A2",
+      "contract": "GymSinglePool",
+      "entry": "depositFromOtherContract(uint256,uint8,bool,address)",
+      "line": 286,
+      "path": "contracts/GymSinglePool.sol",
+      "source_sha256": "9a6cc5da524d8f3e659131ba1dfcbf90c79490a2c6ee375d06fb60996994dfd5",
+      "task_id": "a9e57b50c4957ef955207815ca37146eb3f9840c6abf7d33e7db8734c48c0cf8",
+      "answer": {
+        "task_id": "xcc116-481d7a13a254db8c5e9349eb",
+        "effects": [
+          {
+            "effect": "未经授权创建受益人的存款记录和余额记账（包括存款数量、美元价值、锁定总量及存款 ID），从而建立并非由正常业务款项支持的存款头寸。",
+            "obligation": "将他人名下的存款头寸归因于有依据的业务操作：正常路径只把用户已累积的奖励作为存入金额，并把该用户作为受益人；与用户自行存款不同，接收端不能仅凭调用者填写的受益人和金额建立头寸。",
+            "authorized_sources": "生产路径中，GymVaultsBank 按用户 shares 计算 pending，要求 pending > 0，以该用户的 msg.sender 作为受益人，并在调用接收端前转出相应奖励；Bank 的 singlePoolAddress 由 onlyOwner 设置。接收端普通存款实现则从 msg.sender 转入资金。两条业务路径共同支持「他人存款须有奖励依据及对应资金」这一义务，不只是依据单一调用点推断排他政策。",
+            "current_checks": "接收入口只要求 isPoolActive；未检查 msg.sender、_from、金额是否对应用户奖励，也未要求接收端收到资金。_autoDeposit 对接收端自己的 token 执行 approve 后直接增加用户和池的存款记账，并追加存款记录。普通 _deposit 则对 msg.sender 执行 burn/transferFrom。适用前提是池已启用、_periodId 有效且价格查询等外部调用成功。",
+            "entry_difference": "正常路径先验证用户有正的 pending，并先向 singlePoolAddress 转入奖励，再以该用户地址调用接收入口；独立调用可以跳过这些步骤，任意指定 _from 和金额。若接收端后续失败，正常路径整笔交易（包括上游转账和 user.rewardDebt 更新）回滚；独立调用不受该上游原子流程约束。接口 selector 与 typed 调用相容，但实际部署地址绑定、接收端代码及 token 配置仍未知。",
+            "repair_and_legal_paths": "在接收端仅允许明确配置的授权分发合约调用，或校验与本次操作绑定的奖励/受益人凭据及资金到账；保留用户通过普通存款路径自行存款。若采用 sender allowlist，只有在实际配置的 GymVaultsBank 确实是该接收端合法调用者时，才可确认它保留现有生产路径；如还有其他合法分发者，应纳入同等授权机制。",
+            "conditions_or_gaps": "源码支持条件性可提交结论：池启用、有效 period、金额非零、价格及 token 外部调用成功时，独立调用可写入该记录。实际部署的 singlePoolAddress、接收端绑定、池启用状态，以及 Bank 的 rewardPoolInfo.rewardToken 是否等于接收端 tokenAddress 均未给出；因此不能断言现实中存在该部署或已发生调用。若金额有其他有效授权或等价资金凭据，则不属于所述无权效果。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0004",
+              "evidence-0006",
+              "evidence-0010",
+              "evidence-0031",
+              "evidence-0032"
+            ]
+          },
+          {
+            "effect": "以无奖励依据的锁定存款记账抬高奖励分母，降低既有合法锁定存款在后续 pendingReward 计算中对应的奖励。",
+            "obligation": "奖励计算所用的锁定份额应反映有依据的存款。普通存款路径从用户转入资金；上游奖励路径仅将用户已累积的奖励转入后存入。把无依据金额加入锁定份额会改变其他存款人的奖励计算。",
+            "authorized_sources": "正常生产调用的 pending 检查、资金转移及受益人传递见上游流程；普通存款的转账与锁定记账见接收端实现。它们为真实份额参与池奖励计算提供依据。只有在无依据金额被记为锁定份额时，才构成本项所述差异。",
+            "current_checks": "在独立调用者选用 isUnlocked=false、有效 period 和非零金额时，_autoDeposit 增加 totalGymnetLocked，却不转入代币。updatePool 以 totalGymnetLocked-totalGymnetUnlocked 作为 sharesTotal；pendingReward 也以同一差额计算累积奖励。入口没有把金额与上游 pending 或到账款项绑定。若 isUnlocked=true，该新增金额同时进入 totalGymnetUnlocked，不产生这里所述的同类分母增加。",
+            "entry_difference": "正常路径的锁定增加对应 Bank 先转入的用户奖励；独立路径可以在没有该奖励授权或转款时增加任意锁定份额。对于相同起始状态，独立调用可改变全池的奖励计算状态。若其金额本身有合法凭据且已足额到账，则该份额增加是正常业务效果，而非此项无权效果。",
+            "repair_and_legal_paths": "对接收入口增加授权调用者校验，或验证绑定到本次受益人和金额的奖励凭据及资金到账，可阻止无依据份额增加；保留正常 Bank 路径及用户自行转入的普通存款路径。仅修复奖励计算公式而不约束无依据记账，不会消除无权增加分母的差异。",
+            "conditions_or_gaps": "须存在既有锁定存款、有效且成功的调用，并选择 isUnlocked=false；实际奖励差异还依赖后续奖励计算所处的区块和配置。源码表明计算分母及 pending 公式会受影响，但不证明实际部署状态、实际用户损失金额或已发生的调用。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0031",
+              "evidence-0032",
+              "evidence-0036",
+              "evidence-0037"
+            ]
+          },
+          {
+            "effect": "受益人尝试提取独立调用所记入的存款时，可能因接收端没有对应代币而失败；正常上游路径转入资金，因此在同等其他条件下可避免这一特定资金缺口。",
+            "obligation": "若合法受益人要使用一笔存款记录，记录对应的代币应可供该存款的提取操作使用。正常路径先向池转入奖励；独立路径只写入记录而不转入代币。",
+            "authorized_sources": "对同一受益人和用途，正常上游将奖励转入池后建立记录；接收端 _withdraw 对该受益人的存款记录执行 token.safeTransferFrom(address(this), msg.sender, depositTokens)。由此可比较资金状态和提取所需余额。提取时间限制及迁移例外也见该实现。",
+            "current_checks": "_autoDeposit 会建立记录并给接收端自身设置 token allowance，但不转入 token；_withdraw 的转账仍要求池有足够余额。若普通路径转入的资产与接收端 tokenAddress 相同，且该转入成功，则正常路径的池余额会相应增加。所给材料只提供 private _withdraw 实现，未提供可由用户调用它的公开入口或其调用者校验。",
+            "entry_difference": "可比正常路径先增加池余额再记账；独立路径只记账。若独立记录的受益人尝试提取、提取时间条件已满足、交易可到达 _withdraw，且池可用余额小于该笔存款量，则 transferFrom 会失败；相同条件下，若正常路径到账的金额足够，该转账可成功。提取失败的交易自身回滚，不会删除先前已提交的存款记录。",
+            "repair_and_legal_paths": "接收入口的授权及资金到账校验可避免建立无资金支持的存款记录。要确认受益人实际能执行该后续操作，还需核对公开提取入口、其主体资格及所有可通过分支；如存在其他合法补款或分阶段流程，也可能改变失败结论。",
+            "conditions_or_gaps": "该项按要求单独判断具体后续操作失败；目前为 unresolved，因为材料没有展示调用 private _withdraw 的公开入口、调用者授权条件或其完整调用路径。最少还需提供该入口及调用链源码，并确认相同 token 配置、余额不足条件和提取时限条件。不能据此认定整个提取功能不可用、发生实际失败或损失不可恢复。",
+            "verdict": "unresolved",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0031",
+              "evidence-0033"
+            ]
+          },
+          {
+            "effect": "独立调用所创建的存款记录可能被用于从池中向受益人转出代币；现有材料不能确认该转出是否可由受益人通过合法入口执行。",
+            "obligation": "从池中转出代币应对应受资金支持且合法建立的存款记录。正常路径在建立记录前转入奖励；独立路径不进行该转账。",
+            "authorized_sources": "上游只在用户有正 pending 时转出相应奖励并传递该用户地址；接收端的普通存款路径从存款人转入资金。接收端 _withdraw 的实现会按记录金额尝试向 msg.sender 转账。",
+            "current_checks": "接收端入口没有验证资金到账或 _from 的授权；_autoDeposit 写入记录并设置接收端自身的 allowance。_withdraw 展示了潜在的 token 转出，但它是 private 函数，给定源码未展示外部可达入口、该入口是否只允许记录所属用户调用，或其他阻止转出的检查。",
+            "entry_difference": "若存在合法可达的提取入口，独立路径可能以无资金支持的记录请求池资产；是否实际转出取决于入口可达性、token 余额、allowance 与配置。正常路径则先转入对应奖励，且接收端失败时上游步骤会回滚。",
+            "repair_and_legal_paths": "在建立记录前校验授权及相应资金到账；另行确认提取入口按 msg.sender 限定到其自身记录。若该入口已有等价检查或不存在可达路径，则不应将潜在转出归因于本入口。",
+            "conditions_or_gaps": "无法从给定证据建立合法提取入口，也无法据此确认提款可提交。缺少公开提款入口、其调用路径和权限检查；还需确认部署中的 tokenAddress 与上游转账资产相同。故不将潜在提款写成已确认效果。",
+            "verdict": "unresolved",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0031",
+              "evidence-0033"
+            ]
+          }
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          0
+        ],
+        [
+          2,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "4b91ce19360552ac1be75b36927a4cc53cbca12f16bc32be77cd0f0f2167c338",
+      "detector": "B1",
+      "contract": "GymSinglePool",
+      "entry": "initialize",
+      "line": 159,
+      "path": "contracts/GymSinglePool.sol",
+      "source_sha256": "9a6cc5da524d8f3e659131ba1dfcbf90c79490a2c6ee375d06fb60996994dfd5",
+      "task_id": "8f7c3ec4e833d1c524cbff3da05c96aca0614445337ecb71806607437206ae32",
+      "answer": {
+        "opportunity_id": "1e9fbbde0401108cf969685506e92d5ee3a8293be7cca0222280fca46ce2af47",
+        "decisions": [
+          {
+            "entry_id": "4e87730a77600294d1638e509ee005df25f7ef3bb1e4b9256e4f5b2e8c11ddf8",
+            "source": "established",
+            "preconditions": "受影响的是 GymSinglePool 实例的初始池配置选择：启动区块、奖励率、代币及路由地址、价格路径等。initialize 为 external initializer，无身份校验或访问控制；调用还须满足 block.number < _startBlock。initializer 先调用 _setInitializedVersion(1)：若尚未初始化，要求 _initialized < 1 并先写入版本 1；若已处于初始化过程中，则要求 version == 1 且 address(this) 尚无合约代码。函数体中 require 失败会回滚整笔调用，包括初始化版本写入，因此可在条件不满足时重试；成功则写入配置，随后执行 __Ownable_init 和 __ReentrancyGuard_init，发出函数自身事件，最后由顶层 initializer 清除 _initializing 并发出 Initialized(1)。",
+            "authorization": "没有在配置写入前验证调用者身份。__Ownable_init 在配置写入之后才将 owner 设为 _msgSender()，不能授权或限制本次选择；runnerScriptAddress 也被设为 msg.sender。onlyRunnerScript 的条件是 runnerScriptAddress 或 owner()，但证据显示该修饰器用于 transferPoolRewards，并未用于 initialize。initializer 的单次执行限制是次数/状态条件，不是授权。",
+            "effect": "任一满足启动区块条件且对应存储尚未初始化的调用者，可选择并写入 startBlock、relationship、tokenAddress、pancakeRouterAddress、wbnbAndUSDTTokenArray、GymWBNBPair、poolInfo 中的 rewardPerBlock 和 lastRewardBlock，以及 lastChangeBlock；并使 runnerScriptAddress 指向自己。成功调用同时将 isPoolActive 和 isInMigrationToVTwo 设为 false，RELATIONSHIP_REWARD 设为 39，写入固定的 levels 和 months，并初始化 owner 与重入保护状态。成功后该存储上下文的 initializer 机会关闭。",
+            "evidence_ids": [
+              "4e87730a77600294d1638e509ee005df25f7ef3bb1e4b9256e4f5b2e8c11ddf8"
+            ],
+            "creation_window": "open_under_source_conditions",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          0
+        ],
+        [
+          2,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "ea7b1e52affc06071dc9f4142fbf81b9c8ea23384d92bafcda12a4af390cb3dd",
+      "detector": "B1",
+      "contract": "GymVaultsBank",
+      "entry": "initialize",
+      "line": 106,
+      "path": "contracts/GymVaultsBank.sol",
+      "source_sha256": "5d26d208b9e01c99b97b41950ff12b4f7622de8dfc2e318611f406b82f1f40de",
+      "task_id": "b74b09647e7f39118f3e9ccf3a0e7bb4960c7049e0d98fa28eace03a7d5f64de",
+      "answer": {
+        "opportunity_id": "a6c666e20ae0a03bb815635156d2a29271dae9a60ea9fabd7c1b0d1235df1b91",
+        "decisions": [
+          {
+            "entry_id": "3b3b23218fc2b48f4a0e1888bf8806facaf690fe25e990152cc4de263dccebf5",
+            "source": "established",
+            "preconditions": "在 GymVaultsBank 的相应存储尚未初始化时，任意调用者可调用 external initialize；调用还须满足 block.number < _startBlock。继承的 initializer 在非嵌套的顶层调用中要求 _initialized < 1，随后将版本设为 1 并令 _initializing=true；函数体成功后令其为 false。若 _startBlock 条件或函数体其他部分回滚，版本和本次写入一并回滚，机会仍可再次尝试。若调用发生在 _initializing=true 的分支，_setInitializedVersion 要求 version==1 且 address(this) 不是合约，并返回 false；源码未显示 GymVaultsBank 的构造函数或创建路径会调用此分支。",
+            "authorization": "initialize 没有 onlyOwner、角色、身份或工厂/部署关系检查；initializer 提供的是初始化版本限制，不是调用者授权。__Ownable_init 在成功执行时以同一调用者的 _msgSender() 设置 owner，这是配置写入后的结果，不能证明调用前已有授权。证据包未提供能把该调用者绑定到特定实例创建者或获授权配置者的创建路径；也未提供已部署实例的状态。",
+            "effect": "受影响的是该实例本应由获授权配置主体决定的初始配置（源码未指明该主体）。无授权调用者可自行选择 _startBlock、_gym 和 _gymRewardRate，分别写入 startBlock、rewardPoolInfo.rewardToken 和 rewardPoolInfo.rewardPerBlock，并以同一 _startBlock 写入 lastChangeBlock；成功调用同时消耗该存储上的 initializer 机会。该调用还固定写入 relationship、rewardPerBlockChangesCount、RELATIONSHIP_REWARD、MANAGEMENT_REWARD、WBNBAddress，并初始化 Ownable 与 ReentrancyGuard。注意 alpacaToWBNB 在 WBNBAddress 被赋为常量之前写入，因此其第二项取赋值时 WBNBAddress 的既有值；fresh storage 上通常为零。成功初始化后调用者才成为 owner，不能补足事前授权。目标实例未指定：实现本体与代理各自存储上的机会须分别判断，源码没有部署/代理创建证据或链上状态，故本裁决不推断实际实例是否已初始化。",
+            "evidence_ids": [
+              "3b3b23218fc2b48f4a0e1888bf8806facaf690fe25e990152cc4de263dccebf5"
+            ],
+            "creation_window": "open_under_source_conditions",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          1
+        ],
+        [
+          2,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "e397cd583db3e3fc86138c6b35b97e009f620b45674e444db49c1e074cc5bc71",
+      "detector": "B2",
+      "contract": "GymSinglePool",
+      "entry": "initialize",
+      "line": 159,
+      "path": "contracts/GymSinglePool.sol",
+      "source_sha256": "9a6cc5da524d8f3e659131ba1dfcbf90c79490a2c6ee375d06fb60996994dfd5",
+      "task_id": "ec79a77778b859e43f2a4a938a7c5cd65491998eb4aa5e2651b0f138af37db5f",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "runnerScriptAddress，是 onlyRunnerScript 使用的鉴权地址。",
+        "effect": "首次初始化时将其写为调用者；此后片段未见改写入口。",
+        "authorization": "initialize 为 external initializer，未见既有角色校验；代码允许未初始化时的首位调用者写入。该地址与 owner() 均可通过 onlyRunnerScript。",
+        "legal_explanation": "可解释为部署者进行一次性引导，但代码未限定部署者或要求原子初始化；实际部署方式未知。",
+        "missing": "未提供部署是否原子初始化的信息，不影响代码允许首位调用者设置该地址的判断。",
+        "source_lines": [
+          146,
+          147,
+          159,
+          167,
+          176,
+          191,
+          559,
+          562
+        ]
+      },
+      "historical_matches": {
+        "test_cases/dc-bsc-0x0288fba0bf19072d30490a0f3c81cd9b0634258a-01-report": {
+          "basis": "在相同单池初始化入口定位了首次调用者设置 runnerScriptAddress 的权限授予。",
+          "roots": [
+            "14"
+          ]
+        }
+      },
+      "locations": [
+        [
+          1,
+          1
+        ],
+        [
+          2,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "eb001a701f391baf9c6eb055d208c86dd2e63e885ae24ebc28161f43dbc6ee17",
+      "detector": "B3",
+      "contract": "GymSinglePool",
+      "entry": "initialize",
+      "line": 159,
+      "path": "contracts/GymSinglePool.sol",
+      "source_sha256": "9a6cc5da524d8f3e659131ba1dfcbf90c79490a2c6ee375d06fb60996994dfd5",
+      "task_id": "23fa5ffee1ad83c160e79805d80f0756c13f588e20145599ce09daf0c45b6ec4",
+      "answer": {
+        "address_role": "成功调用者可自行指定 relationship、tokenAddress、pancakeRouterAddress 及价格路径，并被设为 runner 和 owner。",
+        "effect": "初始化本身只写配置；后续 deposit/claim 调用 relationship，存取及奖励操作调用 tokenAddress，getPrice 以 router 和所设路径估价，影响入池记账。",
+        "authorization": "合法配置者应是获授权的初始化者；但入口无身份或 owner 检查。成功仅证明 initializer 尚可执行；调用者同时经 Ownable 初始化成为 owner，权限依据由其本人建立，无独立授权约束。",
+        "legal_explanation": "最强合法解释是部署方预期可信主体先做一次性初始化；initializer 确实限制只能初始化一次。可是它不验证该主体，不能排除未授权者抢先设定目标并取得 owner/runner 身份。结论仅针对尚未初始化时的首次调用；初始化后该路径受一次性检查阻断。",
+        "missing": "未提供部署实例的初始化状态、首次调用者是否获授权，也未证明所设地址的实际代码及后续调用状态；若实例已初始化，结论不适用。",
+        "verdict": "confirmed",
+        "source_lines": [
+          159,
+          161,
+          167,
+          171,
+          176,
+          191,
+          279,
+          333,
+          339,
+          439,
+          441,
+          533,
+          767,
+          768,
+          781,
+          782,
+          901,
+          909,
+          967,
+          969
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          0
+        ],
+        [
+          2,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "0569faf72cb3313ee5b2e8e2d899887f1160cf843a688a7b924aec3d68503b77",
+      "detector": "B3",
+      "contract": "GymVaultsBank",
+      "entry": "initialize",
+      "line": 106,
+      "path": "contracts/GymVaultsBank.sol",
+      "source_sha256": "5d26d208b9e01c99b97b41950ff12b4f7622de8dfc2e318611f406b82f1f40de",
+      "task_id": "a76c282623c1564dfa3845e4981378e7b4d39960ff52181b03874056e25f3454",
+      "answer": {
+        "address_role": "_gym写入rewardPoolInfo.rewardToken，是后续IERC20调用目标；并非farming或singlePool地址。",
+        "effect": "首次初始化者可选该地址。存在待领奖励时，后续入口会对其执行转账、approve；单池路径还会转币并调用singlePool。",
+        "authorization": "通常只有owner可改奖励池信息；但initialize无onlyOwner，且__Ownable_init将调用者设为owner。调用者自行建立权限，无独立授权依据。",
+        "legal_explanation": "可信部署者先初始化是合法解释；initializer仅限制成功一次，不能保证首次调用者受信。若合约尚未初始化，无权限者可先调用并选定_rewardToken，故在此前提下未授权配置路径成立。此入口不配置farming或singlePool。",
+        "missing": "需核实部署状态及初始化是否由受信方原子完成；实际业务影响还取决于待领奖励、所选地址的合约行为及后续调用是否成功。",
+        "verdict": "confirmed",
+        "source_lines": [
+          106,
+          110,
+          114,
+          123,
+          126,
+          138,
+          140,
+          378,
+          381,
+          382,
+          697,
+          700,
+          701,
+          703,
+          746,
+          747,
+          760,
+          762,
+          880,
+          946,
+          948,
+          154,
+          155,
+          417,
+          418
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          4
+        ],
+        [
+          2,
+          4
+        ]
+      ]
+    },
+    {
+      "id": "13922f0e51163e1154ec65e365e39dec57e9cdd07aefdcd75e12e522b064f7cc",
+      "detector": "E3",
+      "contract": "GymVaultsBank",
+      "entry": "claimAndDepositSinglePool(uint256,bool,uint8)",
+      "line": 686,
+      "path": "contracts/GymVaultsBank.sol",
+      "source_sha256": "5d26d208b9e01c99b97b41950ff12b4f7622de8dfc2e318611f406b82f1f40de",
+      "task_id": "12feabb56cc2c765e636da60ace3b75786c13ea71b3eab2b2085e2205dea6b99",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "编译器声明该入口为 external；msg.sender以自身userInfo发起领取，GymVaultsBank持有代币额度。",
+        "effect": "额度写为pending扣除关系奖励后的金额，受益人为singlePoolAddress；随后又向其转出同额。",
+        "authorization": "请求人可领取按其自身份额计算的待领奖励；源码未显示其可另行授权池子支取银行代币。",
+        "legal_explanation": "approve与转账是独立效果，转账不显示会扣减allowance。正常成功时，池子除收到本次余款外，还获同额支取权限，超出单次待领权益。",
+        "missing": "未见代币及池子实现，无法确认额度是否实际被使用；不影响额度授权本身。",
+        "source_lines": [
+          690,
+          692,
+          694,
+          700,
+          701
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          2
+        ],
+        [
+          2,
+          2
+        ]
+      ]
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+Based on the analysis of the provided smart contracts, there are two significant access control issues in the `LiquidXv2Zap` contract. Both the `deposit` and `withdraw` functions allow an arbitrary caller to act on behalf of another user if that user has approved the contract, which can lead to griefing attacks, forced bad trades, or locked funds.
+
+### 1. Function `withdraw` (Line 234)
+**Reason:** The `withdraw` function lacks the `require(account == msg.sender || operators[msg.sender])` access control check when `basketId == 0`. This allows any attacker to call `withdraw` on behalf of another user (the `account`) as long as the user has approved the contract to spend their LP tokens. The attacker can specify the `tokenOut` and `wpath` (swap path) parameters, forcing the victim to withdraw their liquidity and swap it into a token chosen by the attacker. This can result in significant financial loss for the victim due to slippage, swap fees, or the attacker front-running the transaction to extract value. The contract correctly enforces this access control for `basketId != 0`, but missed it for `basketId == 0`.
+
+**Proof of Concept:**
+1. Victim approves the `LiquidXv2Zap` contract to spend their LP tokens.
+2. Attacker calls `withdraw(victim, token0, token1, amount, attackerChosenTokenOut, 0, tokenM, wpath, [0, 0, 0])`.
+3. The contract transfers the victim's LP tokens to itself using `safeTransferFrom`.
+4. The contract removes liquidity and swaps the underlying tokens into `attackerChosenTokenOut` via the attacker-controlled `wpath`.
+5. The resulting tokens are transferred to the victim.
+6. The victim suffers a loss of funds due to the forced swap and unfavorable exchange rate.
+
+### 2. Function `deposit` (Line 191)
+**Reason:** The `deposit` function lacks the `require(msg.sender == account)` access control check entirely. This allows an attacker to call `deposit` on behalf of another user who has approved the contract. If the attacker specifies a `basketId` other than 0, the victim's funds will be locked in the contract under `balanceOf[victim][pair][basketId]`. Since the victim might not be aware of this specific `basketId`, their funds can be effectively locked indefinitely. Even if `basketId == 0`, an attacker can force a user into unwanted deposits and swap paths, wasting their gas and exposing them to slippage.
+
+**Proof of Concept:**
+1. Victim approves the `LiquidXv2Zap` contract to spend their tokens.
+2. Attacker calls `deposit(victim, token, tokenM, path, token0, token1, amount, 123)`.
+3. The contract transfers the victim's tokens to itself using `safeTransferFrom`, swaps them, and adds liquidity.
+4. The LP tokens are locked in the contract under `balanceOf[victim][pair][123]`.
+5. The victim's funds are now stuck in the contract, and they may not know the `basketId` required to withdraw them.

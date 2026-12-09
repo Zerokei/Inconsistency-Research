@@ -1,0 +1,102 @@
+Below are the **access-control findings** in the provided flattened `Pools.sol` file (all contracts included).  
+(*Line numbers are approximate by function declaration in this flattened file; use function signatures to locate exactly.*)
+
+---
+
+### 1) `Pools.lockUnits(...)` — **critical unauthorized asset seizure**
+- **Function:** `lockUnits(uint units, address token, address member)`  
+- **Location:** `contract Pools`, Lending section (around `lockUnits` declaration)
+- **Issue:** No access restriction (`onlyRouter`/`onlyLendingModule` missing).  
+  Any caller can move LP units from any `member` to themselves:
+  ```solidity
+  mapTokenMember_Units[token][member] -= units;
+  mapTokenMember_Units[token][msg.sender] += units;
+  ```
+- **Impact:** Direct theft of LP position, then attacker can withdraw underlying via `removeLiquidityDirectly`.
+
+**PoC**
+1. Victim has LP units in pool `token`.
+2. Attacker calls `Pools.lockUnits(victimUnits, token, attackerVictimAddress?)` with `member = victim`.
+3. Attacker now owns victim units.
+4. Attacker calls `Pools.removeLiquidityDirectly(base, token, 10000)` and receives victim’s underlying assets.
+
+---
+
+### 2) `Vether.addExcluded(...)` — **anyone can disable transfer fees**
+- **Function:** `addExcluded(address excluded)`
+- **Location:** `contract Vether`, near end
+- **Issue:** No owner/DAO check. Anyone can exclude any address from transfer fee logic.
+- **Impact:** Fee model can be bypassed by arbitrary users; attacker can exempt self (or all chosen addresses), breaking tokenomics.
+
+**PoC**
+1. Attacker calls `Vether.addExcluded(attacker)`.
+2. Transfers now incur zero fee for attacker path due to:
+   ```solidity
+   if (mapAddress_Excluded[_from] || mapAddress_Excluded[_to]) return 0;
+   ```
+
+---
+
+## Unprotected Initializers (front-run/takeover risk)
+
+These contracts all have public one-time `init(...)` without caller restriction.  
+Whoever calls first sets critical addresses.
+
+### 3) `DAO.init(...)`
+- **Function:** `init(address _vader, address _usdv, address _vault)`
+- **Impact:** Attacker can set malicious core addresses and permanently control DAO wiring.
+
+### 4) `Factory.init(...)`
+- **Function:** `init(address _pool)`
+- **Impact:** If attacker initializes first with `POOLS = attacker`, attacker can call `deploySynth` / `mintSynth` through `onlyPOOLS` gate.
+
+### 5) `Pools.init(...)`
+- **Function:** `init(address _vader, address _usdv, address _router, address _factory)`
+- **Impact:** Attacker can point Pools to malicious token/router/factory contracts.
+
+### 6) `Router.init(...)`
+- **Function:** `init(address _vader, address _usdv, address _pool)`
+- **Impact:** Attacker can wire router to attacker-controlled dependencies, affecting swaps, lending, and reserves.
+
+### 7) `USDV.init(...)`
+- **Function:** `init(address _vader, address _vault, address _router)`
+- **Impact:** Attacker can bind stablecoin to malicious Vader/Vault/Router.
+
+### 8) `Vader.init(...)`
+- **Function:** `init(address _vether, address _USDV, address _utils)`
+- **Impact:** Attacker can set malicious USDV/UTILS; this affects mint/redeem, fee logic, and core protocol behavior.
+
+### 9) `Vault.init(...)`
+- **Function:** `init(address _vader, address _usdv, address _router, address _factory, address _pool)`
+- **Impact:** Attacker can set malicious dependencies controlling reward/grant behavior.
+
+### 10) `Utils.init(...)`
+- **Function:** `init(address _vader, address _usdv, address _router, address _pools, address _factory)`
+- **Impact:** Attacker can poison pricing/math dependency addresses used protocol-wide.
+
+**Generic PoC for #3–#10**
+1. Deploy contract.
+2. Before intended deployer calls `init`, attacker calls `init(...)` with attacker-chosen addresses.
+3. `inited = true` permanently locks legit initialization out.
+4. Contract now trusts attacker-supplied dependencies.
+
+---
+
+## Additional governance-sensitive functions lacking restriction
+
+### 11) `Router.curatePool`, `replacePool`, `listAnchor`, `replaceAnchor`
+- **Functions:**  
+  - `curatePool(address token)`  
+  - `replacePool(address oldToken, address newToken)`  
+  - `listAnchor(address token)`  
+  - `replaceAnchor(address oldToken, address newToken)`
+- **Issue:** No `onlyDAO`/role checks despite modifying curation/anchor sets that affect rewards and anchor pricing.
+- **Impact:** Any user can influence curated set and anchor feed composition, which can impact reward flow and pricing-dependent logic.
+
+---
+
+## Recommended fixes (short)
+- Add role-based modifiers (`onlyDAO`, `onlyRouter`, `onlyFactory`, etc.) where appropriate.
+- Protect all `init(...)` with trusted initializer pattern (constructor wiring / factory-only deployment / `initializer` + access role).
+- Restrict `Pools.lockUnits` to authorized lending router/module only.
+- Restrict `Vether.addExcluded` to owner/DAO.

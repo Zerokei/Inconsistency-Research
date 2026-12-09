@@ -1,0 +1,488 @@
+"""Execute the five-case v4 pilot into a separate, hash-bound run directory.
+
+The prepared bundle is read-only. Live dispatch requires --execute and an
+authorization file bound to the exact prepared bundle, output path, model,
+runner code and cumulative budget. This module is not used by offline tests to
+start Codex or Docker.
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import fcntl
+import hashlib
+import importlib
+import json
+from pathlib import Path
+import sys
+import time
+
+sys.dont_write_bytecode = True
+import judge_pilot_runner_v4 as prep
+
+PROTOCOL = "actaint-judge-pilot-v4-authorized-execution"
+AUTH_PROTOCOL = "actaint-judge-pilot-v4-live-authorization"
+TERMINAL_CASE = {"completed", "completed_zero_task_no_report"}
+MODEL_REFERENCE = {"name": "gpt-6-astra", "reasoning_effort": "high", "scope": "five_pending_cases_only"}
+
+
+class ExecutionStop(RuntimeError):
+    pass
+
+
+def digest_json(value: object) -> str:
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
+                                     separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def verify_authorization(prepared: Path, run_output: Path, path: Path) -> tuple[dict, dict]:
+    prepared = prepared.resolve(strict=True)
+    run_output = run_output.resolve()
+    try:
+        run_output.relative_to(prepared)
+    except ValueError:
+        pass
+    else:
+        raise ExecutionStop("Live run output must be a sibling or external directory, never inside the immutable prepared bundle")
+    prep.verify_prepared(prepared)
+    plan = prep.read_json(prepared / "plan.snapshot.json")
+    auth = prep.read_json(path)
+    expected = {"protocol_id": AUTH_PROTOCOL, "user_approved": True,
+        "prepared_path": str(prepared), "run_output_path": str(run_output),
+        "prepared_plan_sha256": prep.sha(prepared / "plan.snapshot.json"),
+        "pending_sample_ids": list(prep.PENDING), "model": plan["model"],
+        "max_total_cli_tasks": 60, "max_new_cli_tasks": 43,
+        "per_case_total_cap": 12, "request_timeout_seconds": 300,
+        "other_110_cases_authorized": False,
+        "execution_code_sha256": prep.sha(Path(__file__)),
+        "preparation_code_sha256": prep.sha(Path(prep.__file__))}
+    if any(auth.get(key) != value for key, value in expected.items()):
+        raise ExecutionStop("Authorization differs from this exact plan, model, output path, code or five-case budget")
+    cap = auth.get("cumulative_token_soft_checkpoint")
+    if type(cap) is not int or not 330727 < cap <= plan["limits"]["cumulative_token_soft_checkpoint"]:
+        raise ExecutionStop("A user-approved cumulative token checkpoint is required")
+    ref = auth.get("user_reply_record", {})
+    record = Path(ref.get("path", ""))
+    if not record.is_file() or record.is_symlink() or prep.sha(record) != ref.get("sha256"):
+        raise ExecutionStop("The user authorization evidence is missing or changed")
+    evidence = prep.read_json(record)
+    if evidence.get("approved") is not True or evidence.get("model") != plan["model"] \
+            or evidence.get("cumulative_token_soft_checkpoint") != cap \
+            or evidence.get("max_total_cli_tasks") != 60 \
+            or evidence.get("max_new_cli_tasks") != 43 \
+            or evidence.get("pending_sample_ids") != list(prep.PENDING) \
+            or not isinstance(evidence.get("user_reply"), str) or not evidence["user_reply"].strip():
+        raise ExecutionStop("User evidence does not approve the same model and continuation budget")
+    return plan, auth
+
+
+def load_components(prepared: Path):
+    v2 = prep.load_v2()
+    core, _old_local, v9 = v2._load_recovery_judge(prepared)
+    tools = prepared / "runtime/11-actaint-buggy-batch/tools"
+    for name in ("judge_local_read_v4", "judge_codex_transport_v4"):
+        sys.modules.pop(name, None)
+    sys.path.insert(0, str(tools))
+    local = importlib.import_module("judge_local_read_v4")
+    expected_modules = ((local, tools / "judge_local_read_v4.py"),
+                        (local.transport, tools / "judge_codex_transport_v4.py"))
+    for module, expected in expected_modules:
+        if Path(module.__file__).resolve() != expected.resolve():
+            raise ExecutionStop("Execution attempted to load a module outside the prepared v4 runtime")
+    return v2, core, local, v9
+
+
+def new_stats(v2, run_output: Path) -> dict:
+    return v2.summarize_cli_meta(run_output / "cases")
+
+
+def budget_gate(stats: dict, case_stats: dict, auth: dict) -> None:
+    new_upper = stats.get("cli_tasks_started_upper_bound", stats["cli_tasks_started"])
+    case_upper = case_stats.get("cli_tasks_started_upper_bound", case_stats["cli_tasks_started"])
+    if 17 + new_upper >= 60 or new_upper >= 43:
+        raise ExecutionStop("Cumulative CLI task budget reached")
+    if case_upper >= 12:
+        raise ExecutionStop("Per-case CLI task budget reached")
+    if stats.get("token_usage_complete") is not True:
+        raise ExecutionStop("New CLI usage is unknown or malformed; dispatch stopped")
+    if 330727 + stats["tokens_observed"] >= auth["cumulative_token_soft_checkpoint"]:
+        raise ExecutionStop("Cumulative token soft checkpoint reached")
+
+
+def run_identity_refs(run_output: Path) -> tuple[list[dict], str]:
+    refs = [prep.file_ref("v4_run", run_output, run_output / name) for name in
+            ("run-manifest.json", "execution-plan.snapshot.json", "authorization.snapshot.json")]
+    return refs, digest_json(refs)
+
+
+def initialize_run_output(prepared: Path, run_output: Path, plan: dict, auth: dict,
+                          authorization_path: Path) -> None:
+    prepared, run_output = prepared.resolve(strict=True), run_output.resolve()
+    if run_output.exists():
+        raise ExecutionStop("Run output already exists; resume only a run with matching sealed lineage")
+    if run_output.is_relative_to(prepared) or run_output == prepared.parent:
+        raise ExecutionStop("Run output must be a new sibling or external directory")
+    run_output.parent.mkdir(parents=True, exist_ok=True)
+    run_output.mkdir()
+    auth_sha = prep.sha(authorization_path)
+    run_manifest = {"schema_version": 1, "protocol_id": PROTOCOL,
+        "prepared_path": str(prepared), "prepared_plan_sha256": prep.sha(prepared / "plan.snapshot.json"),
+        "authorization_sha256": auth_sha, "run_output_path": str(run_output),
+        "model": plan["model"], "pending_sample_ids": list(prep.PENDING),
+        "base_cli_tasks": 17, "base_known_tokens": 330727, "accepted_old_unknown_usage_tasks": 1,
+        "max_total_cli_tasks": 60, "max_new_cli_tasks": 43, "per_case_total_cap": 12,
+        "request_timeout_seconds": 300,
+        "cumulative_token_soft_checkpoint": auth["cumulative_token_soft_checkpoint"],
+        "automatic_model_retries": 0, "created_unix": time.time()}
+    prep.write_json(run_output / "run-manifest.json", run_manifest)
+    shutil_plan = prepared / "plan.snapshot.json"
+    (run_output / "execution-plan.snapshot.json").write_bytes(shutil_plan.read_bytes())
+    auth_snapshot = {"authorization_sha256": auth_sha,
+        "authorization_record": auth["user_reply_record"], "verified": True}
+    prep.write_json(run_output / "authorization.snapshot.json", auth_snapshot)
+    progress = {"schema_version": 1, "protocol_id": PROTOCOL,
+        "prepared_plan_sha256": run_manifest["prepared_plan_sha256"],
+        "authorization_sha256": auth_sha, "model": plan["model"], "status": "prepared",
+        "queue": [{"sample_id": sid, "status": "pending"} for sid in prep.PENDING],
+        "max_total_cli_tasks": 60, "max_new_cli_tasks": 43, "per_case_total_cap": 12,
+        "base_cli_tasks": 17, "base_known_tokens": 330727,
+        "accepted_old_unknown_usage_tasks": 1,
+        "cumulative_token_soft_checkpoint": auth["cumulative_token_soft_checkpoint"],
+        "automatic_model_retries": 0, "model_calls": 0, "docker_calls": 0}
+    prep.write_json(run_output / "run-progress.json", progress)
+    effective = prep.read_json(prepared / "effective-stage-map.json")
+    effective["roots"]["v4_run"] = {"path": str(run_output), "identity_sha256": "pending_run_identity"}
+    for case in effective["effective_cases"]:
+        case["assigned_model"] = (plan["model"] if case["sample_id"] in prep.PENDING
+                                  else plan["model_scope"]["parent_model"])
+    effective["model_scope"] = plan["model_scope"]
+    prep.write_json(run_output / "effective-stage-map.live.json", effective)
+    for sid in prep.PENDING:
+        case_dir = run_output / "cases" / sid
+        case_dir.mkdir(parents=True)
+        prep.write_json(case_dir / "stage-cache.json", {"schema_version": 1, "stages": {}})
+    refs, identity = run_identity_refs(run_output)
+    effective["roots"]["v4_run"] = {"path": str(run_output), "identity_sha256": identity,
+                                     "identity_files": refs}
+    prep.write_json(run_output / "effective-stage-map.live.json", effective)
+
+
+def refresh_ledger(prepared: Path, run_output: Path, plan: dict, v2) -> dict:
+    # Rebuild from the immutable parent ledger on every sync; this prevents
+    # repeated progress writes from appending the same new tasks more than once.
+    ledger = copy.deepcopy(prep.read_json(prepared / "usage-ledger.json"))
+    refs, identity = run_identity_refs(run_output)
+    ledger["roots"]["v4_run"] = {"path": str(run_output), "identity_sha256": identity,
+                                 "identity_files": refs}
+    additions = []
+    for meta_path in sorted((run_output / "cases").glob("*/attempts/*/calls/*.cli-meta.json")):
+        meta = prep.read_json(meta_path)
+        if meta.get("cli_process_started") is not True:
+            continue
+        rel = meta_path.relative_to(run_output / "cases")
+        sid = rel.parts[0]
+        if sid not in prep.PENDING:
+            raise ExecutionStop("An unselected or completed case unexpectedly contains a new task")
+        call_rel = Path(*rel.parts[1:]).as_posix()
+        logical = call_rel.removeprefix("attempts/").replace("/calls/", "/call-").removesuffix(".cli-meta.json")
+        cache_path = run_output / "cases" / sid / "stage-cache.json"
+        stage_key = None
+        if cache_path.is_file():
+            for key, row in prep.read_json(cache_path).get("stages", {}).items():
+                if any(ref.get("path") == call_rel for ref in row.get("raw_artifacts", [])):
+                    stage_key = key
+        usage = prep._usage(meta)
+        additions.append({"sample_id": sid, "logical_call_id": logical,
+            "stable_task_id": f"{sid}:{logical}", "stage": meta.get("stage"), "stage_key": stage_key,
+            "origin_run_id": run_output.name, "started": True, "status": meta.get("status", "unknown_or_failed"),
+            "raw_meta": prep.file_ref("v4_run", run_output, meta_path), "usage": usage,
+            "usage_known": usage is not None and usage.get("known") is True,
+            "model": {"name": plan["model"]["name"], "reasoning_effort": plan["model"]["reasoning_effort"]}})
+    identities = {(x["sample_id"], x["stable_task_id"]): x["raw_meta"]["sha256"]
+                  for x in ledger["entries"]}
+    for entry in additions:
+        key = (entry["sample_id"], entry["stable_task_id"])
+        old = identities.get(key)
+        if old is not None and old != entry["raw_meta"]["sha256"]:
+            raise ExecutionStop("A stable live task identity has conflicting metadata hashes")
+        identities[key] = entry["raw_meta"]["sha256"]
+    ledger["entries"].extend(additions)
+    stats = new_stats(v2, run_output)
+    ledger["new_v4_tasks"] = stats["cli_tasks_started"]
+    ledger["totals"] = {"started_cli_tasks": 17 + stats["cli_tasks_started"],
+        "known_tokens": 330727 + stats["tokens_observed"],
+        "accepted_old_unknown_usage_tasks": 1,
+        "new_usage_complete": stats["token_usage_complete"]}
+    prep.write_json(run_output / "usage-ledger.live.json", ledger)
+    return stats
+
+
+def validate_stage(core, bundle, stage: str, payload: dict, response: dict):
+    if stage in {"match", "match_lenient"}:
+        core.v6.validate_raw_matching(response, payload["reference"], payload["report_blocks"])
+    elif stage == "normalize":
+        core.v6.validate_extraction(response, payload["report_blocks"])
+    elif stage == "align":
+        known = {row["reference_id"]: row for row in payload["known_matches"]}
+        strict = [{"reference_id": ref["id"],
+            "decision": "matched" if ref["id"] in known else "not_matched",
+            "report_evidence": known[ref["id"]]["report_evidence"] if ref["id"] in known else []}
+            for ref in bundle["references"]]
+        core.v6.validate_alignment(response, payload["findings"], strict, payload["report_blocks"])
+    elif stage == "screen":
+        core.v6.validate_screening(response, bundle["sources"])
+
+
+def update_effective_case(prepared: Path, run_output: Path, plan: dict, alias: str,
+                          status: str, result_path: Path | None) -> None:
+    effective_path = run_output / "effective-stage-map.live.json"
+    effective = prep.read_json(effective_path)
+    row = next(case for case in effective["effective_cases"] if case["sample_id"] == alias)
+    row["case_status"] = status
+    row["assigned_model"] = plan["model"]
+    case_dir = run_output / "cases" / alias
+    if result_path is not None:
+        row["result_ref"] = prep.file_ref("v4_run", run_output, result_path)
+        row["result_sha256"] = prep.sha(result_path)
+        row["human_review_status"] = "pending_where_required_by_v9"
+    row["effective_stages"] = []
+    cache_file = case_dir / "stage-cache.json"
+    if cache_file.is_file():
+        for key, stage in prep.read_json(cache_file).get("stages", {}).items():
+            if stage.get("status") != "completed":
+                continue
+            artifacts = []
+            for artifact in stage.get("raw_artifacts", []):
+                rel = prep.safe_relative(artifact["path"])
+                path = case_dir / rel
+                if not path.is_file() or prep.sha(path) != artifact["sha256"]:
+                    raise ExecutionStop("A completed stage references a missing/changed raw artifact")
+                artifacts.append(prep.file_ref("v4_run", run_output, path))
+            meta_ref = next((ref for ref in artifacts if ref["path"].endswith(".cli-meta.json")), None)
+            row["effective_stages"].append({"stage": stage["stage"], "stage_key": key,
+                "status": "completed", "origin_run_id": run_output.name,
+                "response_sha256": stage["response_sha256"], "raw_meta": meta_ref,
+                "raw_artifacts": artifacts,
+                "usage": prep._usage(prep.read_json(run_output / meta_ref["path"])) if meta_ref else None,
+                "model": {"name": plan["model"]["name"], "reasoning_effort": plan["model"]["reasoning_effort"]}})
+    effective["cost_estimability"] = {"available": False,
+        "reason": "All ten cases must be terminal with complete usage; parent and pending model identities remain separate"}
+    prep.write_json(effective_path, effective)
+
+
+def save_case_outcome(case_dir: Path, queue_row: dict, result: dict, usage_known: bool, v9) -> bool:
+    incomplete = bool(result.get("errors")) \
+        or result.get("summary", {}).get("status") == "evaluation_incomplete" or not usage_known
+    if incomplete:
+        target = case_dir / "result.incomplete.json"
+        prep.write_json(target, result)
+        queue_row.update({"status": "evaluation_incomplete", "result_incomplete_sha256": prep.sha(target),
+            "reason": "v9 result contains errors/incomplete status or has unknown CLI usage; excluded from metrics"})
+        return False
+    target = case_dir / "result.json"
+    prep.write_json(target, result)
+    v9.write_queues(case_dir, result)
+    queue_row.update({"status": "completed", "result_sha256": prep.sha(target)})
+    return True
+
+
+def verify_run_artifacts(run_output: Path, progress: dict) -> None:
+    for row in progress.get("queue", []):
+        sid, status = row.get("sample_id"), row.get("status")
+        case_dir = run_output / "cases" / sid
+        if status in TERMINAL_CASE:
+            result = case_dir / "result.json"
+            if not result.is_file() or prep.sha(result) != row.get("result_sha256"):
+                raise ExecutionStop(f"Completed run result is missing or changed: {sid}")
+        elif status == "evaluation_incomplete" and row.get("result_incomplete_sha256"):
+            result = case_dir / "result.incomplete.json"
+            if not result.is_file() or prep.sha(result) != row["result_incomplete_sha256"]:
+                raise ExecutionStop(f"Incomplete result artifact is missing or changed: {sid}")
+        elif status == "running":
+            raise ExecutionStop(f"Interrupted case requires manual recovery; automatic redispatch is blocked: {sid}")
+
+
+def verify_run_lineage(prepared: Path, run_output: Path, authorization: Path,
+                       manifest: dict) -> None:
+    expected_plan = prep.sha(prepared / "plan.snapshot.json")
+    expected_auth = prep.sha(authorization)
+    plan_copy = run_output / "execution-plan.snapshot.json"
+    auth_copy = run_output / "authorization.snapshot.json"
+    if not plan_copy.is_file() or prep.sha(plan_copy) != expected_plan:
+        raise ExecutionStop("Run output plan snapshot is missing or differs from the immutable prepared plan")
+    if not auth_copy.is_file():
+        raise ExecutionStop("Run output authorization snapshot is missing")
+    snapshot = prep.read_json(auth_copy)
+    if snapshot.get("authorization_sha256") != expected_auth \
+            or snapshot.get("verified") is not True \
+            or snapshot.get("authorization_record") != prep.read_json(authorization).get("user_reply_record") \
+            or manifest.get("authorization_sha256") != expected_auth:
+        raise ExecutionStop("Run output authorization snapshot differs from the verified authorization")
+
+
+def execute(prepared: Path, run_output: Path, authorization: Path, execute_live: bool = False) -> dict:
+    prepared = prepared.resolve(strict=True)
+    run_output = run_output.resolve()
+    authorization = authorization.resolve(strict=True)
+    plan, auth = verify_authorization(prepared, run_output, authorization)
+    if not execute_live:
+        return {"valid": True, "prepared": str(prepared), "run_output": str(run_output),
+            "model": plan["model"], "pending_cases": 5, "new_model_calls": 0,
+            "effective_token_soft_checkpoint": auth["cumulative_token_soft_checkpoint"]}
+    if run_output.exists():
+        run_manifest_path = run_output / "run-manifest.json"
+        if not run_manifest_path.is_file():
+            raise ExecutionStop("Existing run output has no run manifest; refusing to adopt it")
+        manifest = prep.read_json(run_manifest_path)
+        if manifest.get("prepared_path") != str(prepared) \
+                or manifest.get("prepared_plan_sha256") != prep.sha(prepared / "plan.snapshot.json") \
+                or manifest.get("authorization_sha256") != prep.sha(authorization) \
+                or manifest.get("run_output_path") != str(run_output):
+            raise ExecutionStop("Existing run output belongs to a different plan, authorization or path")
+        verify_run_lineage(prepared, run_output, authorization, manifest)
+    else:
+        initialize_run_output(prepared, run_output, plan, auth, authorization)
+    lock = (run_output / ".execution.lock").open("a+")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError as error:
+        lock.close()
+        raise ExecutionStop("Another executor already holds the run-output lock") from error
+    try:
+        progress_path = run_output / "run-progress.json"
+        progress = prep.read_json(progress_path)
+        if progress.get("status") in {"completed", "stopped"}:
+            verify_run_artifacts(run_output, progress)
+            for name, key in (("usage-ledger.live.json", "usage_ledger_sha256"),
+                              ("effective-stage-map.live.json", "effective_stage_map_sha256")):
+                if not (run_output / name).is_file() or prep.sha(run_output / name) != progress.get(key):
+                    raise ExecutionStop(f"Terminal live artifact is missing or changed: {name}")
+            return progress
+        if progress.get("status") == "running":
+            verify_run_artifacts(run_output, progress)
+            raise ExecutionStop("Previous process stopped mid-run; inspect journal/raw calls before manual recovery")
+        if progress.get("status") != "prepared":
+            raise ExecutionStop("Run progress has an unsupported state")
+        v2, core, local, v9 = load_components(prepared)
+        progress["status"] = "running"
+        prep.write_json(progress_path, progress)
+
+        def sync(active=None, stage=None):
+            stats = refresh_ledger(prepared, run_output, plan, v2)
+            progress.update({"active_sample_id": active, "active_stage": stage,
+                "new_cli_tasks_started": stats["cli_tasks_started"],
+                "cli_tasks_started": 17 + stats["cli_tasks_started"],
+                "known_tokens": 330727 + stats["tokens_observed"],
+                "new_usage_complete": stats["token_usage_complete"],
+                "last_progress_unix": time.time()})
+            # The live effective map is updated by each completed/incomplete case.
+            if not (run_output / "effective-stage-map.live.json").is_file():
+                raise ExecutionStop("Live effective-stage map disappeared")
+            progress["usage_ledger_sha256"] = prep.sha(run_output / "usage-ledger.live.json")
+            progress["effective_stage_map_sha256"] = prep.sha(run_output / "effective-stage-map.live.json")
+            prep.write_json(progress_path, progress)
+            return stats
+
+        selected = {row["sample_id"]: row for row in plan["selection"]}
+        queue_by_id = {row["sample_id"]: row for row in progress["queue"]}
+        try:
+            for sid in prep.PENDING:
+                queue = queue_by_id[sid]
+                if queue["status"] in TERMINAL_CASE:
+                    result = run_output / "cases" / sid / "result.json"
+                    if not result.is_file() or prep.sha(result) != queue.get("result_sha256"):
+                        raise ExecutionStop(f"Completed case result changed: {sid}")
+                    continue
+                if queue["status"] != "pending":
+                    raise ExecutionStop("Prior in-flight or incomplete case needs manual review; no automatic retry")
+                stats = sync(sid)
+                case_dir = run_output / "cases" / sid
+                case_stats = v2.summarize_cli_meta(case_dir)
+                budget_gate(stats, case_stats, auth)
+                package = Path(plan["input_package"]["path"]).resolve(strict=True)
+                prepared_case, _ = v2.validate_case_input(package, selected[sid])
+                bundle = v9.verify_prepared(prepared_case)
+                replay = v2.StageReplay(case_dir)
+                attempt_dir = case_dir / "attempts" / "attempt-001"
+                settings = {"model": plan["model"]["name"],
+                    "reasoning_effort": plan["model"]["reasoning_effort"],
+                    "max_requests": min(12, 43 - stats["cli_tasks_started"]),
+                    "request_timeout_seconds": 300, "max_input_chars": 500000,
+                    "max_tool_calls": 128, "max_returned_chars": 1000000,
+                    "max_lines_per_read": 300, "max_case_tool_calls": 2048,
+                    "max_case_returned_chars": 10000000, "resource_reserve_processes": 256,
+                    "resource_wait_seconds": 120, "_forbidden_screen_markers": (bundle["case_id"],)}
+                judge = local.LocalReadJudge(bundle["sources"], attempt_dir, settings)
+                queue["status"] = "running"
+                sync(sid)
+
+                def gate():
+                    current = new_stats(v2, run_output)
+                    budget_gate(current, v2.summarize_cli_meta(case_dir), auth)
+
+                def ask(stage, payload):
+                    sync(sid, stage)
+                    return replay.invoke(stage, payload, judge, gate,
+                        lambda s, p, r: validate_stage(core, bundle, s, p, r))
+
+                result = None
+                try:
+                    result = core.evaluate(bundle, ask)
+                    stats = sync(sid)
+                    usage_known = stats["token_usage_complete"] is True
+                    complete = save_case_outcome(case_dir, queue, result, usage_known, v9)
+                    update_effective_case(prepared, run_output, plan, sid, queue["status"],
+                        case_dir / ("result.json" if complete else "result.incomplete.json"))
+                    if not complete:
+                        progress["stop_reason"] = "case_has_errors_incomplete_status_or_unknown_usage"
+                        sync(sid)
+                        break
+                except BaseException as error:
+                    if result is not None and not (case_dir / "result.incomplete.json").exists():
+                        prep.write_json(case_dir / "result.incomplete.json", result)
+                        queue.update({"status": "evaluation_incomplete",
+                            "result_incomplete_sha256": prep.sha(case_dir / "result.incomplete.json")})
+                        update_effective_case(prepared, run_output, plan, sid, "evaluation_incomplete",
+                                              case_dir / "result.incomplete.json")
+                    else:
+                        queue["status"] = "evaluation_incomplete"
+                        queue["reason"] = f"{type(error).__name__}: {error}"
+                    progress["stop_reason"] = f"{type(error).__name__}: {error}"
+                    sync(sid)
+                    break
+                sync()
+            else:
+                progress["status"] = "completed"
+        except BaseException as error:
+            progress["status"] = "stopped"
+            progress["stop_reason"] = f"{type(error).__name__}: {error}"
+            if isinstance(error, (KeyboardInterrupt, SystemExit)):
+                sync(progress.get("active_sample_id"), progress.get("active_stage"))
+                prep.write_json(progress_path, progress)
+                raise
+        finally:
+            if progress.get("status") != "completed":
+                progress["status"] = "stopped"
+            sync(None if progress.get("status") == "completed" else progress.get("active_sample_id"),
+                 None if progress.get("status") == "completed" else progress.get("active_stage"))
+        return progress
+    finally:
+        lock.close()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--prepared", type=Path, required=True)
+    parser.add_argument("--run-output", type=Path, required=True)
+    parser.add_argument("--authorization", type=Path, required=True)
+    parser.add_argument("--execute", action="store_true")
+    args = parser.parse_args(argv)
+    print(json.dumps(execute(args.prepared, args.run_output, args.authorization, args.execute), ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except ExecutionStop as error:
+        print(json.dumps({"error": type(error).__name__, "message": str(error)}, ensure_ascii=False), file=sys.stderr)
+        raise SystemExit(2)

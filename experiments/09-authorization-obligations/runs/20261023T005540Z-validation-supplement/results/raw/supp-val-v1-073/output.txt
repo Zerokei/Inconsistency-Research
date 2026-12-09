@@ -1,0 +1,312 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed the supplied Solidity for ownership, delegated position management, payment authorization, liquidation, callbacks, and administrative boundaries. Identified six supported authorization issues.",
+  "findings": [
+    {
+      "id": "AUTH-01",
+      "title": "Anyone can execute instructions against NFTs approved to V3Utils",
+      "authorization_rule": "Approval to V3Utils must not allow unrelated callers to choose operations and recipients for another owner's position.",
+      "rule_basis": "Source-supported inference from the owner-operated execute documentation, the explicit owner check in executeWithPermit, and the authenticated NFT-transfer workflow.",
+      "locations": [
+        {
+          "file": "unit_061.sol",
+          "line": 102,
+          "evidence": "executeWithPermit requires ownerOf(tokenId) == msg.sender."
+        },
+        {
+          "file": "unit_061.sol",
+          "line": 115,
+          "evidence": "Public execute accepts arbitrary tokenId and instructions without checking caller authority."
+        },
+        {
+          "file": "unit_061.sol",
+          "line": 129,
+          "evidence": "execute collects position proceeds through _collectFees."
+        },
+        {
+          "file": "unit_061.sol",
+          "line": 343,
+          "evidence": "Collected target tokens are transferred to instructions.recipient."
+        }
+      ],
+      "reachable_path": [
+        "An owner approves V3Utils for a position.",
+        "An unrelated caller invokes execute with that position, WITHDRAW_AND_COLLECT_AND_SWAP, and an attacker-controlled recipient.",
+        "V3Utils decreases liquidity and collects using its own NFT approval.",
+        "With targetToken set to zero and empty swap data, both collected tokens are returned as leftovers to the attacker."
+      ],
+      "preconditions": [
+        "V3Utils has an effective approval for the victim position.",
+        "The position has withdrawable liquidity or collectible tokens.",
+        "Liquidity and deadline parameters satisfy position-manager requirements."
+      ],
+      "impact": "An unrelated caller can withdraw another user's position assets or mint a replacement NFT to an attacker-selected recipient.",
+      "counterevidence_considered": [
+        "Position-manager authorization checks authorize V3Utils, not its external caller.",
+        "The owner check in executeWithPermit does not protect direct execute calls.",
+        "onERC721Received authenticates its caller, but execute remains independently public.",
+        "No final ownership or recipient check reverses the direct execution path."
+      ],
+      "root_cause": "The public instruction executor lacks caller-to-position authorization.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-02",
+      "title": "Vault accepts arbitrary Permit2 tokens as payment for its underlying asset",
+      "authorization_rule": "Lending shares, debt cancellation, and liquidation collateral require payment in the vault's configured asset.",
+      "rule_basis": "Explicit asset definition and payment documentation, reinforced by every non-Permit2 payment branch transferring IERC20(asset).",
+      "locations": [
+        {
+          "file": "unit_051.sol",
+          "line": 61,
+          "evidence": "asset is the underlying asset for lending and borrowing."
+        },
+        {
+          "file": "unit_051.sol",
+          "line": 896,
+          "evidence": "_deposit forwards the caller's permit without validating permit.permitted.token, then mints shares."
+        },
+        {
+          "file": "unit_051.sol",
+          "line": 981,
+          "evidence": "_repay forwards the unchecked permit before reducing debt."
+        },
+        {
+          "file": "unit_051.sol",
+          "line": 720,
+          "evidence": "liquidate forwards the unchecked permit before releasing collateral."
+        },
+        {
+          "file": "unit_026.sol",
+          "line": 22,
+          "evidence": "TokenPermissions contains the token address selected by the permit."
+        }
+      ],
+      "reachable_path": [
+        "A caller signs a valid Permit2 transfer for a different token.",
+        "The caller supplies that permit to deposit, mint, repay, or liquidate.",
+        "Permit2 transfers the permitted alternative token to the vault.",
+        "The vault credits the requested quantity as underlying-asset payment and commits shares, debt cancellation, or collateral release."
+      ],
+      "preconditions": [
+        "The caller owns and approves sufficient alternative tokens and supplies a valid signature.",
+        "The requested operation satisfies its remaining limits and business conditions.",
+        "For liquidation, the target loan is unhealthy."
+      ],
+      "impact": "Callers can obtain underlying-asset claims, cancel real debt, or acquire liquidation collateral without paying the required asset.",
+      "counterevidence_considered": [
+        "Binding the signature owner to msg.sender prevents spending another signer's tokens but does not bind the payment token.",
+        "Permit2 amount and signature validation do not enforce the vault's asset selection.",
+        "The vault performs neither token-address validation nor an underlying-asset balance-delta check.",
+        "V3Utils separately checks received token balances; those protections are not inherited by V3Vault."
+      ],
+      "root_cause": "Permit2 payment paths omit binding the signed token to the vault asset.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-03",
+      "title": "Borrowers can veto otherwise valid liquidation by rejecting NFT return",
+      "authorization_rule": "An unhealthy loan may be liquidated by a caller paying the required cost; the borrower must not gain an additional approval right over liquidation.",
+      "rule_basis": "Source-supported inference from the public liquidation workflow, its documented payment requirements, and its health-based eligibility check.",
+      "locations": [
+        {
+          "file": "unit_051.sol",
+          "line": 685,
+          "evidence": "liquidate is public and checks debt, health, payment, and slippage."
+        },
+        {
+          "file": "unit_051.sol",
+          "line": 744,
+          "evidence": "Liquidation unconditionally invokes _cleanupLoan with the loan owner."
+        },
+        {
+          "file": "unit_051.sol",
+          "line": 1083,
+          "evidence": "_cleanupLoan uses safeTransferFrom(address(this), owner, tokenId)."
+        },
+        {
+          "file": "unit_013.sol",
+          "line": 17,
+          "evidence": "An unsuccessful NFT receiver callback reverts the transfer."
+        }
+      ],
+      "reachable_path": [
+        "A contract borrower deposits a position and borrows while healthy.",
+        "The loan later becomes liquidatable.",
+        "A liquidator pays the required asset and passes the liquidation checks.",
+        "Returning the remaining NFT invokes the borrower contract, which rejects receipt.",
+        "The complete liquidation reverts, including payment and collateral distribution."
+      ],
+      "preconditions": [
+        "The recorded loan owner is a contract that rejects the NFT return.",
+        "The loan has debt and becomes unhealthy.",
+        "All other liquidation requirements are satisfied."
+      ],
+      "impact": "A borrower can prevent liquidation indefinitely while retaining the outstanding loan exposure.",
+      "counterevidence_considered": [
+        "The borrower need not accept NFT receipts to be recorded as the vault loan owner.",
+        "Rejection rolls back the entire liquidation; sending collateral before cleanup does not preserve liquidation progress.",
+        "No alternative liquidation path avoids the owner-controlled callback.",
+        "Ordinary price, payment, and slippage failures are legitimate preconditions; borrower acceptance is not documented as one."
+      ],
+      "root_cause": "Mandatory synchronous NFT return makes liquidation completion depend on borrower-controlled code.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-04",
+      "title": "Vault transformation can bypass automator operator restrictions for another position",
+      "authorization_rule": "Non-operators using a vault transformation should exercise authority only over the position authorized by that transformation.",
+      "rule_basis": "Source-supported inference from token-specific vault transform approvals and the automators' documented operator-only execution, with a vault exception for transformations.",
+      "locations": [
+        {
+          "file": "unit_051.sol",
+          "line": 515,
+          "evidence": "transform authorizes its tokenId, but passes unrestricted data to transformer.call."
+        },
+        {
+          "file": "unit_058.sol",
+          "line": 102,
+          "evidence": "AutoCompound.execute accepts any configured vault caller and independently supplied params.tokenId."
+        },
+        {
+          "file": "unit_058.sol",
+          "line": 108,
+          "evidence": "Collection operates on params.tokenId."
+        },
+        {
+          "file": "unit_059.sol",
+          "line": 112,
+          "evidence": "AutoRange.execute likewise accepts a configured vault without binding params.tokenId to its transformation."
+        }
+      ],
+      "reachable_path": [
+        "An attacker owns position A in a configured vault.",
+        "The attacker calls transform(A, automator, encoded execute parameters targeting position B).",
+        "The vault authorizes A and calls the automator.",
+        "The automator accepts the vault caller and uses an existing approval on B.",
+        "B is compounded or range-adjusted, while the vault's final ownership and health checks concern unchanged A."
+      ],
+      "preconditions": [
+        "The automator is both vault-allowlisted and configured to accept that vault.",
+        "The attacker has authority to transform A.",
+        "A separate position B has an effective position-manager approval for the automator.",
+        "For AutoRange, B has an active configuration and satisfies its trigger conditions.",
+        "The requested operation passes the remaining swap and liquidity checks."
+      ],
+      "impact": "A non-operator can choose execution timing and parameters for another user's approved position, bypassing the documented operator restriction.",
+      "counterevidence_considered": [
+        "Approval of B to the automator is necessary, but does not itself authorize every external caller to operate it.",
+        "Configured rewards, trigger conditions, TWAP checks, and transaction rollback still apply.",
+        "The vault authorizes and validates A, not the independently encoded B.",
+        "executeWithVault checks operators, but direct use of V3Vault.transform bypasses that wrapper."
+      ],
+      "root_cause": "The automators treat a configured vault address as sufficient authority for arbitrary position IDs rather than binding execution to the authorized transformation.",
+      "confidence": "medium"
+    },
+    {
+      "id": "AUTH-05",
+      "title": "Liquidation ignores the authorized collateral recipient",
+      "authorization_rule": "Liquidation rewards must be delivered to the recipient selected in LiquidateParams.",
+      "rule_basis": "Explicit interface documentation describes recipient as the recipient of rewarded tokens.",
+      "locations": [
+        {
+          "file": "unit_057.sol",
+          "line": 81,
+          "evidence": "LiquidateParams.recipient is documented as the recipient of rewarded tokens."
+        },
+        {
+          "file": "unit_051.sol",
+          "line": 735,
+          "evidence": "_sendPositionValue receives msg.sender rather than params.recipient."
+        },
+        {
+          "file": "unit_051.sol",
+          "line": 1071,
+          "evidence": "The supplied recipient is passed directly to position-manager collect."
+        }
+      ],
+      "reachable_path": [
+        "An authorized, funded liquidator requests liquidation with recipient different from msg.sender.",
+        "The liquidation succeeds.",
+        "Collateral tokens are sent to msg.sender, ignoring the requested recipient."
+      ],
+      "preconditions": [
+        "The loan is liquidatable and the caller supplies the required payment.",
+        "params.recipient differs from msg.sender."
+      ],
+      "impact": "The committed payout violates the caller's documented recipient instruction; integrations can receive assets at an unintended address.",
+      "counterevidence_considered": [
+        "The caller legitimately receives rewards when it specifies itself.",
+        "FlashloanLiquidator specifies itself and is unaffected by this mismatch.",
+        "No later transfer forwards the collateral to params.recipient."
+      ],
+      "root_cause": "The implementation substitutes the caller for the explicitly selected payout recipient.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-06",
+      "title": "Vault range replacement loses the delegated right to continue automation",
+      "authorization_rule": "AutoRange's documented automatic continuation on a replacement position must preserve the delegation needed to execute it.",
+      "rule_basis": "The AutoRange notice explicitly promises that a new position is automatically configured like the original; vault operation requires token-specific transform approval.",
+      "locations": [
+        {
+          "file": "unit_059.sol",
+          "line": 9,
+          "evidence": "A new position is automatically configured the same way as the original position."
+        },
+        {
+          "file": "unit_059.sol",
+          "line": 101,
+          "evidence": "executeWithVault calls vault.transform for params.tokenId."
+        },
+        {
+          "file": "unit_059.sol",
+          "line": 251,
+          "evidence": "The position configuration is copied to the replacement token."
+        },
+        {
+          "file": "unit_051.sol",
+          "line": 463,
+          "evidence": "Replacement registers the new token and transfers the loan, but does not copy transform approvals."
+        },
+        {
+          "file": "unit_051.sol",
+          "line": 515,
+          "evidence": "The next transform requires approval indexed by the new tokenId."
+        }
+      ],
+      "reachable_path": [
+        "A vault borrower configures AutoRange and approves it to transform the original position.",
+        "An operator successfully executes a range change through the vault.",
+        "The vault replaces the collateral NFT and AutoRange copies its configuration to the new NFT.",
+        "On the next eligible range change, executeWithVault calls transform for the new token.",
+        "The vault rejects AutoRange because its token-specific approval was not migrated."
+      ],
+      "preconditions": [
+        "The position is held in V3Vault.",
+        "AutoRange has the required original configuration and transform approval.",
+        "The first range replacement succeeds.",
+        "The owner has not manually granted a fresh approval for the replacement token."
+      ],
+      "impact": "Automatically configured replacement positions cannot continue vault-based range automation without an additional owner transaction.",
+      "counterevidence_considered": [
+        "Copying configuration preserves strategy settings but not the independent vault delegation.",
+        "The global transformer allowlist does not satisfy the per-position caller check.",
+        "Outside the vault, setApprovalForAll can preserve authority; that does not repair token-indexed vault approvals.",
+        "Manual reapproval restores execution but defeats the documented automatic continuation."
+      ],
+      "root_cause": "Collateral replacement migrates configuration and debt without migrating the delegation required by the continuing automation workflow.",
+      "confidence": "medium"
+    }
+  ],
+  "uncertainties": [
+    "External position-manager, Permit2, router, pool, and token implementations were not supplied; analysis relies on their supplied interface contracts.",
+    "Full repayment during a transformation returns the NFT before transform's final vault-ownership check, causing rollback. Whether full debt closure is promised within that workflow is not explicit.",
+    "Automator.setTWAPConfig's directional wording differs from its absolute-bound checks; the intended ongoing administrative restriction is ambiguous."
+  ],
+  "coverage_limits": [
+    "Static source review only; no tools or execution tests were used.",
+    "No deployment addresses, live approvals, balances, or configuration were assumed.",
+    "Review focused on authorization, not a comprehensive accounting, pricing, or economic audit."
+  ]
+}

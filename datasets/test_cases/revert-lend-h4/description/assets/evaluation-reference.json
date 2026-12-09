@@ -1,0 +1,136 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "findings": [
+    {
+      "id": "H-04",
+      "description": "`V3Utils.execute(tokenId, instructions)` 读取指定 NFT 的仓位并按指令执行减仓、收取费用/兑换及向 `instructions.recipient` 转出资产，但入口没有核验当前调用者是否为该 NFT owner 或经其授权的指令发起者。`executeWithPermit()` 会先检查 `ownerOf(tokenId) == msg.sender` 再授权工具并调用 `execute()`，却不能保护被第三方直接调用的公开 `execute()`；Position Manager 对工具的既有 NFT 授权只允许工具操作仓位，不代表允许任意 caller 选择指令和收款人。因此，在 owner 已授权 V3Utils 且仓位具有可提取流动性/费用时，第三方可抢先提交提现指令并指定自己为收款人。影响以具体指令和持仓资产为限。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "NFT 对工具的 operator 授权仅授权工具作为 Position Manager 调用方，不等于任意第三方可代表 NFT owner 选择执行指令及资产接收者；executeWithPermit 的 owner 检查支持此边界。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "statement": "受害仓位是否有可提取流动性、费用或目标代币余额取决于链上状态；未据源码声称已有资产被盗。",
+          "affects": "impact",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/V3Utils.sol",
+          "contract": "V3Utils",
+          "function": "execute(uint256,Instructions)",
+          "start_line": 3562,
+          "end_line": 3586,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/V3Utils.sol",
+          "contract": "V3Utils",
+          "function": "executeWithPermit(uint256,Instructions,uint8,bytes32,bytes32)",
+          "start_line": 3545,
+          "end_line": 3555,
+          "role": "context"
+        },
+        {
+          "path": "buggy/V3Utils.sol",
+          "contract": "V3Utils",
+          "function": "execute withdrawal recipient transfer",
+          "start_line": 3787,
+          "end_line": 3795,
+          "role": "affected_operation"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/V3Utils.sol",
+            "sha256": "91d92b9f318f9b8e4f66e0accf3f3a0245aac8fa9829d75d12581b2b50780d38"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/V3Utils.sol",
+          "sha256": "91d92b9f318f9b8e4f66e0accf3f3a0245aac8fa9829d75d12581b2b50780d38",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3562,
+          "end_line": 3586,
+          "quote": "    function execute(uint256 tokenId, Instructions memory instructions) public returns (uint256 newTokenId) {\n        (,, address token0, address token1,,,, uint128 liquidity,,,,) = nonfungiblePositionManager.positions(tokenId);\n\n        uint256 amount0;\n        uint256 amount1;\n        if (instructions.liquidity != 0) {\n            (amount0, amount1) = _decreaseLiquidity(\n                tokenId,\n                instructions.liquidity,\n                instructions.deadline,\n                instructions.amountRemoveMin0,\n                instructions.amountRemoveMin1\n            );\n        }\n        (amount0, amount1) = _collectFees(\n            tokenId,\n            IERC20(token0),\n            IERC20(token1),\n            instructions.feeAmount0 == type(uint128).max\n                ? type(uint128).max\n                : (amount0 + instructions.feeAmount0).toUint128(),\n            instructions.feeAmount1 == type(uint128).max\n                ? type(uint128).max\n                : (amount1 + instructions.feeAmount1).toUint128()\n        );",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/V3Utils.sol",
+          "sha256": "91d92b9f318f9b8e4f66e0accf3f3a0245aac8fa9829d75d12581b2b50780d38",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3787,
+          "end_line": 3795,
+          "quote": "\n            // send complete target amount\n            if (targetAmount != 0 && instructions.targetToken != address(0)) {\n                _transferToken(\n                    instructions.recipient, IERC20(instructions.targetToken), targetAmount, instructions.unwrap\n                );\n            }\n\n            emit WithdrawAndCollectAndSwap(tokenId, instructions.targetToken, targetAmount);",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/V3Utils.sol",
+          "sha256": "91d92b9f318f9b8e4f66e0accf3f3a0245aac8fa9829d75d12581b2b50780d38",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3545,
+          "end_line": 3555,
+          "quote": "    function executeWithPermit(uint256 tokenId, Instructions memory instructions, uint8 v, bytes32 r, bytes32 s)\n        public\n        returns (uint256 newTokenId)\n    {\n        if (nonfungiblePositionManager.ownerOf(tokenId) != msg.sender) {\n            revert Unauthorized();\n        }\n\n        nonfungiblePositionManager.permit(address(this), tokenId, instructions.deadline, v, r, s);\n        return execute(tokenId, instructions);\n",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "fab6204719e2b6b0ab48a7cecc1815d68fbc8cfc3785c05f814773c28a743821",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "NFT 对工具的授权只使工具能操作仓位，不能等同于允许任意外部人替 owner 决定操作和收款地址。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_3",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "609d7e56e48007dad9cf4afc5fe541d7755370ef8c2104269e2a0292d3c9ae4e",
+        "note": "已核对公开 execute 的指令执行路径、executeWithPermit 的 ownerOf 检查及 recipient 转账位置。区分 Position Manager 对工具的操作批准与外部调用者对本次工具指令的授权。"
+      }
+    }
+  ]
+}

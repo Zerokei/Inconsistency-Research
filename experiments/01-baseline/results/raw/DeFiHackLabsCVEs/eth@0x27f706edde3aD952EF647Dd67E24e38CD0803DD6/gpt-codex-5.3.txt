@@ -1,0 +1,43 @@
+I found **one access-control/authorization issue** (present in both files, since code is duplicated).
+
+1. **Function `transferFrom`**  
+   - **MainContractFlattened.sol:** ~lines **49–71** (critical checks at ~58–62)  
+   - **UselessEthereumToken.sol:** ~lines **41–63** (critical checks at ~50–54)
+
+   **Reason (access control failure):**  
+   `transferFrom` is supposed to restrict spending to approved spenders and only up to approved amount/balance.  
+   Instead, the authorization checks are inverted:
+
+   - `bool sufficientFunds = fromBalance <= _value;` (should be `>=`)
+   - `bool sufficientAllowance = allowance <= _value;` (should be `>=`)
+
+   This means an unapproved caller (`allowance == 0`) can still satisfy the check for large `_value`.  
+   So the function does **not enforce proper spender authorization** before modifying:
+
+   - `balances[_from]`
+   - `balances[_to]`
+   - `allowed[_from][msg.sender]`
+
+   Hence this is an access control/authorization bypass in `transferFrom`.
+
+---
+
+### Proof of Concept (unauthorized caller can execute `transferFrom`)
+
+Assume:
+- `victim` never approved `attacker` (`allowed[victim][attacker] = 0`).
+- `attacker` has non-zero token balance (e.g., 1 token), so overflow condition can be triggered.
+- `M = 2^256`.
+
+`attacker` calls:
+```solidity
+transferFrom(victim, attacker, M-1);
+```
+(or `M-1`/`M-...` value chosen to trigger the overflow branch depending on `attacker` balance)
+
+Why it passes:
+- `fromBalance <= _value` → true for almost any `_value` near max.
+- `allowance <= _value` → `0 <= _value` true even with no approval.
+- Function proceeds to state updates despite missing authorization.
+
+This demonstrates that **any external account can call `transferFrom` without prior approval**, which is a direct authorization/control failure.

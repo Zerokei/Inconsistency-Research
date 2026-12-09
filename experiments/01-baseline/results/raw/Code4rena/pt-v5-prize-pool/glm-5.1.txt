@@ -1,0 +1,14 @@
+Based on the analysis of the provided smart contracts, here is the access control issue found:
+
+1. Function **contributePrizeTokens** (line 1970-1981) has the access control issues. Reason: The function allows any caller to attribute unaccounted prize token balances to an arbitrary vault address (`_prizeVault`). It only checks if the prize pool holds enough unattributed balance (`_deltaBalance`) to cover the `_amount`, but it does not verify that the caller (`msg.sender`) is authorized to contribute on behalf of the specified `_prizeVault`. If a legitimate vault transfers tokens to the prize pool, a malicious actor can frontrun or immediately call `contributePrizeTokens` with their own address as `_prizeVault` to steal the contribution credit. This allows the attacker to increase their vault's prize odds at the expense of the legitimate vault. The function should enforce that `msg.sender == _prizeVault` (with an exception for internal calls like `donatePrizeTokens`) to ensure only the vault can register its own deposits.
+
+**Proof of Concept:**
+1. A legitimate vault (Vault A) intends to contribute 1000 prize tokens to the prize pool.
+2. Vault A calls `prizeToken.transfer(address(prizePool), 1000)`.
+3. The prize pool's token balance increases by 1000, but `accountedBalance()` remains unchanged, resulting in a `_deltaBalance` of 1000.
+4. An attacker monitors the mempool (or just the blockchain state) and sees the unattributed balance.
+5. The attacker calls `prizePool.contributePrizeTokens(attackerVaultAddress, 1000)`.
+6. The `contributePrizeTokens` function succeeds because `_deltaBalance` (1000) >= `_amount` (1000).
+7. The 1000 tokens are now attributed to `attackerVaultAddress` in the `_vaultAccumulator`.
+8. When Vault A subsequently calls `prizePool.contributePrizeTokens(vaultA, 1000)`, the transaction reverts with `ContributionGTDeltaBalance` because `_deltaBalance` is now 0.
+9. As a result, the attacker's vault receives the contribution credit, increasing their vault's portion of the prize pool, while Vault A loses its contribution.

@@ -1,0 +1,59 @@
+I found **1 access-control issue** in the provided code.
+
+---
+
+### 1) `nukeFromOrbit` — missing caller authorization
+- **Function:** `nukeFromOrbit(address accountAddress)`
+- **Location:** `src/market/WildcatMarketConfig.sol` (inside `WildcatMarketConfig`, around the sanctions section; function body starts at `function nukeFromOrbit...`)
+- **Issue type:** Missing access control on a sensitive state-changing action
+
+#### Why this is an access-control issue
+`nukeFromOrbit` performs a privileged operation:
+- updates account authorization state to `Blocked`
+- can transfer the account’s market-token balance into escrow via `_blockAccount(...)`
+
+However, it does **not** restrict `msg.sender` (e.g., no `onlySentinel` / role check).  
+Current check is only:
+```solidity
+if (!IWildcatSanctionsSentinel(sentinel).isSanctioned(borrower, accountAddress)) {
+  revert BadLaunchCode();
+}
+```
+So **any external address** can call this on a sanctioned account and trigger blocking/asset migration.
+
+This also conflicts with the interface comment for `BadLaunchCode`:
+> "Error thrown when non-sentinel tries to use nukeFromOrbit"
+
+So intended policy appears to be sentinel-gated, but implementation is permissionless.
+
+---
+
+## Proof of Concept (PoC)
+
+### Preconditions
+- Market deployed with `sentinel = S`, borrower `B`
+- A user `V` has market token balance
+- Sentinel reports `isSanctioned(B, V) == true`
+- Attacker `A` is any random EOA, `A != S`
+
+### Attack steps
+1. `A` calls:
+   ```solidity
+   market.nukeFromOrbit(V);
+   ```
+2. Call **succeeds** (no caller-role check).
+3. Effects:
+   - `V` gets `AuthRole.Blocked`
+   - `V`’s scaled balance is moved to escrow (if nonzero)
+
+### Expected (per documented intent)
+- Non-sentinel caller should revert with `BadLaunchCode` (or equivalent auth error).
+
+---
+
+### Recommended fix
+Add explicit caller check at start of `nukeFromOrbit`:
+```solidity
+if (msg.sender != sentinel) revert BadLaunchCode();
+```
+(or introduce a dedicated `NotSentinel()` error for clarity).

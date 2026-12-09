@@ -1,0 +1,173 @@
+{
+  "schema_version": 1,
+  "revision": 2,
+  "findings": [
+    {
+      "id": "V-1",
+      "description": "leveragedPool 将底层 delegateCallSwap(bytes) 作为公开入口暴露，调用者可把任意 calldata 交给固定 phxSwapLib 在池的存储与资产上下文中执行，绕过 buy/sell/rebalance 各自的参数构造、边界检查及配套结算。若库中可达的交换逻辑允许以池资产兑换并形成攻击者可变现结果，池资产会受影响；具体后果取决于该库调用数据与池配置。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "买卖/再平衡入口对库调用自行构造参数并做配套结算；公开任意 calldata 包装不属于这些受约束流程的授权范围，是由源码路径对照推断。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-code-1",
+            "E-analysis"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "leveragedPool",
+          "function": "delegateCallSwap(bytes)",
+          "start_line": 1201,
+          "end_line": 1209,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "leveragedPool",
+          "function": "buyLeverage(uint256,uint256,uint256,bytes)",
+          "start_line": 1177,
+          "end_line": 1179,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "leveragedPool",
+          "function": "_buy(leverageInfo,uint256,uint256,uint256,bool)",
+          "start_line": 1213,
+          "end_line": 1235,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "leveragedPool",
+          "function": "_sell(leverageInfo,uint256,uint256,uint256,bool)",
+          "start_line": 1257,
+          "end_line": 1299,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "leveragedPool",
+          "function": "swapRebalance(address,address,uint256,uint256,uint256[2],uint256)",
+          "start_line": 1337,
+          "end_line": 1340,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "0cb1d4d27ccdf6338f40657731262e69d5a319552ae7618e8a86497291c82c95"
+          }
+        ],
+        "deployment": {
+          "chain": "Polygon",
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "0cb1d4d27ccdf6338f40657731262e69d5a319552ae7618e8a86497291c82c95",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1201,
+          "end_line": 1209,
+          "quote": "    function delegateCallSwap(bytes memory data) public returns (bytes memory) {\n        (bool success, bytes memory returnData) = phxSwapLib.delegatecall(data);\n        assembly {\n            if eq(success, 0) {\n                revert(add(returnData, 0x20), returndatasize)\n            }\n        }\n        return returnData;\n    }",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "0cb1d4d27ccdf6338f40657731262e69d5a319552ae7618e8a86497291c82c95",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1177,
+          "end_line": 1179,
+          "quote": "    function buyLeverage(uint256 amount,uint256 minAmount,uint256 deadLine,bytes calldata /*data*/) external payable{\n        _buy(leverageCoin,amount,minAmount,deadLine,true);\n    }",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "0cb1d4d27ccdf6338f40657731262e69d5a319552ae7618e8a86497291c82c95",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1213,
+          "end_line": 1235,
+          "quote": "    function _buy(leverageInfo memory coinInfo,uint256 amount,uint256 minAmount,uint256 deadLine,bool bFirstToken) ensure(deadLine) notHalted nonReentrant getUnderlyingPrice internal{\n        address inputToken;\n        if(bFirstToken){\n            inputToken = coinInfo.token;\n        }else{\n            inputToken = (coinInfo.id == 0) ? hedgeCoin.token : leverageCoin.token;\n        }\n        amount = getPayableAmount(inputToken,amount);\n        require(amount > 0, 'buy amount is zero');\n        uint256 userPay = amount;\n        amount = redeemFees(buyFee,inputToken,amount);\n        uint256 price = _tokenNetworthBuy(coinInfo,currentPrice);\n        uint256 leverageAmount = bFirstToken ? amount.mul(calDecimal)/price :\n            amount.mulPrice(currentPrice,coinInfo.id)/price;\n        require(leverageAmount>=minAmount,\"token amount is less than minAmount\");\n        {\n            uint256 userLoan = (leverageAmount.mul(coinInfo.rebalanceWorth)/calDecimal).mul(coinInfo.leverageRate-feeDecimal)/feeDecimal;\n            userLoan = coinInfo.stakePool.borrow(userLoan);\n            amount = bFirstToken ? userLoan.add(amount) : userLoan;\n            //98%\n            uint256 amountOut = amount.mul(98e16).divPrice(currentPrice,coinInfo.id);\n            address token1 = (coinInfo.id == 0) ? hedgeCoin.token : leverageCoin.token;\n            amount = _swap(coinInfo.token,token1,amount);",
+          "supports": [
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-4",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "0cb1d4d27ccdf6338f40657731262e69d5a319552ae7618e8a86497291c82c95",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1257,
+          "end_line": 1299,
+          "quote": "    function _sell(leverageInfo memory coinInfo,uint256 amount,uint256 minAmount,uint256 deadLine,bool bFirstToken) ensure(deadLine) nonReentrant getUnderlyingPrice internal{\n        require(amount > 0, 'sell amount is zero');\n        uint256 total = coinInfo.leverageToken.totalSupply();\n        uint256 getLoan = coinInfo.stakePool.loan(address(this)).mul(calDecimal);\n        uint256 userLoan;\n        uint256 sellAmount;\n        uint256 userPayback;\n        if(total == amount){\n            userLoan = getLoan;\n            sellAmount = underlyingBalance(coinInfo.id);\n        }else{\n            userLoan = (amount.mul(coinInfo.rebalanceWorth)/feeDecimal).mul(coinInfo.leverageRate-feeDecimal);\n            if(userLoan > getLoan){\n                userLoan = getLoan;\n            }\n            userPayback =  amount.mul(_tokenNetworth(coinInfo,currentPrice));\n            sellAmount = userLoan.add(userPayback).divPrice(currentPrice,coinInfo.id);\n        }\n        userLoan = userLoan/calDecimal;\n        address outputToken;\n        uint256 sellPrice;\n        if (bFirstToken){\n            userPayback = _sellSwap(coinInfo.id,sellAmount,userLoan);\n            outputToken = coinInfo.token;\n            sellPrice = userPayback.mul(currentPrice[coinInfo.id])/amount;\n        }else{\n            userPayback = _sellSwap2(coinInfo.id,sellAmount,userLoan);\n            outputToken = coinInfo.id == 0 ? hedgeCoin.token : leverageCoin.token;\n            uint256 id = coinInfo.id == 0 ? 1 : 0;\n            sellPrice = userPayback.mul(currentPrice[id])/amount;\n        }\n        userPayback = redeemFees(sellFee,outputToken,userPayback);\n        require(userPayback >= minAmount, \"Repay amount is less than minAmount\");\n        _repay(coinInfo,userLoan,false);\n        _redeem(msg.sender,outputToken,userPayback);\n        //burn must run after getnetworth\n        coinInfo.leverageToken.burn(msg.sender,amount);\n        if(coinInfo.id == 0){\n            emit SellLeverage(msg.sender,outputToken,amount,userPayback,sellPrice);\n        }else{\n            emit SellHedge(msg.sender,outputToken,amount,userPayback,sellPrice);\n        } \n    }",
+          "supports": [
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-5",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "0cb1d4d27ccdf6338f40657731262e69d5a319552ae7618e8a86497291c82c95",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1337,
+          "end_line": 1340,
+          "quote": "    function swapRebalance(address token0,address token1,uint256 amountLev,uint256 amountHe,uint256[2] memory prices,uint256 id)internal returns (uint256,uint256){\n        return abi.decode(delegateCallSwap(abi.encodeWithSignature(\"swapRebalance(address,address,address,uint256,uint256,uint256[2],uint256)\",\n            swapRouter,token0,token1,amountLev,amountHe,prices,id)), (uint256,uint256));\n    }",
+          "supports": [
+            "path"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "4c2b84bf685b665642d56a3041472f7f8560fb8893b29e4be8a28a70b22f69c9",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "正常买入路径为buyLeverage → _buy → _swap → delegateCallSwap。_buy包含截止时间、暂停、重入和价格处理，从配置中确定投入及交易资产，收取用户付款、计算费用和杠杆份额并借款；兑换完成后检查输出，再向用户铸造相应杠杆份额。_swap使用配置swapRouter与业务确定的token0、token1和amountSell编码库调用。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_2",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "d33595c7c2ffaaac03a87883bd34d2dd93b859f7d3b9b1eb74320d857b6b3527",
+        "note": "已核对固定库的 delegatecall 上下文及受限业务入口的构造路径；库实现和配置条件决定具体可利用操作，本条不泛化为任意存储写。"
+      }
+    }
+  ]
+}

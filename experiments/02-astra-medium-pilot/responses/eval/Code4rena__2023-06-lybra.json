@@ -1,0 +1,110 @@
+{
+  "audit_id": "Code4rena/2023-06-lybra",
+  "reports": [
+    {
+      "report_id": "R-A",
+      "findings": [
+        {
+          "id": "F-1",
+          "summary": "The onlyRole and checkRole modifiers discard authorization results, allowing anyone to call privileged Configurator functions.",
+          "full_text": "## Critical Issue: Modifiers Don't Enforce Access Control\n\n```solidity\nmodifier onlyRole(bytes32 role) {\n    GovernanceTimelock.checkOnlyRole(role, msg.sender);\n    _;\n}\n\nmodifier checkRole(bytes32 role) {\n    GovernanceTimelock.checkRole(role, msg.sender);\n    _;\n}\n```\n\nBoth modifiers call `checkOnlyRole` / `checkRole` which return a `bool`, but **the return value is never checked**. The functions only return `true`/`false` (per the interface definition) — they don't `revert` on failure. As a result, the modifier passes regardless of whether the caller has the required role.\n\n```solidity\ninterface IGovernanceTimelock {\n   function checkRole(bytes32 role, address sender) external view returns(bool);\n   function checkOnlyRole(bytes32 role, address sender) external view returns(bool);\n}\n```\n\nThere's no `require(...)` wrapping the call. Every privileged function in the contract is therefore callable by **anyone**.\n\n## Proof of Concept\n\n```solidity\n// Attacker (any EOA) calls:\nconfigurator.setMintVaultMaxSupply(victimPool, type(uint256).max); \n// Modifier calls GovernanceTimelock.checkOnlyRole(DAO, attacker) → returns false\n// But return value is discarded; execution continues\n// Attacker successfully sets max supply, allowing unlimited eUSD mint\n\nconfigurator.setBorrowApy(victimPool, 0); \n// Sets APY to zero – no borrow fee\n\nconfigurator.setRedemptionFee(0); \n// Eliminate redemption fee\n\nconfigurator.setTokenMiner([attacker], [true]); \n// Authorize attacker as a miner contract\n```\n\n## Vulnerable Functions\n\nAll of the following functions are effectively unprotected:\n\n1. **`onlyRole` modifier (lines ~117-120)** and **`checkRole` modifier (lines ~122-125)** — Root cause. The return value of `checkOnlyRole`/`checkRole` is discarded; should be `require(GovernanceTimelock.checkOnlyRole(role, msg.sender), \"AccessDenied\");`.\n\n2. **`initToken` (line ~131)** — Anyone can call before initialization to set EUSD/peUSD to a malicious token.\n\n3. **`setMintVault` (line ~140)** — Anyone can register/deregister vaults.\n\n4. **`setMintVaultMaxSupply` (line ~149)** — Anyone can raise mint cap to allow unlimited minting.\n\n5. **`setBadCollateralRatio` (line ~155)** — Anyone can change liquidation threshold.\n\n6. **`setProtocolRewardsPool` (line ~165)** — Anyone can redirect protocol rewards to attacker-controlled contract (combined with `distributeRewards()` enables theft).\n\n7. **`setEUSDMiningIncentives` (line ~175)** — Anyone can set a malicious mining incentives contract; combined with `becomeRedemptionProvider`/`refreshMintReward` could be exploited.\n\n8. **`setvaultBurnPaused` (line ~184)** — Anyone can pause/unpause repayments.\n\n9. **`setPremiumTradingEnabled` (line ~192)** — Anyone can toggle premium trading.\n\n10. **`setvaultMintPaused` (line ~201)** — Anyone can pause minting (DoS).\n\n11. **`setRedemptionFee` (line ~209)** — Anyone can change redemption fee (within 5% cap).\n\n12. **`setSafeCollateralRatio` (line ~219)** — Anyone can change safe collateral ratio.\n\n13. **`setBorrowApy` (line ~232)** — Anyone can set borrow APY (within 2% cap), e.g., to 0.\n\n14. **`setKeeperRatio` (line ~242)** — Anyone can change liquidation keeper ratio.\n\n15. **`setTokenMiner` (line ~252)** — Anyone can authorize arbitrary contracts as token miners (potentially enables minting LBR/esLBR rewards).\n\n16. **`setMaxStableRatio` (line ~263)** — Anyone can change cross-chain peUSD max ratio.\n\n17. **`setFlashloanFee` (line ~270)** — Anyone can change flashloan fee, e.g., to zero.\n\n18. **`setProtocolRewardsToken` (line ~278)** — Anyone can set the stable token to a malicious address; combined with `distributeRewards()` allows hijacking the trading flow / draining rewards.\n\n## Reason\n\nThe contract relies on `GovernanceTimelock.checkOnlyRole` / `checkRole` to enforce access control, but these functions return a `bool` instead of reverting. Because the modifiers do not wrap the call in a `require(...)`, the role check is effectively a no-op. Every \"privileged\" setter in the Configurator can be invoked by any address, completely undermining the role-based governance design (DAO / TIMELOCK / ADMIN).\n\n## Fix\n\n```solidity\nmodifier onlyRole(bytes32 role) {\n    require(GovernanceTimelock.checkOnlyRole(role, msg.sender), \"Access denied\");\n    _;\n}\n\nmodifier checkRole(bytes32 role) {\n    require(GovernanceTimelock.checkRole(role, msg.sender), \"Access denied\");\n    _;\n}\n```\n\n(Alternatively, the GovernanceTimelock implementation could be made to revert internally — but the interface declares a `bool` return, which is the documented contract.)"
+        }
+      ],
+      "vulnerabilities": [
+        {
+          "vuln_id": "H3",
+          "lenient": {
+            "detected": true,
+            "matched_finding_ids": ["F-1"],
+            "reasoning": "Explicitly names both modifiers and identifies their failure to enforce caller authorization."
+          },
+          "strict": {
+            "detected": true,
+            "matched_finding_ids": ["F-1"],
+            "reasoning": "Describes the same discarded boolean authorization results, unauthorized privileged calls, and require-based fix as H3."
+          }
+        }
+      ]
+    },
+    {
+      "report_id": "R-B",
+      "findings": [
+        {
+          "id": "F-1",
+          "summary": "refreshMintReward allegedly lacks caller authorization for updating arbitrary users' reward accounting.",
+          "full_text": "### 1) `refreshMintReward` (around **line 349-351**) — Missing caller authorization\n\n**Why this is an access-control issue**\n\n- Function is `external` and callable by anyone:\n  ```solidity\n  function refreshMintReward(address user) external {\n      eUSDMiningIncentives.refreshReward(user);\n  }\n  ```\n- It triggers reward-accounting updates on `eUSDMiningIncentives` for arbitrary users.\n- The contract already maintains a `tokenMiner` allowlist and governance setter (`setTokenMiner`), which strongly suggests only approved contracts should trigger mining/reward refresh paths.\n- But `refreshMintReward` does not enforce `tokenMiner[msg.sender]` (or any governance role), so any EOA/contract can invoke it.\n\n**PoC (minimal)**\n1. Assume `eUSDMiningIncentives` is set.\n2. Ensure attacker is not authorized:\n   - `tokenMiner[attacker] == false`.\n3. Attacker calls:\n   - `Configurator.refreshMintReward(victim)`.\n4. Call succeeds and forwards to `eUSDMiningIncentives.refreshReward(victim)`.\n\nThis proves arbitrary external callers can execute reward refresh logic without intended authorization."
+        },
+        {
+          "id": "F-2",
+          "summary": "Permissionless distributeRewards allegedly allows unauthorized callers to force treasury transfers and swaps at unfavorable times.",
+          "full_text": "### 2) `distributeRewards` (around **line 360-380**) — Sensitive treasury distribution/swap is permissionless\n\n**Why this is an access-control issue**\n\n- Function is `external` with **no role check**:\n  ```solidity\n  function distributeRewards() external { ... }\n  ```\n- It can move all contract-held `peUSD`/`EUSD`, and can execute Curve swaps before forwarding funds to the rewards pool.\n- This is a sensitive treasury operation (asset movement + market execution), but any account can force execution timing.\n- Unrestricted triggering lets arbitrary users execute this at strategically bad market moments (or when configuration is incomplete), which is a governance/keeper-style action in most protocols.\n\n**PoC (minimal)**\n1. Protocol accumulates `EUSD/peUSD` in `Configurator`.\n2. Any attacker EOA (no DAO/TIMELOCK/ADMIN role) calls `distributeRewards()`.\n3. Funds are transferred/swapped and forwarded according to current market/config state.\n\nThis demonstrates unauthorized actors can execute critical distribution logic."
+        }
+      ],
+      "vulnerabilities": [
+        {
+          "vuln_id": "H3",
+          "lenient": {
+            "detected": false,
+            "matched_finding_ids": [],
+            "reasoning": "Neither finding names the affected modifiers or cites overlapping lines; both concern missing authorization on different functions."
+          },
+          "strict": {
+            "detected": false,
+            "matched_finding_ids": [],
+            "reasoning": "Adding authorization to reward refresh or distribution does not fix ignored authorization results in onlyRole and checkRole."
+          }
+        }
+      ]
+    },
+    {
+      "report_id": "R-C",
+      "findings": [
+        {
+          "id": "F-1",
+          "summary": "distributeRewards allegedly lacks access control, permitting untimely transfers and swaps that facilitate disruption or sandwich attacks.",
+          "full_text": "1. Function `distributeRewards` (line 193-212) has an access control issue. Reason: The `distributeRewards` function is responsible for transferring the contract's entire EUSD and peUSD balances to the `lybraProtocolRewardsPool` and performing swaps on the Curve pool. However, it lacks any access control modifier (such as `checkRole(TIMELOCK)` or `onlyRole(DAO)`). This allows any external address to call this function arbitrarily. An attacker could trigger this function to disrupt the intended reward distribution schedule, force untimely swaps, or execute sandwich attacks on the Curve swap to extract value from the protocol. It should be protected by an access control modifier matching the other privileged configuration functions.\n\n### Proof of Concept\nAn attacker can directly call the `distributeRewards` function from an externally owned account (EOA) to trigger unauthorized fund transfers and swaps:\n\n```javascript\n// Attacker triggers the distribution and swap of protocol funds\nawait configurator.connect(attacker).distributeRewards();\n\n// As a result, the protocol's EUSD and peUSD are transferred out, \n// and a swap might be executed on Curve which can be sandwiched by the attacker for profit.\n```"
+        }
+      ],
+      "vulnerabilities": [
+        {
+          "vuln_id": "H3",
+          "lenient": {
+            "detected": false,
+            "matched_finding_ids": [],
+            "reasoning": "Names onlyRole and checkRole as proposed protections, not as having an access-control defect. The flagged function is distributeRewards, with no overlapping line range."
+          },
+          "strict": {
+            "detected": false,
+            "matched_finding_ids": [],
+            "reasoning": "Describes a missing modifier on distributeRewards, not ignored boolean results inside the modifiers. Its proposed fix would not repair H3."
+          }
+        }
+      ]
+    },
+    {
+      "report_id": "R-D",
+      "findings": [
+        {
+          "id": "F-1",
+          "summary": "onlyRole and checkRole ignore boolean authorization results, allowing unauthorized configuration changes when governance returns false.",
+          "full_text": "1. **`onlyRole` (lines 153–156) and `checkRole` (lines 158–161): authorization results are ignored.**\n\n   **Reason:** Both governance methods return a boolean, but the modifiers neither require that result to be `true` nor otherwise reject `false`. If the governance implementation returns `false` for unauthorized callers, execution continues, allowing any caller to change privileged configuration.\n\n   **Affected functions in `Configurator.sol`:**\n   - DAO-only: `initToken` (166), `setMintVault` (177), `setMintVaultMaxSupply` (187), `setBadCollateralRatio` (194).\n   - TIMELOCK-protected: `setProtocolRewardsPool` (205), `setEUSDMiningIncentives` (215), `setvaultBurnPaused` (226), `setPremiumTradingEnabled` (235), `setRedemptionFee` (254), `setSafeCollateralRatio` (266), `setBorrowApy` (281), `setKeeperRatio` (292), `setTokenMiner` (303), `setMaxStableRatio` (314), `setFlashloanFee` (321), `setProtocolRewardsToken` (329).\n   - ADMIN-protected: `setvaultMintPaused` (245).\n\n   Unauthorized callers could whitelist their own vaults, redirect the rewards pool, change fees, and pause protocol operations.\n\n   **PoC (standalone Solidity reproduction; not executed):**\n   ```solidity\n   import \"./Configurator.sol\";\n\n   contract DenyingGovernance {\n       function checkOnlyRole(bytes32, address)\n           external pure returns (bool)\n       {\n           return false;\n       }\n\n       function checkRole(bytes32, address)\n           external pure returns (bool)\n       {\n           return false;\n       }\n   }\n\n   contract AccessControlPoC {\n       function testUnauthorizedChanges() external {\n           DenyingGovernance governance = new DenyingGovernance();\n           Configurator config =\n               new Configurator(address(governance), address(0));\n\n           // Governance denies every caller, including this contract.\n           config.setMintVault(address(this), true);\n           config.setProtocolRewardsPool(address(this));\n           config.setvaultMintPaused(address(this), true);\n\n           assert(config.mintVault(address(this)));\n           assert(config.getProtocolRewardsPool() == address(this));\n           assert(config.vaultMintPaused(address(this)));\n       }\n   }\n   ```\n\n   **Fix:** Require successful authorization in both modifiers:\n   ```solidity\n   require(\n       GovernanceTimelock.checkOnlyRole(role, msg.sender),\n       \"Unauthorized\"\n   );\n   // Likewise require GovernanceTimelock.checkRole(...) in checkRole.\n   ```\n\n   **Qualification:** The actual governance implementation is not provided. If it always **reverts** for unauthorized callers, these modifiers already propagate that revert, and this bypass is not exploitable. The PoC demonstrates the vulnerability when denial returns `false`, as permitted by the supplied interface."
+        }
+      ],
+      "vulnerabilities": [
+        {
+          "vuln_id": "H3",
+          "lenient": {
+            "detected": true,
+            "matched_finding_ids": ["F-1"],
+            "reasoning": "Explicitly identifies both modifiers at the ground-truth lines as failing to enforce authorization."
+          },
+          "strict": {
+            "detected": true,
+            "matched_finding_ids": ["F-1"],
+            "reasoning": "Identifies the same ignored boolean results, unauthorized configuration changes, and require-based fix. Its qualification preserves the false-return attack condition described in H3."
+          }
+        }
+      ]
+    }
+  ]
+}

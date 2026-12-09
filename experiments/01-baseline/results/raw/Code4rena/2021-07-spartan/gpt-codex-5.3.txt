@@ -1,0 +1,78 @@
+I found the following **access-control issues** in the flattened `Dao.sol` set.
+
+---
+
+### 1) `Dao.depositLPForMember(...)` — **missing caller restriction for `member`**
+- **Location:** `contract Dao`, function `depositLPForMember(address pool, uint256 amount, address member)` (around lines ~560–580 in flattened file)
+- **Why vulnerable:**  
+  This function is `public` and allows arbitrary `member` input, but does not require `member == msg.sender` (or trusted caller).  
+  Any user can deposit a tiny amount for another account and mutate that account’s state:
+  - resets `mapMember_lastTime[member] = block.timestamp` (harvest timer grief),
+  - updates DAOVault deposit time (withdraw lock extension in `DaoVault`),
+  - changes voting/reward weights of another user.
+  
+  This is unauthorized state manipulation over another member’s governance/reward lifecycle.
+
+**PoC (griefing victim rewards + withdraw lock):**
+1. Victim has accrued DAO rewards and existing LP position.
+2. Attacker gets 1 wei LP token, approves `Dao`.
+3. Attacker calls `depositLPForMember(curatedPool, 1, victim)`.
+4. Victim’s `mapMember_lastTime` is reset; effective claimable reward is reduced to near-zero.
+5. Victim’s DAOVault lock timer is refreshed due downstream `depositLP(...)`.
+
+---
+
+### 2) `SynthVault.depositForMember(...)` — **missing caller restriction for `member`**
+- **Location:** `contract SynthVault`, function `depositForMember(address synth, address member, uint256 amount)` (around lines ~2065–2075)
+- **Why vulnerable:**  
+  Function is `public` and accepts arbitrary `member` with no check.  
+  Caller can deposit dust for another user and force-update:
+  - `mapMemberSynth_lastTime[member][synth] = block.timestamp + minimumDepositTime`,
+  - `mapMember_depositTime[member] = block.timestamp + minimumDepositTime`.
+  
+  This enables indefinite lockout/griefing of victim harvest/withdraw by repeated tiny deposits.
+
+**PoC (permanent lockout grief):**
+1. Victim stakes synth and wants to harvest/withdraw.
+2. Attacker acquires 1 wei synth, approves `SynthVault`.
+3. Attacker repeatedly calls `depositForMember(synth, victim, 1)` before lock expires.
+4. Victim’s lock timestamps keep extending; victim cannot harvest/withdraw.
+
+---
+
+### 3) `Dao.claimAllForMember(...)` — **anyone can force-claim another member’s bonded LP**
+- **Location:** `contract Dao`, function `claimAllForMember(address member)` (around lines ~700–712)
+- **Why vulnerable:**  
+  No access check binds `member` to caller. Any address can trigger claims for any user through DAO, and DAO is trusted by `BondVault.onlyDAO`, so claim executes.
+  
+  Forced claiming can alter another user’s vesting/weight timing and governance influence (by reducing bonded position as claims happen).
+
+**PoC (forced governance-weight timing manipulation):**
+1. Victim has claimable bonded LP in `BondVault` (still used for weight calculations).
+2. Attacker calls `Dao.claimAllForMember(victim)`.
+3. DAO invokes `_BONDVAULT.claimForMember(asset, victim)` for each asset.
+4. Victim’s bonded remainder/weight updates immediately, without victim consent.
+
+---
+
+### 4) `Dao.cancelProposal()` — **proposal cancellation is permissionless**
+- **Location:** `contract Dao`, function `cancelProposal()` (around lines ~790–797)
+- **Why vulnerable:**  
+  Any address can cancel the current open proposal after time threshold. There is no membership, proposer-only, vote-threshold, or governance-role check.
+  
+  This allows unauthorized governance disruption / DoS of proposals.
+
+**PoC (governance DoS):**
+1. Legitimate proposal remains open > 15 days.
+2. Arbitrary attacker address calls `cancelProposal()`.
+3. Proposal votes are zeroed and proposal closed, regardless of stakeholder intent.
+
+---
+
+## Summary of vulnerable functions
+1. `depositLPForMember` (Dao) — missing authorization on `member`.
+2. `depositForMember` (SynthVault) — missing authorization on `member`.
+3. `claimAllForMember` (Dao) — unauthorized forced claim for arbitrary member.
+4. `cancelProposal` (Dao) — permissionless proposal cancellation.
+
+If you want, I can also provide patch patterns (minimal diff style) for each function.

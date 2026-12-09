@@ -1,0 +1,52 @@
+### Access Control Findings
+
+1. **Function `swap`** (`src/swappers/ZeroXStargateLPSwapper.sol`, **line 53-80**) has an access control issue.
+
+   **Reason:**  
+   `swap` is `public` and has **no caller restriction** (`onlyOwner`, `onlyBentoBox`, etc.), yet it performs privileged actions using the contract’s own balances/allowances:
+
+   - Withdraws Stargate LP shares from BentoBox on behalf of `address(this)`:
+     ```solidity
+     bentoBox.withdraw(IERC20(address(pool)), address(this), address(this), 0, shareFrom);
+     ```
+   - Redeems LP into underlying.
+   - Executes arbitrary aggregator calldata via:
+     ```solidity
+     zeroXExchangeProxy.call(swapData);
+     ```
+   - Deposits resulting MIM shares to an **attacker-chosen `recipient`**.
+
+   Because any external account can invoke this, an attacker can permissionlessly consume any LP shares/underlying that end up under the swapper and route resulting value to themselves via `recipient`.
+
+---
+
+### Proof of Concept (Attack Flow)
+
+**Prerequisite:** The swapper has non-zero Stargate LP share balance in BentoBox (e.g., accidental transfer, dust, leftover funds).
+
+1. Attacker prepares valid `swapData` for the configured `zeroXExchangeProxy` to swap underlying → MIM.
+2. Attacker calls:
+   ```solidity
+   swap(
+       address(0),                // ignored
+       address(0),                // ignored
+       attacker,                  // recipient controlled by attacker
+       0,                         // shareToMin
+       victimShareAmount,         // shares to pull from swapper’s Bento balance
+       swapData
+   );
+   ```
+3. Contract withdraws LP shares from BentoBox (`from = address(this)`), redeems, swaps, then deposits MIM to BentoBox for `attacker`.
+4. Attacker receives `shareReturned` MIM shares without any authorization check.
+
+---
+
+### Recommendation
+
+Restrict `swap` caller, typically:
+
+- `require(msg.sender == address(bentoBox), "not BentoBox");`  
+  or
+- an explicit trusted caller role (e.g., Cauldron/leverager).
+
+Also consider validating routing/recipient constraints depending on intended architecture.

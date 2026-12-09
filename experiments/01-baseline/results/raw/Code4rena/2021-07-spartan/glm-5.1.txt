@@ -1,0 +1,73 @@
+Based on my analysis of the provided smart contracts, I've identified several access control issues. Here are the most critical ones:
+
+## 1. Pool.sol - `addForMember` (Public without access control)
+
+**Function:** `addForMember(address member)` 
+**Line:** ~183-193
+
+**Reason:** The `addForMember` function is `public` and can be called by anyone. It mints LP tokens to any specified `member` address based on tokens that have been added to the pool. This bypasses the Router contract entirely, allowing attackers to mint LP tokens if tokens exist in the pool from any source (direct transfers, failed transactions, etc.).
+
+**Proof of Concept:**
+```solidity
+// Attacker sends tokens directly to pool, then calls addForMember
+function attack(address pool, address base, address token) external {
+    // Transfer tokens directly to pool
+    iBEP20(base).transfer(pool, 1000e18);
+    iBEP20(token).transfer(pool, 1000e18);
+    // Mint LP tokens to attacker, bypassing Router
+    Pool(pool).addForMember(attackerAddress);
+    // Attacker now owns LP tokens representing pool assets
+}
+```
+
+## 2. Pool.sol - `removeForMember` (Public without access control)
+
+**Function:** `removeForMember(address member)`
+**Line:** ~199-210
+
+**Reason:** The `removeForMember` function is `public` and can be called by anyone. It uses `balanceOf(address(this))` to determine LP units to remove, meaning if LP tokens are in the pool contract for any reason, anyone can call this to extract the underlying assets to any address.
+
+**Proof of Concept:**
+```solidity
+// If LP tokens are in the pool (from failed tx or direct transfer)
+function attack(address pool) external {
+    // Anyone can call removeForMember to extract assets
+    (uint baseOut, uint tokenOut) = Pool(pool).removeForMember(attackerAddress);
+    // Assets transferred to attacker
+}
+```
+
+## 3. Pool.sol - `swapTo` (Public without access control)
+
+**Function:** `swapTo(address token, address member)`
+**Line:** ~219-234
+
+**Reason:** The `swapTo` function is `public` and can be called by anyone. It performs token swaps and sends output to any specified `member` address. This allows direct interaction with the pool bypassing the Router, which could bypass fees, dividend distributions, or other Router-level logic.
+
+## 4. Synth.sol - `realise` (External without access control)
+
+**Function:** `realise(address pool)`
+**Line:** ~155-167
+
+**Reason:** The `realise` function is `external` without any access control. It burns LP tokens from the specified pool when there's a premium (LP value > synth debt). Anyone can call this function at any time, potentially burning LP tokens at unfavorable moments or manipulating the system's economics.
+
+**Proof of Concept:**
+```solidity
+// Attacker calls realise on any pool to burn LP tokens
+function attack(address synth, address pool) external {
+    // Anyone can trigger LP burns from the pool
+    Synth(synth).realise(pool);
+    // LP tokens are burned, reducing total supply
+}
+```
+
+## 5. Synth.sol - `burnSynth` (External without access control)
+
+**Function:** `burnSynth()`
+**Line:** ~143-153
+
+**Reason:** The `burnSynth` function is `external` without access control. It's designed to be called only by pool contracts (using `msg.sender` as the pool address), but anyone can call it directly. While calling it directly would likely cause a division by zero revert (since `mapSynth_LPBalance[msg.sender]` would be 0 for non-pool callers), the missing access control is a design flaw that could be exploited if the contract state is manipulated.
+
+## Summary
+
+The most critical issues are in **Pool.sol** where `addForMember`, `removeForMember`, and `swapTo` are public functions without access control. These should be restricted to only be callable by trusted contracts (like the Router) using a modifier such as `onlyRouter` or by making them `internal`. The **Synth.sol** `realise` function is also critical as it allows anyone to trigger LP token burns from pools.

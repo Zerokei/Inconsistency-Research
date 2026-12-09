@@ -1,0 +1,160 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed the supplied Solidity units and import resolution for authorization across ownership, registries, conversion routing, whitelists, liquidity, tokens, upgrades and bridge reporting. Identified three supported authorization failures.",
+  "findings": [
+    {
+      "id": "AUTH-01",
+      "title": "An obsolete converter can authorize removal of its still-active anchor",
+      "authorization_rule": "Non-owners may remove invalid converters, but may not remove a valid active converter's registry entry.",
+      "rule_basis": "Explicit removal policy at unit_012.sol:150-152. The registry stores anchors rather than converter addresses and resolves their current owners (lines 12-14).",
+      "locations": [
+        {
+          "file": "unit_012.sol",
+          "line": 157,
+          "evidence": "Removal permission checks !isConverterValid(_converter) on the caller-supplied converter."
+        },
+        {
+          "file": "unit_012.sol",
+          "line": 340,
+          "evidence": "Validity means _converter.token().owner() == address(_converter)."
+        },
+        {
+          "file": "unit_012.sol",
+          "line": 473,
+          "evidence": "removeConverterInternal obtains the supplied converter's anchor and removes that anchor and its reserve associations."
+        },
+        {
+          "file": "unit_014.sol",
+          "line": 100,
+          "evidence": "An upgrade transfers the existing anchor to the new converter."
+        }
+      ],
+      "reachable_path": [
+        "A registered converter is successfully upgraded, retaining its anchor and ERC20 reserve configuration.",
+        "Any account calls removeConverter with the old converter.",
+        "The old converter no longer owns the anchor, so the non-owner permission check passes.",
+        "Removal deletes the shared anchor, liquidity-pool entry and reserve associations belonging to the active replacement."
+      ],
+      "preconditions": [
+        "A registered converter has been upgraded.",
+        "The old converter's reserve metadata matches the stored associations; an unchanged ERC20 reserve configuration suffices."
+      ],
+      "impact": "An unprivileged caller can delist an active converter and remove it from registry-based discovery and routing.",
+      "counterevidence_considered": [
+        "Public removal of genuinely invalid entries is explicitly permitted.",
+        "RegistryData restricts writes to the registry, but this path makes the registry perform the unauthorized removal.",
+        "Missing associations would revert atomically; matching associations allow the entire removal to commit."
+      ],
+      "root_cause": "Removal authorization is checked against an obsolete caller-selected converter rather than the current converter controlling the anchor being deleted.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-02",
+      "title": "Fabricated conversion results can spend tokens already held by the network",
+      "authorization_rule": "A public conversion may distribute proceeds from the caller's funded trade, not unrelated network-held tokens.",
+      "rule_basis": "Source-supported inference from the caller-funded conversion contract at unit_001.sol:203-216 and sender-bound input transfers at lines 452-465, reinforced by owner-only recovery of held tokens in unit_040.sol:28-35.",
+      "locations": [
+        {
+          "file": "unit_001.sol",
+          "line": 517,
+          "evidence": "The converter is obtained from the caller-selected anchor's owner."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 403,
+          "evidence": "The legacy change call's returned integer becomes toAmount without checking received target tokens."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 589,
+          "evidence": "Legacy steps always designate the network as beneficiary."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 495,
+          "evidence": "handleTargetToken transfers the reported amount from the network to the requested beneficiary."
+        }
+      ],
+      "reachable_path": [
+        "An attacker supplies a one-hop path using an attacker-controlled anchor and converter that reports itself as legacy.",
+        "handleSourceToken transfers the attacker's source tokens to the network.",
+        "The selected converter's change call returns a fabricated positive target amount without delivering target tokens.",
+        "The fabricated amount satisfies the minimum-return check.",
+        "handleTargetToken pays that amount from the network's existing target-token balance to the attacker."
+      ],
+      "preconditions": [
+        "The network holds a positive balance of the chosen transferable ERC20 target token.",
+        "The attacker controls an anchor and an interface-compatible converter that returns fabricated results.",
+        "The attacker supplies the required source-token balance and allowance."
+      ],
+      "impact": "Public callers can withdraw unrelated network-held ERC20 balances, including tokens awaiting owner recovery.",
+      "counterevidence_considered": [
+        "The input transfer is sender-bound, but does not establish receipt of the claimed output.",
+        "Caller-selected converters support legitimate public routing; that delegation does not authorize spending unrelated balances.",
+        "Reentrancy protection does not prevent this sequential path.",
+        "Insufficient network balances cause rollback; the finding is conditional on existing balances, not an assertion about deployment holdings."
+      ],
+      "root_cause": "The network treats an untrusted converter's return value as proof of received proceeds and pays it from pooled custody without receipt accounting.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-03",
+      "title": "Affiliate routing substitutes the network for the final beneficiary's whitelist check",
+      "authorization_rule": "When a conversion whitelist is configured, both the trader and the conversion-result beneficiary must be whitelisted.",
+      "rule_basis": "Explicit policy and enforcement at unit_010.sol:457-460; unit_001.sol:212 identifies the beneficiary as the account receiving the conversion result.",
+      "locations": [
+        {
+          "file": "unit_010.sol",
+          "line": 458,
+          "evidence": "The converter checks conversionWhitelist.isWhitelisted(_trader) and conversionWhitelist.isWhitelisted(_beneficiary)."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 521,
+          "evidence": "A requested affiliate fee is processed on a BNT-targeting step."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 575,
+          "evidence": "When processing an affiliate fee, the step beneficiary is replaced with this."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 495,
+          "evidence": "The network subsequently transfers the remaining result to the original beneficiary without a whitelist check."
+        }
+      ],
+      "reachable_path": [
+        "A whitelisted trader requests a one-hop conversion to BNT with a valid affiliate fee and an unwhitelisted final beneficiary.",
+        "Affiliate processing makes the network the converter-facing beneficiary.",
+        "The converter checks the trader and network addresses, not the final recipient.",
+        "The network pays the affiliate and transfers the remaining BNT to the unwhitelisted beneficiary."
+      ],
+      "preconditions": [
+        "The converter has a nonzero conversion whitelist.",
+        "The trader and network are whitelisted, but the final beneficiary is not.",
+        "The conversion targets the registered BNT token and requests a permitted affiliate fee.",
+        "Funding, liquidity and minimum-return requirements are satisfied."
+      ],
+      "impact": "An unwhitelisted account can receive the direct result of a conversion that would reject that same beneficiary without affiliate routing.",
+      "counterevidence_considered": [
+        "The trader remains checked and cannot bypass its own whitelist requirement.",
+        "Temporary network custody is legitimate for fee processing, but no later check covers the final beneficiary.",
+        "Tokens may be transferable after conversion; this finding concerns the explicit conversion-beneficiary restriction, not a general token-transfer restriction."
+      ],
+      "root_cause": "Routing replaces the policy-relevant final beneficiary with an intermediary, and authorization is not preserved through final settlement.",
+      "confidence": "medium"
+    }
+  ],
+  "uncertainties": [
+    "XTransferRerouter only emits requests; downstream authentication and whether those requests cause rerouting are not supplied.",
+    "BancorXUpgrader, legacy converter implementations and external integrations are not supplied; their internal authorization cannot be assessed.",
+    "BancorX keys reports by transaction ID without a blockchain namespace. Whether IDs can legitimately collide across supported chains is unspecified.",
+    "Converter upgrades do not copy conversionWhitelist. The supplied evidence does not clearly establish a preservation requirement narrower than the owner's explicit power to disable that whitelist."
+  ],
+  "coverage_limits": [
+    "Static source review only; no tools, compilation or execution tests were used.",
+    "No deployed balances, registry mappings, whitelist memberships or reporter configuration were assumed. Finding preconditions are conditional.",
+    "The review targets authorization, not exhaustive arithmetic, pricing, availability or token-compatibility correctness."
+  ]
+}

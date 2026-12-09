@@ -1,0 +1,72 @@
+Analyzing the StakedUSDe contract for access control issues:
+
+## Key roles and their intended access:
+- `DEFAULT_ADMIN_ROLE`: admin, can rescue tokens, redistribute locked amounts, manage roles
+- `REWARDER_ROLE`: can transfer in rewards
+- `BLACKLIST_MANAGER_ROLE`: can blacklist/unblacklist
+- `SOFT_RESTRICTED_STAKER_ROLE`: cannot stake
+- `FULL_RESTRICTED_STAKER_ROLE`: cannot transfer/stake/unstake
+
+## Analysis of functions:
+
+### `acceptAdmin()` in `SingleAdminAccessControl`
+```solidity
+function acceptAdmin() external {
+    if (msg.sender != _pendingDefaultAdmin) revert NotPendingAdmin();
+    _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);
+}
+```
+This checks `_pendingDefaultAdmin`. However, **`_pendingDefaultAdmin` is never reset/cleared after being used in `transferAdmin`** in a separate flow. Wait — looking at `_grantRole`, it does `delete _pendingDefaultAdmin;` after granting. 
+
+But there's still an issue: if `_pendingDefaultAdmin` is never set (default = address(0)) and someone calls `acceptAdmin()` from `address(0)`... Not exploitable directly, but the design lacks initial check that `_pendingDefaultAdmin != address(0)`.
+
+### `addToBlacklist` / `removeFromBlacklist`
+These are restricted to `BLACKLIST_MANAGER_ROLE`. The natspec says "Allows the owner (DEFAULT_ADMIN_ROLE) and blacklist managers" but only the blacklist manager role is enforced. The admin would have to grant themselves the role first. This is a documentation mismatch but not a security issue per se.
+
+### `removeFromBlacklist` issue
+A more serious issue: `removeFromBlacklist` allows a `BLACKLIST_MANAGER_ROLE` to remove **any role** including `FULL_RESTRICTED_STAKER_ROLE`. This is intended. But `addToBlacklist` lets the manager add `FULL_RESTRICTED_STAKER_ROLE`, which when combined with `redistributeLockedAmount` (admin only), gives admin power to seize funds. This is by design.
+
+### Critical issue: `BLACKLIST_MANAGER_ROLE` admin
+`BLACKLIST_MANAGER_ROLE` admin defaults to `DEFAULT_ADMIN_ROLE`. The blacklist manager can blacklist any non-owner address — this is by design.
+
+### Looking more carefully at `redistributeLockedAmount`:
+```solidity
+function redistributeLockedAmount(address from, address to) external onlyRole(DEFAULT_ADMIN_ROLE) {
+    if (hasRole(FULL_RESTRICTED_STAKER_ROLE, from) && !hasRole(FULL_RESTRICTED_STAKER_ROLE, to)) {
+```
+Properly restricted.
+
+### `acceptAdmin` access control issue:
+```solidity
+function acceptAdmin() external {
+    if (msg.sender != _pendingDefaultAdmin) revert NotPendingAdmin();
+    _grantRole(DEFAULT_ADMIN_ROLE, msg.sender);
+}
+```
+After admin transfer completes via `_grantRole` (which deletes `_pendingDefaultAdmin`), the `_pendingDefaultAdmin` becomes `address(0)`. If admin calls `transferAdmin(newAdmin)` and later wants to cancel — there's no cancel function. Not strictly access control.
+
+## Main Findings:
+
+**1. Function `renounceRole` (in StakedUSDe, line ~257):** Reverts entirely with `OperationNotAllowed`. This means the admin cannot renounce, but more importantly, **users with restricted roles cannot renounce them either** — though they shouldn't be able to anyway. Not an access control bug per se.
+
+**2. Function `acceptAdmin` (SingleAdminAccessControl):** Missing check that `_pendingDefaultAdmin != address(0)`. After a successful admin transfer, `_pendingDefaultAdmin` is deleted (set to `address(0)`). If by any storage path `_pendingDefaultAdmin` were `address(0)`, calling from `address(0)` is impossible normally. Low severity.
+
+**3. Function `transferInRewards` (line ~199-208):** The check `if (getUnvestedAmount() > 0) revert StillVesting();` followed by `uint256 newVestingAmount = amount + getUnvestedAmount();` — the second call always returns 0. Not access control, but a logic redundancy.
+
+## Most notable access control issue:
+
+**Function `addToBlacklist` and `removeFromBlacklist` (lines for addToBlacklist ~219-225 and removeFromBlacklist ~231-237):**
+
+The natspec states "Allows the owner (DEFAULT_ADMIN_ROLE) and blacklist managers to blacklist addresses", but the modifier `onlyRole(BLACKLIST_MANAGER_ROLE)` only allows BLACKLIST_MANAGER_ROLE holders. The DEFAULT_ADMIN_ROLE owner cannot directly blacklist addresses unless they grant themselves the BLACKLIST_MANAGER_ROLE first. This is a documentation/intent mismatch with the access control implementation.
+
+**Function `removeFromBlacklist` (line ~231-237):** A `BLACKLIST_MANAGER_ROLE` holder can remove any address (including ones blacklisted by another manager or the admin) from `FULL_RESTRICTED_STAKER_ROLE`. Combined with the fact that the admin role is required to redistribute funds, but a rogue blacklist manager could un-blacklist a malicious address before redistribution can occur — defeating the protection mechanism.
+
+## Output:
+
+1. **Function `addToBlacklist` (lines ~219-225) and `removeFromBlacklist` (lines ~231-237) have access control issues.** Reason: According to the NatSpec documentation, both DEFAULT_ADMIN_ROLE and BLACKLIST_MANAGER_ROLE should be able to call these functions. However, the implementation only checks `onlyRole(BLACKLIST_MANAGER_ROLE)`. The DEFAULT_ADMIN_ROLE holder cannot call these functions directly without first granting itself the BLACKLIST_MANAGER_ROLE. This is a mismatch between documented intent and enforced access control.
+
+2. **Function `acceptAdmin` (in `SingleAdminAccessControl`) has a minor access control issue.** Reason: It does not verify that `_pendingDefaultAdmin != address(0)` before checking `msg.sender == _pendingDefaultAdmin`. If `_pendingDefaultAdmin` was never set (default zero), the check still works since `msg.sender` cannot be `address(0)` from an EOA, but it's defensive practice missing. Additionally, there is no way for the current admin to cancel a pending admin transfer once initiated, leaving any pending admin perpetually able to claim admin status.
+
+3. **Function `renounceRole(bytes32, address)` (overridden in StakedUSDe, last function):** Reverts unconditionally with `OperationNotAllowed`. While intended to prevent renouncing, this also overrides the `notAdmin(role)` modifier check from `SingleAdminAccessControl.renounceRole`. This means even legitimate role holders (e.g., a compromised REWARDER_ROLE) cannot self-renounce their role for security purposes — they must rely on the admin to revoke. Not strictly an access control bypass, but a hardening issue that limits role recovery.
+
+The most concrete documented-vs-implemented access control issue is item #1: the contract documentation says `DEFAULT_ADMIN_ROLE` can blacklist/unblacklist directly, but the code requires `BLACKLIST_MANAGER_ROLE`.

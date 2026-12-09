@@ -1,0 +1,69 @@
+After reviewing the project, the meaningful **access control issues** are in `P404Token.sol` (same logic also appears in `MainContractFlattened.sol`).
+
+### 1) `_update` (approx. lines 116–143) — **missing authorization before NFT burn/mint transform**
+**Vulnerable path:** inherited ERC20 `transfer()` → overridden `_update()`.
+
+**Why this is an access control issue:**
+- For `value < 30001`, contract treats `value` as NFT `tokenId`.
+- In `_update`, when `to == address(this)` or `to == erc721`, it calls `transform(value)` **without checking** that caller owns/is authorized for that NFT.
+- `transform(tokenId)` → `_erc721ToErc20(tokenId)` calls `IERC721Burnable(erc721).burn(tokenId)` and then `_mint(msg.sender, ...)`.
+- So a caller can trigger NFT burn + ERC20 mint to themselves if the P404 contract is approved on that NFT (common in this design).
+
+**PoC (conceptual):**
+1. Victim approves `P404Token` as operator on ERC721 (needed for normal UX in this architecture).
+2. Attacker calls:
+   ```solidity
+   p404.transfer(address(p404), victimTokenId); // victimTokenId < 30001
+   ```
+3. `_update` calls `transform(victimTokenId)` with no auth check.
+4. NFT `victimTokenId` is burned by P404, attacker receives ERC20 transform amount.
+
+---
+
+### 2) `approve(address spender, uint256 tokenIdOrValue)` (approx. lines 148–157) — **anyone can set ERC721 approval on behalf of P404 contract**
+**Why this is an access control issue:**
+- In NFT branch (`tokenIdOrValue < 30001`), function does:
+  ```solidity
+  IERC721(erc721).approve(spender, tokenIdOrValue);
+  ```
+- Call is made **from P404 contract address** to ERC721.
+- There is no restriction (`onlyOwner`, etc.) on who may invoke this branch.
+- If P404 contract owns an NFT (e.g., accidentally sent), any user can approve themselves and steal it.
+
+**PoC:**
+1. Someone sends NFT `#X` directly to `P404Token` contract.
+2. Attacker calls:
+   ```solidity
+   p404.approve(attacker, X);
+   ```
+3. Attacker then calls ERC721:
+   ```solidity
+   erc721.transferFrom(address(p404), attacker, X);
+   ```
+
+---
+
+### 3) `setApproveForAll(address operator, bool approved)` (approx. lines 159–162) — **anyone can grant operator rights for all P404-owned NFTs**
+**Why this is an access control issue:**
+- Function directly calls:
+  ```solidity
+  IERC721(erc721).setApprovalForAll(operator, approved);
+  ```
+- Executed as P404 contract, with no caller restriction.
+- Any external caller can set global operator approvals for all NFTs owned by P404.
+
+**PoC:**
+1. P404 holds one or more NFTs.
+2. Attacker calls:
+   ```solidity
+   p404.setApproveForAll(attacker, true);
+   ```
+3. Attacker drains all P404-owned NFTs via ERC721 `transferFrom`.
+
+---
+
+## Summary of vulnerable functions
+1. **`_update`** (`P404Token.sol`, ~116–143): missing auth check before `transform()` on tokenId path.  
+2. **`approve`** (`P404Token.sol`, ~148–157): unrestricted ERC721 approve as contract owner context.  
+3. **`setApproveForAll`** (`P404Token.sol`, ~159–162): unrestricted global operator approval as contract owner context.
+

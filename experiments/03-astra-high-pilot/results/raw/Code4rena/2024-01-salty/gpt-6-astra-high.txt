@@ -1,0 +1,39 @@
+1. **`step11()` — unrestricted vesting release can permanently strand team tokens.**  
+   **Location:** Lines 203–211 of the `// src/Upkeep.sol` section, counting that marker as line 1.
+
+   **Reason:** `step11()` correctly uses `onlySameContract`, but the team’s `VestingWallet.release(address)` is callable by anyone. An attacker can release vested SALT directly into Upkeep, bypassing the forwarding operation.
+
+   Subsequently, `step11()` transfers only the *currently releasable* amount, excluding tokens already released into Upkeep. Previously released tokens therefore remain stranded, with no recovery function in the supplied contract.
+
+   This is an **access-control integration issue**, not a bypass of `onlySameContract`; permissionless release is normally safe for a vesting wallet, but this integration incorrectly assumes exclusive control over releases.
+
+   **PoC — Foundry test fragment, not executed:** Assumes a configured deployment with funded, fully vested team tokens.
+
+   ```solidity
+   VestingWallet vesting = exchangeConfig.teamVestingWallet();
+   assertEq(vesting.beneficiary(), address(upkeep));
+
+   vm.warp(vesting.start() + vesting.duration() + 1);
+
+   uint256 amount = vesting.releasable(address(salt));
+   assertGt(amount, 0);
+
+   uint256 upkeepBefore = salt.balanceOf(address(upkeep));
+   address team = exchangeConfig.managedTeamWallet().mainWallet();
+   uint256 teamBefore = salt.balanceOf(team);
+
+   // Unprivileged caller releases tokens outside the upkeep workflow.
+   vm.prank(attacker);
+   vesting.release(address(salt));
+
+   // Simulate performUpkeep's legitimate external self-call.
+   vm.prank(address(upkeep));
+   upkeep.step11();
+
+   assertEq(salt.balanceOf(team), teamBefore);
+   assertEq(salt.balanceOf(address(upkeep)), upkeepBefore + amount);
+   ```
+
+   **Fix:** Make forwarding account for previously released SALT, or use a dedicated team vesting implementation restricting release to Upkeep.
+
+No additional access-control issues are established from the supplied implementations. `performUpkeep()` is intentionally permissionless, and all individual steps enforce self-call authorization.

@@ -1,0 +1,54 @@
+I found **1 access-control vulnerability** in the project’s custom contracts.
+
+---
+
+### 1) `deposit` in `contracts/RewardsHypervisor.sol` (around **line 41-65**, specifically EOA path at **line 61**)
+
+**Vulnerable code path**
+```solidity
+function deposit(uint256 visrDeposit, address payable from, address to) external returns (uint256 shares) {
+    ...
+    if(isContract(from)) {
+      require(IVisor(from).owner() == msg.sender); 
+      IVisor(from).delegatedTransferERC20(address(visr), address(this), visrDeposit);
+    }
+    else {
+      visr.safeTransferFrom(from, address(this), visrDeposit);
+    }
+
+    vvisr.mint(to, shares);
+}
+```
+
+**Reason (access control issue):**  
+For non-contract `from` (EOA), there is **no authorization check** that `msg.sender == from`.  
+So any caller can choose an arbitrary EOA as `from`, and if that EOA has approved the Hypervisor, the contract will pull tokens from that victim and mint shares to attacker-controlled `to`.
+
+This is a classic missing access control on “who can spend `from` funds via contract-held allowance”.
+
+---
+
+## Proof of Concept (attack flow)
+
+1. Victim has VISR and approves Hypervisor (common UX: unlimited approve).
+2. Attacker calls:
+   - `deposit(100e18, victimEOA, attackerEOA)`
+3. In `deposit`:
+   - EOA branch is taken (`isContract(victimEOA) == false`)
+   - `visr.safeTransferFrom(victimEOA, hypervisor, 100e18)` succeeds due victim approval
+   - `vvisr.mint(attackerEOA, shares)` gives attacker shares
+4. Attacker redeems:
+   - `withdraw(shares, attackerEOA, attackerEOA)`
+   - receives VISR, burning attacker shares
+
+**Impact:** Unauthorized theft of any approved victim funds.
+
+---
+
+### Recommended fix
+In `deposit`, enforce caller authorization for EOA source:
+```solidity
+require(from == msg.sender, "not authorized source");
+```
+(or robust signed authorization / permit-based flow).  
+If contract-wallet support is needed, use a consistent authorization interface for contract accounts, but do not leave EOAs unrestricted.

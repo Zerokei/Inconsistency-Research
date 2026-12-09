@@ -1,0 +1,69 @@
+I found **2 concrete access control vulnerabilities** in the project contracts.
+
+---
+
+### 1) `claimRewardsFromVaultToPortfolioVault` is publicly callable and transfers arbitrary tokens to caller  
+**File:** `contracts/interfaces/AbstractVaultV2.sol`  
+**Function:** `claimRewardsFromVaultToPortfolioVault`  
+**Lines:** ~139-151
+
+**Why vulnerable (access control):**
+- Function is `public` and has **no modifier** (`onlyOwner`, `onlyPortfolio`, etc.).
+- It loops over user-supplied `claimableRewards` and does:
+  ```solidity
+  SafeERC20.safeTransfer(IERC20(claimableRewards[i].token), msg.sender, claimableRewards[i].amount);
+  ```
+- This lets **any external caller** request transfer of arbitrary token/amount from the vault to themselves.
+
+**Impact:**  
+Unauthorized draining of reward tokens (and potentially any ERC20 held by vault).
+
+**PoC:**
+1. Assume vault currently holds APX rewards (or any ERC20) balance `B`.
+2. Attacker calls:
+   ```solidity
+   IFeeDistribution.RewardData[] memory arr = new IFeeDistribution.RewardData[](1);
+   arr[0] = IFeeDistribution.RewardData({ token: APX, amount: B });
+   vault.claimRewardsFromVaultToPortfolioVault(arr);
+   ```
+3. Vault transfers `B` APX to attacker (`msg.sender`) without permission checks.
+
+---
+
+### 2) `_swap` is publicly callable and allows arbitrary spend of portfolio-held tokens via aggregator  
+**File:** `contracts/BasePortfolioV2.sol`  
+**Function:** `_swap`  
+**Lines:** ~411-429
+
+**Why vulnerable (access control):**
+- Function is `public` (not internal/private) and has **no access restriction**.
+- It approves aggregator for **entire token balance** of the contract:
+  ```solidity
+  SafeERC20.forceApprove(tokenForSwap, oneInchAggregatorAddress, tokenForSwap.balanceOf(address(this)));
+  ```
+- Then performs arbitrary low-level call with attacker-provided calldata:
+  ```solidity
+  (bool succ, bytes memory data) = address(oneInchAggregatorAddress).call(aggregatorData);
+  ```
+- Any user can trigger swaps using portfolio assets, with calldata controlling receiver/path in aggregator call.
+
+**Impact:**  
+Unauthorized users can execute swaps using contract funds and potentially route outputs to attacker-controlled receiver.
+
+**PoC (practical):**
+1. Portfolio has USDC balance from deposits.
+2. Attacker crafts `aggregatorData` for configured aggregator route where source is portfolio and destination is attacker.
+3. Attacker calls:
+   ```solidity
+   portfolio._swap(IERC20(USDC), aggregatorData);
+   ```
+4. Because `_swap` pre-approves full balance and executes arbitrary calldata, portfolio USDC can be moved/swapped out without authorization.
+
+---
+
+## Summary of vulnerable functions
+1. **`claimRewardsFromVaultToPortfolioVault`** (`contracts/interfaces/AbstractVaultV2.sol`, ~139-151)  
+   - Missing caller restriction; arbitrary token transfers to `msg.sender`.
+
+2. **`_swap`** (`contracts/BasePortfolioV2.sol`, ~411-429)  
+   - Public unrestricted swap executor with full-balance approvals and arbitrary calldata execution.

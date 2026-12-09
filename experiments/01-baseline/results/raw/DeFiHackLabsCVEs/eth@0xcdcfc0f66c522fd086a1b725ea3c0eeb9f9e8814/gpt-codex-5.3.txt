@@ -1,0 +1,56 @@
+I found **one critical access-control issue** (duplicated in both files because `MainContractFlattened.sol` contains the same code).
+
+### 1) `setOwner` — **missing authorization**
+- **File:** `AURA.sol`
+- **Function:** `setOwner(address _owner)`
+- **Lines:** **27–30**
+- (Same issue in `MainContractFlattened.sol` at the corresponding `setOwner` function.)
+
+#### Why this is vulnerable
+`setOwner` changes the privileged `owner` variable but has **no `onlyOwner` check**.  
+So **any external account** can call it and take ownership.
+
+This breaks all owner-gated controls:
+- `unlockToken()` (line 139)
+- `uploadBalances(...)` (line 144)
+- `lockBalances()` (line 153)
+
+An attacker can therefore seize admin rights and perform privileged actions (or grief by setting owner to `0x0` and/or permanently locking distribution flow).
+
+---
+
+## Proof of Concept (PoC)
+
+Assume:
+- Deployer/legit admin = `0xAdmin`
+- Attacker = `0xBad`
+
+1. Contract deployed by `0xAdmin` (`owner = 0xAdmin`).
+2. `0xBad` calls:
+   ```solidity
+   setOwner(0xBad)
+   ```
+   Succeeds (no access restriction).
+3. Now `owner == 0xBad`.
+4. `0xBad` can call privileged functions:
+   - `unlockToken()`
+   - `lockBalances()`
+   - `uploadBalances(...)` (subject to token-balance arithmetic constraints)
+5. Optional grief:
+   ```solidity
+   setOwner(0x0000000000000000000000000000000000000000)
+   ```
+   making owner-only administration unusable.
+
+---
+
+### Recommendation
+Add strict access control:
+```solidity
+function setOwner(address _owner) public onlyOwner returns (bool success) {
+    require(_owner != address(0));
+    owner = _owner;
+    return true;
+}
+```
+(Prefer a 2-step ownership transfer pattern for safety.)

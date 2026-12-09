@@ -1,0 +1,50 @@
+Analyzing the contracts for access control issues:
+
+## Findings
+
+### 1. `assignFees()` in `NFTXVaultFactoryUpgradeable` (lines ~~around the function definition~~)
+
+```solidity
+function assignFees() public {
+    require(factoryMintFee == 0 && factoryTargetRedeemFee == 0, "Assigned");
+    factoryMintFee = uint64(0.1 ether);
+    ...
+}
+```
+
+**Reason**: This function modifies critical fee state variables (`factoryMintFee`, `factoryRandomRedeemFee`, `factoryTargetRedeemFee`, `factoryRandomSwapFee`, `factoryTargetSwapFee`) but has no access control modifier. While there's a check that the fees are currently zero (`require(factoryMintFee == 0 && factoryTargetRedeemFee == 0, "Assigned")`), this is a one-time race condition. Anyone can front-run the owner and call this function to set the default fee values. This is mitigated by the fact that calling it sets the same default values, but the function should still be `onlyOwner` to be consistent with `setFactoryFees()`. Compare with `setFactoryFees()` which is properly protected with `onlyOwner`.
+
+### 2. `assignDefaultFeatures()` in `NFTXVaultUpgradeable`
+
+```solidity
+function assignDefaultFeatures() external {
+    require(msg.sender == 0xDEA9196Dcdd2173D6E369c2AcC0faCc83fD9346a, "Not dev");
+    enableRandomSwap = enableRandomRedeem;
+    enableTargetSwap = enableTargetRedeem;
+    ...
+}
+```
+
+**Reason**: While restricted, this hardcodes a developer address (not the owner or manager). This is a centralization/access control concern - the hardcoded address is not part of the normal access control hierarchy (`owner` or `manager`). However, this is technically protected.
+
+### 3. `finalizeVault()` in `NFTXVaultUpgradeable`
+
+```solidity
+function finalizeVault() external override virtual {
+    setManager(address(0));
+}
+```
+
+**Reason**: This function calls `setManager(address(0))`, which internally calls `onlyPrivileged()`. So while it appears unprotected, the `setManager()` function itself enforces access control via `onlyPrivileged()`. This is properly secured through the inner call.
+
+## Primary Vulnerability
+
+**Function `assignFees()` (NFTXVaultFactoryUpgradeable)** — has access control issue.
+
+**Reason**: The function modifies critical protocol fee state variables without any access control (no `onlyOwner` modifier). Although the `require(factoryMintFee == 0 && factoryTargetRedeemFee == 0, "Assigned")` check prevents the function from being called more than once, any attacker can call it before the owner does, executing administrative state changes. The function should be protected with `onlyOwner`, matching the pattern in `setFactoryFees()`. While the impact is limited (it only sets predefined values), it bypasses the owner-only access control pattern used elsewhere in the contract.
+
+**PoC**:
+```solidity
+// Any external account
+factory.assignFees(); // Succeeds without being owner
+```

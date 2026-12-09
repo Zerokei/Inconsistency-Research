@@ -1,0 +1,69 @@
+# Access Control Analysis
+
+After analyzing the contracts, I found the following access control issues:
+
+## Issue 1: `Owned.owned()` - Constructor Misnamed (Critical)
+
+**Location:** `Owned` contract, line ~10 (both files)
+
+```solidity
+contract Owned {
+    address public owner;
+
+    function owned() public {       // <-- lowercase, NOT a constructor
+        owner = msg.sender;
+    }
+    ...
+}
+```
+
+**Reason:** In Solidity 0.4.x, a constructor must have **the exact same name as the contract** (case-sensitive). The contract is named `Owned` (capital O), but the function is named `owned` (lowercase o). This means `owned()` is **not** a constructor — it is a regular public function. As a consequence:
+
+1. `owner` is never initialized when `Owned` is deployed/inherited (it remains `0x0`).
+2. Worse, `owned()` is a public function with **no access control**, so **any external account can call `owned()` and set themselves as `owner`**, gaining full ownership rights.
+
+In `RobotBTC`, the constructor only initializes `TokenERC20`, never sets the owner. After deployment, anyone can:
+- Call `owned()` → become owner
+- Then call `mintToken()`, `freezeAccount()`, `setPrices()`, `setExchange()`, `transferOwnership()`.
+
+### Proof of Concept
+
+```solidity
+// Attacker (any EOA) executes:
+RobotBTC token = RobotBTC(deployedAddress);
+token.owned();                       // attacker becomes owner (no check)
+token.mintToken(attacker, 1e30);     // mint unlimited tokens to themselves
+token.freezeAccount(victim, true);   // freeze any account
+token.setExchange(true);
+token.transferOwnership(attacker);   // permanent takeover
+```
+
+This single misnaming completely breaks the access control of every `onlyOwner` function in `RobotBTC` (`mintToken`, `freezeAccount`, `setPrices`, `setExchange`, `transferOwnership`).
+
+---
+
+## Issue 2: `transferOwnership` chain becomes attacker-controlled
+
+**Location:** `Owned.transferOwnership` (line ~18)
+
+While `transferOwnership` itself has the `onlyOwner` modifier, because of Issue #1 the `owner` is `0x0` at deployment, and any caller can become owner via `owned()`. So this function is effectively unrestricted as well.
+
+---
+
+## Summary
+
+| Function | Line | Problem |
+|---|---|---|
+| `Owned.owned()` | ~10 | Intended as constructor but misnamed; becomes a public unrestricted setter for `owner`. Anyone can claim ownership of `RobotBTC`. |
+
+### Recommended Fix
+
+Rename the constructor to match the contract name (or use the `constructor` keyword in newer Solidity):
+
+```solidity
+function Owned() public {           // Capital O matches contract name
+    owner = msg.sender;
+}
+```
+
+This is the same class of bug that affected the well-known *Rubixi* contract, where a renamed/forgotten constructor allowed anyone to take over ownership.

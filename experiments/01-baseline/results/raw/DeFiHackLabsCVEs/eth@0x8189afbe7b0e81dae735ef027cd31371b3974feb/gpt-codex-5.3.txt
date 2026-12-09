@@ -1,0 +1,54 @@
+After reviewing the provided codebase, the only custom contract with meaningful access-control surface is `contracts/Bean.sol` (same logic appears in `MainContractFlattened.sol`).
+
+## Access Control Findings
+
+### 1) `claim` — missing signature replay authorization check  
+**Function:** `claim`  
+**Lines:** `49-94` (specifically around `91`, where `signatureClaimed[_signature] = true;` is set)  
+**Issue type:** Missing authorization/replay check on signed permission
+
+**Reason:**  
+The function stores `signatureClaimed[_signature] = true`, but never enforces:
+```solidity
+require(!signatureClaimed[_signature], ...);
+```
+So a valid signed claim can be reused repeatedly by the same caller (or anyone for whom the signature is valid) until expiry, draining contract-held tokens.
+
+---
+
+### 2) `claim` — missing per-NFT one-time authorization check  
+**Function:** `claim`  
+**Lines:** `49-94` (specifically around `87`, where `tokenClaimed[contractAddr][tokenId] = true;` is set)  
+**Issue type:** Missing access restriction for already-used NFTs
+
+**Reason:**  
+The contract records `tokenClaimed[contractAddr][tokenId] = true` but never checks:
+```solidity
+require(!tokenClaimed[contractAddr][tokenId], ...);
+```
+Thus, the same NFT token ID can be used again for future claims (with same or new signatures), bypassing intended one-time claim gating suggested by the storage design.
+
+---
+
+## Proof of Concept (replay exploit)
+
+### Scenario
+1. Attacker owns whitelisted NFT token ID `#1`.
+2. `signatureManager` signs payload for attacker:
+   - `_contracts = [NFT]`
+   - `_amounts = [1]`
+   - `_tokenIds = [1]`
+   - `_claimAmount = 100e18`
+   - `_endTime = future`
+3. Attacker calls `claim(...)` once → receives `100e18`.
+4. Attacker calls `claim(...)` again with exact same parameters/signature before `_endTime` → receives another `100e18`.
+
+### Why it works
+- No `require(!signatureClaimed[_signature])`
+- No `require(!tokenClaimed[NFT][1])`
+
+So authorization is not consumed despite state variables implying it should be.
+
+---
+
+If you want, I can also provide a minimal patch diff with exact `require` lines to add and where to place them safely.

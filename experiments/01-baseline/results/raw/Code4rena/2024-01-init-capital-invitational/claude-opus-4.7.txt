@@ -1,0 +1,60 @@
+Looking at this contract, I need to analyze access controls on functions that modify state or invoke privileged operations.
+
+## Analysis
+
+**State variables to protect:**
+- `swapHelper` - the helper used for swaps (set in initializer)
+- `__quoteAssets` - protected by `onlyGovernor` via `setQuoteAsset`
+- `__orders`, `__marginPositions` - position-specific data
+- `initPosIds`, `lastPosIds` - mapping from user pos id to init pos id
+
+**Function-level analysis:**
+
+1. **`initialize(address _swapHelper)`** - Uses `initializer` modifier, so can only be called once. OK.
+
+2. **`updateOrder`** (around line 530) - Let me look closer:
+```solidity
+function updateOrder(uint _posId, uint _orderId, uint _triggerPrice_e36, address _tokenOut, uint _limitPrice_e36, uint _collAmt) external {
+    _require(_collAmt != 0, Errors.ZERO_VALUE);
+    Order storage order = __orders[_orderId];
+    _require(order.status == OrderStatus.Active, Errors.INVALID_INPUT);
+    uint initPosId = initPosIds[msg.sender][_posId];
+    _require(initPosId != 0, Errors.POSITION_NOT_FOUND);
+    MarginPos memory marginPos = __marginPositions[initPosId];
+    uint collAmt = IPosManager(POS_MANAGER).getCollAmt(initPosId, marginPos.collPool);
+    _require(_collAmt <= collAmt, Errors.INPUT_TOO_HIGH);
+
+    order.triggerPrice_e36 = _triggerPrice_e36;
+    order.limitPrice_e36 = _limitPrice_e36;
+    order.collAmt = _collAmt;
+    order.tokenOut = _tokenOut;
+    ...
+}
+```
+
+**Critical bug**: The function checks that `msg.sender` has a position with `_posId` mapping to a valid `initPosId`, but it does NOT verify that `order.initPosId == initPosId`. This means:
+
+- Any user who has any open margin position can call `updateOrder` with any `_orderId` belonging to ANY other user.
+- They can change `tokenOut`, `triggerPrice_e36`, `limitPrice_e36`, and `collAmt` on someone else's order.
+- Notably, they can change `tokenOut` to a worthless token, and when `fillOrder` executes, the original `recipient` receives that worthless token while the order owner's collateral gets liquidated.
+
+Compare with `cancelOrder` which correctly checks: `_require(order.initPosId == initPosId, Errors.INVALID_INPUT);`
+
+## Proof of Concept
+
+1. Alice opens margin position `posIdA=1` → `initPosId=100`, creates order `orderId=5` with `tokenOut=USDC`, `recipient=Alice`.
+2. Bob opens any margin position `posIdB=1` → `initPosId=200` (Bob's own, valid).
+3. Bob calls `updateOrder(_posId=1, _orderId=5, _triggerPrice_e36=<easily triggerable>, _tokenOut=<scam token>, _limitPrice_e36=<favorable to Bob>, _collAmt=<Alice's coll>)`.
+   - `initPosIds[Bob][1] = 200 != 0` ✓ passes
+   - `_collAmt <= collAmt` check uses Bob's marginPos collPool, not Alice's. If Bob has enough collateral in his own pool, the check passes. Note: the function uses `marginPos` derived from Bob's `initPosId`, not from `order.initPosId`, so the validation is meaningless for the actual order.
+4. Bob then calls `fillOrder(5)` with manipulated favorable parameters, draining Alice's position.
+
+## Output
+
+**Function `updateOrder` (lines ~530-548) has an access control issue.**
+
+**Reason**: The `updateOrder` function fails to verify that the caller owns the order being updated. It only checks that the caller has *some* margin position (`initPosIds[msg.sender][_posId] != 0`) but never validates `order.initPosId == initPosId`. As a result, any user who has opened any margin position can modify another user's active orders (changing `triggerPrice_e36`, `limitPrice_e36`, `tokenOut`, and `collAmt`). This allows an attacker to manipulate the victim's order so that `fillOrder` triggers under attacker-favorable conditions and/or sends a worthless `tokenOut` to the original `recipient`, effectively letting the attacker drain the victim's collateral. The fix is to add the same ownership check used in `cancelOrder`:
+```solidity
+_require(order.initPosId == initPosId, Errors.INVALID_INPUT);
+```
+Additionally, the `marginPos` and `collAmt` validations should be derived from `order.initPosId`, not from the caller's `initPosId`.

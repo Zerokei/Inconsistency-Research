@@ -1,0 +1,92 @@
+'use strict';
+const model = require('../rules/218-model.cjs');
+const {compact, declarations} = require('./effects.cjs');
+const {addEncodedPulls} = require('../rules/250-encoded-pull.cjs');
+// Load the locked 218 engine in isolation, as in frontend 313. Its public IR
+// omits successful exit guards. Keep the historical worker and replay hashes intact.
+const fs = require('node:fs');
+const Module = require('node:module');
+const engineFile = require.resolve('../rules/218-engine.cjs');
+const local = new Module(engineFile, module);
+local.filename = engineFile;
+local.paths = module.paths;
+const selector = 'node.name !== target.function ||';
+const engineSource = fs.readFileSync(engineFile,'utf8');
+if (require('node:crypto').createHash('sha256').update(engineSource).digest('hex') !==
+    'a4956e15c9cad50dbb7bdb522aee5d93903a55b4f2db2e29ea7c22370f83910b' || engineSource.split(selector).length !== 2) throw Error('Unknown IR engine entry selector');
+const originalRequire = local.require.bind(local);
+const indexes = new WeakMap();
+local.require = name => name === './218-model.cjs' ? {...model,index(units) {
+  if (!indexes.has(units)) indexes.set(units,model.index(units));
+  return indexes.get(units);
+}} : originalRequire(name);
+local._compile(engineSource.replace(selector, selector + ' node.id !== target.declaration_id ||') +
+    '\nmodule.exports.Engine = Engine;',engineFile);
+class CompletionIR extends local.exports.Engine {
+  functionCall(call, frame, state, options) {
+    const result = super.functionCall(call, frame, state, options);
+    const member = call.expression;
+    if (!options.silent && !state.stopped && member.memberName === 'push' &&
+        member.referencedDeclaration == null && call.arguments.length === 1 &&
+        member.expression?.typeDescriptions?.typeString?.includes('[] storage')) {
+      const storage = this.storagePath(member.expression, frame, state);
+      if (storage) this.effect(frame, call, state, {kind:'state_write', operation:'append',storage});
+    }
+    return result;
+  }
+  run(frame, parent) {
+    const result = super.run(frame, parent);
+    frame.row.success_conditions = result.success ? [...result.success.guards] : null;
+    return result;
+  }
+}
+const bounds = {maxFrames:650,maxSteps:26000,maxDepth:12,maxBranches:850};
+function entryList(units) {
+  const m = model.index(units), entries = [];
+  for (const host of m.contracts) {
+    const u = m.source(host);
+    if (host.contractKind !== 'contract' || host.abstract || host.fullyImplemented === false || !u.production(host)) continue;
+
+    const methods = new Map();
+    for (const parent of m.bases(host)) for (const fn of parent.nodes) {
+      if (fn.nodeType !== 'FunctionDefinition' || fn.kind === 'constructor' || fn.isConstructor ||
+          !['public', 'external'].includes(fn.visibility)) continue;
+      const sig = model.signature(fn);
+      const key = (fn.kind === 'receive' ? 'receive' : '') + sig;
+      if (!methods.has(key)) methods.set(key, fn);
+    }
+    for (const fn of methods.values()) {
+      if (!fn.body || fn.constant || ['pure', 'view'].includes(fn.stateMutability)) continue;
+      entries.push({host, fn, u, decl: m.owners.get(fn.id)});
+    }
+  }
+  return {entries, m};
+}
+
+function irFor(units, row) {
+  const target = {contract: row.host.name, function: row.fn.name, signature: model.signature(row.fn),
+    declaration_id: row.fn.id, declaring_contract: row.decl.name, source_sha256: row.u.sha};
+  const ir = new CompletionIR(units, bounds).extract(target);
+  if (ir.entry.declaration_id !== row.fn.id) throw Error('Distinct fallback/receive declaration not resolved');
+  if (ir.effects.some(e => e.kind === 'low_level_call') || ir.unresolved.some(r => r.reason === 'inline_assembly_not_fully_modeled'))
+    return addEncodedPulls(ir, units);
+  return ir;
+}
+
+function build(ctx, includeRedemption = true) {
+  const {entries,m} = entryList(ctx.units);
+  const names = new Map(ctx.units.map(u => [u.sha,u.path]));
+  const rows = [];
+  for (const row of entries) {
+    const unit = m.source(row.fn), loc = unit.location(row.fn);
+    const entry = {host:row.host.name,file:unit.path,host_file:row.u.path,line:loc.startLine,signature:model.signature(row.fn)};
+    try {
+      rows.push({entry,ir:compact(irFor(ctx.units,row),m,names)});
+    } catch (e) { rows.push({entry,error:e.message}); }
+  }
+  const accountUses = includeRedemption && require('./redeemable.cjs').summarize(ctx.units,m,entries,rows,
+    (units,row)=>compact(irFor(units,row),m,names));
+  return {rows,accountUses:accountUses || {},state:declarations(m,new Set(entries.map(e => e.host))),
+    units:Object.fromEntries(ctx.units.map(u => [u.path,{ast:u.tree}]))};
+}
+module.exports = {build};

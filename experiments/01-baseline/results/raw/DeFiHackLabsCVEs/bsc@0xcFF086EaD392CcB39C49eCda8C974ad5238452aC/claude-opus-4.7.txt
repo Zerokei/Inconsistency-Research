@@ -1,0 +1,67 @@
+Analyzing the contract for access control issues:
+
+## Critical Access Control Issues
+
+### 1. `transReward(bytes memory data)` - Missing access control
+
+```solidity
+function transReward(bytes memory data) public {
+    pool.functionCall(data);
+}
+```
+
+**Vulnerability**: This function is `public` and has no access control modifier. Anyone can call it with arbitrary `data`, causing the token contract to execute an arbitrary low-level call to the `pool` contract.
+
+**Impact**: 
+- The `pool` contract likely trusts calls coming from the token contract (since it provides rewards/liquidity functions for it). An attacker can craft `data` to invoke any function on `pool` — for example, withdrawing rewards, draining balances, calling admin functions on `pool` that check `msg.sender == token`, transferring ownership, etc.
+- This is essentially an arbitrary external call as the token contract, completely bypassing any sender-based access control on the `pool`.
+
+**PoC**:
+```solidity
+// Attacker calls:
+bytes memory payload = abi.encodeWithSignature("getReward()"); 
+// or any privileged function on pool, e.g. withdrawAll(), setOwner(attacker), transfer(attacker, amount), etc.
+token.transReward(payload);
+// pool receives a call from token contract → attacker drains/controls pool
+```
+
+The internal `swapAndLiquifyV3` already calls `transReward(abi.encodeWithSignature("getReward()"))` itself — there is no legitimate reason for `transReward` to be externally callable. It should be `internal` or `onlyOwner`.
+
+---
+
+### 2. `_splitOtherToken()` - Missing access control (minor)
+
+```solidity
+function _splitOtherToken() public {
+    uint256 thisAmount = RewardToken.balanceOf(address(this));
+    if(thisAmount >= 10**18){
+        _splitOtherTokenSecond(thisAmount);
+    }
+}
+```
+
+**Vulnerability**: Public, no access control. Anyone can trigger reward distribution at will, including manipulating `ldxindex` rotation (in the `>20` branch) by repeatedly calling, potentially causing some holders to be skipped or drained reward order to be manipulated. While the funds go to legitimate holders, the timing/ordering is publicly griefable.
+
+---
+
+### 3. `rescueToken(address tokenAddress, uint256 tokens)` - Owner can drain any token
+
+```solidity
+function rescueToken(address tokenAddress, uint256 tokens) public onlyOwner returns (bool success) {
+    return IERC20(tokenAddress).transfer(msg.sender, tokens);
+}
+```
+
+While guarded by `onlyOwner`, this allows the owner to withdraw ANY token held by the contract — including the `RewardToken` (USDT) that is meant to be distributed to holders/LP, and even the contract's own token balance (fees collected for liquidity/marketing). This is a **centralization/rug** risk rather than a missing check, but worth flagging.
+
+---
+
+## Summary
+
+| # | Function | Line (approx) | Issue |
+|---|---|---|---|
+| 1 | `transReward(bytes)` | ~`function transReward(bytes memory data) public { pool.functionCall(data); }` | **Critical**: No access control. Allows anyone to make the token contract execute an arbitrary call to `pool`, bypassing any `msg.sender == token` checks on `pool`. Should be `internal` or `onlyOwner`. |
+| 2 | `_splitOtherToken()` | `function _splitOtherToken() public {...}` | Public reward-distribution trigger; can be griefed via repeated calls to skew the `ldxindex` rotation. Should be `internal` or have rate limiting. |
+| 3 | `rescueToken(address,uint256)` | `function rescueToken(...) public onlyOwner` | Centralization: owner can sweep distributed reward tokens / fees from the contract (rug-vector). |
+
+**The most severe is #1 (`transReward`)** — it is a true arbitrary-call access-control bug: any external account can force the token contract to call any function on `pool` with attacker-supplied calldata.

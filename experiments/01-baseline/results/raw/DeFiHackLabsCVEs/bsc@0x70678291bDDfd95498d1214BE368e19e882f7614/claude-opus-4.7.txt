@@ -1,0 +1,26 @@
+Analysis of the AurumNodePool contract reveals access control issues:
+
+1. **Function `changeNodePrice` (line ~488)** has access control issues. 
+   Reason: This function modifies the critical `nodePrice` state variable that determines how much AURUM tokens users must pay to create a node. It lacks any access control modifier (no `onlyOwner`), so any external address can arbitrarily set the node price to 0 (allowing free node minting) or to an extremely large value (DoSing legitimate node creation). It should be protected by `onlyOwner`, matching the pattern used by `setTeamWallet`, `setTeamFees`, and `setMaxNodes`.
+
+   PoC:
+   ```
+   attacker.call AurumNodePool.changeNodePrice(0);
+   attacker.call AurumNodePool.createNode(30); // creates 30 nodes for free
+   ```
+
+2. **Function `changeRewardPerNode` (line ~492)** has access control issues. 
+   Reason: This function modifies the `rewardPerDay` state variable that determines reward emission rate for every node. There is no access control check, allowing any external account to set rewards to an arbitrarily large number, then immediately call `claimAllNodesReward` / `claimNodeReward` to drain the entire AURUM token balance held by the contract. It should be protected by `onlyOwner`.
+
+   PoC:
+   ```
+   // attacker creates one node (or already owns one)
+   attacker.call AurumNodePool.changeRewardPerNode(type(uint256).max / 1e18);
+   attacker.call AurumNodePool.claimAllNodesReward(); // drains contract
+   ```
+
+These two unrestricted setters break the economic invariants of the pool entirely. The other admin setters (`setTeamWallet`, `setTeamFees`, `setMaxNodes`) are correctly protected by `onlyOwner`, indicating these two were almost certainly intended to be `onlyOwner` as well, but the modifier was forgotten.
+
+Summary of vulnerable functions:
+- `changeNodePrice(uint256 newNodePrice)` — missing `onlyOwner`
+- `changeRewardPerNode(uint256 _rewardPerDay)` — missing `onlyOwner`

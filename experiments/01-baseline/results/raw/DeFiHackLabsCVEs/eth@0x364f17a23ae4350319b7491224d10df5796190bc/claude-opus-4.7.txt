@@ -1,0 +1,61 @@
+Analyzing the LiquidXv2Zap contract for access control issues:
+
+## Context Analysis
+
+The contract is a Zap that lets users deposit tokens into LP pairs and withdraw them. Critical state:
+- `operatorSetter`: admin role
+- `operators`: privileged role used for `withdrawToken` and bypassing `account` checks in `withdraw`
+- `balanceOf[account][pair][basketId]`: user-tracked LP shares stored in the contract
+- `router`, `factory`, `swapPlus`, `rewarder`: configurable addresses
+
+Functions changing privileged state are guarded by `operatorSetter` checks. `withdrawToken` is guarded by `onlyOpertaor`. `withdraw` correctly checks `account == msg.sender || operators[msg.sender]` for basketId > 0.
+
+## Vulnerability: `deposit` function — missing access control on `account` parameter
+
+### Issue
+The `deposit` function (lines ~340-380) accepts an arbitrary `account` parameter and pulls tokens from it via:
+```solidity
+IERC20(token).safeTransferFrom(account, address(this), amount[0]);
+```
+There is **no check that `msg.sender == account`** or that `msg.sender` is approved by `account`. While the actual ERC20 `transferFrom` requires that `account` has approved the Zap contract (so funds are not arbitrarily stealable from any user), this still creates serious problems because the Zap contract is intended to be approved by users for LP/zap operations.
+
+### Attack Vectors
+
+1. **Forced deposits / griefing of pre-approved users**: Many users will grant the Zap contract an `approve(type(uint256).max, ...)` allowance for tokens (a typical UX pattern for zaps). An attacker can then call `deposit(victim, token, ...)` at any time, forcibly:
+   - Pulling `amount[0]` of victim's tokens.
+   - Choosing a malicious `swapPath`/`tokenM` that routes through attacker-controlled pools (sandwich/MEV) — `amount[1]` and `amount[2]` minimums are attacker-chosen, so slippage can be made effectively zero, allowing the victim's funds to be drained via swap manipulation.
+   - The resulting LP tokens get minted to `account` (victim), but the attacker has extracted value during the swap.
+
+2. **Forced reward claim manipulation**: The function calls `IRewarderv2(rewarder).claim(account, pair)` for the victim. Any attacker can repeatedly trigger reward claims on behalf of arbitrary users, possibly resetting reward streams or causing tax events.
+
+3. **Forced `_addBalance` for arbitrary `account` with attacker-chosen `basketId`**: An attacker can credit a victim's `balanceOf[victim][pair][basketId]` with arbitrary basketIds, polluting accounting / griefing UIs.
+
+### PoC (concept)
+
+```solidity
+// Victim approved Zap to spend USDC (common pattern):
+USDC.approve(zap, type(uint256).max);
+
+// Attacker calls:
+zap.deposit(
+  victim,             // account = victim
+  address(USDC),      // token
+  attackerToken,      // tokenM
+  maliciousPath,      // path routes through attacker-controlled pool
+  token0, token1,
+  [victimAmount, 0, 0], // amountMin = 0 → no slippage protection
+  basketId
+);
+// Victim's USDC pulled via approval; swap path drains value to attacker;
+// LP residue dumped to victim's address with effectively no value.
+```
+
+## Findings
+
+1. **Function `deposit` (lines ~340-380 in `LiquidXv2Zap.sol`) — missing access control.**
+   Reason: The function accepts an arbitrary `account` parameter and uses it as the source of `safeTransferFrom`, the recipient of refunds/LP tokens, and the target of `IRewarderv2.claim`. There is no `require(msg.sender == account || operators[msg.sender])` check (which is present in `withdraw`). Any user who has previously granted token allowance to the Zap (a standard pattern for zaps) can have their funds force-zapped by an attacker who supplies attacker-chosen swap paths and zero `amountMin` values, enabling sandwich/extraction attacks. Mitigation: add `require(msg.sender == account || operators[msg.sender], "no access");` at the start of `deposit`, mirroring the check in `withdraw`.
+
+2. **Function `withdraw` (basketId == 0 branch, lines ~389-391) — minor inconsistency.**
+   Reason: When `basketId == 0`, the function pulls LP tokens from `account` without checking `msg.sender == account`. This relies entirely on the LP token's `transferFrom` allowance. While this generally only works if `account` previously approved Zap for LP tokens, the same pattern as the `deposit` issue applies: an attacker can choose `tokenOut`, `wpath`, `tokenM`, and `amountMin=0`, route the proceeds through a malicious pool, and extract value, with the residual sent back to the victim. The `basketId > 0` branch already has the proper check; the same check should be added to the `basketId == 0` branch.
+
+The primary, clearly exploitable issue is **#1 (`deposit` lacks access control on `account`)**, since the deposit flow's swap parameters and reward claim are fully controlled by `msg.sender` while operating on a victim's pre-approved funds.

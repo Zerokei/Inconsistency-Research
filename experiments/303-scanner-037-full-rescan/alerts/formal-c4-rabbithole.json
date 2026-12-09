@@ -1,0 +1,554 @@
+{
+  "job": "formal-c4-rabbithole",
+  "cases": [
+    "test_cases/rabbithole-h1"
+  ],
+  "alerts": [
+    {
+      "id": "a52199ec258390a34610c090474631f70d4fb89a892fb513ef5068fb08acfbea",
+      "detector": "A2",
+      "contract": "RabbitHoleReceipt",
+      "entry": "mint(address,string)",
+      "line": 98,
+      "path": "contracts/RabbitHoleReceipt.sol",
+      "source_sha256": "768552e03ef86a9b8b8ef2178b066ed423bc03ea75a97497d4d53405448f391c",
+      "task_id": "9b762d56c2bf044db225db8806d3ea775bc9b34ec2f23199c1afda5865aff1b8",
+      "answer": {
+        "task_id": "xcc116-e283125f97e24574934d668f",
+        "effects": [
+          {
+            "effect": "在 RabbitHoleReceipt 上铸造 NFT 并将其归属给调用者指定的 to_，同时将任意 questId_ 写入该 token 的业务关联状态。",
+            "obligation": "正常领取要求 claimSignerAddress 授权与领取者及 questId_ 绑定的凭据；正常流程用 msg.sender 和 questId_ 计算 hash，并验证签名。凭据授权的是该领取者针对该 quest 的领取，不是任意地址、任意 quest 的铸造。",
+            "authorized_sources": "QuestFactory 的 mintReceipt 先验证 keccak256(abi.encodePacked(msg.sender, questId_)) 与 hash_ 相等，再验证 recoverSigner(hash_, signature_) 等于 claimSignerAddress，随后把 msg.sender 和 questId_ 传给接收端。接收端配置 minterAddress，并提供仅 owner 可改的设置入口；这些与正常上游调用及领取凭据检查共同支持由受信任 minter 代表已授权领取者铸造的约束。evidence-0002、evidence-0006、evidence-0012",
+            "current_checks": "接收端入口虽使用 onlyMinter，但 modifier 中的 msg.sender == minterAddress; 是未产生约束的表达式，没有 require 或 revert；入口没有验证签名、收件人或 questId。_safeMint 仍检查零地址、tokenId 是否已存在，以及合约收件人是否接受 ERC721；这些不是领取授权检查。evidence-0001、evidence-0004、evidence-0025、evidence-0026、evidence-0027",
+            "entry_difference": "正常路径由领取者调用 QuestFactory；Factory 核验签名后实际调用接收端，并把领取者本人及其 questId 传入。独立路径可直接调用接收端，选择 to_ 和 questId_；只要 ERC721 铸造条件成立，就会增加 token、记录 questId 和时间，而不要求所选领取者与所选 quest 获得 claimSignerAddress 授权。evidence-0001、evidence-0002、evidence-0013、evidence-0021",
+            "repair_and_legal_paths": "最小修复是让 onlyMinter 实际执行 require(msg.sender == minterAddress)，并在兼容配置中将 minterAddress 设为 QuestFactory；这样保留 Factory 对有效签名领取的调用，同时阻止无关账户直接铸造。源码提供 minterAddress 初始化及 owner 设置入口，但没有实际部署地址或配置值。evidence-0006、evidence-0012、evidence-0002",
+            "conditions_or_gaps": "在 QuestFactory 指向此接收端、minterAddress 配置为 QuestFactory、且没有其他等价授权时，源码支持独立调用可在无对应领取签名时提交铸造。实际部署是否采用这些地址和配置未知；此结论是源码及相容配置下的条件性结论，不是已发生事件。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0004",
+              "evidence-0006",
+              "evidence-0012",
+              "evidence-0013",
+              "evidence-0025",
+              "evidence-0026",
+              "evidence-0027"
+            ]
+          },
+          {
+            "effect": "独立铸造不受 QuestFactory 的单 quest 参与人数上限及每地址一次领取约束，并且不计入 Factory 的 numberMinted/addressMinted 状态；因此可产生未计入配额的 token，也可让同一地址在一次正常领取之外再取得 token。",
+            "obligation": "Factory 的正常领取路径要求 numberMinted + 1 不超过 totalParticipants，且 addressMinted[msg.sender] 尚未为 true；成功后会设置该地址标记并增加 numberMinted。这些是与签名授权相独立的配额和重复领取控制。",
+            "authorized_sources": "Factory 在调用接收端前执行容量及地址检查，并在调用前写入 addressMinted 和 numberMinted。接收端铸造只递增自己的 tokenId、记录 questId/time 并 safeMint，不读取或更新 Factory 的这些状态。evidence-0002、evidence-0001",
+            "current_checks": "接收端的 onlyMinter 实际不阻止任何调用者；入口也没有检查 Factory 配额或地址已领取状态。ERC721 tokenId 唯一性仅针对接收端的 tokenId，不等价于 quest 配额或每地址领取检查。evidence-0001、evidence-0004、evidence-0026",
+            "entry_difference": "正常上游把一次获准领取同时记入 Factory 配额和地址状态，再铸造 token。独立入口只改接收端状态，Factory 仍认为该地址未领取且配额未使用；在同一初始状态下，直接铸造可在容量已满或地址已正常领取时仍创建 token。",
+            "repair_and_legal_paths": "让 onlyMinter 强制校验，并将 minterAddress 正确配置为 QuestFactory，可使接收端只接受由执行上述配额检查的 Factory 发起的铸造；Factory 的有效领取路径仍可通过。若 minterAddress 配错或指向不受信任主体，仅修复 modifier 本身不足以恢复这些约束。evidence-0002、evidence-0006、evidence-0012",
+            "conditions_or_gaps": "结论适用于与源码兼容、接收端被 Factory 引用且 Factory 是预期 minter 的配置；实际部署的配额、地址及合约配置未知。独立入口的成功还要求 ERC721 铸造条件成立；若 safeMint 回滚，则本次相关状态变化也不会提交。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0004",
+              "evidence-0006",
+              "evidence-0012",
+              "evidence-0025",
+              "evidence-0026"
+            ]
+          },
+          {
+            "effect": "独立铸造后，合法主体之后对同一 quest 执行正常 mintReceipt 会失败。",
+            "obligation": "需判断独立铸造是否改变了决定后续 mintReceipt 成败的 Factory 状态；正常的重复领取阻断依据是 Factory 的 addressMinted 标记，而不是接收端 token 数量。",
+            "authorized_sources": "正常 mintReceipt 以 msg.sender 读取 addressMinted，并在成功时设置该标记、增加 numberMinted；接收端 mint 只写自己的 tokenId、questId 和 timestamp，不调用或写入 Factory 状态。evidence-0002、evidence-0001",
+            "current_checks": "Factory 在后续调用时仍会检查容量、地址标记、hash 与签名；独立接收端调用不会替 Factory 设置 addressMinted 或增加 numberMinted。evidence-0002、evidence-0001",
+            "entry_difference": "在 addressMinted 初始为 false、容量仍有余量且合法签名有效的可比状态下，独立铸造后再由同一地址调用 mintReceipt，Factory 检查仍可通过并铸造另一个 token。对照地，若首个操作是正常 mintReceipt，它会设置 addressMinted；随后同地址再次 mintReceipt 会在 AddressAlreadyMinted 处回滚。因而源码不支持“独立进入使该主体后续正常领取失败”的主张；相反，它使 Factory 未记录的铸造可以与后续合法领取并存。",
+            "repair_and_legal_paths": "强制执行接收端 minter 检查并将其配置为 Factory，可以阻断未计入 Factory 状态的直接铸造，同时保留带有效签名、未超配额且地址未领取时的正常路径。evidence-0002、evidence-0006、evidence-0012",
+            "conditions_or_gaps": "排除的是上述后续 mintReceipt 失败主张，条件是容量尚有余量、地址标记初始为 false 且合法领取凭据有效；其他失败原因不在此裁决范围内。源码显示的是可行路径，不代表实际交易已发生。",
+            "verdict": "excluded",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0006",
+              "evidence-0012"
+            ]
+          },
+          {
+            "effect": "接收端允许为任意 questId_ 铸造，因此该 token 后续调用 tokenURI 时，可能因 quest 数据或下游 quest 合约不可用而无法取得 metadata。",
+            "obligation": "需确认正常领取可创建、且后续可查询的 quest token，与独立入口创建的 token 在同一合法主体和用途下是否有不同的 tokenURI 成败条件。",
+            "authorized_sources": "接收端 mint 不验证 questId_；tokenURI 则读取该 token 的 questId，调用 QuestFactoryContract.questInfo，再调用对应 quest 合约的 isClaimed、getRewardAmount 和 getRewardToken。evidence-0001、evidence-0020",
+            "current_checks": "tokenURI 检查 token 存在及 QuestFactoryContract 非零，但本任务材料未包含 questInfo、quest 合约这些调用的实现或其对未知 questId 的行为；mint 入口没有对应 quest 有效性检查。evidence-0001、evidence-0020",
+            "entry_difference": "独立入口可写入 Factory 正常领取不会通过其容量检查的任意 questId；若下游对该 questId 的查询回滚，持有人调用 tokenURI 会失败。但材料不足以证明特定 questId 会触发该失败，也不足以确定正常路径创建的同用途对象必然成功。",
+            "repair_and_legal_paths": "若完整下游源码证实无效 questId 会导致查询失败，可在铸造前校验 quest 有效性，或确保合法铸造只能由已验证 quest 的 Factory 路径发起。仅凭现有材料无法给出可验证的最小修复或确认合法 tokenURI 路径。",
+            "conditions_or_gaps": "该后续使用失败主张 unresolved：至少还需 QuestFactory.questInfo、相关 quest 合约及必要 renderer 的实现，并确认同一主体和用途下正常路径的有效 quest 条件。不能据此断言已发生 metadata 失败或整个 receipt 功能不可用。",
+            "verdict": "unresolved",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0020"
+            ]
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/rabbithole-h1": {
+          "basis": "RabbitHoleReceipt 的 onlyMinter 只比较身份而未拒绝不符者，确认普通调用者可进入铸造，匹配原审 H-01。",
+          "roots": [
+            "118"
+          ]
+        }
+      },
+      "locations": [
+        [
+          1,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "436099b8369de64586dc484568f157395ab3dff33b8da8a3f5353d7dc477a8d7",
+      "detector": "B1",
+      "contract": "QuestFactory",
+      "entry": "initialize",
+      "line": 37,
+      "path": "contracts/QuestFactory.sol",
+      "source_sha256": "1bdb7e4b6f2fe8b1b43d802b464a6fe852152b5ef77fe92428688fd14ab94f5f",
+      "task_id": "6278aa777d5b3051cdca3422665dde8da109ba29410dbbf30d43a5c13fbefba6",
+      "answer": {
+        "opportunity_id": "62cce1ab3cda442b4563d4877bebdbcc1b181e592961c389453a574849cc91f9",
+        "decisions": [
+          {
+            "entry_id": "5967416320b0d428c5818601c55e39ebc39cb23e8dd3a2a15a2bad16f3bfc488",
+            "source": "established",
+            "preconditions": "在该存储对象的 initializer 条件满足时调用 initialize：修饰器要求 (isTopLevelCall && _initialized < 1) || (!AddressUpgradeable.isContract(address(this)) && _initialized == 1)。顶层调用会先将 _initialized 置为 1、进入 initializing 状态；函数成功后退出并发出 Initialized(1)，后续调用通常因已初始化而回退。protocolFeeRecipientAddress_ 为零地址时，内部 setProtocolFeeRecipient 回退，整笔调用（包括初始化标记和此前写入）回滚，机会仍未被消耗。构造函数 constructor() initializer {} 消耗的是实现本体自己的初始化状态；代理使用独立存储，未初始化时仍可满足上述条件。源码包没有代理创建点或具体部署实例，不能确认该代理是否在创建时已原子初始化。",
+            "authorization": "initialize 是 public initializer，没有调用者身份、既有 owner 或角色检查。执行顺序是先 __Ownable_init() 将 owner 设为 msg.sender，再由 grantDefaultAdminAndCreateQuestRole(msg.sender) 授予其 DEFAULT_ADMIN_ROLE 和 CREATE_QUEST_ROLE，然后写入配置；因此后续 onlyOwner 的两个 setter 在这条调用路径中会通过。但这些权限由本次任意调用自身建立，并非调用前对调用者的授权，不能排除无既有授权者成为首次初始化者。",
+            "effect": "首次成功调用者可选择并写入 claimSignerAddress、rabbitholeReceiptContract 和非零 protocolFeeRecipient；这些值随后分别用于 mintReceipt 的签名者检查、receipt mint/新 quest 构造，以及 ERC20 quest 的费用收款配置。调用同时固定写入 questFee = 2_000 和 questIdCount = 1，并消费该存储对象的首次初始化机会；固定值也会关闭其他主体对这些初始值的选择。setProtocolFeeRecipient 的 onlyOwner 检查因前序所有权赋予而通过；setQuestFee 同理，且 2_000 不超过其 10_000 上限。",
+            "evidence_ids": [
+              "5967416320b0d428c5818601c55e39ebc39cb23e8dd3a2a15a2bad16f3bfc488",
+              "e88734b9c04fef83036d119957f4c59a4bf4803614750b5baf4f34f04674af00",
+              "3cb63f840cc0fa7ebef4e38faf58e4adc29fc14ce2ef09ea6b715b641a43c911",
+              "2ab1a57a1d731b33fa8ded305a00679ca3b5dfc1192d2301ba6a7f6da8f0d5b4"
+            ],
+            "creation_window": "unknown",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/rabbithole-h1": {
+          "basis": "报警涉及 QuestFactory 的签名者或 Receipt 依赖首设。冻结 H-01 关注失效的 onlyMinter，补录的首设根因限定 Receipt 和 Tickets 的代理初始化。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "359d20b040b81721db522ac19a7176403e8ea59f9895cd4d6da05b800c17d6a8",
+      "detector": "B1",
+      "contract": "RabbitHoleReceipt",
+      "entry": "initialize",
+      "line": 43,
+      "path": "contracts/RabbitHoleReceipt.sol",
+      "source_sha256": "768552e03ef86a9b8b8ef2178b066ed423bc03ea75a97497d4d53405448f391c",
+      "task_id": "48453d9f131af5b86a0024f1967580e6881e171c405561e948e27c8cb5b7a5c4",
+      "answer": {
+        "opportunity_id": "dd958a976f543e18a6a1059a91e96344ceafc9fd7fbd254c53aa1b751490197d",
+        "decisions": [
+          {
+            "entry_id": "c3be8cb749625eefdba12733d5df34e5cc0af36a2ea60a8dbfcd6eca00fbb336",
+            "source": "established",
+            "preconditions": "在 RabbitHoleReceipt 的代理实例存储尚未初始化、且 `initialize` 可被调用时，调用者可提供初始的 royaltyRecipient、minterAddress、royaltyFee 和 ReceiptRendererContract。initializer 要求顶层调用且 `_initialized < 1`，或处于合约代码尚未部署的构造上下文且 `_initialized == 1`；它先将 `_initialized` 设为 1，再执行初始化。成功后关闭初始化状态；失败则整笔调用回滚。构造上下文中的例外不代表部署完成后的首次配置机会再次开放。",
+            "authorization": "initialize 没有身份或角色检查；initializer 只限制初始化状态与调用时机。`__Ownable_init()` 将 owner 设为 `_msgSender()`，这是调用后的效果，不是调用前的授权。合约构造函数的 `_disableInitializers()` 会关闭实现本体的初始化，但不关闭代理实例各自的存储；源码包未提供代理创建路径，无法确认代理是否在创建时原子地初始化。",
+            "effect": "调用者决定该存储实例的初始 royaltyRecipient、minterAddress、royaltyFee 和 ReceiptRendererContract，并在同一次成功执行中消耗初始化机会；同时设置 ERC721 名称和符号为固定值，并使调用者成为初始 owner。实现本体因构造函数禁用初始化而不可直接使用该入口配置。",
+            "evidence_ids": [
+              "c3be8cb749625eefdba12733d5df34e5cc0af36a2ea60a8dbfcd6eca00fbb336"
+            ],
+            "creation_window": "unknown",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/rabbithole-h1": {
+          "basis": "RabbitHoleReceipt.initialize 未认证代理存储的首次调用者，成功路径写入角色或初始渲染配置并消耗机会，匹配项目级首次配置根因。",
+          "roots": [
+            "119"
+          ]
+        }
+      },
+      "locations": [
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "ee631c3e4364d31c164f79aec1580e0c789d125a679ea2ceb9dd4aef5fc9d2ec",
+      "detector": "B1",
+      "contract": "RabbitHoleTickets",
+      "entry": "initialize",
+      "line": 32,
+      "path": "contracts/RabbitHoleTickets.sol",
+      "source_sha256": "0cf050c852d2070ee5439318396b35b16a9588cdd4e0779cd3acb2e34d5cd897",
+      "task_id": "1c1aab19d7c9c0f3e75a2a52e507069adb62e2d49bbf6ccf5e9a27703a464615",
+      "answer": {
+        "opportunity_id": "8484a821f128da2a30f38f8000f085e7a34d40d190e195f5c454d29fd3904b50",
+        "decisions": [
+          {
+            "entry_id": "846901ad3480512fdc794e3e4a022f1aa2b548518f1fae273515f240d7ae22f7",
+            "source": "established",
+            "preconditions": "受影响的初始选择是 RabbitHoleTickets 实例的 royaltyRecipient、minterAddress、royaltyFee 与 TicketRendererContract；成功初始化还会把 ERC1155 URI 设为空字符串，并将调用者设为 owner。对于代理，须在代理自己的存储中调用，且其 initializer 状态尚未使用；initializer 的条件为 `(isTopLevelCall && _initialized < 1) || (!AddressUpgradeable.isContract(address(this)) && _initialized == 1)`。实现合约的构造函数调用 `_disableInitializers()`，因此该实现本体的存储不能按普通未初始化路径调用。构造期间若 `address(this)` 尚无代码且 `_initialized == 1`，源码中的第二分支仍允许再次进入；是否存在这样的代理创建调用及其调用顺序，材料未显示。",
+            "authorization": "initialize 是 public，未检查调用者身份、角色或既有授权。执行顺序中，initializer 先通过条件检查并将 `_initialized` 设为 1、进入初始化状态；函数体先调用 `__ERC1155_init('')`，再由 `__Ownable_init()` 将 owner 设为当前调用者，随后调用 `__ERC1155Burnable_init()`，最后写入四项参数配置。调用者在同一调用中取得 owner 身份不是事先授权；源码未证明其选择已由其他主体批准。成功结束时退出初始化状态；若执行回滚，initializer 与配置写入一并回滚。",
+            "effect": "在代理存储仍未初始化时，缺乏既有授权的首个调用者可自行提供并写入 royalty recipient、minter、royalty fee 和 renderer，同时成为 owner，从而决定该代理实例的初始配置并消耗通常的首次初始化机会。实现本体则因构造函数禁用 initializer 而关闭该路径。源码没有提供同一代理实例的创建或初始化调用路径，故不能确定代理是否已在创建时完成初始化，也不能据此认定构造期间可能的重复调用实际发生。",
+            "evidence_ids": [
+              "846901ad3480512fdc794e3e4a022f1aa2b548518f1fae273515f240d7ae22f7"
+            ],
+            "creation_window": "unknown",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/rabbithole-h1": {
+          "basis": "RabbitHoleTickets.initialize 未认证代理存储的首次调用者，成功路径写入角色或初始渲染配置并消耗机会，匹配项目级首次配置根因。",
+          "roots": [
+            "119"
+          ]
+        }
+      },
+      "locations": [
+        [
+          1,
+          2
+        ]
+      ]
+    },
+    {
+      "id": "49d69e1ce84ac14a6197d5e1886a0d76a85e897e69859728e9921eac3929bf8e",
+      "detector": "B2",
+      "contract": "RabbitHoleReceipt",
+      "entry": "initialize",
+      "line": 43,
+      "path": "contracts/RabbitHoleReceipt.sol",
+      "source_sha256": "768552e03ef86a9b8b8ef2178b066ed423bc03ea75a97497d4d53405448f391c",
+      "task_id": "0d2880eb087149f512b64052d2ef3ce33d1fc6b53f9c329dd605a53c49751415",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "initialize 将 receiptRenderer_ 写入 ReceiptRendererContract；片段未展示其鉴权使用处。",
+        "effect": "实例尚未初始化时，任意先调用者可指定该地址；初始化后，此入口不能再调用。",
+        "authorization": "initialize 是 public initializer，无角色检查（43–55）；后续 setReceiptRenderer 仅 owner 可调用（65–66、da66c17044:56）。",
+        "legal_explanation": "最强合法解释是部署时一次性配置；initializer 限制重复初始化，但不限制首次调用者，也未见提名／接受流程。",
+        "missing": "结论限尚未初始化的实例；实际部署是否原子初始化、实例当前状态及该地址的鉴权用途未提供。",
+        "source_lines": [
+          43,
+          48,
+          51,
+          55,
+          65,
+          66,
+          56
+        ]
+      },
+      "historical_matches": {
+        "test_cases/rabbithole-h1": {
+          "basis": "RabbitHoleReceipt.initialize 未认证代理存储的首次调用者，成功路径写入角色或初始渲染配置并消耗机会，匹配项目级首次配置根因。",
+          "roots": [
+            "119"
+          ]
+        }
+      },
+      "locations": [
+        [
+          1,
+          2
+        ]
+      ]
+    },
+    {
+      "id": "5c79111ad5394ded9f80b67e1933ba1127abf4d47cc74d5de8bbd8302aa0d703",
+      "detector": "B3",
+      "contract": "QuestFactory",
+      "entry": "initialize",
+      "line": 37,
+      "path": "contracts/QuestFactory.sol",
+      "source_sha256": "1bdb7e4b6f2fe8b1b43d802b464a6fe852152b5ef77fe92428688fd14ab94f5f",
+      "task_id": "bbd8b99cacdd168568ab631b3e3ec680def61987b33b9f52aba8671e24f80a74",
+      "answer": {
+        "address_role": "首次成功初始化者；调用者被设为 owner、默认管理员及 CREATE_QUEST_ROLE 成员。",
+        "effect": "可将外部调用目标设为自选地址；后续 mintReceipt 会调用其 mint(msg.sender, questId)。源码中的 Receipt 实现记录任务并为收件人铸造 NFT。",
+        "authorization": "通常由 owner 通过 onlyOwner 的 setter 配置目标；但 initialize 直接采用调用者提供的地址，且调用者自行获得 owner/角色，无独立授权证据。",
+        "legal_explanation": "最强合法解释是部署者一次性初始化；initializer 限制重复调用。但这不能排除代理存储尚未初始化时由无权者先调用的路径。",
+        "missing": "需核实部署方式、代理初始化是否原子完成及当前初始化状态；任意目标的实际行为也取决于其代码。",
+        "verdict": "confirmed",
+        "source_lines": [
+          37,
+          39,
+          41,
+          42,
+          44,
+          46,
+          152,
+          154,
+          1641,
+          1644,
+          1655,
+          172,
+          173,
+          219,
+          228,
+          652,
+          658
+        ]
+      },
+      "historical_matches": {
+        "test_cases/rabbithole-h1": {
+          "basis": "报警涉及 QuestFactory 的签名者或 Receipt 依赖首设。冻结 H-01 关注失效的 onlyMinter，补录的首设根因限定 Receipt 和 Tickets 的代理初始化。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "1abd35388b9d65e273030107b7ab969de73432f341e2ff2dd343d76c2389f0f7",
+      "detector": "B3",
+      "contract": "RabbitHoleReceipt",
+      "entry": "initialize",
+      "line": 43,
+      "path": "contracts/RabbitHoleReceipt.sol",
+      "source_sha256": "768552e03ef86a9b8b8ef2178b066ed423bc03ea75a97497d4d53405448f391c",
+      "task_id": "df0d3ce79039de3a05b556502c9b9093db49429ba268d5b7e2d27be55327fc0b",
+      "answer": {
+        "address_role": "ReceiptRendererContract 是 tokenURI 的外部渲染目标。",
+        "effect": "在未初始化的代理上，initialize 可将调用者传入的地址写入该字段；满足 token、QuestFactory 等条件时，tokenURI 调用其 generateTokenURI 并返回结果，影响 NFT 元数据（兼容目标也可导致查询失败）。",
+        "authorization": "后续 setReceiptRenderer 仅 owner 有权调用。但初始化时 __Ownable_init 将 owner 设为 msg.sender；同一调用者又自选 renderer，源码没有独立授权凭据将其与预先获准主体绑定。",
+        "legal_explanation": "最强合法解释是部署方预先、原子地初始化；且实现合约构造时禁用初始化。不过这只约束实现合约，不能排除代理尚未初始化时任意首调者抢先设置目标并成为 owner 的路径。",
+        "missing": "需核实部署形态、代理是否已初始化及初始化调用者是否获授权；元数据改变还取决于目标可调用并返回兼容数据。",
+        "verdict": "confirmed",
+        "source_lines": [
+          39,
+          40,
+          43,
+          48,
+          51,
+          55,
+          65,
+          66,
+          158,
+          161,
+          162,
+          165,
+          168,
+          169,
+          170,
+          172,
+          1469,
+          1470,
+          1476,
+          1492,
+          1641,
+          1644,
+          1645
+        ]
+      },
+      "historical_matches": {
+        "test_cases/rabbithole-h1": {
+          "basis": "RabbitHoleReceipt.initialize 未认证代理存储的首次调用者，成功路径写入角色或初始渲染配置并消耗机会，匹配项目级首次配置根因。",
+          "roots": [
+            "119"
+          ]
+        }
+      },
+      "locations": [
+        [
+          1,
+          2
+        ]
+      ]
+    },
+    {
+      "id": "27e7f5abf9ba0e9bb93fdf9cdda56ca018f932ab4d9f46372e156f2d98fb6e9c",
+      "detector": "B3",
+      "contract": "RabbitHoleTickets",
+      "entry": "initialize",
+      "line": 32,
+      "path": "contracts/RabbitHoleTickets.sol",
+      "source_sha256": "0cf050c852d2070ee5439318396b35b16a9588cdd4e0779cd3acb2e34d5cd897",
+      "task_id": "95b0463011fc6b408f214dc1345bc823c1ea4108a095c40cf9bf3eeb65d01c20",
+      "answer": {
+        "address_role": "未初始化实例（如代理）的首次成功调用者可指定 renderer，并成为 owner。",
+        "effect": "initialize 将参数写入 TicketRendererContract；uri 随后调用其 generateTokenURI，影响 ERC1155 元数据返回值（目标行为不同则可能改变或导致调用失败），源码未显示资产转移。",
+        "authorization": "后续 setTicketRenderer 明确要求 owner。initialize 却无 owner 检查，且 __Ownable_init 将 msg.sender 设为 owner；调用者同时选择目标并建立自己的权限，没有独立授权依据。",
+        "legal_explanation": "最强合法解释是部署方有意执行一次性初始化；initializer 限制只能成功一次，且构造函数禁用了实现合约的初始化。但这不能排除未初始化代理上任意首调用者先设目标、再取得 owner 的路径。",
+        "missing": "需核实实例是否为代理、其初始化状态及首次调用者是否获部署方授权；也需核实实际 renderer 的代码与行为。",
+        "verdict": "confirmed",
+        "source_lines": [
+          28,
+          29,
+          30,
+          32,
+          37,
+          39,
+          41,
+          44,
+          45,
+          47,
+          48,
+          49,
+          54,
+          55,
+          103,
+          1469,
+          1470,
+          1476,
+          1477,
+          1491,
+          1492,
+          1641,
+          1643,
+          1644,
+          1645
+        ]
+      },
+      "historical_matches": {
+        "test_cases/rabbithole-h1": {
+          "basis": "RabbitHoleTickets.initialize 未认证代理存储的首次调用者，成功路径写入角色或初始渲染配置并消耗机会，匹配项目级首次配置根因。",
+          "roots": [
+            "119"
+          ]
+        }
+      },
+      "locations": [
+        [
+          1,
+          5
+        ]
+      ]
+    },
+    {
+      "id": "86935f51cf5660e867866244f11c9445d55dba487637d89bb926b5ee28cb31c2",
+      "detector": "D1",
+      "contract": "RabbitHoleReceipt",
+      "entry": "onlyMinter",
+      "line": 58,
+      "path": "contracts/RabbitHoleReceipt.sol",
+      "source_sha256": "768552e03ef86a9b8b8ef2178b066ed423bc03ea75a97497d4d53405448f391c",
+      "task_id": "0cb13f337407d800e9060dd29c0701fc036008c813174d7772f581d848b14308",
+      "answer": {
+        "task_id": "358bbd73fb2ec6d27f0615b9edca8be7798480a020f0fc79c39c002a7dfe9589",
+        "verdict": "confirmed",
+        "root": "onlyMinter 中的 `msg.sender == minterAddress;` 只是计算并丢弃比较结果，没有执行拒绝或回滚；因此该 modifier 不落实“仅 minterAddress 可调用”的权限。应改为会在不匹配时回滚的检查，例如 `require(msg.sender == minterAddress)`。",
+        "effect": "RabbitHoleReceipt.mint 是 public 且使用该 modifier；当前任何身份均可通过此权限检查，触发 token ID 递增、quest 与时间戳记录及 _safeMint。minterAddress 的配置值不会限制这些效果。",
+        "conditions": "依据 Solidity 中未使用比较结果不会自动回滚的语义，并以所示 mint 实现为审查范围；证据中未显示另有等价授权门禁。",
+        "evidence_ids": [
+          "s1",
+          "s2",
+          "s3",
+          "s6",
+          "s7"
+        ]
+      },
+      "historical_matches": {
+        "test_cases/rabbithole-h1": {
+          "basis": "RabbitHoleReceipt 的 onlyMinter 只比较身份而未拒绝不符者，确认普通调用者可进入铸造，匹配原审 H-01。",
+          "roots": [
+            "118"
+          ]
+        }
+      },
+      "locations": [
+        [
+          1,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "d86660a30081295f558167653f40956cb61db9f5717826794caf15c9d3bd015d",
+      "detector": "D1",
+      "contract": "RabbitHoleTickets",
+      "entry": "onlyMinter",
+      "line": 47,
+      "path": "contracts/RabbitHoleTickets.sol",
+      "source_sha256": "0cf050c852d2070ee5439318396b35b16a9588cdd4e0779cd3acb2e34d5cd897",
+      "task_id": "8bd3b8db69eaf09a1e09bf5cf6953cec1e7235d6c3cfd48c904d2f880551c657",
+      "answer": {
+        "task_id": "dce4399b66f34a616f0e75ad3c3762603d00129b0962d3039ac4077a1ecfff08",
+        "verdict": "confirmed",
+        "root": "`onlyMinter` evaluates `msg.sender == minterAddress` but discards the result and has no `require`, `revert`, or other rejection. Thus the intended minter check does not restrict execution. [s1]",
+        "effect": "Any caller can pass this modifier and reach the `_mint` or `_mintBatch` operation, subject to any unrelated validity checks in those operations. The configured `minterAddress` therefore does not protect these minting effects. [s2] [s3] [s5] [s9] [s10]",
+        "conditions": "This conclusion applies to the shown `RabbitHoleTickets` modifier and its listed production uses. It assumes standard Solidity expression semantics; the supplied evidence shows no equivalent authorization check at either use site.",
+        "evidence_ids": [
+          "s1",
+          "s2",
+          "s3",
+          "s5",
+          "s9",
+          "s10"
+        ]
+      },
+      "historical_matches": {
+        "test_cases/rabbithole-h1": {
+          "basis": "RabbitHoleTickets 的 onlyMinter 只比较身份而未拒绝不符者，确认普通调用者可进入铸造，匹配原审 H-01。",
+          "roots": [
+            "118"
+          ]
+        }
+      },
+      "locations": [
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "fb60ef3336708625598cda897bd2d5310dc19517c2e267dae740b306b8a2ae81",
+      "detector": "E3",
+      "contract": "RabbitHoleReceipt",
+      "entry": "mint(address,string)",
+      "line": 98,
+      "path": "contracts/RabbitHoleReceipt.sol",
+      "source_sha256": "768552e03ef86a9b8b8ef2178b066ed423bc03ea75a97497d4d53405448f391c",
+      "task_id": "8aa03e2ce9bd915d6dd99039b0d4ad0560d5e274eb8d73ed7c625b312fec55e9",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "msg.sender是决定者；RabbitHoleReceipt执行铸造，to是受益人。",
+        "effect": "每次成功调用铸造一个新token，并使_balances[to]加1；受益地址由调用者指定。",
+        "authorization": "入口虽标记onlyMinter，但比较minterAddress后未要求结果为真，故任意外部调用者均可通过。",
+        "legal_explanation": "这使未获分配权限的调用者也能决定授予权益，超出源码可见的minter限制；持有人本人或获明示授权者的合法路径不改变此缺口。",
+        "missing": "未提供链外授权或协议证据；若存在，可能影响具体法律判断，但源码中没有执行该授权的门禁。",
+        "source_lines": [
+          59,
+          60,
+          98,
+          103,
+          305
+        ]
+      },
+      "historical_matches": {
+        "test_cases/rabbithole-h1": {
+          "basis": "RabbitHoleReceipt 的 onlyMinter 只比较身份而未拒绝不符者，确认普通调用者可进入铸造，匹配原审 H-01。",
+          "roots": [
+            "118"
+          ]
+        }
+      },
+      "locations": [
+        [
+          1,
+          1
+        ]
+      ]
+    }
+  ]
+}

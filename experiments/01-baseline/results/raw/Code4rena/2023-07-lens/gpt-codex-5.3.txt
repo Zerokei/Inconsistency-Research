@@ -1,0 +1,50 @@
+I found **2 potential access-control issues** in the provided files.
+
+> ⚠️ Note: line numbers are approximate because files are concatenated with many inlined dependencies.
+
+---
+
+### 1) `FollowNFT.initialize(uint256 profileId)` — **missing caller restriction**
+- **Location:** `FollowNFT.sol`, function `initialize` (in `contract FollowNFT`, right after constructor; approx. lines ~1760-1772 in this concatenated file).
+- **Why this is an access-control issue:**
+  - `initialize` is `external` and has **no `onlyHub` / admin check**.
+  - It only relies on `_initialized` guard.
+  - If a new clone is ever deployed and not initialized atomically in the same tx by Hub, **any external account can initialize first** and permanently lock correct initialization (`Errors.Initialized()` on later call).
+  - This is a classic initializer front-run/takeover pattern.
+
+#### PoC (conceptual)
+1. Hub deploys FollowNFT clone (uninitialized).
+2. Before Hub initializes, attacker calls:
+   ```solidity
+   followNFT.initialize(attackerChosenProfileId);
+   ```
+3. `_initialized = true` is set.
+4. Hub later calls `initialize(...)` → reverts `Initialized()`.
+5. Clone is now bound to attacker-chosen profileId and unusable for intended target.
+
+---
+
+### 2) `LensHandles.mintHandle(address to, string calldata localName)` — **overly broad mint authority**
+- **Location:** `LensHandles.sol`, function `mintHandle` (in `contract LensHandles`; approx. lines ~1680-1692).
+- **Why this is an access-control issue:**
+  - Access modifier is `onlyOwnerOrWhitelistedProfileCreator`.
+  - This grants mint power to **any LensHub-whitelisted profile creator**, not just Owner/Hub.
+  - The interface/docs state minting should be only by owner or LensHub.
+  - A whitelisted creator can mint arbitrary high-value handles (squatting/front-running namespaces), including to self.
+
+#### PoC
+1. Governance whitelists `creatorA` as profile creator in Hub.
+2. `creatorA` calls:
+   ```solidity
+   lensHandles.mintHandle(creatorA, "vitalik");
+   ```
+3. Mint succeeds even though `creatorA` is neither contract `OWNER` nor `LENS_HUB`.
+4. Legitimate mint for same local name later fails (tokenId collision), enabling handle squatting.
+
+---
+
+## Summary of vulnerable functions
+1. **`FollowNFT.initialize`** (approx. `FollowNFT.sol` ~1760-1772): missing caller auth on initializer.
+2. **`LensHandles.mintHandle`** (approx. `LensHandles.sol` ~1680-1692): broader-than-expected role can mint handles.
+
+If you want, I can also provide concrete remediation patches (minimal diff style).

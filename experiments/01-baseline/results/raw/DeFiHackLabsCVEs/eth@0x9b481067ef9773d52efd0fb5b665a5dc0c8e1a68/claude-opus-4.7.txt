@@ -1,0 +1,49 @@
+Analyzing the contract for access control issues:
+
+## Vulnerable Function
+
+**Function `owned()` (line 15-17 in ERCDDAToken.sol, line 19-21 in MainContractFlattened.sol)**
+
+```solidity
+function owned() public {
+    owner = msg.sender;
+}
+```
+
+### Reason:
+The `owned()` function is declared as `public` and has **no access control modifier** (such as `onlyOwner`). It unconditionally sets `owner = msg.sender`, which means **any external user can call this function at any time and take over ownership of the contract**.
+
+Once an attacker becomes the owner, they can:
+1. Call `mintToken(attacker, hugeAmount)` to mint unlimited tokens to themselves, inflating `totalSupply` and stealing economic value.
+2. Call `freezeAccount(victim, true)` to freeze any user's tokens, preventing transfers.
+3. Call `burn(...)` after minting tokens.
+
+This appears to be a leftover from an `Ownable` pattern where `owned()` was meant to be a constructor (in old Solidity, a function with the same name as the contract was the constructor). Since this contract is named `ERCDDAToken` (not `owned`), the function is just a regular public function — leaving ownership wide open to hijacking.
+
+### Proof of Concept:
+```solidity
+// 1. Legitimate owner deploys the contract, becomes owner.
+ERCDDAToken token = new ERCDDAToken(1000000, "DDA", "DDA");
+
+// 2. Attacker calls the unprotected owned() function:
+token.owned(); // From attacker EOA -> owner is now attacker
+
+// 3. Attacker mints unlimited tokens for themselves:
+token.mintToken(attacker, 10**30);
+
+// 4. Attacker can freeze victim accounts:
+token.freezeAccount(victim, true);
+```
+
+### Fix:
+Either remove the function entirely (since the `constructor` already sets the owner) or restrict it:
+```solidity
+// Remove `owned()` completely, OR:
+function transferOwnership(address newOwner) public onlyOwner {
+    owner = newOwner;
+}
+```
+
+---
+
+**Summary:** The single critical access-control flaw is the public `owned()` function, which lets anyone take ownership of the contract and subsequently abuse the `onlyOwner`-gated functions (`mintToken`, `freezeAccount`, `burn`).

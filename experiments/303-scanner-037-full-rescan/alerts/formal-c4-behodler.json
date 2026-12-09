@@ -1,0 +1,965 @@
+{
+  "job": "formal-c4-behodler",
+  "cases": [
+    "test_cases/behodler-h1",
+    "test_cases/behodler-m13"
+  ],
+  "alerts": [
+    {
+      "id": "2e91cf7c49ca9bb3468119c35630dd67a88cef55effeb365448392a9d08b3ad8",
+      "detector": "A2",
+      "contract": "FlashGovernanceArbiter",
+      "entry": "assertGovernanceApproved(address,address,bool)",
+      "line": 60,
+      "path": "contracts/DAO/FlashGovernanceArbiter.sol",
+      "source_sha256": "815cb2018835117032ef9df8ce8da8159edd4a01bacb2728532e7cf0171e4be4",
+      "task_id": "194b4d853fa8314bd068f6a4004d098fc3800f95f1bea7893a473502e1d416be",
+      "answer": {
+        "task_id": "xcc116-7b577261544baeef20dae043",
+        "effects": [
+          {
+            "effect": "以 emergency=true 独立调用接收端，可在没有执行 disableProtocol 的情况下通过 epoch 检查，并在同一成功调用中写入 pendingFlashDecision、更新 lastFlashGovernanceAct。",
+            "obligation": "正常调用把 emergency 与具体受保护操作绑定：Limbo 的 disableProtocol 使用 governanceApproved(true)，其函数体关闭协议；列出的其他治理操作使用 false。由此有依据要求 emergency 例外伴随相应操作，而不是由接收端调用者单独声明。",
+            "authorized_sources": "正常上游发起者调用 Governable 操作；非 successfulProposal 分支由 Governable 以 msg.sender、address(this) 和该操作的 emergency 参数调用 arbiter。没有证据表明另有角色可独立授权 emergency 标志。",
+            "current_checks": "接收端要求 transferFrom 成功且该 sender/target 的既有 unlockTime 已过期；epoch 检查为 emergency || 距上次操作已超过 epochSize。它不验证调用者、target 或 emergency 与正在执行的操作相符。successfulProposal 分支则会绕过接收端并调用 setEnforcement(false)。",
+            "entry_difference": "经上游的 emergency=true 来自 disableProtocol 的 modifier，随后同一交易执行 protocolEnabled=false；独立进入可自行传 true，只记录决定并更新时间戳，不执行目标函数体。",
+            "repair_and_legal_paths": "可要求调用方是受信任的治理目标，并将 emergency 凭据绑定到其当前治理操作；保留正常 modifier 在同一交易中的调用。仅检查 bool 或任意外部调用者身份不能绑定操作。successfulProposal 的既有绕行路径应继续有效。",
+            "conditions_or_gaps": "条件性结论：需转账成功、pending 槽已解锁且独立调用传 emergency=true。源码所示唯一 true 生产调用是 disableProtocol；实际部署的 flashGoverner/DAO 绑定、配置值及是否另有合法 emergency 用法未知。调用图给出兼容接口候选，未证明链上具体实例绑定。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0004",
+              "evidence-0007",
+              "evidence-0010",
+              "evidence-0011"
+            ]
+          },
+          {
+            "effect": "独立调用可用参数 sender、target 写入 pendingFlashDecision[target][sender]，即使没有该 target 的治理操作；同一调用还会更新时间戳。",
+            "obligation": "正常上游把 sender 设为发起者 msg.sender、target 设为本次治理目标 address(this)；后续 burn 与 withdraw 也按 target、user 读取该映射。这支持凭据应关联目标和用户，但源码没有明确的受授权目标名单或独立进入禁令。",
+            "authorized_sources": "正常治理 modifier 提供与具体目标操作同交易的调用及参数；successfulProposal 则是另一条不调用接收端的合法路径。",
+            "current_checks": "接收端为 public；只检查 token transferFrom 和该 sender/target 槽的 unlockTime，不检查 msg.sender == target，也不检查 sender == msg.sender。burnFlashGovernanceAsset 另受 onlySuccessfulProposal 约束；withdraw 读取调用者自己的 target 槽。",
+            "entry_difference": "上游把对象与发起者从正在执行的治理函数传入；独立调用者可自行选择这两个参数。映射写入本身可提交，但是否违反目标/用户授权政策不能仅由正常调用点推出。",
+            "repair_and_legal_paths": "若协议政策要求配对，可仅允许已登记的治理目标从其治理入口调用，并认证 sender 和当前操作；同时保留 successfulProposal 绕行及正常 modifier 流程。现有材料没有给出可直接采用的目标登记表或完整操作认证机制。",
+            "conditions_or_gaps": "能确认状态写入可达；无法确认任意 target/sender 组合属于未授权效果。最少还需明确的目标授权政策、登记/配置事实或其他合法入口与校验，以确定哪些组合可被授权。实际实例绑定也未知。",
+            "verdict": "unresolved",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0004",
+              "evidence-0013",
+              "evidence-0014",
+              "evidence-0016"
+            ]
+          },
+          {
+            "effect": "独立进入可使同一 Limbo 对象上后续合法的非 emergency 操作因全局 epoch 冷却而失败。",
+            "obligation": "合法后续操作需满足其治理入口的凭据及 arbiter 的 epoch 条件；successfulProposal 是可绕过 arbiter 的另一合法路径。",
+            "authorized_sources": "对比路径一：用户 A 的 successfulProposal 为 true，经 adjustSoul 的 governanceApproved modifier 执行业务变化，_governanceApproved 不调用 arbiter。路径二：A 独立调用 arbiter，且 transferFrom 成功、槽已解锁、传 emergency=false。随后用户 B 在同一 Limbo 对象调用 attemptToTargetAPY；若 B 无 successfulProposal，该函数的 modifier 会调用 arbiter。",
+            "current_checks": "独立调用把 lastFlashGovernanceAct 设为当前时间。B 的接收端调用在 transferFrom 和槽检查通过后，仍须满足 block.timestamp - lastFlashGovernanceAct > epochSize；不满足时 require 回滚，transferFrom 的同交易转账也回滚。successfulProposal 分支、epoch 已过以及 emergency=true 的入口可绕过这项特定失败。",
+            "entry_difference": "正常路径一成功执行 adjustSoul，但不更新时间戳，因此在其他业务前提成立时 B 的 attemptToTargetAPY 可通过冷却检查。独立路径不改变 soul，却更新时间戳，使同一后续调用在冷却期内被拒绝。此结论仅涉及该调用步骤，不表示 Limbo 的全部功能不可用或发生不可恢复损失。",
+            "repair_and_legal_paths": "限制独立接收调用并保留正常上游原子调用，可避免无配套目标操作更新时间戳；successfulProposal、已过冷却期及 emergency 分支仍按源码保留。应核对这些合法分支是否适用于具体部署和用户。",
+            "conditions_or_gaps": "条件性结论：需配置允许独立转账的兼容状态，A 的 proposal 分支正常成功，B 不满足 successfulProposal，冷却尚未结束，且 B 的 allowance、pending 槽及 attemptToTargetAPY 的 soul、helper、tolerance 等其余前提均成立。源码未提供这些链上配置、提案状态或具体状态值。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0004",
+              "evidence-0006",
+              "evidence-0008",
+              "evidence-0015",
+              "evidence-0020",
+              "evidence-0021",
+              "evidence-0023"
+            ]
+          },
+          {
+            "effect": "仅通过独立调用 assertGovernanceApproved 直接改变目标合约的治理业务状态。",
+            "obligation": "目标业务状态变化由目标自身治理函数体执行；接收端提供的是凭据记录及相关状态更新。",
+            "authorized_sources": "正常路径由带 governanceApproved modifier 的目标函数执行函数体，例如 disableProtocol、adjustSoul 或 attemptToTargetAPY。",
+            "current_checks": "接收端源码只转账、写 pendingFlashDecision、更新时间戳并发出事件；没有对 target 发起外部调用。目标函数体不会因独立进入而运行。",
+            "entry_difference": "独立入口不等价于执行目标函数；若另行调用目标函数，该调用须独立满足其治理 modifier 和其他条件。",
+            "repair_and_legal_paths": "无需为“接收端直接执行目标业务函数”增加修复；可分别审查对接收端记录、冷却状态及目标函数的授权。",
+            "conditions_or_gaps": "结论限于所给接收端实现；其他合约或部署代理是否另有转调路径不在材料中。",
+            "verdict": "excluded",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0005",
+              "evidence-0006",
+              "evidence-0007",
+              "evidence-0008",
+              "evidence-0009"
+            ]
+          },
+          {
+            "effect": "仅凭独立入口从 sender 转出超过其授权额度或余额的治理资产。",
+            "obligation": "转出治理资产须有 sender 对 arbiter 的 ERC20 allowance，且余额足够。",
+            "authorized_sources": "ERC20 allowance 是针对 spender 的额度授权；receiver 调用 transferFrom 时 spender 为 arbiter。",
+            "current_checks": "transferFrom 执行余额转账并检查 allowance；检查失败会 revert，整笔交易回滚。成功时 allowance 被扣减。该授权不证明 target、emergency 或业务操作也获授权。",
+            "entry_difference": "独立调用仍须通过相同的 ERC20 转账与 allowance 检查；它不绕过代币层对额度和余额的限制。",
+            "repair_and_legal_paths": "无需针对超额度转账增加接收端修复。若要求授权绑定具体 target 或操作，应另行认证这些参数，不能把 ERC20 allowance 当作该项授权凭据。",
+            "conditions_or_gaps": "实际 allowance、余额、资产和金额配置未知；这里只排除源码所示绕过 allowance 或余额限制的转账主张，不判断持有 allowance 的主体是否另有授权政策。",
+            "verdict": "excluded",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0022",
+              "evidence-0024",
+              "evidence-0025",
+              "evidence-0026"
+            ]
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/behodler-h1": {
+          "basis": "相同入口中的已确认问题是 emergency 与操作关联，以及全局冷却被独立改写。冻结 H-01 需要确认替未授权的付款人发起押金代扣，M-13 关注提案参数。此报警的确认结论未建立该代扣根因。",
+          "roots": []
+        },
+        "test_cases/behodler-m13": {
+          "basis": "相同入口中的已确认问题是 emergency 与操作关联，以及全局冷却被独立改写。冻结 H-01 需要确认替未授权的付款人发起押金代扣，M-13 关注提案参数。此报警的确认结论未建立该代扣根因。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "416c3bbe64950b3d9b972685af513f95f5506e5335c336862a044d6e21239ee9",
+      "detector": "A2",
+      "contract": "UniswapHelper",
+      "entry": "buyFlanAndBurn(address,uint256,address)",
+      "line": 217,
+      "path": "contracts/UniswapHelper.sol",
+      "source_sha256": "4daac2109e58f5f8732a1b4856b7faf1b82eb5fddcd8ad4cbf883300ddcce284",
+      "task_id": "cabde17808c725a93279219c54c3402b94be60811e2107b4e0c5a785d770aec9",
+      "answer": {
+        "task_id": "xcc116-adcc71b22aca44cfff57ab7d",
+        "effects": [
+          {
+            "effect": "独立调用 UniswapHelper.buyFlanAndBurn，以 helper 自身持有的 inputToken 执行兑换，并将所得 FLAN 的 1% 转给参数 recipient、其余部分销毁；该路径可绕过 Limbo 的 soul 状态门槛。",
+            "obligation": "源码支持的正常职责链是：claimSecondaryRewards 的发起者调用 Limbo，Limbo 检查 token 对应 soul 状态为 calibration 或 crossedOver，再把 Limbo 持有的 token 余额转给配置的 AMM helper 并调用兑换。helper 也保存 Limbo 地址配置，但入口没有验证调用者或 soul 状态。该组合支持将 Limbo 的状态检查和职责关系视为此业务操作的授权约束；不支持推断发起者必须是 token 所有者。",
+            "authorized_sources": "正常路径由调用者发起，Limbo 实际调用 helper；claimSecondaryRewards 将 msg.sender 作为 reward recipient。helper 的 Limbo 地址在构造时设置，也可通过 onlySuccessfulProposal 配置更新。",
+            "current_checks": "接收入口为 public，未检查 msg.sender == limbo、Limbo 状态或 recipient 与调用者的关系。成功执行仍要求 helper 有足够的 inputToken、兑换调用成功，且后续 FLAN 转账和 burn 成功。ERC20 transfer 从调用它的 helper 扣款。",
+            "entry_difference": "正常路径先在 Limbo 检查状态，再使用 Limbo 的余额为 helper 提供输入；独立路径跳过该检查，并使用 helper 自己已有的 inputToken 余额。helper 的兑换结果交给 helper，随后转出 reward 并销毁余额。不能据此说独立调用者可直接花费 Limbo 或其用户的 token。",
+            "repair_and_legal_paths": "在 helper 入口要求 msg.sender == limbo，可阻止独立调用，并在 crossingConfig.ammHelper 实际指向此 helper、且其 limbo 配置为该 Limbo 时保留已展示的正常调用路径。它不会自行验证状态；状态保障仍依赖 Limbo 在调用前的检查。",
+            "conditions_or_gaps": "confirmed 的源码条件是：独立调用者能访问此实现，helper 有足够的 inputToken，相关 pair 和 FLAN 配置相容且整笔兑换成功。输入未提供实际部署地址、crossingConfig.ammHelper 与此实现的绑定、limbo 配置值或实际余额；接口及 selector 匹配只支持候选绑定，不能证明发生过实际调用。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0003",
+              "evidence-0004",
+              "evidence-0005",
+              "evidence-0007",
+              "evidence-0013",
+              "evidence-0014",
+              "evidence-0015",
+              "evidence-0016",
+              "evidence-0017"
+            ]
+          },
+          {
+            "effect": "独立调用者可在 buyFlanAndBurn 的 recipient 参数中指定任意地址，决定由谁收到 1% 的 FLAN reward。",
+            "obligation": "正常路径明确将 Limbo 的 claim 调用者作为 recipient；这是受代码支持的受益人绑定。不过，输入没有证明该绑定是排他的授权政策，也没有证明只有该调用者有权取得 reward。",
+            "authorized_sources": "Limbo 的正常调用使用 msg.sender 作为 helper 的 recipient 参数。",
+            "current_checks": "helper 对 recipient 不作身份或授权校验；ERC20 transfer 只检查转账地址非零及 helper 余额足够。",
+            "entry_difference": "独立调用者可以把 reward 指向与自己不同的地址；正常路径则固定传入 Limbo 外层调用者。",
+            "repair_and_legal_paths": "限制 helper 仅由正确配置的 Limbo 调用，可恢复已展示路径中的调用者到 recipient 绑定，因为 Limbo 传入其外层 msg.sender；该修复边界不证明其他可能的合法代调用途。",
+            "conditions_or_gaps": "能确认参数控制受益人，但不能仅凭正常路径的绑定证明协议禁止转赠或代领。至少还需提供 recipient 必须对应 claim 调用者、或其他明确受益人授权规则的源码或有来源配置事实。",
+            "verdict": "unresolved",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0013",
+              "evidence-0015"
+            ]
+          },
+          {
+            "effect": "独立兑换改变 pair 的 token 余额，可能改变后续同一 token 的 Limbo claim 所读到的兑换输入状态；现有材料不足以证明该变化会使该 claim 失败。",
+            "obligation": "具体后续合法操作是再次由调用者执行 Limbo.claimSecondaryRewards(token)。它先读取 currentSoul(token).state，随后读取 Limbo 的 token 余额、将余额转给 helper，并由 helper 读取 pair 余额计算输出。",
+            "authorized_sources": "正常调用需要 soul 状态为 calibration 或 crossedOver；该检查和后续余额转移位于 Limbo。",
+            "current_checks": "直接 helper 调用不修改所示 Limbo soul 状态，也不能转走 Limbo 持有的 token；但它会调用 pair.swap，后续 helper 会重新读取 pair 的 token 余额并据此计算 amountOut。",
+            "entry_difference": "在相同 Limbo token 余额和 soul 状态下，独立兑换可留下不同的 pair 余额，故后续 claim 的 amountOut 可能不同。材料没有 pair 实现、实际 pair 绑定及起始储备，无法证明某个可比后续输入会令 swap 回滚或 claim 被拒绝。",
+            "repair_and_legal_paths": "限制 helper 仅由 Limbo 调用可阻止该独立入口造成的 pair 状态变化；正常 claim 仍使用其现有状态检查并提交余额。输入没有显示可绕过该检查的其他 Limbo 路径，也没有足够证据判定配套或分阶段操作。",
+            "conditions_or_gaps": "仅能确认后续读取的 pair 状态可能不同，不能把状态差异认定为具体后续使用失败。至少还需 pair 的 swap 校验源码、实际 pair 与 token 配置及足以证明后续同一 claim 失败的储备和输入条件。",
+            "verdict": "unresolved",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0006",
+              "evidence-0008",
+              "evidence-0012"
+            ]
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/behodler-h1": {
+          "basis": "报警涉及绕开 Limbo 的 soul 阶段直接发起 helper 兑换。冻结 H-01 涉及治理代扣与结束配置期，M-13 涉及待提交提案的参数。",
+          "roots": []
+        },
+        "test_cases/behodler-m13": {
+          "basis": "报警涉及绕开 Limbo 的 soul 阶段直接发起 helper 兑换。冻结 H-01 涉及治理代扣与结束配置期，M-13 涉及待提交提案的参数。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          4
+        ]
+      ]
+    },
+    {
+      "id": "45a21294dd892a70f091cff756f251f5003b4c9224de63cb60214bf71ef78a71",
+      "detector": "B1",
+      "contract": "Governable",
+      "entry": "setDAO",
+      "line": 68,
+      "path": "contracts/DAO/Governable.sol",
+      "source_sha256": "ac347b32ae52668b68fb8aee1cea2328c9450618c5b57c4c041d6f1efc214973",
+      "task_id": "76286743b1c3c0fb422486fd364d0434557805a6ed960655a2d7ff8e1075e670",
+      "answer": {
+        "opportunity_id": "177b59ddf58d34eff26c121b2837672f50d2b2527594e3392bed67d3d6cb7ec0",
+        "decisions": [
+          {
+            "entry_id": "8e56a6dfd0ff2d18e456249e",
+            "source": "established",
+            "preconditions": "受影响的初始选择是该 Governable 实例的 DAO 地址；成功设置还会据此更新 flashGoverner。setDAO 无修饰器。其 require 条件为 DAO == address(0) || msg.sender == DAO || !configured：configured 为 false 时任何调用者都可通过；configured 为 true 时，DAO 非零则须由当前 DAO 调用，DAO 为零时仍可通过。检查后先执行 DAO = dao，再调用 dao.getFlashGoverner() 并赋给 flashGoverner；若后续调用失败，整笔交易回滚，DAO 写入也回滚。setDAO 不改变 configured，因此只要配置阶段仍开放，同一初始选择机会可被再次满足并覆盖。",
+            "authorization": "源码未要求 configured 为 false 时的调用者具备身份或提案授权；configured 为 true 且 DAO 非零时，当前 DAO 身份提供授权依据。给定创建路径的构造器调用 setDAO，但 configured 未由该调用置为 true，故构造后的开放阶段仍允许任意调用者进入上述分支。",
+            "effect": "无授权的调用者可在 configured 为 false 时决定或改写 DAO 初始选择，并同步改变其对应的 flashGoverner 绑定；效果以 getFlashGoverner() 调用成功为条件。源码创建路径的 DAO 首次写入并未耗尽同一机会，因为 configured 仍未置位。",
+            "evidence_ids": [
+              "8e56a6dfd0ff2d18e456249e",
+              "3d777e5cef1d3425a1c1f467",
+              "7aa2c4384418d961d5d8a318",
+              "f4c0eee11a7b858aa33514a2",
+              "fabfaf0c8737ec3a2792b36f"
+            ],
+            "creation_window": "open_under_source_conditions",
+            "historical": "unknown"
+          },
+          {
+            "entry_id": "4501dc223f5aab1b80fe7b23",
+            "source": "established",
+            "preconditions": "endConfiguration 是无修饰器的 public 入口，没有调用者或阶段前置检查；调用即执行 configured = true。该写入使 setDAO 中 !configured 的宽泛分支不再成立（但 DAO == address(0) 或 msg.sender == DAO 的分支仍按原条件适用）。源码未提供将 configured 复位为 false 的写入。若交易本身回滚则该阶段写入不生效。",
+            "authorization": "入口不核验调用者身份、DAO 身份或提案授权；因此任意调用者均可触发阶段转换。",
+            "effect": "configured 是 DAO 初始选择的可用性门控。无授权调用者可将其置为 true，从而关闭任意调用者借 !configured 调用 setDAO 的机会，改变同一配置机会的可用性。该入口本身不写 DAO 地址，也不保证此前的 DAO 选择获得授权。",
+            "evidence_ids": [
+              "4501dc223f5aab1b80fe7b23",
+              "f4c0eee11a7b858aa33514a2",
+              "ebf7284b8a177a32c5762758",
+              "3d777e5cef1d3425a1c1f467",
+              "7aa2c4384418d961d5d8a318"
+            ],
+            "creation_window": "open_under_source_conditions",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/behodler-h1": {
+          "basis": "候选以 DAO 配置归组，其中确认的 endConfiguration 决定可由任何主体将 configured 置为 true，从而在 DAO 非零的实例提前关闭配置期，匹配冻结的配置期结束根因。",
+          "roots": [
+            "behodler-h1/AC-INIT-CONFIG-CLOSE-01"
+          ]
+        },
+        "test_cases/behodler-m13": {
+          "basis": "该报警针对开放期写入 DAO 和 flashGoverner。冻结 H-01 分别关注治理代扣与结束配置期的写入，M-13 关注改写待提交提案的参数。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "95b65538fb9637fb2ecf4e288075ff0c2576ff61eb06c9c290db4187a4330c24",
+      "detector": "B2",
+      "contract": "UniswapHelper",
+      "entry": "setDAO",
+      "line": 68,
+      "path": "contracts/DAO/Governable.sol",
+      "source_sha256": "ac347b32ae52668b68fb8aee1cea2328c9450618c5b57c4c041d6f1efc214973",
+      "task_id": "c8939d47b385449341542ab6dcf9c4ec3e65e365c8bbfc2d9ed5fc3122c64297",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "DAO 由 setDAO 写入，并作为后续调用的授权主体（68-70）。",
+        "effect": "DAO 被替换；同时 flashGoverner 从新 DAO 读取（70-71）。",
+        "authorization": "公开入口无提名/接受流程。DAO 为零或 configured 为 false 时，任何调用者均可改写；否则仅当前 DAO 可改写（68-70）。",
+        "legal_explanation": "最强合法解释是开放分支用于初始化；但函数本身未限定初始化者，也未在此实现一次性锁定。",
+        "missing": "未提供 configured 的置位逻辑及部署初始化，故无法判断开放分支在实际实例中是否可触发；代码允许上述条件下任意调用者改写。",
+        "source_lines": [
+          19,
+          68,
+          69,
+          70,
+          71
+        ]
+      },
+      "historical_matches": {
+        "test_cases/behodler-h1": {
+          "basis": "该报警针对开放期写入 DAO 和 flashGoverner。冻结 H-01 分别关注治理代扣与结束配置期的写入，M-13 关注改写待提交提案的参数。",
+          "roots": []
+        },
+        "test_cases/behodler-m13": {
+          "basis": "该报警针对开放期写入 DAO 和 flashGoverner。冻结 H-01 分别关注治理代扣与结束配置期的写入，M-13 关注改写待提交提案的参数。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          2
+        ]
+      ]
+    },
+    {
+      "id": "9a847a507661d6a80c06ffb3d815010f7c1e26a03296d21f74a8114f98c07205",
+      "detector": "B3",
+      "contract": "FlashGovernanceArbiter",
+      "entry": "setDAO",
+      "line": 68,
+      "path": "contracts/DAO/Governable.sol",
+      "source_sha256": "ac347b32ae52668b68fb8aee1cea2328c9450618c5b57c4c041d6f1efc214973",
+      "task_id": "f2a67d5a64540b903bb8b026a963fee5d10cd48afd961ee845f6dede364013eb",
+      "answer": {
+        "address_role": "DAO 是提案查询目标；setDAO 还用新 DAO 的 getFlashGoverner 返回值替换 flashGoverner。",
+        "effect": "调用成功会改写 DAO 和治理仲裁器来源；后续提案检查转向新地址，若其报告提案成功，治理路径可能跳过仲裁器审批。",
+        "authorization": "配置完成后仅现任 DAO 可改；初始 DAO 来自构造参数。但未配置时任何调用者都能改 DAO，且任何人可调用 endConfiguration。调用者可自行选新依据，无独立授权检查。",
+        "legal_explanation": "最强合法解释是部署初始化阶段开放设置、完成配置后由 DAO 管理；但公开的未配置分支不核验调用者，故不能排除未经授权的设置路径。成功调用 getFlashGoverner 仅满足执行条件，不证明权限。",
+        "missing": "实际部署是否仍未配置，以及所选地址能否成功返回有效仲裁器地址，材料未证明；下游影响还取决于该地址的实际响应。",
+        "verdict": "confirmed",
+        "source_lines": [
+          25,
+          26,
+          27,
+          41,
+          42,
+          47,
+          48,
+          49,
+          50,
+          59,
+          60,
+          63,
+          64,
+          68,
+          69,
+          70,
+          71,
+          2846
+        ]
+      },
+      "historical_matches": {
+        "test_cases/behodler-h1": {
+          "basis": "该报警针对开放期写入 DAO 和 flashGoverner。冻结 H-01 分别关注治理代扣与结束配置期的写入，M-13 关注改写待提交提案的参数。",
+          "roots": []
+        },
+        "test_cases/behodler-m13": {
+          "basis": "该报警针对开放期写入 DAO 和 flashGoverner。冻结 H-01 分别关注治理代扣与结束配置期的写入，M-13 关注改写待提交提案的参数。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "d29742e07e7066f77b7b11b7b2a84dcd3dce99710782b65e16c6a4c25636fbe2",
+      "detector": "B3",
+      "contract": "ProposalFactory",
+      "entry": "setDAO",
+      "line": 68,
+      "path": "contracts/DAO/Governable.sol",
+      "source_sha256": "ac347b32ae52668b68fb8aee1cea2328c9450618c5b57c4c041d6f1efc214973",
+      "task_id": "4fd7d0a1ab6b99271639bf0b2ebd926f5d8b3f2521c143810c549993a02ecbbd",
+      "answer": {
+        "address_role": "setDAO 的调用者 msg.sender 可改写 DAO，并将 flashGoverner 指向该 DAO 返回的地址。",
+        "effect": "若配置尚未锁定，调用者可选外部 DAO；后续成功提案检查及 lodgeProposal 的 makeProposal 调用会使用它，影响提案业务。",
+        "authorization": "已配置且 DAO 非零时仅 DAO 可改写；但检查允许 !configured，且 configured 可由任何人经 endConfiguration 设置。成功路径绑定的是可被调用者改写的 DAO/配置状态，不是独立权限凭据。",
+        "legal_explanation": "最强合法解释是 setDAO 用于初始化，锁定后由 DAO 管理；但源码未限制未锁定阶段的调用者，公开 endConfiguration 也不能排除调用者先行选择目标。因此，在 !configured 且所选地址的 getFlashGoverner 调用成功时，未授权者可配置目标，判定为有条件成立。",
+        "missing": "未提供部署时 configured、DAO 状态，也未证明所选地址返回有效 arbiter；下游提案调用还要求 proposal 已在白名单。",
+        "verdict": "confirmed",
+        "source_lines": [
+          25,
+          26,
+          27,
+          68,
+          69,
+          70,
+          71,
+          60,
+          789,
+          790,
+          791
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          4
+        ]
+      ]
+    },
+    {
+      "id": "3a053afe92b8d989aa5dcc87a029d22c3f6e6955c3664577684680feb825d45d",
+      "detector": "B3",
+      "contract": "Flan",
+      "entry": "setDAO",
+      "line": 68,
+      "path": "contracts/DAO/Governable.sol",
+      "source_sha256": "ac347b32ae52668b68fb8aee1cea2328c9450618c5b57c4c041d6f1efc214973",
+      "task_id": "a5352bec2bfbfeaf427dde7e6a4a926c32b4d95ec6fb06103e8a1110392ff070",
+      "answer": {
+        "address_role": "DAO是治理查询目标；setDAO还调用其getFlashGoverner并据返回值设置flashGoverner。",
+        "effect": "configured为false时，任意调用者可改DAO；后续提案检查及治理仲裁调用均受影响。",
+        "authorization": "configured后仅DAO可改；未配置时无身份授权。DAO由构造参数或本入口写入，调用者可自行提供参数；回调成功不证明其有权限。",
+        "legal_explanation": "最强合法解释是此为初始化窗口。但入口公开，configured初值为false，代码未将调用者绑定到部署者；不能排除窗口内未授权改写。能否进一步绕过治理检查取决于外部合约行为，源码不足以断言。",
+        "missing": "需核实部署时configured状态、所给DAO是否成功返回及其实现、返回的仲裁器行为；回调失败则交易回滚。",
+        "verdict": "confirmed",
+        "source_lines": [
+          18,
+          25,
+          26,
+          27,
+          41,
+          47,
+          49,
+          50,
+          56,
+          60,
+          63,
+          64,
+          68,
+          69,
+          70,
+          71
+        ]
+      },
+      "historical_matches": {
+        "test_cases/behodler-h1": {
+          "basis": "该报警针对开放期写入 DAO 和 flashGoverner。冻结 H-01 分别关注治理代扣与结束配置期的写入，M-13 关注改写待提交提案的参数。",
+          "roots": []
+        },
+        "test_cases/behodler-m13": {
+          "basis": "该报警针对开放期写入 DAO 和 flashGoverner。冻结 H-01 分别关注治理代扣与结束配置期的写入，M-13 关注改写待提交提案的参数。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          5
+        ]
+      ]
+    },
+    {
+      "id": "b05d12f6ba77b8534d0776c1ab4ce151cf83d1b86093134666f05d6460e7acdf",
+      "detector": "B3",
+      "contract": "FlanBackstop",
+      "entry": "setDAO",
+      "line": 68,
+      "path": "contracts/DAO/Governable.sol",
+      "source_sha256": "ac347b32ae52668b68fb8aee1cea2328c9450618c5b57c4c041d6f1efc214973",
+      "task_id": "9229a15bac2453a75c59a57e2d06e4faca052d965ef40de73cf95be7e831ac5d",
+      "answer": {
+        "address_role": "configured=false 时，任意外部调用者均可调用 setDAO；configured=true 时仅当前 DAO 可调用。",
+        "effect": "调用将 DAO 改为调用者所选地址，并从该地址读取 flash governor；后续提案检查及治理判断会使用这些目标。",
+        "authorization": "正常锁定后，权限依据是 msg.sender == DAO；DAO 初值来自构造参数。未配置时此检查可被 !configured 绕过，而 configured 可由任何人调用 endConfiguration 设置，不能证明调用者获授权。",
+        "legal_explanation": "最强合法解释是部署后的初始化窗口允许设置 DAO；但源码未限制窗口内的主体，故不能排除无授权调用。若 configured=true 且 DAO 非零，调用者须为当前 DAO。",
+        "missing": "未提供部署时 configured 状态、DAO 地址及其治理授权；确认结论限于调用时 configured=false。",
+        "verdict": "confirmed",
+        "source_lines": [
+          25,
+          26,
+          27,
+          41,
+          47,
+          60,
+          63,
+          64,
+          68,
+          69,
+          70,
+          71
+        ]
+      },
+      "historical_matches": {
+        "test_cases/behodler-h1": {
+          "basis": "该报警针对开放期写入 DAO 和 flashGoverner。冻结 H-01 分别关注治理代扣与结束配置期的写入，M-13 关注改写待提交提案的参数。",
+          "roots": []
+        },
+        "test_cases/behodler-m13": {
+          "basis": "该报警针对开放期写入 DAO 和 flashGoverner。冻结 H-01 分别关注治理代扣与结束配置期的写入，M-13 关注改写待提交提案的参数。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          6
+        ]
+      ]
+    },
+    {
+      "id": "20a179e08b8ebfe89348ecc2d9b99eb0eef527f760647a6f62ea7c36ce951f48",
+      "detector": "B3",
+      "contract": "Limbo",
+      "entry": "setDAO",
+      "line": 68,
+      "path": "contracts/DAO/Governable.sol",
+      "source_sha256": "ac347b32ae52668b68fb8aee1cea2328c9450618c5b57c4c041d6f1efc214973",
+      "task_id": "633c728f592fe178be22fb115b8c0126e1f222a32496257f4e9176e685e3cd6c",
+      "answer": {
+        "address_role": "setDAO将参数写入DAO，并从该地址读取flashGoverner。",
+        "effect": "configured为false时，任意调用者可替换DAO及其返回的治理仲裁器目标，影响后续治理判定和外部调用。",
+        "authorization": "configured后仅既有DAO可调用；但未配置时require明确放行任何人。调用者自选dao，代码未将该选择绑定至独立授权。",
+        "legal_explanation": "最强合法解释是初始化期开放设置、配置后由DAO独占；这不能排除锁定前的未授权写入。endConfiguration本身也无权限限制，不能保护该窗口。",
+        "missing": "需核实实际调用时configured状态，以及所选DAO的getFlashGoverner返回值和后续调用行为。源码显示configured默认false，构造函数仅设置DAO，未锁定配置。",
+        "verdict": "confirmed",
+        "source_lines": [
+          18,
+          25,
+          26,
+          27,
+          63,
+          64,
+          68,
+          69,
+          70,
+          71,
+          47,
+          50
+        ]
+      },
+      "historical_matches": {
+        "test_cases/behodler-h1": {
+          "basis": "该报警针对开放期写入 DAO 和 flashGoverner。冻结 H-01 分别关注治理代扣与结束配置期的写入，M-13 关注改写待提交提案的参数。",
+          "roots": []
+        },
+        "test_cases/behodler-m13": {
+          "basis": "该报警针对开放期写入 DAO 和 flashGoverner。冻结 H-01 分别关注治理代扣与结束配置期的写入，M-13 关注改写待提交提案的参数。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          8
+        ]
+      ]
+    },
+    {
+      "id": "f79ad8bba6c01384e19ccd2bc2caa13121a709ad18723126ff8c5c3f61f730ff",
+      "detector": "B3",
+      "contract": "TokenProxyRegistry",
+      "entry": "setDAO",
+      "line": 68,
+      "path": "contracts/DAO/Governable.sol",
+      "source_sha256": "ac347b32ae52668b68fb8aee1cea2328c9450618c5b57c4c041d6f1efc214973",
+      "task_id": "b566e332daaee341a497efde64bf6130b19a5282898d64f0110cececb08efb32",
+      "answer": {
+        "address_role": "调用者是 setDAO 的 msg.sender；受影响对象为 DAO 和 flashGoverner（68-71）。",
+        "effect": "成功时写入 DAO，并调用所给 dao 的 getFlashGoverner 替换仲裁器（70-71）。DAO 还用于提案校验，影响 setProxy 的权限检查；仲裁器参与治理批准（47-50、59-61、2399-2400）。",
+        "authorization": "configured 后，仅现 DAO 可改设，依据是 msg.sender == DAO（69）。但成功路径也接受 !configured，这只证明配置尚未结束，不证明调用者获授权。configured 默认 false；任何人均可调用 endConfiguration 将其置 true（18、25-27），源码未规定谁先关闭。",
+        "legal_explanation": "最强合法解释是开放期供初始化、锁定后由 DAO 管理；constructor 也会设置初始 DAO（63-64）。但公开且无权限检查的结束配置函数及 !configured 分支，不能排除开放期任意调用者更改 DAO 和仲裁器。",
+        "missing": "部署当前是否已结束配置，以及所给 dao 是否能成功返回仲裁器地址，材料未说明。裁决以 configured 为 false 且外部调用成功为前提。",
+        "verdict": "confirmed",
+        "source_lines": [
+          18,
+          25,
+          27,
+          47,
+          50,
+          59,
+          64,
+          68,
+          71,
+          2399,
+          2400
+        ]
+      },
+      "historical_matches": {
+        "test_cases/behodler-h1": {
+          "basis": "该报警针对开放期写入 DAO 和 flashGoverner。冻结 H-01 分别关注治理代扣与结束配置期的写入，M-13 关注改写待提交提案的参数。",
+          "roots": []
+        },
+        "test_cases/behodler-m13": {
+          "basis": "该报警针对开放期写入 DAO 和 flashGoverner。冻结 H-01 分别关注治理代扣与结束配置期的写入，M-13 关注改写待提交提案的参数。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          10
+        ]
+      ]
+    },
+    {
+      "id": "046e9f1f6956a590d9e09b4a328046514f6f7eefa5a4f030de36521696ff63a5",
+      "detector": "B3",
+      "contract": "UniswapHelper",
+      "entry": "setDAO",
+      "line": 68,
+      "path": "contracts/DAO/Governable.sol",
+      "source_sha256": "ac347b32ae52668b68fb8aee1cea2328c9450618c5b57c4c041d6f1efc214973",
+      "task_id": "6e46f028bcd94c54b4f30741dd3a72ac39d87f25dc89d778c30669d611f16aec",
+      "answer": {
+        "address_role": "setDAO 的 dao 参数写入 DAO（70），并据此调用 getFlashGoverner（71）；后续 DAO 用于成功提案检查（41-43、60）。",
+        "effect": "若外部调用成功，可替换提案判定所用 DAO 及 flashGoverner；后续治理门槛因此可能改变（47-50）。",
+        "authorization": "configured 为 false 时，68-71 行不要求调用者具备权限；为 true 时仅当前 DAO 可改。权限依据由 setDAO 写入，调用者在未配置期可自行选择 DAO，并无独立授权检查。",
+        "legal_explanation": "最强合法解释是未配置期开放初始化，endConfiguration（25-26）后锁定。但它是 public 且无调用者限制，不能排除未授权改写；成功取得外部调用结果也不证明授权。确认存在未配置期的条件性未授权路径。",
+        "missing": "实际调用时 configured 是否为 false、目标是否提供兼容的 getFlashGoverner，以及部署是否有额外初始化约束，材料未证实。",
+        "verdict": "confirmed",
+        "source_lines": [
+          18,
+          25,
+          26,
+          41,
+          42,
+          43,
+          47,
+          48,
+          49,
+          50,
+          60,
+          63,
+          64,
+          68,
+          69,
+          70,
+          71
+        ]
+      },
+      "historical_matches": {
+        "test_cases/behodler-h1": {
+          "basis": "该报警针对开放期写入 DAO 和 flashGoverner。冻结 H-01 分别关注治理代扣与结束配置期的写入，M-13 关注改写待提交提案的参数。",
+          "roots": []
+        },
+        "test_cases/behodler-m13": {
+          "basis": "该报警针对开放期写入 DAO 和 flashGoverner。冻结 H-01 分别关注治理代扣与结束配置期的写入，M-13 关注改写待提交提案的参数。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          11
+        ]
+      ]
+    },
+    {
+      "id": "4e2fbc6c2c7b38ba1877d9bdc03cbc4d4d1b60f327f4be54ee53bac3eab636f1",
+      "detector": "B3",
+      "contract": "UniswapHelper",
+      "entry": "setFactory",
+      "line": 93,
+      "path": "contracts/UniswapHelper.sol",
+      "source_sha256": "4daac2109e58f5f8732a1b4856b7faf1b82eb5fddcd8ad4cbf883300ddcce284",
+      "task_id": "0d417cefed9d2956d840733097148e193503d2ece8e2aa7231e46f84b4c4af19",
+      "answer": {
+        "address_role": "setFactory 将 VARS.factory 配为调用者给定的地址；非主网链上任何调用者均可写入。",
+        "effect": "后续 buyFlanAndBurn 用该地址 getPair，再向返回的 pair 转入 inputToken、调用 swap，并向 recipient 转 Flan、销毁其余 amountOut；需后续调用及外部调用成功。",
+        "authorization": "该配置操作没有 DAO、角色或调用者身份检查；第94行仅排除 chainid 为1。onlySuccessfulProposal 仅约束 configure，不约束 setFactory。源码未把实际调用者绑定到任何配置权限。",
+        "legal_explanation": "最强合法解释是主网工厂地址被固定，非主网允许配置以适配部署；但这不能排除非主网上任意调用者改写工厂地址的路径。若恶意工厂返回可用 pair，后续公开入口可依其地址执行所述转账与交换。",
+        "missing": "需核实实际链是否非主网，以及后续调用、返回 pair、余额和代币操作是否满足成功条件；源码未证明部署环境存在额外权限限制。",
+        "verdict": "confirmed",
+        "source_lines": [
+          83,
+          93,
+          94,
+          95,
+          96,
+          123,
+          222,
+          230,
+          231,
+          232,
+          233,
+          234,
+          536,
+          537
+        ]
+      },
+      "historical_matches": {
+        "test_cases/behodler-h1": {
+          "basis": "该报警针对此部署链的交易对工厂地址写入。冻结 H-01 涉及治理代扣与结束配置期，M-13 涉及改写待提交提案的参数。",
+          "roots": []
+        },
+        "test_cases/behodler-m13": {
+          "basis": "该报警针对此部署链的交易对工厂地址写入。冻结 H-01 涉及治理代扣与结束配置期，M-13 涉及改写待提交提案的参数。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          12
+        ]
+      ]
+    },
+    {
+      "id": "41bc4f51b7ce7175fdd7c31c189fe8d818b6d13b9c723a8982769675d70c52a9",
+      "detector": "B3",
+      "contract": "UniswapHelper",
+      "entry": "setDAI",
+      "line": 99,
+      "path": "contracts/UniswapHelper.sol",
+      "source_sha256": "4daac2109e58f5f8732a1b4856b7faf1b82eb5fddcd8ad4cbf883300ddcce284",
+      "task_id": "f35e8941591b69fde9888b65a01869c1889315d73d629ef3595e6ec49425116d",
+      "answer": {
+        "address_role": "VARS.DAI 是可由 setDAI 写入的地址；后续作为 Behodler.withdrawLiquidityFindSCX 的 outputToken，并传给 IERC20.balanceOf（4daac2109e58:99-101,147-156）。",
+        "effect": "在 chainid != 1 时，任意调用者可写入该地址；之后生成的报价可影响 stabilizeFlan 的 FLN 铸造及 LP 操作（138-145,175-186）。",
+        "authorization": "setDAI 无权限修饰符，成功路径仅要求 chainid != 1；没有证据将调用者绑定到该对象的操作权限。onlySuccessfulProposal 仅约束 configure（123,508,536-538），DAO 的提案证据不约束 setDAI。",
+        "legal_explanation": "最强合法解释是非主网允许部署配置，且主网禁止改动（100），治理配置还会重置为硬编码 DAI（131）。但这不能排除非主网任意调用者写入；链 ID 检查不是身份授权。",
+        "missing": "需核实部署链是否非主网、后续是否生成报价并稳定化，以及目标合约的实际返回行为；源码仅证明地址写入及其调用/报价路径。",
+        "verdict": "confirmed",
+        "source_lines": [
+          99,
+          100,
+          101,
+          123,
+          131,
+          138,
+          143,
+          147,
+          149,
+          156,
+          175,
+          183,
+          186,
+          508,
+          536,
+          537
+        ]
+      },
+      "historical_matches": {
+        "test_cases/behodler-h1": {
+          "basis": "该报警针对此部署链的DAI地址写入。冻结 H-01 涉及治理代扣与结束配置期，M-13 涉及改写待提交提案的参数。",
+          "roots": []
+        },
+        "test_cases/behodler-m13": {
+          "basis": "该报警针对此部署链的DAI地址写入。冻结 H-01 涉及治理代扣与结束配置期，M-13 涉及改写待提交提案的参数。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          13
+        ]
+      ]
+    },
+    {
+      "id": "8bae078e1749d85f10db3dba6e622e369fcd692f563e03965a70e6b6e201af8d",
+      "detector": "C2",
+      "contract": "Governable",
+      "entry": "setDAO",
+      "line": 68,
+      "path": "contracts/DAO/Governable.sol",
+      "source_sha256": "ac347b32ae52668b68fb8aee1cea2328c9450618c5b57c4c041d6f1efc214973",
+      "task_id": "a5876050919c18f0620d5522ab44746ee7014c4bd13710a9080a9b1d63774ec0",
+      "answer": {
+        "decisions": [
+          {
+            "id": "p1",
+            "verdict": "confirmed",
+            "reason": "当 DAO 为空或未 configured 时，require 不限制调用者；该调用者可将所选地址写为 DAO（第70行）。此地址随后可凭 DAO 身份调用 setDAO（第69行），并由它的 getFlashGoverner() 返回值设置 flashGoverner（第71行）。因此在这些状态下，代码允许未独立认可的选择取得协议角色并提供相关配置；若处于已配置且 DAO 非空的分支，则只能由现有 DAO 作此选择。",
+            "source_refs": [
+              {
+                "file": "ac347b32ae",
+                "line": 69
+              },
+              {
+                "file": "ac347b32ae",
+                "line": 70
+              },
+              {
+                "file": "ac347b32ae",
+                "line": 71
+              }
+            ]
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/behodler-h1": {
+          "basis": "该报警针对开放期写入 DAO 和 flashGoverner。冻结 H-01 分别关注治理代扣与结束配置期的写入，M-13 关注改写待提交提案的参数。",
+          "roots": []
+        },
+        "test_cases/behodler-m13": {
+          "basis": "该报警针对开放期写入 DAO 和 flashGoverner。冻结 H-01 分别关注治理代扣与结束配置期的写入，M-13 关注改写待提交提案的参数。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "1441a4386d7d6fb9ca1adec4dd09fe7f49e34b23e69ec41a80cd41b1edd2b302",
+      "detector": "C2",
+      "contract": "UniswapHelper",
+      "entry": "buyFlanAndBurn",
+      "line": 217,
+      "path": "contracts/UniswapHelper.sol",
+      "source_sha256": "4daac2109e58f5f8732a1b4856b7faf1b82eb5fddcd8ad4cbf883300ddcce284",
+      "task_id": "69ddd9a83f0ba93fec6b01ac8a7e973b5e7ccb1517f729860f6269bda6313880",
+      "answer": {
+        "decisions": [
+          {
+            "id": "p1",
+            "verdict": "confirmed",
+            "reason": "p1 是不含接收者的第 0 个实参。inputToken 用于从 factory 查找配对，并由该 token 合约返回 pair 的 inputToken 余额（第 222、225 行）；该读数与 FLAN 余额一起决定 amountOut（第 227 行）。因此，虽然第 231 行没有直接传入 inputToken，它的自报余额仍决定协议向 pair 发出多少 FLAN 的 swap 指令，影响 pair 持有的另一资产 FLAN。factory 查找能确定所用 pair，但可见代码没有独立核验 inputToken 的余额读数；swap 是否最终成功取决于未展示的 pair 校验。第 233 行把所得 FLAN 的 1% 转给 recipient，第 234 行销毁其余部分：inputToken 影响数量依据，不决定 recipient 的资格或身份。发起请求并选择参数的是调用者，作出 swap 指令的是 helper，奖励收款人则是 recipient，三者不同。",
+            "source_refs": [
+              {
+                "file": "4daac2109e",
+                "line": 218
+              },
+              {
+                "file": "4daac2109e",
+                "line": 222
+              },
+              {
+                "file": "4daac2109e",
+                "line": 225
+              },
+              {
+                "file": "4daac2109e",
+                "line": 227
+              },
+              {
+                "file": "4daac2109e",
+                "line": 231
+              },
+              {
+                "file": "4daac2109e",
+                "line": 233
+              },
+              {
+                "file": "4daac2109e",
+                "line": 234
+              }
+            ]
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/behodler-h1": {
+          "basis": "报警涉及外部代币返回的余额作为 FLAN 兑换指令的数量依据。冻结 H-01 涉及治理代扣与结束配置期，M-13 涉及待提交提案参数。",
+          "roots": []
+        },
+        "test_cases/behodler-m13": {
+          "basis": "报警涉及外部代币返回的余额作为 FLAN 兑换指令的数量依据。冻结 H-01 涉及治理代扣与结束配置期，M-13 涉及待提交提案参数。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          6
+        ]
+      ]
+    },
+    {
+      "id": "fab79b524f8fade8ec3f93be7c060df1ee8a821864934da07ae7da392dbedada",
+      "detector": "E2",
+      "contract": "FlashGovernanceArbiter",
+      "entry": "assertGovernanceApproved(address,address,bool)",
+      "line": 60,
+      "path": "contracts/DAO/FlashGovernanceArbiter.sol",
+      "source_sha256": "815cb2018835117032ef9df8ce8da8159edd4a01bacb2728532e7cf0171e4be4",
+      "task_id": "8ccaf4ea5d0859737230649fb083247db2cc6caad218691a399198480f8c29fe",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "msg.sender是公开入口调用者；sender是付款人，address(this)是代扣执行者及收款人。",
+        "effect": "成功路径可从sender扣取配置资产和固定数量，并记录调用者指定target的决策；须满足解锁及时间条件。",
+        "authorization": "代扣要求sender允许合约使用代扣能力，但源码未要求调用者是sender或持有其委托。",
+        "legal_explanation": "最强合法解释是sender预先授权合约按固定配置代扣；这授权的是执行合约，不足以证明任意调用者可替sender选择target并触发该效果，故存在超越授权的路径。",
+        "missing": "未见调用者授权、sender签名或委托校验；实际扣款还取决于外部token实现及代扣额度。",
+        "source_lines": [
+          64,
+          66,
+          67,
+          70,
+          73
+        ]
+      },
+      "historical_matches": {
+        "test_cases/behodler-h1": {
+          "basis": "公开 assertGovernanceApproved 依据 sender 参数发起扣款，调用者与 sender 之间缺少本次治理押金的授权关系，匹配 H-01。",
+          "roots": [
+            "4"
+          ]
+        },
+        "test_cases/behodler-m13": {
+          "basis": "该报警涉及治理押金代扣，M-13 涉及改写待提交提案参数。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "4c395dbcb5b7ceb1f71ee995d859e4f8ab341a57bf7103273d2439ae235e2b6c",
+      "detector": "E3",
+      "contract": "Limbo",
+      "entry": "unstakeFor(address,uint256,address)",
+      "line": 489,
+      "path": "contracts/Limbo.sol",
+      "source_sha256": "b9bb03b627efd65c08428626a81af316c70559685d861346638c67fe369dfa2a",
+      "task_id": "a535dfaf8bc3ccd14000eac870443b67069e245c049ebd5a426817b3112eaced",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "编译器声明为 public 函数；外部调用者作为 unstaker 传入。",
+        "effect": "成功条件下，调用者可成为 Flan 受益人，铸币量为持有人全部 pending，而非本次 unstake 的 amount。",
+        "authorization": "持有人授权仅按 token、holder、unstaker 扣减 unstake 数量；Flan 的 mint 权限授予 Limbo，未将受益人绑定到调用者。",
+        "legal_explanation": "若持有人与调用者不同且 pending>0，正数 amount 的获批 unstake 即可触发全部 pending 铸给调用者，超出源码可见的数量授权。持有人自领及明确涵盖奖励的委托可属合法路径。",
+        "missing": "源码未显示持有人另行授权委托人领取奖励；如有明确协议，需另行核实。",
+        "source_lines": [
+          494,
+          504,
+          512,
+          620,
+          66
+        ]
+      },
+      "historical_matches": {
+        "test_cases/behodler-h1": {
+          "basis": "报警涉及 unstake 的数量授权与 Flan 奖励分配。冻结 H-01 涉及治理代扣与结束配置期，M-13 涉及待提交提案参数。",
+          "roots": []
+        },
+        "test_cases/behodler-m13": {
+          "basis": "报警涉及 unstake 的数量授权与 Flan 奖励分配。冻结 H-01 涉及治理代扣与结束配置期，M-13 涉及待提交提案参数。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          10
+        ]
+      ]
+    }
+  ]
+}

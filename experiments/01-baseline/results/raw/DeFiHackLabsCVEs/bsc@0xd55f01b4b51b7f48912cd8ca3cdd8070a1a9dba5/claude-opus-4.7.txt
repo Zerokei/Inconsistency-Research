@@ -1,0 +1,75 @@
+Analyzing the contracts for access control issues:
+
+## Critical Access Control Issues Found:
+
+### 1. `SimplePriceOracle.setOracleData` (in `contracts/SimplePriceOracle.sol`)
+
+```solidity
+function setOracleData(address rToken, oracleChainlink _oracle) external {
+    oracleData[rToken] = _oracle;
+}
+```
+
+**Vulnerability**: This function has NO access control check. Any external account can set/replace the price oracle for any rToken address. Since `getUnderlyingPrice` directly uses `oracleData[address(rToken)]` to fetch prices used by the lending protocol's collateralization checks, an attacker can:
+- Deploy a malicious oracle returning arbitrary prices
+- Call `setOracleData` to register it for a target rToken
+- Manipulate prices to trigger unjustified liquidations or borrow against under-collateralized positions, draining the protocol
+
+**Proof of Concept**:
+```solidity
+// Attacker deploys a fake oracle
+contract FakeOracle {
+    function decimals() external view returns (uint8) { return 8; }
+    function latestRoundData() external view returns (uint80,int256,uint256,uint256,uint80) {
+        return (0, 1, 0, 0, 0); // return tiny price
+    }
+}
+
+// Attacker calls (no restriction):
+SimplePriceOracle(oracle).setOracleData(rTokenAddress, address(fakeOracle));
+// Now getUnderlyingPrice returns attacker-controlled value
+// Attacker can borrow assets against worthless collateral or liquidate users
+```
+
+**Fix**: Add an `onlyOwner`/admin check (e.g., store an `owner` set in the constructor and add `require(msg.sender == owner)`).
+
+---
+
+### 2. `RToken.initialize` (in `contracts/RToken.sol`) — and by inheritance `RBep20.initialize`
+
+```solidity
+function initialize(CointrollerInterface cointroller_, ...) public {
+    require(msg.sender == admin, "only admin may initialize the market");
+    ...
+}
+```
+
+**Vulnerability**: The check is `msg.sender == admin`, but `admin` is a storage variable that is **never set in a constructor** of `RToken`/`RBep20`. For a freshly deployed (non-delegated) `RBep20` contract, `admin` defaults to `address(0)`. Therefore the require can only ever be satisfied if msg.sender is `address(0)`, meaning the market can effectively never be initialized through normal deployment of this contract directly.
+
+If this contract were intended to be used behind a delegator/proxy (RDelegator) that pre-sets `admin`, the issue is mitigated; but no such delegator/initializer is visible here. As the contracts stand, `RBep20` deployed standalone is unusable. (Not strictly an access bypass, but a related access-control / initialization flaw.)
+
+---
+
+### 3. `RBep20.sweepToken` (in `contracts/RBep20.sol`)
+
+```solidity
+function sweepToken(EIP20NonStandardInterface token) external {
+    require(address(token) != underlying, "RBep20::sweepToken: can not sweep underlying token");
+    uint256 balance = token.balanceOf(address(this));
+    token.transfer(admin, balance);
+}
+```
+
+This has no caller restriction, but it transfers to `admin` (not arbitrary recipient), so funds aren't stealable. Still, it's a public function — typically Compound restricts it to admin. Low severity.
+
+---
+
+## Summary
+
+| # | Function | File / Line | Severity | Reason |
+|---|----------|-------------|----------|--------|
+| 1 | `setOracleData` | SimplePriceOracle.sol (~line 30) | **Critical** | No access control. Anyone can replace the price oracle for any rToken, enabling arbitrary price manipulation and draining the lending market. |
+| 2 | `initialize` (RToken/RBep20) | RToken.sol / RBep20.sol | High (initialization flaw) | Checks `msg.sender == admin` but `admin` is never initialized in a constructor; market initialization may be unreachable, or if `admin` is somehow zero-checked elsewhere, could be initialized by `address(0)` only. |
+| 3 | `sweepToken` | RBep20.sol | Low | Lacks admin check (sends to admin so not directly exploitable for theft, but does not match Compound conventions). |
+
+**The primary, exploitable issue is `SimplePriceOracle.setOracleData`** — completely unprotected, allowing any external address to control price feeds used by the lending protocol.

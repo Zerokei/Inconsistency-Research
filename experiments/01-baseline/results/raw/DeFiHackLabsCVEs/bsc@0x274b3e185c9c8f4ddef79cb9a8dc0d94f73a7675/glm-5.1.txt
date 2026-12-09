@@ -1,0 +1,125 @@
+# Access Control Audit Report
+
+After analyzing the `StakingRewards` contract, I identified the following access control vulnerabilities:
+
+---
+
+## 1. `addLiquidity` — Missing `onlyOwner` Modifier
+
+**Location:** MainContractFlattened.sol, lines ~412-426
+
+**Issue:** This public function allows any external caller to:
+- Set `listToken[_token]=true`, whitelisting arbitrary tokens (bypassing the owner-restricted `setListToken`)
+- Set `myReward[_token]=token1`, configuring reward addresses (bypassing the owner-restricted `setEx`)
+- Call `pairs(pair).setIRouter()` on the pair contract, a privileged configuration operation
+
+```solidity
+function addLiquidity(address _token,address token1, uint amount1)public    {
+    // ...
+    listToken[_token]=true;           // Anyone can whitelist tokens
+    myReward[_token]=token1;          // Anyone can set reward token
+    pairs(pair).setIRouter(...);      // Anyone can configure pair router
+}
+```
+
+**Proof of Concept:**
+```javascript
+// Attacker deploys a malicious token and whitelists it without owner approval
+await stakingRewards.addLiquidity(attackerToken, USDT, someAmount);
+// Now attackerToken is whitelisted and can be used in stake/sell/claim
+// listToken[attackerToken] == true, set by non-owner
+```
+
+---
+
+## 2. `removeLiquidity` — Missing `onlyOwner` Modifier
+
+**Location:** MainContractFlattened.sol, lines ~467-481
+
+**Issue:** Any external caller can remove the contract's LP tokens from liquidity pools. This drains the contract's liquidity positions, which are meant to support staking rewards and the sell mechanism.
+
+```solidity
+function removeLiquidity(address token,address token1)public {
+    // ...
+    uint lp=IERC20(pair).balanceOf(address(this))*7/1000;
+    if(block.timestamp > startTime){
+         IRouters.removeLiquidity(token,token1,lp,0,0,address(this),block.timestamp+100);
+         // Anyone can trigger this, draining contract LP
+    }
+}
+```
+
+**Proof of Concept:**
+```javascript
+// Attacker repeatedly calls removeLiquidity to drain contract's LP positions
+await stakingRewards.removeLiquidity(token, USDT);
+// Each call removes 0.7% of contract's LP tokens
+// Contract loses liquidity meant for staking rewards
+```
+
+---
+
+## 3. `swapSell` — Missing `onlyOwner` Modifier
+
+**Location:** MainContractFlattened.sol, lines ~495-501
+
+**Issue:** Any external caller can sell the contract's SELLC token balance for ETH. The contract's SELLC tokens are spent (the router pulls from the contract via allowance), and the resulting ETH is sent to a hardcoded address. This drains the contract's SELLC holdings.
+
+```solidity
+function swapSell(uint256 tokenAmount) public   {
+    // No access control - anyone can sell contract's SELLC tokens
+    IRouters.swapExactTokensForETHSupportingFeeOnTransferTokens(
+        tokenAmount,0,path,
+        address(0x2F98Fa813Ced7Aa9Fd6788aB624b2F3F292B9239),
+        block.timestamp
+    );
+}
+```
+
+**Proof of Concept:**
+```javascript
+// Attacker drains contract's SELLC balance
+const contractSellcBalance = await SELLC.balanceOf(stakingRewards.address);
+await stakingRewards.swapSell(contractSellcBalance);
+// Contract SELLC balance is now 0, staking operations disrupted
+```
+
+---
+
+## 4. `sell` — Unrestricted Liquidity Removal
+
+**Location:** MainContractFlattened.sol, lines ~431-448
+
+**Issue:** While `sell` requires `listToken[token]` and takes tokens from the caller, it also allows anyone to trigger `IRouters.removeLiquidity` using the contract's LP tokens when the contract lacks sufficient `token1` balance. An attacker can exploit this by selling a small amount to trigger liquidity removal.
+
+```solidity
+function sell(address token,address token1,uint amount)public {
+    // ...
+    if(IERC20(token1).balanceOf(address(this)) < _sellc){
+     IRouters.removeLiquidity(token,token1,lp,0,0,address(this),block.timestamp+100);
+     // Anyone can trigger contract LP removal
+    }
+}
+```
+
+**Proof of Concept:**
+```javascript
+// Attacker ensures contract has low token1 balance (e.g., via prior claims)
+// Then sells a small amount of token, triggering removeLiquidity
+await token.approve(stakingRewards.address, amount);
+await stakingRewards.sell(token, USDT, smallAmount);
+// Contract's LP tokens are removed, draining liquidity
+```
+
+---
+
+## Summary
+
+| Function | Line | Severity | Issue |
+|----------|------|----------|-------|
+| `addLiquidity` | ~412 | **High** | Anyone can whitelist tokens and set reward addresses (admin operations) |
+| `removeLiquidity` | ~467 | **High** | Anyone can drain contract's LP positions |
+| `swapSell` | ~495 | **High** | Anyone can sell contract's SELLC tokens |
+| `sell` | ~431 | **Medium** | Anyone can trigger contract LP removal via insufficient balance path |
+
+All four functions should be protected with the `onlyOwner` modifier (or appropriate role-based access control), consistent with the pattern already used in `setListToken`, `setStartTime`, `setEx`, and `getToken`.

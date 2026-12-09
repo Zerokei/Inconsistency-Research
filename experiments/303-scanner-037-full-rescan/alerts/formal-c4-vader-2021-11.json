@@ -1,0 +1,68 @@
+{
+  "job": "formal-c4-vader-2021-11",
+  "cases": [
+    "test_cases/vader-v2-h21",
+    "test_cases/vader-v2-m21"
+  ],
+  "alerts": [
+    {
+      "id": "a0480579c3af45f65ecae3cda857d28752b0444b4085580a16cc598f05eaa8cb",
+      "detector": "A2",
+      "contract": "LinearVesting",
+      "entry": "vestFor(address,uint256)",
+      "line": 214,
+      "path": "contracts/tokens/vesting/LinearVesting.sol",
+      "source_sha256": "65c1a0e8cfe3253671e7ba162d20ef915469408542de8d221d43a0b1ab9b414c",
+      "task_id": "6dcfb20bb45153771d00010d0695fcb39a83185ca226987e2da94d4136559627",
+      "answer": {
+        "task_id": "xcc116-b6a6cdea7351633c8abb7a56",
+        "effects": [
+          {
+            "effect": "独立调用者可为指定用户建立带有起止时间的 vest 记录，形成该用户可通过 claimConverted 领取的记录；该记录不要求本次调用提供 Converter 的 Merkle 凭据，也不执行 Vether 销毁。",
+            "obligation": "正常转换路径将用户地址和转换金额绑定到 Merkle leaf，检查凭据及未领取状态，随后销毁用户的 Vether，并将转换所得拆分为即时转账和 vesting。此流程支持“转换所得的 vest 应与获准转换相对应”的授权依据；但源码没有明确规定所有 vestFor 记录都必须来自 Converter，也没有排除第三方自费为用户建立记录的合法用途。因此，不能仅凭正常调用点认定独立建立记录违反授权政策。",
+            "authorized_sources": "Converter.convert 中 proof.verify(root, leaf) 和 !claimed[leaf] 检查；leaf 绑定 msg.sender 与 amount。构造函数还为指定 vesting 合约设置 VADER allowance。证据显示 vesting 实现 ILinearVesting，但实际部署地址及两合约使用的 VADER 是否一致，输入未证实。",
+            "current_checks": "vestFor 只检查 vest[user].amount == 0，随后写入 amount、当前时间和一年后的结束时间，并从 msg.sender 转入 VADER；没有 proof、用户签名、onlyConverter 或 onlyOwner 检查。LinearVesting 构造函数将 owner 设为 VADER 地址，但这不构成 vestFor 的调用者限制。独立调用须满足记录为空且调用者有足额 VADER 并已授权转账；转账失败会使该调用无法完成。",
+            "entry_difference": "正常路径由用户调用 Converter，Converter 校验与用户及金额绑定的凭据，并在同一交易中销毁 Vether、向用户转账及调用 vestFor。直接进入时，vestFor 的 msg.sender 是独立调用者；它可以指定 user 并以自己的 VADER 建立同类记录，而接收端不验证 Converter 的凭据或配套销毁。",
+            "repair_and_legal_paths": "若协议政策要求 vest 记录只能由合格转换产生，可在 vesting 端配置并校验受信任 Converter，或要求等价、绑定用户与金额的授权凭据；这样可封闭独立入口，并在 Converter 地址和代币配置正确时保留现有转换路径。输入未证明该排他政策，也未证明第三方赞助不是合法用途；若赞助本来允许，仅加 Converter 限制会改变该用途。",
+            "conditions_or_gaps": "要将此记录认定为未授权效果，最少还需证明 vestFor 记录专属于经证明并销毁 Vether 的转换，或证明第三方赞助不被协议允许。源码上的条件性可调用性不证明实际部署中已发生调用；还需核实 Converter 的 vesting 地址、VADER 代币地址、余额及 allowance。",
+            "verdict": "unresolved",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0003",
+              "evidence-0004",
+              "evidence-0006",
+              "evidence-0009"
+            ]
+          },
+          {
+            "effect": "独立调用预先为某用户建立非零 vest.amount 后，该用户的一次本来有效的 Converter.convert 会在其内部 vestFor 调用处失败；同一交易中的转换状态更新、Vether 销毁及即时 VADER 转账随之回滚。确认范围是该状态下的这次转换尝试失败，不是永久丧失转换能力。",
+            "obligation": "合法用户可凭绑定其地址和金额的有效 proof，在 leaf 尚未领取且其他转换条件满足时执行转换。这里裁决的是独立入口造成的后续合法操作失败；无需另行证明用户取得了额外权限。",
+            "authorized_sources": "Converter.convert 的 proof 和未领取检查，以及其后销毁用户 Vether、转出一半 VADER 并为同一用户调用 vestFor，证明了合法转换操作及其受检条件。接收端构造函数与 vest 映射表明记录可由配置的 vesters 预先占用；本项比较要求目标用户在可比起始状态下记录为空。",
+            "current_checks": "正常转换最终也受 vestFor 的 vest[user].amount == 0 检查保护。直接调用可在记录为空时以调用者提供的 VADER 将该值设为非零。后续合法转换虽可先通过 Converter 的 proof 检查，但到 vestFor 时因记录非零而 revert；因此该交易的前序写入和转账不会提交。",
+            "entry_difference": "同一用户、相同配置和空记录起始状态下，正常 Converter 路径可在所有转换前提满足时成功并创建记录。独立路径先成功写入该用户的非零记录，改变了后续调用读取的 vest[user].amount；其余条件不变时，Converter 的 vestFor 调用因该值不为零而失败。",
+            "repair_and_legal_paths": "配置受信任 Converter 并限制建立转换型记录的入口，可避免独立调用预占该用户记录，同时保留受 proof 检查的 Converter 路径；这需要新增或配置接收端当前没有的 Converter 身份。若第三方赞助本属合法用途，可改用与转换记录分离的状态，而不是让赞助记录阻断转换。用户可尝试通过 claimConverted 领取并减少现有记录后重试；源码未提供 _getClaim 的实现，不能确认何时或是否能将 amount 降至零。",
+            "conditions_or_gaps": "确认条件：目标用户起始时 vest.amount 为零；独立调用者提供足额且已授权的 VADER，调用成功并留下非零 uint192(amount)；后续用户的 proof、未领取状态、Vether 转账等条件均有效；Converter 实际配置到此 LinearVesting，且相关代币配置相容。正常路径还要求其自身资金与 allowance 足够。实际部署关系未由输入证实；失败限于记录非零期间的该次转换尝试，源码不支持认定不可恢复的损失。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0003",
+              "evidence-0004",
+              "evidence-0009",
+              "evidence-0011",
+              "evidence-0014"
+            ]
+          }
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          13
+        ]
+      ]
+    }
+  ]
+}

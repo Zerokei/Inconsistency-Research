@@ -1,0 +1,75 @@
+I reviewed the access-control model across the **core contracts** first (`AlgebraFactory`, `AlgebraPool`, `DataStorageOperator`, `AlgebraPoolDeployer`) and then the rest of the flattened file.
+
+## Result (core protocol contracts)
+
+I did **not** find a clear missing access-control check in core production paths.  
+Key privileged functions are guarded:
+
+- `AlgebraFactory`: `setOwner`, `setFarmingAddress`, `setVaultAddress`, `setBaseFeeConfiguration` → `onlyOwner`
+- `AlgebraPool`: `setCommunityFee`, `setLiquidityCooldown` → `onlyFactoryOwner`; `setIncentive` → only `farmingAddress`
+- `DataStorageOperator`: mutation/write paths are restricted to pool/factory/owner as designed
+- `AlgebraPoolDeployer`: `setFactory` → `onlyOwner`, `deploy` → `onlyFactory`
+
+`createPool` and `initialize` are intentionally permissionless in this AMM design.
+
+---
+
+## Access-control issues found in this flattened file (test/mock contracts)
+
+These are real unrestricted functions, but they are in `contracts/test/*` and appear intentionally unsafe for testing.
+
+### 1) `TestERC20.mint` (in `contracts/test/TestERC20.sol`, function `mint`, around the function body under that file marker)
+
+**Issue:** No access control; anyone can mint arbitrary amount to any address.  
+**Why it matters:** Unlimited supply mint by arbitrary caller.
+
+**PoC:**
+```solidity
+// attacker EOA
+TestERC20(token).mint(attacker, 1_000_000 ether);
+// attacker balance increases by minted amount
+```
+
+---
+
+### 2) `MockTimeAlgebraPool.setTotalFeeGrowth0Token` (in `contracts/test/MockTimeAlgebraPool.sol`)
+
+**Issue:** No access control on direct write to fee-growth accumulator.  
+**Why it matters:** Any caller can corrupt accounting state in this mock pool.
+
+**PoC:**
+```solidity
+MockTimeAlgebraPool(pool).setTotalFeeGrowth0Token(type(uint256).max);
+```
+
+---
+
+### 3) `MockTimeAlgebraPool.setTotalFeeGrowth1Token` (in `contracts/test/MockTimeAlgebraPool.sol`)
+
+**Issue:** No access control on direct write to fee-growth accumulator.  
+**Why it matters:** Same as above for token1 accounting.
+
+**PoC:**
+```solidity
+MockTimeAlgebraPool(pool).setTotalFeeGrowth1Token(type(uint256).max);
+```
+
+---
+
+### 4) `MockTimeVirtualPool.setIsExist` and `setIsStarted` (in `contracts/test/MockTimeVirtualPool.sol`)
+
+**Issue:** No access control; any caller can toggle virtual pool lifecycle flags.  
+**Why it matters:** Any caller can force mock incentive status behavior changes.
+
+**PoC:**
+```solidity
+MockTimeVirtualPool(vp).setIsExist(false);
+MockTimeVirtualPool(vp).setIsStarted(false);
+```
+
+---
+
+## Final note
+
+If your scope is **production deployment only**, then the above issues are likely **out-of-scope test scaffolding** and the production contracts do not show an obvious missing access-control check.  
+If you want, I can provide a strict “in-scope only” report format next (just core contracts, no test/mocks).

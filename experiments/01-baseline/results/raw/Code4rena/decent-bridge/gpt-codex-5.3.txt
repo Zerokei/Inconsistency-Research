@@ -1,0 +1,42 @@
+I found **1 critical access control issue**.
+
+---
+
+1. **Function `setRouter` in `DcntEth.sol` (approx. line 16–18) is missing access control.**
+
+**Why this is vulnerable:**
+- `setRouter(address _router)` is `public` and has **no `onlyOwner` / admin check**.
+- The `router` variable is the sole authority used by:
+  - `mint(address _to, uint256 _amount)` (`onlyRouter`)
+  - `burn(address _from, uint256 _amount)` (`onlyRouter`)
+- So any attacker can first set themselves as router, then freely mint/burn tokens.
+
+**Impact:**
+- Unlimited unauthorized minting (`mint`) → total supply manipulation.
+- Arbitrary burning from any address (`burn`) → user fund destruction / denial of service.
+- Complete takeover of router-privileged token controls.
+
+### Proof of Concept (attack flow)
+1. Attacker calls:
+   ```solidity
+   dcntEth.setRouter(attacker);
+   ```
+2. Attacker mints to self:
+   ```solidity
+   dcntEth.mint(attacker, 1_000_000 ether);
+   ```
+3. (Optional) Attacker griefs victims:
+   ```solidity
+   dcntEth.burn(victim, victimBalance);
+   ```
+
+Because `onlyRouter` now passes for attacker, both privileged functions become attacker-controlled.
+
+---
+
+### Recommendation
+Restrict `setRouter` with strong access control, e.g.:
+```solidity
+function setRouter(address _router) public onlyOwner { ... }
+```
+Optionally enforce one-time initialization or timelocked updates to reduce governance risk.

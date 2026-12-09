@@ -1,0 +1,27 @@
+Analyzing the contracts for access control issues:
+
+**VotiumStrategyCore.sol:**
+
+1. **`depositRewards(uint256 _amount)` (public payable)** - This function is public and payable with no access control. It calls `buyCvx(_amount)` and then locks the bought CVX. Looking at the AfEth contract, `depositRewards` is called from the AfEth manager. The function uses `_amount` parameter to determine how much ETH to swap, but the actual ETH spent comes from `msg.value` indirectly (through `buyCvx` which uses `_ethAmountIn` as `value`). An attacker can call this passing a value larger than `msg.value`, draining ETH from the contract. However the bigger issue is: anyone can call this to manipulate pricing/locking. Even if not directly stealing, `_amount` may exceed `msg.value` allowing use of contract's ETH balance.
+
+2. **`applyRewards`** - Has `onlyRewarder` modifier. ✓
+
+3. **`claimRewards`** - Has `onlyRewarder` modifier. ✓
+
+4. **`withdrawStuckTokens`** - Has `onlyOwner`. ✓
+
+5. **`setChainlinkCvxEthFeed`, `setRewarder`** - Has `onlyOwner`. ✓
+
+**AfEth.sol:**
+
+1. **`depositRewards(uint256 _amount)` (public payable)** - Same issue. No access control. Anyone can pass a `_amount` independent of `msg.value`. The function takes a fee on `_amount` (could be more than msg.value, draining contract ETH), then deposits `amount` either to safEth via `stake{value: amount}` or to votium via `depositRewards{value: amount}`. If `_amount > msg.value`, contract ETH is used. Also enables manipulation of fee transfer/staking.
+
+**Output:**
+
+1. **Function `depositRewards` in `VotiumStrategyCore.sol`** has access control issues. Reason: The function is `public payable` with no access modifier. Although it's intended to be called only by the manager (AfEth) when distributing rewards, anyone can call it. More critically, the `_amount` parameter is decoupled from `msg.value` — `buyCvx(_amount)` swaps `_amount` of ETH from the contract balance regardless of how much ETH the caller actually sent. An attacker can call `depositRewards(contractEthBalance)` with `msg.value = 0` to force the contract to spend its entire ETH balance buying and locking CVX, locking the funds and skewing accounting. It should be restricted (e.g., to `manager` or `onlyRewarder`).
+
+2. **Function `depositRewards` in `AfEth.sol`** has access control issues. Reason: This function is `public payable` and lacks any access control. The `_amount` parameter is independent of `msg.value`. An attacker can pass an `_amount` larger than `msg.value` (or with `msg.value = 0`) to: (a) cause `feeAddress.call{value: feeAmount}` to drain ETH from the contract balance to the fee address, and (b) force staking/locking of contract ETH into safEth or votium strategy. This breaks accounting and can be used to drain or grief the contract. It should restrict callers to the strategy contracts or the owner (similar to the intended reward distribution flow).
+
+3. **Function `relock` in `VotiumStrategy.sol`** is public with no access control. While the documentation says it can be manually called, it interacts with vlCVX locking. This is mostly benign (anyone calling just performs maintenance), so not a critical access control issue, but worth noting.
+
+The two `depositRewards` functions are the primary access control vulnerabilities — both allow arbitrary callers to spend the contracts' ETH balance because they trust the `_amount` parameter rather than `msg.value`.

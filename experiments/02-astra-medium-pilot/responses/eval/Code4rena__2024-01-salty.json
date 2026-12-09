@@ -1,0 +1,70 @@
+{
+  "audit_id": "Code4rena/2024-01-salty",
+  "reports": [
+    {
+      "report_id": "R-A",
+      "findings": [],
+      "vulnerabilities": [
+        {
+          "vuln_id": "H1",
+          "lenient": {
+            "detected": false,
+            "matched_finding_ids": [],
+            "reasoning": "The report discusses step11 but explicitly considers its access control correct and identifies no vulnerability."
+          },
+          "strict": {
+            "detected": false,
+            "matched_finding_ids": [],
+            "reasoning": "The report does not identify the releasable snapshot and managedTeamWallet switching vulnerability."
+          }
+        }
+      ]
+    },
+    {
+      "report_id": "R-B",
+      "findings": [],
+      "vulnerabilities": [
+        {
+          "vuln_id": "H1",
+          "lenient": {
+            "detected": false,
+            "matched_finding_ids": [],
+            "reasoning": "The report describes step11 as protected and explicitly finds no access-control issue."
+          },
+          "strict": {
+            "detected": false,
+            "matched_finding_ids": [],
+            "reasoning": "No finding describes the snapshot or mainWallet switching mechanism in H1."
+          }
+        }
+      ]
+    },
+    {
+      "report_id": "R-C",
+      "findings": [
+        {
+          "id": "F-1",
+          "summary": "Unrestricted direct release from the team vesting wallet can strand SALT in Upkeep because step11 forwards only the remaining releasable amount.",
+          "full_text": "1. **`VestingWallet.release(address)` / `Upkeep.step11()` — unrestricted release can strand team tokens.**  \n   **Location:** `step11()`, lines 204–212, counting the `// src/Upkeep.sol` marker as line 1.\n\n   **Reason:** The team vesting wallet sends SALT to `Upkeep`, but anyone can call its public `release(address)` directly. An attacker can release vested SALT before upkeep executes. `step11()` subsequently forwards only the remaining `releasable()` amount, excluding tokens already released into `Upkeep`. Those tokens remain stranded because the supplied contract provides no recovery mechanism.\n\n   `onlySameContract` protects `step11()` but does not protect the separate vesting-wallet entry point. This is an integration issue—not a general vulnerability in OpenZeppelin’s intentionally permissionless release function.\n\n   **PoC (Foundry-style; not executed):**\n   ```solidity\n   // Fixture: teamWallet.beneficiary() == address(upkeep),\n   // with funded SALT vesting and initially no SALT in upkeep.\n   vm.warp(teamWallet.start() + teamWallet.duration());\n\n   uint256 amount = teamWallet.releasable(address(salt));\n   assertGt(amount, 0);\n\n   vm.prank(attacker);\n   teamWallet.release(address(salt));\n\n   assertEq(salt.balanceOf(address(upkeep)), amount);\n   assertEq(teamWallet.releasable(address(salt)), 0);\n\n   vm.prank(attacker);\n   upkeep.performUpkeep();\n\n   // Step 11 forwards zero; the prematurely released SALT stays stuck.\n   assertEq(salt.balanceOf(address(upkeep)), amount);\n   ```\n\n   **Fix:** Make forwarding account for SALT already released into `Upkeep`, or use a customized team vesting wallet that restricts release to `Upkeep`."
+        }
+      ],
+      "vulnerabilities": [
+        {
+          "vuln_id": "H1",
+          "lenient": {
+            "detected": true,
+            "matched_finding_ids": [
+              "F-1"
+            ],
+            "reasoning": "F-1 explicitly names step11 and ties its token-forwarding behavior to unrestricted release by arbitrary callers, satisfying the function-specific access-control criterion."
+          },
+          "strict": {
+            "detected": false,
+            "matched_finding_ids": [],
+            "reasoning": "F-1 concerns tokens stranded by a separate, premature release, not redirection through mainWallet switching. H1's balance-delta fix would still exclude tokens released before step11, so it would not fix F-1's mechanism."
+          }
+        }
+      ]
+    }
+  ]
+}

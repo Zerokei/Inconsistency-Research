@@ -1,0 +1,43 @@
+I found **1 access-control issue** in `Minter.sol`.
+
+---
+
+1. **Function: `executeInflationRateUpdate()`**  
+   **Location:** `Minter.sol` (function at `function executeInflationRateUpdate() external override returns (bool)`; around the beginning of public methods in `Minter`)  
+   **Issue:** Missing authorization check (`onlyGovernance` / role restriction / start guard)
+
+   **Why this is an access-control problem:**
+   - The protocol has a governance-gated initializer for inflation: `startInflation()` (`onlyGovernance`).
+   - But `executeInflationRateUpdate()` is fully public and immediately calls `_executeInflationRateUpdate()`, which mutates critical inflation state:
+     - `totalAvailableToNow`
+     - `lastEvent`
+     - `currentInflationAmount*`
+     - `lastInflationDecay`
+     - `initialPeriodEnded`
+   - If called before `startInflation()`, it effectively **starts inflation without governance** and changes the schedule/state.
+
+   **Impact:**
+   - Unauthorized users can front-run governance and initialize/advance inflation mechanics.
+   - `startInflation()` may then revert forever with `"Inflation has already started."` (DoS on intended governance flow).
+   - `totalAvailableToNow` can be inflated unexpectedly because computation uses `(block.timestamp - lastEvent)` when `lastEvent == 0`.
+
+   **Proof of Concept (PoC):**
+   1. Deploy `Minter` (with `lastEvent == 0`, `lastInflationDecay == 0`).
+   2. Before governance calls `startInflation()`, attacker EOA calls:
+      ```solidity
+      minter.executeInflationRateUpdate();
+      ```
+   3. Observe state changes:
+      - `lastEvent` becomes current timestamp (non-zero),
+      - `lastInflationDecay` updated,
+      - inflation amounts/period flags updated.
+   4. Governance now calls:
+      ```solidity
+      minter.startInflation();
+      ```
+      and it reverts with:
+      `"Inflation has already started."`
+
+---
+
+If you want, I can also provide a minimal Foundry test snippet demonstrating this exact unauthorized state transition.

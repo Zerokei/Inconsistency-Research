@@ -1,0 +1,18 @@
+Based on the analysis of the provided smart contracts, here is the access control issue identified:
+
+1. **Function `delegateToImplementation` (line 46-48 in MainContractFlattened.sol / DelegatorInterface.sol) has the access control issue.** 
+
+**Reason:** The `delegateToImplementation` function is declared as `public` without any access control restrictions. It allows any external caller to execute an arbitrary `delegatecall` to the `implementation` contract with any provided `data`. While the proxy's `fallback` function also delegates calls to the implementation, `delegateToImplementation` can be abused to bypass the proxy's function dispatch mechanism and directly invoke functions on the implementation contract that are "shadowed" (overridden) by the proxy. 
+
+For example, the proxy overrides the `setImplementation` function and protects it with the `onlyAdmin` modifier. However, an attacker can bypass this restriction by calling `delegateToImplementation(abi.encodeWithSignature("setImplementation(address)", attackerAddress))`. If the implementation contract contains a `setImplementation` function (which is common in upgradeable patterns like UUPS), the attacker's delegatecall will execute the implementation's version of `setImplementation`, modifying the proxy's `implementation` storage slot without being an admin. This completely breaks the intended access control of the proxy and can lead to a full takeover of the contract.
+
+**Proof of Concept:**
+Assuming the implementation contract has a `setImplementation(address)` function (or any other function shadowed by the proxy with access control), an attacker can bypass the `onlyAdmin` modifier:
+```solidity
+// Attacker calls delegateToImplementation with the function signature of the shadowed function
+bytes memory data = abi.encodeWithSignature("setImplementation(address)", attackerAddress);
+rewardVaultDelegator.delegateToImplementation(data);
+
+// Result: The implementation's setImplementation is executed via delegatecall, 
+// changing the proxy's implementation storage slot without the caller being an admin.
+```

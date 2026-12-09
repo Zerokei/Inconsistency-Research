@@ -1,0 +1,219 @@
+{
+  "caseId": "dc-bsc-0xeb11a0a0bef1ac028b8c2d4cd64138dd5938ca7a-01-report",
+  "status": "classified",
+  "patternIds": [
+    "unauthorized-asset-disposition"
+  ],
+  "summary": "burn(from, amount) 允许调用者任意指定资金来源，未验证持有人授权、allowance 或合法桥接身份便扣减该地址余额并转至 bridgeBurnAddress；攻击者可据此移走交易池代币，再利用储备失衡获利。",
+  "reason": "用户确认归入 Unauthorized Asset Disposition（未经授权的资产处置）。burn(address from, uint256 amount) 对外公开，from 与 amount 均由调用者指定，既未绑定 from == msg.sender，也未验证或消耗来源账户对调用者的 allowance，或执行合法桥接角色检查。该入口直接调用 _tokenTransfer(from, bridgeBurnAddress, amount, 0, false)，在内部余额处理分支扣减 from 的 _rOwned/_tOwned；普通 transferFrom() 的 allowance 检查不会在这条路径中执行。攻击者可以将 from 指向交易池或其他主体，未经授权决定其余额转出的金额和时机。公开复现通过 burn 交易池余额、sync 与卖出获利；价格变化是未经授权处置资产的后续利用。分类依据不只是 public 可见性，也不要求资产直接转入攻击者账户或总供应量减少。本条仅采用该标签，保留事件原编号与评级。",
+  "record": {
+    "title": "公开 burn 可任意指定 from，未经授权扣减他人或交易池余额",
+    "snippets": [
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "Safemoon",
+        "start": 1728,
+        "end": 1738,
+        "notes": [
+          {
+            "contains": "public onlyWhitelistMint",
+            "title": "铸造具有角色限制",
+            "text": "mint() 使用指定白名单角色；这不自动证明 burn() 的调用者有权处置任意 from 的余额。",
+            "from": 1732
+          },
+          {
+            "contains": "function burn(address from",
+            "title": "任意指定资金来源",
+            "text": "from 和 amount 均由外部调用者指定；没有绑定 from == msg.sender，也没有验证持有人授权或合法桥接角色。",
+            "from": 1736
+          },
+          {
+            "contains": "_tokenTransfer(from",
+            "title": "直接扣减他人余额",
+            "text": "把指定 from 的余额转到 bridgeBurnAddress；固定接收地址不能替代对资金来源的处置授权，且本路径不经过 transferFrom() 的 allowance 检查。",
+            "from": 1737
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "Safemoon · 普通转账授权对照",
+        "start": 908,
+        "end": 934,
+        "notes": [
+          {
+            "from": 909,
+            "contains": "_transfer(_msgSender()",
+            "title": "持有人处理自身余额",
+            "text": "transfer() 将资金来源固定为当前调用者，接收者参数不能改变扣款主体。"
+          },
+          {
+            "from": 931,
+            "contains": "_allowances[sender][_msgSender()].sub",
+            "title": "代扣须消耗来源授权",
+            "text": "transferFrom() 要求 sender 对调用者的 allowance 足够并扣减额度；不足时交易回滚，包括前面的 _transfer()。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "Safemoon · 内部余额处理分派",
+        "start": 1496,
+        "end": 1516,
+        "notes": [
+          {
+            "from": 1505,
+            "contains": "_isExcluded[sender]",
+            "title": "分派依据是奖励排除状态",
+            "text": "按 sender/recipient 的奖励排除状态选择余额处理分支；这里没有鉴别谁有权操作 sender。",
+            "to": 1512
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "Safemoon · 余额扣减示例",
+        "start": 1540,
+        "end": 1552,
+        "notes": [
+          {
+            "from": 1547,
+            "contains": "_rOwned[sender] =",
+            "title": "直接扣减来源余额",
+            "text": "按传入 sender 扣减反射余额，并增加接收者余额。余额足够只代表能扣款，不代表外部调用者已获授权。",
+            "to": 1548
+          },
+          {
+            "from": 1551,
+            "contains": "emit Transfer(sender, recipient",
+            "title": "体现为来源到接收者的转移",
+            "text": "此分支发出 Transfer；burn() 将接收者固定为 bridgeBurnAddress，因此不能仅按函数名把它等同于减少总供应量的标准销毁。"
+          }
+        ]
+      }
+    ],
+    "detail": {
+      "background": [
+        "SafeMoon 在普通转账接口之外提供桥接相关的 mint() 与 burn()。普通 transfer() 从当前调用者账户转出；transferFrom() 处理指定 sender 的余额时，要验证并消耗该 sender 对调用者的 allowance。",
+        "**应维护的授权约束：调用者只能在持有人授权或协议预设的合法范围内，处置某个来源地址的代币余额。** 交易池及代币合约自身持有的余额同样属于受保护资产，不能因其持有人是合约而允许任意第三方扣减。",
+        "本实现的 burn(from, amount) 把来源余额转往 bridgeBurnAddress。这里关注的是调用者是否有权决定 from 的资产转出，不能仅凭函数名 public burn、接收者固定或总供应量变化判断授权是否成立。"
+      ],
+      "roles": [
+        {
+          "actor": "代币持有人或获授权代理",
+          "role": "可以在自身余额或有效授权额度内发起资产处置。"
+        },
+        {
+          "actor": "交易池",
+          "role": "持有池内 SafeMoon 储备并按其业务规则执行交易；外部攻击者没有任意移走该储备的权限。"
+        },
+        {
+          "actor": "协议定义的桥接执行者",
+          "role": "若协议提供专用桥接入口，应按该入口的角色与用户授权规则处理余额；普通外部调用者不能自行取得这一身份。"
+        },
+        {
+          "actor": "bridgeBurnAddress",
+          "role": "由 owner 配置的转入目标。接收地址固定，并不代表任意调用者都有权扣减来源账户。"
+        },
+        {
+          "actor": "攻击者",
+          "role": "选择他人、交易池或代币合约地址作为 from，利用未受保护的 burn() 扣减不属于自己的余额。"
+        }
+      ],
+      "description": [
+        "burn(address from, uint256 amount) 为 public，from 和 amount 均来自外部参数。该函数没有把来源固定为当前调用者，也没有验证来源账户的授权、allowance 或合法桥接角色，直接执行 _tokenTransfer(from, bridgeBurnAddress, amount, 0, false)。因此，调用者可以决定其无权处置的账户何时转出多少代币。",
+        "_tokenTransfer() 按来源与接收者的奖励排除状态选择内部处理分支，没有执行调用者权限检查。例如 _transferStandard() 直接从 _rOwned[sender] 扣除相应反射余额，再增加接收者余额；涉及排除账户的其他分支还会更新 _tOwned。余额足够、数学运算未回滚，不构成持有人对这一处置的授权。",
+        "普通 transferFrom() 中确实存在 _allowances[sender][_msgSender()].sub(amount, ...) 并消耗授权额度。虽然该检查写在 _transfer() 之后，额度不足仍会使整笔调用回滚；本案的 burn() 直接进入内部余额逻辑，不经过这段授权验证。因此，普通代扣接口的检查无法保护公开 burn 这条路径。",
+        "公开复现的 testBurn()/doBurnHack() 先取得一定 SafeMoon，再以交易池地址为 from 调用 burn()，将其大部分 SafeMoon 余额移到 bridgeBurnAddress；随后 sync() 同步储备，再卖出攻击者持有的代币取得池内另一侧资产。复现还使用代币合约自身地址作为 from 调用同一入口，体现来源地址不受调用者归属约束。",
+        "**归类为 Unauthorized Asset Disposition（未经授权的资产处置）。** 根因是调用者对资金来源 from、处置金额和触发时机的控制，超出了持有人或交易池授予的权限。储备和价格变化属于后续利用；即使不执行 sync() 或卖出，未经授权扣减他人余额的行为已经发生。",
+        "这不是“任何公开 burn 都有漏洞”的判断：允许用户销毁自己的代币可以符合设计。本案涉及任意第三方指定他人或交易池作为扣款主体，且此实现实际将余额转至 bridgeBurnAddress；分类不要求资产直接进入攻击者账户，也不依赖于总供应量是否减少。"
+      ],
+      "steps": [
+        "攻击者取得一定 SafeMoon，以便在改变池储备后卖出获利；扣减来源余额本身不要求其先持有相应金额。",
+        "直接调用 burn(交易池地址, 金额)，在未获得交易池授权的情况下，将池内大部分 SafeMoon 余额转到 bridgeBurnAddress。",
+        "公开复现还对代币合约自身余额调用相同 burn 入口；之后对交易池执行 sync()，使储备反映已被扣减的 SafeMoon 余额。",
+        "卖出攻击者持有的 SafeMoon，利用改变后的储备比例取得池内另一侧资产。"
+      ],
+      "fix": [
+        "若保留持有人自助销毁／桥接转出入口，应将资金来源固定为 _msgSender()，或明确要求 from == _msgSender()，使调用者不能自行选择其他扣款主体。",
+        "若需要委托处置，应验证并消耗 from 对当前调用者的有效授权，覆盖扣款主体、金额及相关操作范围。不能只要求 from 余额足够，也不能以接收地址固定代替来源授权。",
+        "若存在专用桥接路径，应将其限制给协议定义的可信执行者，并按协议规则验证所处理用户与金额的合法授权。mint() 的白名单限制本身不能自动补足 burn() 的权限。",
+        "验证未授权用户无法扣减其他持有人、交易池或代币合约的余额，合法自身操作与有效委托仍可完成。上述为依据源码提出的修复建议；本轮未核验项目方最终补丁，也未重新执行 fork／EVM 攻击复现。"
+      ],
+      "operationComparison": {
+        "title": "资金来源与处置授权对照",
+        "context": "普通转账通过资金来源绑定或 allowance 约束扣款权限；公开 burn() 接受外部指定的 from，却直接进入余额处理逻辑。",
+        "columns": [
+          "入口",
+          "被操作的余额",
+          "调用者授权约束",
+          "源码依据"
+        ],
+        "rows": [
+          {
+            "values": [
+              "transfer(recipient, amount)",
+              "当前调用者的余额。",
+              "来源由 _msgSender() 固定，不能自选他人账户。"
+            ],
+            "evidence": [
+              {
+                "snippet": 1,
+                "line": 909,
+                "label": "绑定来源账户"
+              }
+            ]
+          },
+          {
+            "values": [
+              "transferFrom(sender, recipient, amount)",
+              "调用参数指定的 sender 余额。",
+              "要求 sender 对调用者的 allowance 足够，并扣减额度；不足时回滚。"
+            ],
+            "evidence": [
+              {
+                "snippet": 1,
+                "line": 931,
+                "label": "验证并消耗授权"
+              }
+            ]
+          },
+          {
+            "values": [
+              "burn(from, amount)",
+              "可由调用者指定他人、交易池或代币合约的余额。",
+              "没有来源归属、allowance 或桥接角色验证；直接把来源余额转至 bridgeBurnAddress。"
+            ],
+            "evidence": [
+              {
+                "snippet": 0,
+                "line": 1736,
+                "label": "任意指定 from"
+              },
+              {
+                "snippet": 0,
+                "line": 1737,
+                "label": "直接调用内部转账"
+              },
+              {
+                "snippet": 3,
+                "line": 1547,
+                "label": "扣减来源余额"
+              }
+            ]
+          }
+        ]
+      },
+      "primarySources": [
+        {
+          "label": "DeFiHackLabs · 原始复现源码",
+          "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2023-03/safeMoon_exp.sol",
+          "detail": "已核对 testBurn()/doBurnHack() 中针对交易池及代币合约余额的 burn 调用、sync 与后续卖出；本轮未执行 fork 测试。"
+        }
+      ]
+    }
+  },
+  "evidence": {
+    "verification": "2026-10-21 用户确认 Unauthorized Asset Disposition。静态核对 burn 参数、_tokenTransfer 分派及余额扣减分支，对照 transfer()/transferFrom() 的来源绑定与 allowance 消耗，并核对公开 testBurn()/doBurnHack() 利用路径。未执行新的 EVM 复现，也未核验项目方最终补丁。"
+  }
+}

@@ -1,0 +1,54 @@
+Analyzing the Yieldy contract for access control issues:
+
+**Key state-changing functions and their access control:**
+
+1. `initialize` - protected by `initializer` modifier ✓
+2. `initializeStakingContract` - protected by `onlyRole(ADMIN_ROLE)` ✓
+3. `rebase` - protected by `onlyRole(REBASE_ROLE)` ✓
+4. `mint` - protected by `onlyRole(MINTER_BURNER_ROLE)` ✓
+5. `burn` - protected by `onlyRole(MINTER_BURNER_ROLE)` ✓
+6. `transfer` / `transferFrom` - normal user functions (no role needed)
+
+**Issue analysis on `transferFrom`:**
+
+```solidity
+function transferFrom(
+    address _from,
+    address _to,
+    uint256 _value
+) public override returns (bool) {
+    require(_allowances[_from][msg.sender] >= _value, "Allowance too low");
+    ...
+    creditBalances[_to] = creditBalances[_to] + creditAmount;
+    emit Transfer(_from, _to, _value);
+    return true;
+}
+```
+
+There is no check that `_to != address(0)` (unlike `transfer`), but this is more of a validation issue than access control.
+
+**Critical finding — `transferFrom` missing zero-address sanity check on `_from`/`_to`:** Not strictly access control.
+
+**The main access control issues I can identify:**
+
+After reviewing the contract more carefully, the access controls on critical state-modifying functions (`mint`, `burn`, `rebase`, `initializeStakingContract`) all appear properly implemented with role-based checks.
+
+However, looking more carefully at `initialize`:
+
+```solidity
+function initialize(
+    string memory _tokenName,
+    string memory _tokenSymbol,
+    uint8 _decimal
+) external initializer {
+```
+
+The `initialize` function is protected only by the `initializer` modifier. This means anyone can be the first to call it on the implementation contract (or proxy if not initialized atomically with deployment). The function calls `_setupRole(ADMIN_ROLE, msg.sender)`, granting the caller full admin privileges. If the proxy is deployed without atomic initialization, anyone could front-run and become admin.
+
+**Output:**
+
+1. **Function `initialize` (the `initialize` function in Yieldy.sol)** has a potential access control issue. Reason: The `initialize` function uses only the `initializer` modifier with no additional access restrictions, and grants `ADMIN_ROLE` to `msg.sender` via `_setupRole(ADMIN_ROLE, msg.sender)`. If the proxy deployment and initialization are not performed atomically in the same transaction, an attacker can front-run the legitimate initialization call, become the admin, and gain full control over role assignments (including `MINTER_BURNER_ROLE` and `REBASE_ROLE`), allowing arbitrary minting/burning of tokens. Additionally, the implementation contract itself is left uninitialized — any user could call `initialize` on the implementation and take admin control of the implementation contract, which combined with a `delegatecall`/`selfdestruct`-style upgrade pattern could be dangerous. The constructor should call `_disableInitializers()` (or set `initializer` state) on the implementation, and the proxy initialization should be performed atomically.
+
+2. **Function `transferFrom` (lines around the `transferFrom` override)** — while not strictly an access control issue, it's worth noting it lacks a `_to != address(0)` check (unlike `transfer`), which means tokens can be sent to the zero address bypassing the burn accounting (credits go to address(0) but `rebasingCredits` and `_totalSupply` are not decreased), causing silent loss of accounting accuracy. This is a validation bug rather than access control.
+
+The primary access control concern is the **uninitialized implementation / front-runnable initializer** in the `initialize` function.

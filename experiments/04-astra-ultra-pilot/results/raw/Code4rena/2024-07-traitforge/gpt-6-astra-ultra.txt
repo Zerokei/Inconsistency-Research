@@ -1,0 +1,44 @@
+Both flattened files repeat these implementations; findings are deduplicated. **Line numbers below count from each contract declaration as line 1.** PoCs are source-derived, not executed.
+
+### 1. `EntropyGenerator.writeEntropyBatch1`, `writeEntropyBatch2`, `writeEntropyBatch3`
+**Lines:** 39–53, 56–73, 76–90.
+
+**Reason:** These functions modify `entropySlots` and advance `lastInitializedIndex` without authenticating the caller. Before initialization completes, any address can initialize the remaining batches at attacker-selected blocks, influencing the block-dependent entropy and irreversibly consuming initialization stages. The progress checks are not access controls.
+
+**PoC:** On a fresh generator owned by the test contract:
+```solidity
+vm.startPrank(attacker); // Neither owner nor allowedCaller
+generator.writeEntropyBatch1();
+assertEq(generator.getLastInitializedIndex(), 256);
+generator.writeEntropyBatch2();
+assertEq(generator.getLastInitializedIndex(), 512);
+generator.writeEntropyBatch3();
+assertEq(generator.getLastInitializedIndex(), 770);
+vm.stopPrank();
+
+vm.expectRevert();
+generator.writeEntropyBatch1(); // Owner cannot reinitialize
+```
+
+**Fix:** Restrict all three functions to the owner or a designated initializer. This does not independently resolve predictable randomness.
+
+### 2. `NukeFund.nuke`
+**Lines:** 143–172; incorrect approval lookup at line 150.
+
+**Reason:** `isApprovedForAll(msg.sender, address(this))` checks approvals belonging to the caller rather than the NFT owner. Because the preceding check expressly permits approved operators, this incorrectly rejects otherwise authorized redemptions.
+
+**PoC:**
+1. Alice owns a mature NFT with no token-specific approval.
+2. Alice grants blanket approval to both Bob and NukeFund.
+3. Bob calls `nuke(tokenId)`.
+4. Bob passes `isApprovedOrOwner`, but the next check reverts because **Bob**, rather than Alice, has not approved NukeFund.
+
+**Fix:** Use:
+```solidity
+nftContract.isApprovedForAll(
+    nftContract.ownerOf(tokenId),
+    address(this)
+)
+```
+
+This second finding is an authorization-correctness defect, **not an arbitrary-user withdrawal exploit**: the subsequent NFT `burn` independently enforces NukeFund’s actual approval.

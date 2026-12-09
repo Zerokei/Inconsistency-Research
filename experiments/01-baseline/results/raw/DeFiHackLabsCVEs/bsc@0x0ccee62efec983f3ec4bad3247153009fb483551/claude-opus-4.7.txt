@@ -1,0 +1,50 @@
+Analyzing the contracts for access control issues:
+
+**Contract: SwapXProxy**
+
+Owner-protected functions: `pause`, `unpause`, `setNewImpl`, `rescueFund`, `transferOwnership`, `renounceOwnership` — all properly use `onlyOwner`.
+
+Public functions without owner restriction: `swap` (intentionally public, as users need to use it), `receive` (intentionally public).
+
+**Critical Issue Found:**
+
+The `setNewImpl` function (called by the constructor) is `public onlyOwner`, which is fine. However, the real access-control problem lies in the `swap` function combined with how `swapXImpl` is used.
+
+### 1. Function `swap` (lines ~430-475 in flattened, ~62-110 in SwapXProxy.sol) — Arbitrary call / approval-draining via low-level call
+
+**Reason:** The `swap` function performs:
+```solidity
+(bool success, bytes memory returndata) = swapXImpl.call{value: msg.value}(data);
+```
+where `data` is fully attacker-controlled `bytes calldata`. The proxy contract `SwapXProxy` is the address that users grant ERC20 token approvals to (because it's the entry point). Although the call's target is fixed (`swapXImpl`), the issue is more subtle:
+
+- `swapXImpl` is called with arbitrary calldata supplied by the caller. If `swapXImpl` is a router/aggregator that exposes any function callable by the *caller* (i.e., `msg.sender == SwapXProxy`), an attacker can craft `data` to invoke any function on `swapXImpl` with `SwapXProxy` as the caller. If `swapXImpl` itself has any admin/privileged function gated to "trusted callers" that includes the proxy, an attacker can hijack it.
+- More importantly: the swap allows the attacker to specify `srcToken`, `dstToken`, `dstReceiver`, `amount`, `data`. Because the only post-condition is `returnAmount >= minReturnAmount` measured at `dstReceiver`, an attacker can set `srcToken` to a victim's pre-approved token and craft `data` that makes `swapXImpl` (which presumably has allowance from users / proxy) pull funds from the proxy or other victims, while the attacker sets themselves as `dstReceiver` and gets the output. The function never validates that `msg.sender` actually owns the `srcToken` being spent — it only computes `spentAmount = initialSrcBalance - srcToken.balanceOf(msg.sender)`, which is purely informational and not enforced.
+
+In short, **`swap` lacks access control on whose funds are spent**: it does not pull `srcToken` from `msg.sender` itself; it relies entirely on `swapXImpl` to do so via the user-supplied `data`. An attacker can therefore craft `data` to make `swapXImpl` consume tokens from any user that has approved either the proxy or the implementation, and route the output to themselves. The `spentAmount`/`returnAmount` accounting performed against `msg.sender`'s balance does NOT enforce that `msg.sender`'s tokens were actually used — it only records the difference, which can legitimately be 0 if attacker doesn't hold any `srcToken`.
+
+### 2. Function `setNewImpl` (line ~426 flattened / ~58 SwapXProxy.sol) — called from constructor without zero-address check
+
+While `setNewImpl` has `onlyOwner`, it does not validate `impl != address(0)` nor that `impl.isContract()`. This is a minor input-validation issue rather than access control.
+
+### 3. `receive()` function (line ~414 flattened)
+
+```solidity
+receive() external payable {
+    require(msg.sender != tx.origin, "SwapX: do not send BNB directly");
+}
+```
+This is intentional but provides only weak protection (any contract caller can forward BNB).
+
+---
+
+## Summary of Access Control Vulnerabilities
+
+**1. `swap` function (SwapXProxy.sol, lines 62-110):**
+- **Reason:** The function forwards user-controlled `data` to `swapXImpl` via low-level `call` with the proxy as `msg.sender`. It performs no validation that `msg.sender` actually owns or authorized the `srcToken` amount being spent. The `spentAmount`/`returnAmount` accounting only measures balance deltas of `msg.sender` and `dstReceiver` for informational purposes — there is no `require(spentAmount > 0)` or `require` that the source funds came from `msg.sender`. Combined with the fact that the proxy/impl typically holds ERC20 allowances from many users, an attacker can craft `data` that instructs `swapXImpl` to pull tokens from another victim (or from balances/allowances held by the proxy) and direct the output (`dstToken`) to `dstReceiver = attacker`. The `whenNotPaused` modifier is the only gate, and there is no per-token, per-user authorization check.
+- **PoC sketch:** Victim approves proxy/impl for token T. Attacker calls `proxy.swap(T, OUT, attacker, 0, 1, ref, craftedData)` where `craftedData` invokes the impl's swap routine using victim's allowance as the source. After the call, `srcToken.balanceOf(attacker)` is unchanged (so `spentAmount == 0`, which underflows-safely returns 0), and `dstToken.balanceOf(attacker)` increased by ≥ `minReturnAmount`. Because there is no `require(spentAmount > 0 && srcToken came from msg.sender)`, the attacker walks away with the output funded by the victim.
+- **Fix:** Pull `srcToken` from `msg.sender` to the proxy first (`srcToken.universalTransferFromSenderToThis(amount)`), then approve `swapXImpl` for that exact amount, OR enforce `require(spentAmount >= amount)` so the source funds must come out of `msg.sender`'s balance.
+
+**2. `setNewImpl` (SwapXProxy.sol, line 58):** Properly gated with `onlyOwner`, but lacks zero/contract-address validation. Not an access-control bug per se, but if owner key is compromised, the implementation can be silently swapped to a malicious contract that drains all user approvals — owner is a single point of failure with no timelock.
+
+The primary access-control vulnerability is in **`swap`**, which fails to verify that the source funds being spent through the implementation actually originate from / are authorized by `msg.sender`.

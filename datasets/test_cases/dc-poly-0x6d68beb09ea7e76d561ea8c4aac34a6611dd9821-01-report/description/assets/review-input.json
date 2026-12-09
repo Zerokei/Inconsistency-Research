@@ -1,0 +1,297 @@
+{
+  "caseId": "dc-poly-0x6d68beb09ea7e76d561ea8c4aac34a6611dd9821-01-report",
+  "status": "classified",
+  "patternIds": [
+    "public-substep-workflow-bypass"
+  ],
+  "summary": "底层 delegateCallSwap() 被公开为独立入口，调用者可绕过买卖与再平衡流程的参数构造和配套结算，驱动固定库把池中真实资产兑换成自建代币，再经交易回收价值。",
+  "reason": "按用户确认，仅归入 Public Substep Workflow Bypass。delegateCallSwap(bytes data)（L1201–1209）是已有正常内部调用者的底层兑换步骤：_swap（L1210–1212）、_sellSwap2（L1251–1256）及swapRebalance（L1337–1340）均在合约内部构造配置router、协议资产及业务计算出的数量后直接按函数名调用。上层_buy负责收款、费用、借款与份额计算、最低输出及铸造；_sell负责债务计算、回款、还债和销毁份额；再平衡与清算路径也有各自适用条件。helper却无约束public接收完整data，外部可跳过完整流程，自选库selector和参数，脱离对应付款、权益与结算直接动用池资产。公开PoC通过buyLeverage令代理持有WETH，再独立调用helper将池中WETH换成攻击者代币并通过后续交易回收真实资产，支持业务子步骤被公开导致流程绕过的根因。全部三个有效内部调用均无需this外部自调用，改为internal与当前结构兼容；机械添加onlyOwner会影响普通用户经业务入口调用。库目标固定为phxSwapLib，当前证据不支持旧模型报告所称任意写存储或接管owner，也未核验官方补丁。本次保留原源码、候选身份与原始PoC，只采用用户确认的PSWB标签，先保存本地，不发布。",
+  "record": {
+    "title": "公开兑换子步骤绕过完整业务流程，池资产被换成自建代币",
+    "snippets": [
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "leveragedPool",
+        "start": 1201,
+        "end": 1212,
+        "notes": [
+          {
+            "from": 1201,
+            "contains": "function delegateCallSwap",
+            "title": "底层子步骤可被独立外部调用",
+            "text": "本函数已有三个直接内部调用点，却以无约束public入口接受完整data。外部调用能跳过买卖或再平衡流程的资金、参数与结算约束。"
+          },
+          {
+            "from": 1202,
+            "contains": "phxSwapLib.delegatecall(data)",
+            "title": "固定库在池资产上下文执行",
+            "text": "delegatecall目标是配置的phxSwapLib，攻击者控制selector和参数。公开PoC利用既有兑换能力处置池内WETH；不能仅由delegatecall推定任意写槽或接管owner。"
+          },
+          {
+            "from": 1210,
+            "to": 1211,
+            "contains": "abi.encodeWithSignature(\"swap",
+            "title": "正常_swap内部构造兑换参数",
+            "text": "_swap按上层传入的协议交易资产和金额，使用配置的swapRouter编码swap调用，再直接按函数名调用helper，没有外部自调用需求。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "leveragedPool · 正常买入入口",
+        "start": 1177,
+        "end": 1179,
+        "notes": [
+          {
+            "from": 1177,
+            "to": 1178,
+            "contains": "_buy(leverageCoin,amount,minAmount,deadLine,true);",
+            "title": "用户进入完整买入流程",
+            "text": "buyLeverage把配置的leverageCoin与用户业务参数交给_buy；用户不因此获得独立调度池资产兑换的权限。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "leveragedPool · 买入资金、兑换与份额结算",
+        "start": 1213,
+        "end": 1245,
+        "notes": [
+          {
+            "from": 1213,
+            "contains": "ensure(deadLine) notHalted nonReentrant getUnderlyingPrice internal",
+            "title": "上层业务检查先约束执行",
+            "text": "_buy包含截止时间、暂停、重入和价格更新等处理。它还从配置的杠杆资产中确定inputToken；直接helper不执行这些上层步骤。"
+          },
+          {
+            "from": 1220,
+            "to": 1230,
+            "contains": "amount = getPayableAmount(inputToken,amount);",
+            "title": "收取用户资产并计算份额与借款",
+            "text": "getPayableAmount收取本次投入；流程计算杠杆份额、检查minAmount并向stakePool借款。兑换是这一完整业务操作的一部分。"
+          },
+          {
+            "from": 1233,
+            "to": 1238,
+            "contains": "amount = _swap(coinInfo.token,token1,amount);",
+            "title": "兑换参数由业务确定，结果进入结算",
+            "text": "token1由配置的资产对确定；_swap后检查兑换输出，并按计算结果给msg.sender铸造杠杆份额。独立helper没有这些配套约束与权益对应。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "leveragedPool · 精确还债兑换与卖出结算",
+        "start": 1251,
+        "end": 1299,
+        "notes": [
+          {
+            "from": 1251,
+            "to": 1255,
+            "contains": "delegateCallSwap(abi.encodeWithSignature(\"sellExactAmount",
+            "title": "第二个直接内部调用点_sellSwap2",
+            "text": "依据配置资产对和上层计算的userLoan，编码sellExactAmount并调用helper。这里按函数名调用，改为internal仍保留该调用结构。"
+          },
+          {
+            "from": 1257,
+            "to": 1260,
+            "contains": "ensure(deadLine) nonReentrant getUnderlyingPrice internal",
+            "title": "卖出先进入权益和债务计算",
+            "text": "_sell按杠杆代币总量、债务及本次份额计算需要兑换的资金，不是开放任意代币与金额的兑换命令。"
+          },
+          {
+            "from": 1283,
+            "to": 1293,
+            "contains": "coinInfo.leverageToken.burn(msg.sender,amount);",
+            "title": "卖出兑换与偿债、支付、销毁份额配套",
+            "text": "_sellSwap2的返回结果用于最低回款检查、还债、向用户支付和销毁其杠杆代币。直接调用helper能够脱离这些配套结算步骤。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "leveragedPool · 再平衡内部兑换",
+        "start": 1337,
+        "end": 1343,
+        "notes": [
+          {
+            "from": 1337,
+            "to": 1339,
+            "contains": "return abi.decode(delegateCallSwap(abi.encodeWithSignature(\"swapRebalance",
+            "title": "第三个直接内部调用点swapRebalance",
+            "text": "内部包装按上层计算的交易数量、价格和资产对，使用配置router构造swapRebalance数据。没有this.delegateCallSwap式外部自调用。"
+          },
+          {
+            "from": 1341,
+            "to": 1342,
+            "contains": "function rebalance() getUnderlyingPrice OwnerOrOrigin external",
+            "title": "再平衡入口也有其适用条件",
+            "text": "此rebalance入口要求OwnerOrOrigin并更新价格，之后进入_rebalance。另有价格阈值约束的清算路径；不能把全部再平衡触发都写成仅限管理员。"
+          }
+        ]
+      }
+    ],
+    "evidenceFiles": [
+      {
+        "file": "internal-call-paths.json",
+        "label": "三个直接内部调用点与正常流程绑定",
+        "detail": "保留源码哈希、调用位置、库签名、参数绑定与正常买入链；为词法清单与人工源码核对，非编译器完整调用图或EVM trace，未核验官方补丁。"
+      }
+    ],
+    "detail": {
+      "background": [
+        "leveragedPool把资产兑换作为买卖杠杆、偿债、再平衡和清算中的子步骤。普通用户通过业务入口收付资产及获得或赎回杠杆权益；底层兑换的router、资产和金额应由这些流程构造，并与对应账务一起完成。",
+        "delegateCallSwap把编码数据delegatecall给配置的phxSwapLib，在当前池或代理的执行上下文中运行库代码。源码中已有三个有效的直接内部调用点，并没有this.delegateCallSwap式外部自调用需求；其public可见性同时暴露了独立业务之外的兑换入口。"
+      ],
+      "roles": [
+        {
+          "actor": "正常业务用户",
+          "role": "通过buy/sell流程付款或交回杠杆权益，按协议确定的资产与数量进行兑换和结算。"
+        },
+        {
+          "actor": "leveragedPool／代理池",
+          "role": "持有真实资产，调用配置库进行流程所需兑换；对应金额与资产用途由完整业务操作约束。"
+        },
+        {
+          "actor": "_swap、_sellSwap2、swapRebalance",
+          "role": "三个直接内部调用者，分别构造普通兑换、精确还债兑换和再平衡兑换数据。"
+        },
+        {
+          "actor": "攻击者",
+          "role": "跳过业务包装直接调用公开helper，将池中真实资产换为自建代币，再经后续市场交易回收价值。"
+        }
+      ],
+      "description": [
+        "**归入 Public Substep Workflow Bypass（公开子步骤绕过流程）。** delegateCallSwap本是完整业务中的底层兑换步骤，却无约束地对外暴露，允许外部独立调度池资产，绕过上层对资金、交易参数及对应权益结算的组织。",
+        "正常买入路径为buyLeverage → _buy → _swap → delegateCallSwap。_buy包含截止时间、暂停、重入和价格处理，从配置中确定投入及交易资产，收取用户付款、计算费用和杠杆份额并借款；兑换完成后检查输出，再向用户铸造相应杠杆份额。_swap使用配置swapRouter与业务确定的token0、token1和amountSell编码库调用。",
+        "其他两个有效直接内部调用者是_sellSwap2和swapRebalance。前者依据配置资产对和卖出流程的userLoan构造sellExactAmount；返回结果进入最低回款、偿债、用户支付与份额销毁。后者由再平衡流程提供交易数量、价格和资产对。rebalance入口有OwnerOrOrigin条件，另有价格阈值控制的清算入口，不能把全部正常调用笼统写成管理员专属。",
+        "独立调用delegateCallSwap时，这些业务包装均不执行。攻击者可直接提交库selector、router、输入输出代币和金额等编码参数，在池资产上下文执行库内已有兑换功能，脱离对应买卖、付款或权益结算改变资产组合。固定库地址没有替代上层对参数与资产用途的约束。",
+        "公开PoC先创建攻击者代币与WETH交易池，再通过buyLeverage让受害代理持有WETH；随后取代理WETH余额作为数量，独立调用delegateCallSwap，把这些真实资产兑换成攻击者代币，之后通过自己的代币交易回收真实资产。这一过程展示了业务入口之外的子步骤能被单独执行并产生资产损失。",
+        "本页沿用原候选leveragedPool源码记录；公开PoC的实际调用目标为PhxProxy 0x65BaF1DC6fA0C7E459A36E2E310836B396D1B1de，两者不混写成同一地址。本轮核验现有源码调用结构与已阅读PoC，没有重读历史代理实现存储或重跑fork。",
+        "旧模型报告中的任意覆盖存储、改写swapRouter或接管owner不是本例已确认机制。delegatecall目标由配置的phxSwapLib决定；能据现有证据确认的是固定库已有兑换能力被直接外部调用滥用，不由delegatecall这个关键字推断任意写槽。",
+        "当前三个内部调用均按函数名调用，改为internal会保留这份源码中的正常调用结构，同时关闭独立ABI入口；添加onlyOwner则会连带限制普通用户通过正常业务路径触发兑换。这是源码推导的修复方向，未核验项目方官方补丁。本次保留原始源码、PoC与历史模型材料，仅保存本地网站，不发布。"
+      ],
+      "steps": [
+        "攻击者创建自建代币并建立其WETH交易池，为后续兑换与回收价值准备市场。",
+        "通过正常buyLeverage流程使受害代理持有WETH；这不赋予攻击者任意处置池资产的权限。",
+        "在完整业务流程之外独立调用delegateCallSwap，编码把池中WETH兑换为攻击者代币的参数。",
+        "攻击者通过后续卖出自己的代币取得真实资产；池资产已被脱离相应权益与债务结算的兑换改变。"
+      ],
+      "fix": [
+        "将delegateCallSwap改为internal。当前三个有效调用点均为直接内部调用，无需依赖public或外部自调用；这一调整关闭底层步骤的独立外部入口，保留由正常业务构造参数后执行库兑换的结构。",
+        "保留各上层流程的参数构造、收款、输出检查与权益、债务结算。不要机械添加onlyOwner或msg.sender == address(this)：内部调用时msg.sender仍可能是正常用户，并不会自动变成合约自身。",
+        "若确需开放独立兑换接口，应单独设计调用者对资金来源、用途、资产范围和结算的授权约束。以上为源码建议，未核验项目方最终补丁，也未声称覆盖所有其他潜在缺陷。"
+      ],
+      "operationComparison": {
+        "title": "正常内部调用路径与公开子步骤绕过",
+        "context": "完整流程不仅决定谁能触发，还确定可动用的资产、金额及对应权益。三个内部调用点均无需外部自调用。",
+        "columns": [
+          "路径",
+          "正常参数与配套操作",
+          "独立helper绕过的约束",
+          "源码依据"
+        ],
+        "rows": [
+          {
+            "values": [
+              "买入：buyLeverage → _buy → _swap → helper",
+              "收款、费用、借款及份额计算；配置资产与router；输出检查与份额铸造。",
+              "绕开业务构造，直接给池资产指定兑换用途。"
+            ],
+            "evidence": [
+              {
+                "snippet": 1,
+                "line": 1178,
+                "label": "买入入口"
+              },
+              {
+                "snippet": 2,
+                "line": 1220,
+                "label": "本次付款"
+              },
+              {
+                "snippet": 2,
+                "line": 1235,
+                "label": "业务兑换"
+              },
+              {
+                "snippet": 0,
+                "line": 1211,
+                "label": "内部编码"
+              }
+            ]
+          },
+          {
+            "values": [
+              "卖出：_sell → _sellSwap2 → helper",
+              "按配置资产和userLoan编码精确还债兑换，并完成回款、还债和销毁份额。",
+              "兑换可脱离对应债务和用户份额结算单独执行。"
+            ],
+            "evidence": [
+              {
+                "snippet": 3,
+                "line": 1254,
+                "label": "第二个直接调用点"
+              },
+              {
+                "snippet": 3,
+                "line": 1290,
+                "label": "偿债"
+              },
+              {
+                "snippet": 3,
+                "line": 1293,
+                "label": "销毁份额"
+              }
+            ]
+          },
+          {
+            "values": [
+              "再平衡：_rebalance → swapRebalance → helper",
+              "由上层计算交易数量和价格，使用配置router与资产对。",
+              "绕开适用条件与参数计算直接提交库调用数据。"
+            ],
+            "evidence": [
+              {
+                "snippet": 4,
+                "line": 1338,
+                "label": "第三个直接调用点"
+              },
+              {
+                "snippet": 4,
+                "line": 1341,
+                "label": "一个正常入口的条件"
+              }
+            ]
+          },
+          {
+            "values": [
+              "攻击：外部直接调用delegateCallSwap(data)",
+              "公开helper没有对应业务收付或结算前提。",
+              "驱动固定库处置池内WETH，兑换成攻击者代币并经交易回收价值。"
+            ],
+            "evidence": [
+              {
+                "snippet": 0,
+                "line": 1201,
+                "label": "独立public入口"
+              },
+              {
+                "snippet": 0,
+                "line": 1202,
+                "label": "池上下文执行库"
+              }
+            ]
+          }
+        ]
+      },
+      "primarySources": [
+        {
+          "label": "DeFiHackLabs · 原始复现",
+          "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2023-03/Phoenix_exp.sol",
+          "detail": "已阅读原始复现：创建自建代币池，buyLeverage后独立调用helper将代理WETH换成攻击者代币，再交易回收真实资产。实际调用目标为65Ba…B1de；本次未重跑fork或核验历史代理绑定。"
+        }
+      ]
+    }
+  }
+}

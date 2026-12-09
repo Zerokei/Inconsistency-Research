@@ -1,0 +1,77 @@
+I found **2 access-control issues** in `MarginTradingHook.sol`:
+
+---
+
+### 1) `initialize` is externally callable without role restriction  
+**Function:** `initialize(address _swapHelper)`  
+**Line:** around the `initialize` definition in `MarginTradingHook` (just after constructor)
+
+**Why this is an access-control issue:**  
+`initialize` is `external initializer` but has **no `onlyGovernor`/admin check**.  
+If deployment/upgrade flow does not initialize atomically, any attacker can front-run and set `swapHelper` to a malicious contract.
+
+`swapHelper` is security-critical because `coreCallback()` transfers swap input tokens to it:
+```solidity
+IERC20(swapInfo.tokenIn).safeTransfer(swapHelper, amtIn);
+IBaseSwapHelper(swapHelper).swap(swapInfo);
+```
+
+So unauthorized initialization gives attacker control over all swap execution paths.
+
+**PoC (high level):**
+1. Proxy is deployed but not initialized in same tx.
+2. Attacker calls `initialize(attackerSwapHelper)`.
+3. Users call `openPos/increasePos/reducePos` and route swaps through attacker helper.
+4. Attacker helper can manipulate/swallow swap flows, causing fund loss or protocol/user grief.
+
+---
+
+### 2) `updateOrder` allows unauthorized modification of other users’ orders  
+**Function:** `updateOrder(...)`  
+**Line:** around the `updateOrder` definition in `MarginTradingHook` (near `_createOrder`)
+
+**Why this is an access-control issue:**  
+`updateOrder` checks:
+- order is active
+- caller has some valid local position (`initPosIds[msg.sender][_posId] != 0`)
+- `_collAmt` is <= caller’s own position collateral
+
+But it **does not check** that the target order belongs to caller’s position:
+```solidity
+_require(order.status == OrderStatus.Active, Errors.INVALID_INPUT);
+uint initPosId = initPosIds[msg.sender][_posId];
+_require(initPosId != 0, Errors.POSITION_NOT_FOUND);
+// MISSING: _require(order.initPosId == initPosId, Errors.INVALID_INPUT);
+```
+
+So any user with any valid position can update arbitrary active orders (`_orderId`) of other users.
+
+Also, unlike `_createOrder`, `updateOrder` does not validate `_tokenOut` against position base/quote, amplifying grief/manipulation.
+
+**PoC (concrete scenario):**
+1. Alice opens position and creates order `orderId = 7`.
+2. Bob opens his own unrelated position (so Bob has valid `_posId` mapping).
+3. Bob calls:
+   ```solidity
+   updateOrder(
+     bobPosId,      // Bob's own posId (passes initPosId != 0)
+     7,             // Alice's orderId
+     fakeTrigger,
+     arbitraryTokenOut,
+     fakeLimit,
+     bobFeasibleCollAmt
+   );
+   ```
+4. Call succeeds and overwrites Alice’s order parameters.
+
+Impact: unauthorized order tampering, forced bad execution conditions, DoS of order filling, or adverse trading outcomes.
+
+---
+
+## Recommended fixes
+- Protect `initialize` with governance/admin authorization (or enforce atomic initialization on deployment).
+- In `updateOrder`, add strict ownership binding:
+  ```solidity
+  _require(order.initPosId == initPosId, Errors.INVALID_INPUT);
+  ```
+- Also re-apply `_tokenOut` validation in `updateOrder` (same as `_createOrder`).

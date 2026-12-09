@@ -1,0 +1,253 @@
+{
+  "caseId": "dc-fantom-0xcda5dea176f2df95082f4dadb96255bdb2bc7c7d-01-report",
+  "status": "classified",
+  "patternIds": [
+    "unauthorized-asset-disposition"
+  ],
+  "summary": "withdraw()/redeem() 未校验调用者是否为 owner 或获其份额授权，直接销毁指定 owner 的份额并将底层资产支付给自选 receiver，使攻击者可无授权赎回他人权益。",
+  "reason": "按用户确认归入 Unauthorized Asset Disposition。withdraw()（L2353–2357）和 redeem()（L2458–2462）接受外部指定的 owner、receiver，经同一 _withdraw() 路径直接 _burn(owner, shares)（L2368–2369），再把金库或策略取回的底层资产转给 receiver（L2411）。两个入口和共用路径均未验证 caller 是否为份额 owner，也未检查并消费 owner→caller 的金库份额 allowance；内部 _burn 仅检查余额，不承担调用者授权。同一 ERC20 实现的 transferFrom 已使用 _spendAllowance，ERC-4626 也支持本人和获份额授权的代理赎回，权限依据明确。攻击者因此可销毁受害者真实份额并把对应资产支付给自己，直接符合未经授权处置他人资产或收益权益。缺少的是调用者对 owner 份额的处置授权，不是底层代币 allowance、管理员角色或资产识别兼容性；本次仅采用用户确认的 UAD 标签。",
+  "record": {
+    "title": "赎回未校验份额授权，可销毁他人份额并支付给自选接收者",
+    "snippets": [
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "ReaperVaultV2",
+        "start": 2353,
+        "end": 2369,
+        "notes": [
+          {
+            "from": 2353,
+            "contains": "function withdraw",
+            "title": "owner 与 receiver 均外部指定",
+            "text": "未验证调用者能否处置 owner 份额。"
+          },
+          {
+            "from": 2369,
+            "contains": "_burn(owner, shares)",
+            "title": "内部销毁绕过外部授权",
+            "text": "余额足够只证明有份额，不证明 caller 有使用权限。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "ReaperVaultV2",
+        "start": 2403,
+        "end": 2414,
+        "notes": [
+          {
+            "from": 2411,
+            "contains": "safeTransfer(receiver, assets)",
+            "title": "资产按攻击者参数支付",
+            "text": "受害者份额被扣但资产可归第三方。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "ReaperVaultV2 · redeem 共用同一赎回路径",
+        "start": 2458,
+        "end": 2462,
+        "notes": [
+          {
+            "from": 2458,
+            "to": 2462,
+            "title": "直接公开 redeem 同样缺少授权",
+            "text": "redeem() 接受外部 owner 与 receiver，只检查 shares 非零、计算资产数量，再进入 _withdraw()。它不因 redeemAll() 绑定本人而自动获得保护。",
+            "contains": "return _withdraw(assets, shares, receiver, owner);"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "ERC20 · 内部销毁只检查余额",
+        "start": 1380,
+        "end": 1395,
+        "notes": [
+          {
+            "from": 1380,
+            "to": 1390,
+            "title": "有余额不代表调用者有权使用",
+            "text": "_burn() 只验证 account 非零及余额足够，然后减少份额余额和总供应量。它是内部记账方法，调用入口必须在使用前完成 owner/caller 授权校验。",
+            "contains": "require(accountBalance >= amount, \"ERC20: burn amount exceeds balance\");"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "ERC20 · 正常份额代转账的授权对照",
+        "start": 1258,
+        "end": 1267,
+        "notes": [
+          {
+            "from": 1258,
+            "to": 1267,
+            "title": "同一份额代币已有 owner→caller 授权语义",
+            "text": "transferFrom() 在转移他人份额前调用 _spendAllowance(from, spender, amount)。withdraw/redeem 却直接调用 _burn(owner, shares)，没有对应的授权消费。",
+            "contains": "_spendAllowance(from, spender, amount);"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "ERC20 · 可复用的份额授权检查",
+        "start": 1430,
+        "end": 1442,
+        "notes": [
+          {
+            "from": 1430,
+            "to": 1442,
+            "title": "份额 allowance 检查与消费机制已存在",
+            "text": "_spendAllowance() 检查 owner 授予 spender 的额度；有限额度不足会回滚，足够时扣减，无限额度按既有语义保留。赎回需在 caller != owner 时以 shares 为单位使用这一授权。",
+            "contains": "require(currentAllowance >= amount, \"ERC20: insufficient allowance\");"
+          }
+        ]
+      }
+    ],
+    "detail": {
+      "background": [
+        "ReaperVaultV2 的 ERC20 份额代表持有人对金库底层资产的权益。withdraw(assets, receiver, owner) 和 redeem(shares, receiver, owner) 区分被扣份额的 owner 与收款人 receiver；这里 owner 是用户份额持有人，不是金库管理员。",
+        "ERC-4626 支持 owner 本人赎回，也支持已获得其份额授权的第三方代为赎回。接口公开及允许指定 receiver 本身属于正常设计，但调用者必须有权消耗对应 owner 的份额。",
+        "本合约继承的 ERC20 已有 allowance 和 _spendAllowance 机制，正常 transferFrom() 会在代转份额前检查并消费授权；内部 _burn() 仅承担余额与供应量变更，不能代替外部入口的授权检查。"
+      ],
+      "roles": [
+        {
+          "actor": "份额 owner",
+          "role": "其份额将被销毁、对应赎回权益被消耗；本人可操作，也可授权代理人。"
+        },
+        {
+          "actor": "外部 caller / 获批代理人",
+          "role": "当 caller 不等于 owner 时，应具有 owner 授予的足够金库份额 allowance；额度按 shares 计算。"
+        },
+        {
+          "actor": "receiver",
+          "role": "接收本次赎回的底层资产，可以由合法调用者指定；它与 owner 不必相同。"
+        },
+        {
+          "actor": "攻击者",
+          "role": "在未获得份额授权时指定受害者为 owner、自身为 receiver，借缺失的授权检查消耗他人权益。"
+        }
+      ],
+      "description": [
+        "withdraw() 仅检查 assets 非零，调用 previewWithdraw() 计算 shares 后进入 _withdraw()；redeem() 仅检查 shares 非零并计算 assets，也进入同一内部路径。两处都接受调用者指定的 owner 和 receiver，没有核对 caller 是否为 owner，亦未验证 owner 对该 caller 的份额授权。",
+        "_withdraw() 开始即执行 _burn(owner, shares)。继承的 _burn() 检查非零账户与余额足够，然后扣减 owner 的份额及总供应量；这些检查证明存在可扣余额，不证明当前调用者有处置权。中间的策略提款队列、可用余额与亏损上限检查同样不会补齐 caller-owner 授权关系。",
+        "金库随后通过 safeTransfer(receiver, assets) 支付底层资产。攻击者可调用 redeem(balanceOf(victim), attacker, victim)，销毁受害者份额并让对应资产进入攻击者地址；withdraw() 受同一个内部缺口影响。redeemAll() 虽把 owner 和 receiver 绑定为 msg.sender，但直接调用公开 redeem() 仍可选择其他 owner。",
+        "此路径不需要受害者预先给攻击者批准底层 token，也不需要受害者把份额转给金库：合约直接进行内部份额销毁，并转出自己保管的底层资产。正常代赎回应验证的是金库份额 allowance[owner][caller]，而不是底层 token allowance 或 owner 对金库地址的授权。",
+        "归入 Unauthorized Asset Disposition 的依据是调用者直接控制资金权益主体 owner、消耗的份额和接收者 receiver，却缺少相应所有权或委托授权。这是明确的他人份额处置权限缺失，即使资产识别和兑换数量计算完全正确，未经授权的赎回仍会发生；nonReentrant 也不承担身份或授权校验。",
+        "DeFiHackLabs 的公开复现选择真实份额持有人，以其全部份额调用 redeem(victimShares, attacker, victim)，与上述源码路径一致。本轮阅读源码和公开复现，未重新执行链上 fork 测试；下述修复代码是基于缺口的示意，不标为已核验的项目方补丁。"
+      ],
+      "steps": [
+        "攻击者选择持有可赎回金库份额的受害者，并读取其份额余额。",
+        "调用 redeem(victimShares, attacker, victim)，或以对应资产数量调用 withdraw(assets, attacker, victim)。",
+        "入口未验证调用者是否为 owner 或获其份额授权，_withdraw() 直接销毁受害者的 shares。",
+        "金库在需要时从策略回收资产，再将实际可支付的底层资产转给攻击者指定的 receiver；受害者失去被消耗的份额及相应权益。"
+      ],
+      "operationComparison": {
+        "title": "份额授权检查与赎回执行路径对照",
+        "context": "应检查 owner→caller 的金库份额授权；余额足够、金额计算正确或具备重入保护，均不能证明 caller 有权消耗 owner 的份额。",
+        "columns": [
+          "操作",
+          "现有检查或行为",
+          "授权缺口或对照",
+          "源码依据"
+        ],
+        "rows": [
+          {
+            "values": [
+              "withdraw / redeem",
+              "非零数量、兑换计算、nonReentrant",
+              "接受外部 owner/receiver，未验证本人或份额代理资格"
+            ],
+            "evidence": [
+              {
+                "label": "withdraw L2353",
+                "snippet": 0,
+                "line": 2353
+              },
+              {
+                "label": "redeem L2458",
+                "snippet": 2,
+                "line": 2458
+              }
+            ]
+          },
+          {
+            "values": [
+              "_withdraw → _burn(owner, shares)",
+              "直接销毁 owner 份额；_burn 仅校验账户和余额",
+              "未在消耗他人份额前校验或消费 allowance"
+            ],
+            "evidence": [
+              {
+                "label": "直接 burn L2369",
+                "snippet": 0,
+                "line": 2369
+              },
+              {
+                "label": "余额检查 L1386",
+                "snippet": 3,
+                "line": 1386
+              }
+            ]
+          },
+          {
+            "values": [
+              "底层资产付款",
+              "safeTransfer(receiver, assets)",
+              "受害者承担份额扣减，攻击者可指定收款人"
+            ],
+            "evidence": [
+              {
+                "label": "付款 L2411",
+                "snippet": 1,
+                "line": 2411
+              }
+            ]
+          },
+          {
+            "values": [
+              "正常份额 transferFrom",
+              "调用 _spendAllowance(from, spender, amount)",
+              "授权机制已经存在，应在第三方赎回时按 shares 复用"
+            ],
+            "evidence": [
+              {
+                "label": "代转授权 L1264",
+                "snippet": 4,
+                "line": 1264
+              },
+              {
+                "label": "额度检查 L1435",
+                "snippet": 5,
+                "line": 1435
+              }
+            ]
+          }
+        ]
+      },
+      "fix": [
+        "在 withdraw/redeem 共用的 _withdraw() 内，先核验份额处置资格：当 msg.sender != owner 时，以 shares 为单位调用 _spendAllowance(owner, msg.sender, shares)，再执行 _burn。使用既有实现可遵循有限额度扣减与无限额度保留的语义。",
+        "保留公开接口和 receiver 参数，以支持本人向其他地址收款及经授权的代理赎回。关键是恢复 owner→caller 的授权关系；把入口限制为金库管理员或一律要求 receiver == owner，都不能准确表达该接口的正常用户权限。",
+        "核对 withdraw 和 redeem 均经过相同授权检查：未获授权的第三方应回滚，owner 本人及授权充足的代理可按规则操作。修复示意只针对这一共享授权缺口，本轮未重新执行 EVM 测试或核验官方补丁。"
+      ],
+      "fixCode": "// 放在 _withdraw() 内、_burn(owner, shares) 之前\nif (msg.sender != owner) {\n    _spendAllowance(owner, msg.sender, shares);\n}\n_burn(owner, shares);",
+      "primarySources": [
+        {
+          "label": "DeFiHackLabs · 原始复现",
+          "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2022-08/ReaperFarm_exp.sol",
+          "detail": "已阅读复现调用路径、攻击前提和对应地址；本次没有重新运行链上 fork 测试。"
+        },
+        {
+          "label": "ERC-4626 · withdraw 授权语义",
+          "url": "https://eips.ethereum.org/EIPS/eip-4626#withdraw",
+          "detail": "本人及持有 owner 份额授权的第三方赎回流程，额度按份额校验。"
+        },
+        {
+          "label": "ERC-4626 · redeem 授权语义",
+          "url": "https://eips.ethereum.org/EIPS/eip-4626#redeem",
+          "detail": "owner 份额与调用者授权关系；接口公开不授予任意消耗他人份额的权利。"
+        }
+      ]
+    }
+  }
+}

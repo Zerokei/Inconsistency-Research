@@ -1,0 +1,47 @@
+### Access Control Finding
+
+1. **Function `execute(uint256 tokenId, Instructions memory instructions)`**  
+   **Location:** `src/transformers/V3Utils.sol` (function `execute`, around the section immediately after `executeWithPermit`)  
+   **Issue:** Missing caller authorization for operations on `tokenId`.
+
+   **Why this is an access control issue:**
+   - `execute` is `public` and does **not** verify that `msg.sender` is:
+     - owner of `tokenId`, or
+     - approved operator for `tokenId`.
+   - Inside `execute`, the contract performs privileged position actions via `nonfungiblePositionManager`:
+     - `_decreaseLiquidity(...)`
+     - `_collectFees(...)`
+     - swaps/transfers proceeds to `instructions.recipient`
+   - These calls are made by `V3Utils` itself. So if a user has approved `V3Utils` (common/required for utility usage), **any external attacker can call `execute` with arbitrary instructions** and redirect withdrawn assets to themselves.
+
+---
+
+### Proof of Concept (attack flow)
+
+**Precondition:** Victim has a Uniswap V3 position NFT `tokenId` and has approved `V3Utils` (e.g., `setApprovalForAll(V3Utils, true)` or token-level approval).
+
+**Attacker call:**
+- Call `V3Utils.execute(tokenId, instructions)` with:
+  - `whatToDo = WITHDRAW_AND_COLLECT_AND_SWAP`
+  - `liquidity = victim position liquidity` (or partial)
+  - `feeAmount0 = type(uint128).max`, `feeAmount1 = type(uint128).max`
+  - `amountRemoveMin0 = 0`, `amountRemoveMin1 = 0`
+  - `amountIn0 = 0`, `amountIn1 = 0`
+  - `targetToken = address(0)`
+  - `swapData0 = ""`, `swapData1 = ""`
+  - `recipient = attacker`
+- Effect:
+  - Contract decreases victim liquidity and collects fees.
+  - Since swaps are skipped, token leftovers are sent directly to `recipient` (attacker).
+  - Victim’s position is drained without victim initiating this transaction.
+
+---
+
+### Recommendation
+
+Add strict authorization in `execute`, e.g. require one of:
+- `nonfungiblePositionManager.ownerOf(tokenId) == msg.sender`, or
+- `msg.sender` is approved for that `tokenId` (if intentionally allowing delegated executors),
+- or require the NFT be first transferred into this contract via `onERC721Received` and only allow internal execution flow tied to that transfer context.
+
+At minimum, do not allow arbitrary third parties to control `recipient` and liquidity/collect actions for someone else’s approved NFT.

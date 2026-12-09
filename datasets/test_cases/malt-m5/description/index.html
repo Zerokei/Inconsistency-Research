@@ -1,0 +1,637 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{max-width:1100px;margin:2rem auto;padding:0 1.2rem;font:16px/1.65 system-ui,sans-serif;color:#20242a}h1,h2,h3{line-height:1.25}section{margin:2rem 0;padding:1rem;border:1px solid #d8dee7;border-radius:8px}code,pre{font-family:ui-monospace,SFMono-Regular,monospace}code{background:#f0f2f5;padding:.1em .25em;border-radius:3px}pre{overflow:auto;background:#f6f8fa;padding:1rem;border-radius:6px;max-width:100%}.source-line{display:block;white-space:pre;min-width:max-content}.line-no{display:inline-block;width:4.5em;color:#778196;text-align:right;margin-right:1em;user-select:none}table{border-collapse:collapse;width:100%;display:block;overflow-x:auto}th,td{border:1px solid #ccd3dd;padding:.55rem;vertical-align:top}th{background:#f3f5f8}aside{margin:.5rem 0 1rem 1rem;padding:.5rem .8rem;border-left:3px solid #8aa4c7;background:#f8faff}dl{display:grid;grid-template-columns:minmax(8rem,20%) 1fr;gap:.3rem 1rem}dt{font-weight:700}dd{margin:0}details{margin:.5rem 0}a{overflow-wrap:anywhere}</style>
+<title>同区块保护绕过可与快照缺陷组合污染奖励依据</title><body>
+<article id="case" data-record-type="case" data-case-id="malt-m5" data-status="classified" data-legacy-id="malt-m5">
+<h1>同区块保护绕过可与快照缺陷组合污染奖励依据</h1>
+<p data-field="shortDescription" data-legacy-json="&quot;在 Malt M-05 中，`bondToAccount()` 以 `msg.sender` 更新 `lastBlock`，却为传入的 `account` 建仓，普通调用者可借助转发合约在同一区块内完成同一账户的质押与解押。结合 `_updateEpochState()` 在 `diff == 0` 时未同步 `lastTotalBonded` 的缺陷，退出的本金仍可能被计入后续平均质押价值，并影响 `RewardThrottle` 的 APR 与奖励分配依据，形成 Economic Input Manipulation。**该经济影响是结合快照更新缺陷推导出的源码级模拟结论，未经过 EVM 验证，不代表原 M-05 报告已证明的经济损失。**&quot;">在 Malt M-05 中，<code>bondToAccount()</code> 以 <code>msg.sender</code> 更新 <code>lastBlock</code>，却为传入的 <code>account</code> 建仓，普通调用者可借助转发合约在同一区块内完成同一账户的质押与解押。结合 <code>_updateEpochState()</code> 在 <code>diff == 0</code> 时未同步 <code>lastTotalBonded</code> 的缺陷，退出的本金仍可能被计入后续平均质押价值，并影响 <code>RewardThrottle</code> 的 APR 与奖励分配依据，形成 Economic Input Manipulation。**该经济影响是结合快照更新缺陷推导出的源码级模拟结论，未经过 EVM 验证，不代表原 M-05 报告已证明的经济损失。**</p>
+<section data-record-type="background" data-field="background"><h2>背景</h2><div data-field="background" data-legacy-json="[&quot;Malt 的 Bonding 接收 LP 并按账户记录质押仓位。普通用户通过 bond() 为自己质押，offering 等协议流程可以为指定 account 建仓；unbond() 取回调用者自己的 LP。Permissions._notSameBlock() 以 lastBlock[msg.sender] 限制同区块连续操作。&quot;,&quot;Bonding 另以 lastTotalBonded、lastUpdateTime 和 cumulativeTotalBonded 保存时间加权质押快照。RewardThrottle 读取 averageBondedValue()，据此计算 APR 及分配到奖励合约、OverflowPool 的金额。快照应始终对应实际仓位状态。&quot;,&quot;**验证范围：原报告确认同区块保护可被绕过；本页新增的经济影响是结合快照更新缺陷推导出的源码级模拟结论，未经过 EVM 验证。**&quot;]"><ul><li><span data-field="background" data-legacy-json="&quot;Malt 的 Bonding 接收 LP 并按账户记录质押仓位。普通用户通过 bond() 为自己质押，offering 等协议流程可以为指定 account 建仓；unbond() 取回调用者自己的 LP。Permissions._notSameBlock() 以 lastBlock[msg.sender] 限制同区块连续操作。&quot;">Malt 的 Bonding 接收 LP 并按账户记录质押仓位。普通用户通过 bond() 为自己质押，offering 等协议流程可以为指定 account 建仓；unbond() 取回调用者自己的 LP。Permissions._notSameBlock() 以 lastBlock[msg.sender] 限制同区块连续操作。</span></li><li><span data-field="background" data-legacy-json="&quot;Bonding 另以 lastTotalBonded、lastUpdateTime 和 cumulativeTotalBonded 保存时间加权质押快照。RewardThrottle 读取 averageBondedValue()，据此计算 APR 及分配到奖励合约、OverflowPool 的金额。快照应始终对应实际仓位状态。&quot;">Bonding 另以 lastTotalBonded、lastUpdateTime 和 cumulativeTotalBonded 保存时间加权质押快照。RewardThrottle 读取 averageBondedValue()，据此计算 APR 及分配到奖励合约、OverflowPool 的金额。快照应始终对应实际仓位状态。</span></li><li><span data-field="background" data-legacy-json="&quot;**验证范围：原报告确认同区块保护可被绕过；本页新增的经济影响是结合快照更新缺陷推导出的源码级模拟结论，未经过 EVM 验证。**&quot;">**验证范围：原报告确认同区块保护可被绕过；本页新增的经济影响是结合快照更新缺陷推导出的源码级模拟结论，未经过 EVM 验证。**</span></li></ul></div></section>
+<section data-record-type="roles" data-field="roles"><h2>角色</h2><div data-field="roles" data-legacy-json="[{&quot;actor&quot;:&quot;普通质押用户&quot;,&quot;role&quot;:&quot;提供自己的 LP，为自己建立仓位，并取回自己已质押的 LP。&quot;},{&quot;actor&quot;:&quot;offering&quot;,&quot;role&quot;:&quot;受信任的发行合约，可为指定 account 建立仓位，并按既有设计免除这次质押的同区块检查。&quot;},{&quot;actor&quot;:&quot;转发合约&quot;,&quot;role&quot;:&quot;对 Bonding 来说是独立 msg.sender，但能把仓位记到调用者指定的其他账户。&quot;},{&quot;actor&quot;:&quot;Bonding 的质押快照&quot;,&quot;role&quot;:&quot;按实际总质押量累计持有时间，为平均质押价值提供依据。&quot;},{&quot;actor&quot;:&quot;RewardThrottle 与 OverflowPool&quot;,&quot;role&quot;:&quot;依据 APR 目标及平均质押价值决定发放多少奖励、保留多少收益。&quot;}]"><ul><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;普通质押用户&quot;,&quot;role&quot;:&quot;提供自己的 LP，为自己建立仓位，并取回自己已质押的 LP。&quot;}"><dt>普通质押用户</dt><dd>提供自己的 LP，为自己建立仓位，并取回自己已质押的 LP。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;offering&quot;,&quot;role&quot;:&quot;受信任的发行合约，可为指定 account 建立仓位，并按既有设计免除这次质押的同区块检查。&quot;}"><dt>offering</dt><dd>受信任的发行合约，可为指定 account 建立仓位，并按既有设计免除这次质押的同区块检查。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;转发合约&quot;,&quot;role&quot;:&quot;对 Bonding 来说是独立 msg.sender，但能把仓位记到调用者指定的其他账户。&quot;}"><dt>转发合约</dt><dd>对 Bonding 来说是独立 msg.sender，但能把仓位记到调用者指定的其他账户。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;Bonding 的质押快照&quot;,&quot;role&quot;:&quot;按实际总质押量累计持有时间，为平均质押价值提供依据。&quot;}"><dt>Bonding 的质押快照</dt><dd>按实际总质押量累计持有时间，为平均质押价值提供依据。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;RewardThrottle 与 OverflowPool&quot;,&quot;role&quot;:&quot;依据 APR 目标及平均质押价值决定发放多少奖励、保留多少收益。&quot;}"><dt>RewardThrottle 与 OverflowPool</dt><dd>依据 APR 目标及平均质押价值决定发放多少奖励、保留多少收益。</dd></dl></li></ul></div></section>
+<section data-record-type="description" data-field="description"><h2>问题说明</h2><div data-field="description" data-legacy-json="[&quot;**经济影响：源码级模拟，未经过 EVM 验证。** 以下将原报告已确认的保护绕过，与同一审计版本中的快照更新缺陷组合分析；不将扩展推导写成原报告已确认的资金损失或盈利路径。&quot;,&quot;bondToAccount(account, amount) 的非 offering 分支仅按 msg.sender 执行 _notSameBlock()，实际仓位却记给 account。转发合约 B 为账户 A 质押时更新 lastBlock[B]；A 同区块解押时检查 lastBlock[A]，二者使用不同身份记录。实际质押资金由 B 提供，解押 LP 仍归 A。&quot;,&quot;在同一 epoch 内，_updateEpochState() 只在 diff &gt; 0 时更新 lastTotalBonded，而 _globalBonded 每次都会更新。若质押是该时间戳第一次快照更新，随后同区块解押会因 diff == 0 跳过快照同步：实际总量已减回，lastTotalBonded 却仍含刚退出的本金。&quot;,&quot;数值模拟假设该 epoch 开始已有 100 LP，并持续至第 100 秒；当时先质押 900 LP，再同区块全额解押，且至第 200 秒没有其他仓位更新。实际总量恢复为 100 LP，快照却保留 1,000 LP，平均量被算为 (100 × 100 + 1,000 × 100) / 200 = 550 LP，正确结果应为 100 LP。下一次更新还可能把这段虚高值累计进历史记录。&quot;,&quot;在 LP 单价、历史目标 APR 等输入固定，且本 epoch 尚未发放奖励的一组示例参数下，550 / 100 的偏差可令目标奖励额放大 5.5 倍：对 100 单位待分配收益，公式代入可由“奖励 10、留存 90”偏移为“奖励 55、留存 45”。这些数字属于条件化模拟输出，不是链上或 EVM 中观察到的转账结果，也不表示新增仓位必然取得已有奖励。&quot;,&quot;本分类依据的是“保护绕过 → 快照未同步 → 时间加权经济输入虚高 → 奖励分配依据偏差”的组合路径。快照缺陷还可能由不同用户同时间戳操作触发，因此仅收紧代操作入口不能代替修复全局快照；原 M-05 自身直接证明的范围仍是同区块保护绕过。&quot;]"><ul><li><span data-field="description" data-legacy-json="&quot;**经济影响：源码级模拟，未经过 EVM 验证。** 以下将原报告已确认的保护绕过，与同一审计版本中的快照更新缺陷组合分析；不将扩展推导写成原报告已确认的资金损失或盈利路径。&quot;">**经济影响：源码级模拟，未经过 EVM 验证。** 以下将原报告已确认的保护绕过，与同一审计版本中的快照更新缺陷组合分析；不将扩展推导写成原报告已确认的资金损失或盈利路径。</span></li><li><span data-field="description" data-legacy-json="&quot;bondToAccount(account, amount) 的非 offering 分支仅按 msg.sender 执行 _notSameBlock()，实际仓位却记给 account。转发合约 B 为账户 A 质押时更新 lastBlock[B]；A 同区块解押时检查 lastBlock[A]，二者使用不同身份记录。实际质押资金由 B 提供，解押 LP 仍归 A。&quot;">bondToAccount(account, amount) 的非 offering 分支仅按 msg.sender 执行 _notSameBlock()，实际仓位却记给 account。转发合约 B 为账户 A 质押时更新 lastBlock[B]；A 同区块解押时检查 lastBlock[A]，二者使用不同身份记录。实际质押资金由 B 提供，解押 LP 仍归 A。</span></li><li><span data-field="description" data-legacy-json="&quot;在同一 epoch 内，_updateEpochState() 只在 diff &gt; 0 时更新 lastTotalBonded，而 _globalBonded 每次都会更新。若质押是该时间戳第一次快照更新，随后同区块解押会因 diff == 0 跳过快照同步：实际总量已减回，lastTotalBonded 却仍含刚退出的本金。&quot;">在同一 epoch 内，_updateEpochState() 只在 diff &gt; 0 时更新 lastTotalBonded，而 _globalBonded 每次都会更新。若质押是该时间戳第一次快照更新，随后同区块解押会因 diff == 0 跳过快照同步：实际总量已减回，lastTotalBonded 却仍含刚退出的本金。</span></li><li><span data-field="description" data-legacy-json="&quot;数值模拟假设该 epoch 开始已有 100 LP，并持续至第 100 秒；当时先质押 900 LP，再同区块全额解押，且至第 200 秒没有其他仓位更新。实际总量恢复为 100 LP，快照却保留 1,000 LP，平均量被算为 (100 × 100 + 1,000 × 100) / 200 = 550 LP，正确结果应为 100 LP。下一次更新还可能把这段虚高值累计进历史记录。&quot;">数值模拟假设该 epoch 开始已有 100 LP，并持续至第 100 秒；当时先质押 900 LP，再同区块全额解押，且至第 200 秒没有其他仓位更新。实际总量恢复为 100 LP，快照却保留 1,000 LP，平均量被算为 (100 × 100 + 1,000 × 100) / 200 = 550 LP，正确结果应为 100 LP。下一次更新还可能把这段虚高值累计进历史记录。</span></li><li><span data-field="description" data-legacy-json="&quot;在 LP 单价、历史目标 APR 等输入固定，且本 epoch 尚未发放奖励的一组示例参数下，550 / 100 的偏差可令目标奖励额放大 5.5 倍：对 100 单位待分配收益，公式代入可由“奖励 10、留存 90”偏移为“奖励 55、留存 45”。这些数字属于条件化模拟输出，不是链上或 EVM 中观察到的转账结果，也不表示新增仓位必然取得已有奖励。&quot;">在 LP 单价、历史目标 APR 等输入固定，且本 epoch 尚未发放奖励的一组示例参数下，550 / 100 的偏差可令目标奖励额放大 5.5 倍：对 100 单位待分配收益，公式代入可由“奖励 10、留存 90”偏移为“奖励 55、留存 45”。这些数字属于条件化模拟输出，不是链上或 EVM 中观察到的转账结果，也不表示新增仓位必然取得已有奖励。</span></li><li><span data-field="description" data-legacy-json="&quot;本分类依据的是“保护绕过 → 快照未同步 → 时间加权经济输入虚高 → 奖励分配依据偏差”的组合路径。快照缺陷还可能由不同用户同时间戳操作触发，因此仅收紧代操作入口不能代替修复全局快照；原 M-05 自身直接证明的范围仍是同区块保护绕过。&quot;">本分类依据的是“保护绕过 → 快照未同步 → 时间加权经济输入虚高 → 奖励分配依据偏差”的组合路径。快照缺陷还可能由不同用户同时间戳操作触发，因此仅收紧代操作入口不能代替修复全局快照；原 M-05 自身直接证明的范围仍是同区块保护绕过。</span></li></ul></div></section>
+<section data-record-type="steps" data-field="steps"><h2>触发步骤</h2><div data-field="steps" data-legacy-json="[&quot;模拟前提：同一 epoch 内已有稳定的 100 LP，账户 A 与转发合约 B 分别使用独立的 lastBlock 记录；B 提供并授权 900 LP。&quot;,&quot;第 100 秒由 B 为 A 建立 900 LP 仓位，使实际总量及快照均成为 1,000 LP；此时该时间戳的首次快照更新时间差大于零。&quot;,&quot;A 在同一区块解押这 900 LP，独立身份记录使检查可以通过；实际总量回到 100 LP，但 diff == 0 使快照仍为 1,000 LP。&quot;,&quot;若到第 200 秒没有其他仓位更新，按原公式代入，平均质押量得到 550 LP；RewardThrottle 使用该输入时可产生条件化奖励分配偏差。&quot;,&quot;以上为源码状态转移与公式代入，未执行 EVM、历史 Fork 或完整盈利验证。&quot;]"><ol><li><span data-field="steps" data-legacy-json="&quot;模拟前提：同一 epoch 内已有稳定的 100 LP，账户 A 与转发合约 B 分别使用独立的 lastBlock 记录；B 提供并授权 900 LP。&quot;">模拟前提：同一 epoch 内已有稳定的 100 LP，账户 A 与转发合约 B 分别使用独立的 lastBlock 记录；B 提供并授权 900 LP。</span></li><li><span data-field="steps" data-legacy-json="&quot;第 100 秒由 B 为 A 建立 900 LP 仓位，使实际总量及快照均成为 1,000 LP；此时该时间戳的首次快照更新时间差大于零。&quot;">第 100 秒由 B 为 A 建立 900 LP 仓位，使实际总量及快照均成为 1,000 LP；此时该时间戳的首次快照更新时间差大于零。</span></li><li><span data-field="steps" data-legacy-json="&quot;A 在同一区块解押这 900 LP，独立身份记录使检查可以通过；实际总量回到 100 LP，但 diff == 0 使快照仍为 1,000 LP。&quot;">A 在同一区块解押这 900 LP，独立身份记录使检查可以通过；实际总量回到 100 LP，但 diff == 0 使快照仍为 1,000 LP。</span></li><li><span data-field="steps" data-legacy-json="&quot;若到第 200 秒没有其他仓位更新，按原公式代入，平均质押量得到 550 LP；RewardThrottle 使用该输入时可产生条件化奖励分配偏差。&quot;">若到第 200 秒没有其他仓位更新，按原公式代入，平均质押量得到 550 LP；RewardThrottle 使用该输入时可产生条件化奖励分配偏差。</span></li><li><span data-field="steps" data-legacy-json="&quot;以上为源码状态转移与公式代入，未执行 EVM、历史 Fork 或完整盈利验证。&quot;">以上为源码状态转移与公式代入，未执行 EVM、历史 Fork 或完整盈利验证。</span></li></ol></div></section>
+<section data-record-type="fix" data-field="fix"><h2>修复与边界</h2><div data-field="fix" data-legacy-json="[&quot;原报告建议给 bondToAccount() 增加访问控制，普通用户继续通过 bond() 为自己质押。可把代他人建仓能力保留给 offering 等明确授权的协议合约，并提取内部共用质押逻辑，避免误伤 bond()。公开报告未提供可核验的最终修复提交，不能将这条建议描述为项目方最终落地代码。&quot;,&quot;针对新增经济影响推导，还应修正同一 epoch 的快照更新：时间累计仅在 diff &gt; 0 时进行，但每次实际总量变化都应同步 lastTotalBonded，即使 diff == 0。这样瞬时进出不会被记成持续持有。&quot;,&quot;重新核对账户级时序保护与全局快照的职责。不同用户在同一时间戳更新仓位是正常情况，快照本身必须正确处理，不应依赖单账户限流来维持记账正确。上述修复思路同样未经过 EVM 验证。&quot;]"><ul><li><span data-field="fix" data-legacy-json="&quot;原报告建议给 bondToAccount() 增加访问控制，普通用户继续通过 bond() 为自己质押。可把代他人建仓能力保留给 offering 等明确授权的协议合约，并提取内部共用质押逻辑，避免误伤 bond()。公开报告未提供可核验的最终修复提交，不能将这条建议描述为项目方最终落地代码。&quot;">原报告建议给 bondToAccount() 增加访问控制，普通用户继续通过 bond() 为自己质押。可把代他人建仓能力保留给 offering 等明确授权的协议合约，并提取内部共用质押逻辑，避免误伤 bond()。公开报告未提供可核验的最终修复提交，不能将这条建议描述为项目方最终落地代码。</span></li><li><span data-field="fix" data-legacy-json="&quot;针对新增经济影响推导，还应修正同一 epoch 的快照更新：时间累计仅在 diff &gt; 0 时进行，但每次实际总量变化都应同步 lastTotalBonded，即使 diff == 0。这样瞬时进出不会被记成持续持有。&quot;">针对新增经济影响推导，还应修正同一 epoch 的快照更新：时间累计仅在 diff &gt; 0 时进行，但每次实际总量变化都应同步 lastTotalBonded，即使 diff == 0。这样瞬时进出不会被记成持续持有。</span></li><li><span data-field="fix" data-legacy-json="&quot;重新核对账户级时序保护与全局快照的职责。不同用户在同一时间戳更新仓位是正常情况，快照本身必须正确处理，不应依赖单账户限流来维持记账正确。上述修复思路同样未经过 EVM 验证。&quot;">重新核对账户级时序保护与全局快照的职责。不同用户在同一时间戳更新仓位是正常情况，快照本身必须正确处理，不应依赖单账户限流来维持记账正确。上述修复思路同样未经过 EVM 验证。</span></li></ul></div></section>
+<section data-record-type="classification" data-status="classified" data-pattern-ids="[&quot;economic-input-manipulation&quot;,&quot;first-call-initialization-hijacking&quot;]">
+<h2>分类与排除理由</h2>
+<div data-field="summary" data-legacy-json="&quot;在 Malt M-05 中，bondToAccount() 以 msg.sender 更新 lastBlock，却为传入的 account 建仓，普通调用者可借助转发合约在同一区块内完成同一账户的质押与解押。结合 _updateEpochState() 在 diff == 0 时未同步 lastTotalBonded 的缺陷，退出的本金仍可能被计入后续平均质押价值，并影响 RewardThrottle 的 APR 与奖励分配依据，形成 Economic Input Manipulation。**该经济影响是结合快照更新缺陷推导出的源码级模拟结论，未经过 EVM 验证，不代表原 M-05 报告已证明的经济损失。**&quot;"><h3>案例总结</h3><p>在 Malt M-05 中，bondToAccount() 以 msg.sender 更新 lastBlock，却为传入的 account 建仓，普通调用者可借助转发合约在同一区块内完成同一账户的质押与解押。结合 _updateEpochState() 在 diff == 0 时未同步 lastTotalBonded 的缺陷，退出的本金仍可能被计入后续平均质押价值，并影响 RewardThrottle 的 APR 与奖励分配依据，形成 Economic Input Manipulation。**该经济影响是结合快照更新缺陷推导出的源码级模拟结论，未经过 EVM 验证，不代表原 M-05 报告已证明的经济损失。**</p></div>
+<div data-field="reason" data-legacy-json="&quot;按用户决定，以同区块保护绕过与快照更新缺陷组合污染经济计算依据的源码级模拟路径归类；未经过 EVM 验证，经济影响不是原 M-05 报告已证实的损失。\n\n落实用户确认的首次配置抢占GT，保留其他独立标签。&quot;"><h3>纳入或排除理由</h3><p>按用户决定，以同区块保护绕过与快照更新缺陷组合污染经济计算依据的源码级模拟路径归类；未经过 EVM 验证，经济影响不是原 M-05 报告已证实的损失。
+
+落实用户确认的首次配置抢占GT，保留其他独立标签。</p></div>
+
+<div data-record-type="pattern-summary" data-pattern-id="economic-input-manipulation" data-legacy-json="&quot;在 Malt M-05 中，`bondToAccount()` 以 `msg.sender` 更新 `lastBlock`，却为传入的 `account` 建仓，普通调用者可借助转发合约在同一区块内完成同一账户的质押与解押。结合 `_updateEpochState()` 在 `diff == 0` 时未同步 `lastTotalBonded` 的缺陷，退出的本金仍可能被计入后续平均质押价值，并影响 `RewardThrottle` 的 APR 与奖励分配依据，形成 Economic Input Manipulation。**该经济影响是结合快照更新缺陷推导出的源码级模拟结论，未经过 EVM 验证，不代表原 M-05 报告已证明的经济损失。**&quot;"><h3>Economic Input Manipulation</h3><p>在 Malt M-05 中，`bondToAccount()` 以 `msg.sender` 更新 `lastBlock`，却为传入的 `account` 建仓，普通调用者可借助转发合约在同一区块内完成同一账户的质押与解押。结合 `_updateEpochState()` 在 `diff == 0` 时未同步 `lastTotalBonded` 的缺陷，退出的本金仍可能被计入后续平均质押价值，并影响 `RewardThrottle` 的 APR 与奖励分配依据，形成 Economic Input Manipulation。**该经济影响是结合快照更新缺陷推导出的源码级模拟结论，未经过 EVM 验证，不代表原 M-05 报告已证明的经济损失。**</p></div><div data-record-type="pattern-summary" data-pattern-id="first-call-initialization-hijacking" data-legacy-json="&quot;AC-INIT-MALT-01：用户确认的Malt项目级初始化风险族，2组报告/2入口归为一条GT。实际业务实例可外部调用且暴露非原子初始化窗口为必要条件，成功后的一次性保护有效；实现锁定等各案限制见参考，未证实历史窗口或损失。原GT及其他标签保持。&quot;"><h3>首次配置抢占</h3><p>AC-INIT-MALT-01：用户确认的Malt项目级初始化风险族，2组报告/2入口归为一条GT。实际业务实例可外部调用且暴露非原子初始化窗口为必要条件，成功后的一次性保护有效；实现锁定等各案限制见参考，未证实历史窗口或损失。原GT及其他标签保持。</p></div></section>
+<section data-record-type="detail-field" data-field="fixCode"><h2>修复代码</h2><pre data-field="fixCode" data-legacy-json="&quot;// 同一 epoch 分支的修复思路；未经过 EVM 验证\nif (diff &gt; 0) {\n    state.cumulativeTotalBonded += state.lastTotalBonded.mul(diff);\n    state.lastUpdateTime = finalTime;\n}\n// 即使没有时间经过，也要同步新的总质押量\nstate.lastTotalBonded = newTotalBonded;&quot;"><code>// 同一 epoch 分支的修复思路；未经过 EVM 验证
+if (diff &gt; 0) {
+    state.cumulativeTotalBonded += state.lastTotalBonded.mul(diff);
+    state.lastUpdateTime = finalTime;
+}
+// 即使没有时间经过，也要同步新的总质押量
+state.lastTotalBonded = newTotalBonded;</code></pre></section>
+<details data-record-type="confirmation" data-legacy-json="{&quot;date&quot;:&quot;2026-11-04&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;economicImpact&quot;:&quot;用户确认经济影响应明确标注为结合快照更新缺陷推导出的源码级模拟结论，未经过 EVM 验证。&quot;,&quot;evmExecuted&quot;:false,&quot;sourceCommit&quot;:&quot;d3f6a57ba6694b47389b16d9d0a36a956c5e6a94&quot;,&quot;mechanism&quot;:&quot;在 Malt M-05 中，bondToAccount() 以 msg.sender 更新 lastBlock，却为传入的 account 建仓，普通调用者可借助转发合约在同一区块内完成同一账户的质押与解押。结合 _updateEpochState() 在 diff == 0 时未同步 lastTotalBonded 的缺陷，退出的本金仍可能被计入后续平均质押价值，并影响 RewardThrottle 的 APR 与奖励分配依据，形成 Economic Input Manipulation。**该经济影响是结合快照更新缺陷推导出的源码级模拟结论，未经过 EVM 验证，不代表原 M-05 报告已证明的经济损失。**&quot;,&quot;reason&quot;:&quot;按用户决定，以同区块保护绕过与快照更新缺陷组合污染经济计算依据的源码级模拟路径归类；未经过 EVM 验证，经济影响不是原 M-05 报告已证实的损失。\n\n落实用户确认的首次配置抢占GT，保留其他独立标签。&quot;,&quot;scope&quot;:&quot;是的，那就依次增加对应的 GT\n落实用户确认的首次配置抢占GT，保留其他独立标签。&quot;}"><summary>确认记录</summary><div data-field="confirmation" data-legacy-json="{&quot;date&quot;:&quot;2026-11-04&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;economicImpact&quot;:&quot;用户确认经济影响应明确标注为结合快照更新缺陷推导出的源码级模拟结论，未经过 EVM 验证。&quot;,&quot;evmExecuted&quot;:false,&quot;sourceCommit&quot;:&quot;d3f6a57ba6694b47389b16d9d0a36a956c5e6a94&quot;,&quot;mechanism&quot;:&quot;在 Malt M-05 中，bondToAccount() 以 msg.sender 更新 lastBlock，却为传入的 account 建仓，普通调用者可借助转发合约在同一区块内完成同一账户的质押与解押。结合 _updateEpochState() 在 diff == 0 时未同步 lastTotalBonded 的缺陷，退出的本金仍可能被计入后续平均质押价值，并影响 RewardThrottle 的 APR 与奖励分配依据，形成 Economic Input Manipulation。**该经济影响是结合快照更新缺陷推导出的源码级模拟结论，未经过 EVM 验证，不代表原 M-05 报告已证明的经济损失。**&quot;,&quot;reason&quot;:&quot;按用户决定，以同区块保护绕过与快照更新缺陷组合污染经济计算依据的源码级模拟路径归类；未经过 EVM 验证，经济影响不是原 M-05 报告已证实的损失。\n\n落实用户确认的首次配置抢占GT，保留其他独立标签。&quot;,&quot;scope&quot;:&quot;是的，那就依次增加对应的 GT\n落实用户确认的首次配置抢占GT，保留其他独立标签。&quot;}"><div data-key="date"><strong>date</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;2026-11-04&quot;}">2026-11-04</span></div><div data-key="basis"><strong>basis</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;user-decision&quot;}">user-decision</span></div><div data-key="classification"><strong>classification</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;classified&quot;}">classified</span></div><div data-key="economicImpact"><strong>economicImpact</strong><span data-field="confirmation" data-legacy-json="&quot;用户确认经济影响应明确标注为结合快照更新缺陷推导出的源码级模拟结论，未经过 EVM 验证。&quot;">用户确认经济影响应明确标注为结合快照更新缺陷推导出的源码级模拟结论，未经过 EVM 验证。</span></div><div data-key="evmExecuted"><strong>evmExecuted</strong><span data-field="confirmation" data-legacy-json="false">False</span></div><div data-key="sourceCommit"><strong>sourceCommit</strong><span data-field="confirmation" data-legacy-json="&quot;d3f6a57ba6694b47389b16d9d0a36a956c5e6a94&quot;">d3f6a57ba6694b47389b16d9d0a36a956c5e6a94</span></div></div></details>
+<section data-record-type="primary-sources" data-legacy-json="[{&quot;label&quot;:&quot;Code4rena · Malt M-05&quot;,&quot;url&quot;:&quot;https://code4rena.com/reports/2021-11-malt#m-05-_notsameblock-can-be-circumvented-in-bondtoaccount&quot;,&quot;detail&quot;:&quot;原报告、项目方确认及裁判维持 Medium 的理由。&quot;},{&quot;label&quot;:&quot;原始 Finding #195&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-11-malt-findings/issues/195&quot;,&quot;detail&quot;:&quot;展示转发合约绕过检查的过程，并建议限制 bondToAccount()。&quot;},{&quot;label&quot;:&quot;Bonding.sol · 固定审计版本&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-11-malt/blob/d3f6a57ba6694b47389b16d9d0a36a956c5e6a94/src/contracts/Bonding.sol#L77-L93&quot;,&quot;detail&quot;:&quot;bond 与 bondToAccount 的调用关系。&quot;},{&quot;label&quot;:&quot;Permissions.sol · 同区块检查&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-11-malt/blob/d3f6a57ba6694b47389b16d9d0a36a956c5e6a94/src/contracts/Permissions.sol#L135-L141&quot;,&quot;detail&quot;:&quot;检查与记录均以实际调用者地址为键。&quot;},{&quot;label&quot;:&quot;Bonding.sol · 快照更新与平均值计算&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-11-malt/blob/d3f6a57ba6694b47389b16d9d0a36a956c5e6a94/src/contracts/Bonding.sol#L137-L177&quot;,&quot;detail&quot;:&quot;新增源码级模拟使用的平均值公式；快照更新见同文件 L257–321。&quot;},{&quot;label&quot;:&quot;RewardThrottle.sol · 固定审计版本&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-11-malt/blob/d3f6a57ba6694b47389b16d9d0a36a956c5e6a94/src/contracts/RewardSystem/RewardThrottle.sol#L195-L228&quot;,&quot;detail&quot;:&quot;APR、目标奖励额与 Overflow 分配公式；仅支持源码级推导，不代表原 M-05 的经济影响已执行验证。&quot;}]"><h2>主要来源</h2><ul><li data-legacy-json="{&quot;label&quot;:&quot;Code4rena · Malt M-05&quot;,&quot;url&quot;:&quot;https://code4rena.com/reports/2021-11-malt#m-05-_notsameblock-can-be-circumvented-in-bondtoaccount&quot;,&quot;detail&quot;:&quot;原报告、项目方确认及裁判维持 Medium 的理由。&quot;}"><a href="https://code4rena.com/reports/2021-11-malt#m-05-_notsameblock-can-be-circumvented-in-bondtoaccount">Code4rena · Malt M-05</a><p>原报告、项目方确认及裁判维持 Medium 的理由。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;原始 Finding #195&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-11-malt-findings/issues/195&quot;,&quot;detail&quot;:&quot;展示转发合约绕过检查的过程，并建议限制 bondToAccount()。&quot;}"><a href="https://github.com/code-423n4/2021-11-malt-findings/issues/195">原始 Finding #195</a><p>展示转发合约绕过检查的过程，并建议限制 bondToAccount()。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;Bonding.sol · 固定审计版本&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-11-malt/blob/d3f6a57ba6694b47389b16d9d0a36a956c5e6a94/src/contracts/Bonding.sol#L77-L93&quot;,&quot;detail&quot;:&quot;bond 与 bondToAccount 的调用关系。&quot;}"><a href="https://github.com/code-423n4/2021-11-malt/blob/d3f6a57ba6694b47389b16d9d0a36a956c5e6a94/src/contracts/Bonding.sol#L77-L93">Bonding.sol · 固定审计版本</a><p>bond 与 bondToAccount 的调用关系。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;Permissions.sol · 同区块检查&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-11-malt/blob/d3f6a57ba6694b47389b16d9d0a36a956c5e6a94/src/contracts/Permissions.sol#L135-L141&quot;,&quot;detail&quot;:&quot;检查与记录均以实际调用者地址为键。&quot;}"><a href="https://github.com/code-423n4/2021-11-malt/blob/d3f6a57ba6694b47389b16d9d0a36a956c5e6a94/src/contracts/Permissions.sol#L135-L141">Permissions.sol · 同区块检查</a><p>检查与记录均以实际调用者地址为键。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;Bonding.sol · 快照更新与平均值计算&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-11-malt/blob/d3f6a57ba6694b47389b16d9d0a36a956c5e6a94/src/contracts/Bonding.sol#L137-L177&quot;,&quot;detail&quot;:&quot;新增源码级模拟使用的平均值公式；快照更新见同文件 L257–321。&quot;}"><a href="https://github.com/code-423n4/2021-11-malt/blob/d3f6a57ba6694b47389b16d9d0a36a956c5e6a94/src/contracts/Bonding.sol#L137-L177">Bonding.sol · 快照更新与平均值计算</a><p>新增源码级模拟使用的平均值公式；快照更新见同文件 L257–321。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;RewardThrottle.sol · 固定审计版本&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-11-malt/blob/d3f6a57ba6694b47389b16d9d0a36a956c5e6a94/src/contracts/RewardSystem/RewardThrottle.sol#L195-L228&quot;,&quot;detail&quot;:&quot;APR、目标奖励额与 Overflow 分配公式；仅支持源码级推导，不代表原 M-05 的经济影响已执行验证。&quot;}"><a href="https://github.com/code-423n4/2021-11-malt/blob/d3f6a57ba6694b47389b16d9d0a36a956c5e6a94/src/contracts/RewardSystem/RewardThrottle.sol#L195-L228">RewardThrottle.sol · 固定审计版本</a><p>APR、目标奖励额与 Overflow 分配公式；仅支持源码级推导，不代表原 M-05 的经济影响已执行验证。</p></li></ul></section>
+<section data-record-type="source-snippets"><h2>登记源码片段与逐行注释</h2>
+<article id="snippet-0" data-record-type="snippet" data-snippet-index="0" data-source-file="Bonding.sol" data-start="1616" data-end="1622" data-legacy-json="{&quot;file&quot;:&quot;Bonding.sol&quot;,&quot;contract&quot;:&quot;Permissions&quot;,&quot;start&quot;:1616,&quot;end&quot;:1622,&quot;notes&quot;:[{&quot;title&quot;:&quot;检查的是调用者&quot;,&quot;text&quot;:&quot;此处没有使用被记入仓位的 account；不同转发合约拥有不同的 lastBlock 记录。&quot;,&quot;contains&quot;:&quot;lastBlock[_msgSender()]&quot;,&quot;from&quot;:1618},{&quot;title&quot;:&quot;保护记录同样绑定调用者&quot;,&quot;text&quot;:&quot;B 为 A 质押不会更新 lastBlock[A]。&quot;,&quot;contains&quot;:&quot;lastBlock[_msgSender()] = block.number&quot;,&quot;from&quot;:1621}]}"><h3>Bonding.sol:1616-1622</h3>
+<a href="../buggy/Bonding.sol#L1616">打开登记源码行 1616–1622</a>
+<span class="source-line" id="snippet-0-L1616"><span class="line-no">1616</span>  function _notSameBlock() internal {</span>
+<span class="source-line" id="snippet-0-L1617"><span class="line-no">1617</span>    require(</span>
+<span class="source-line" id="snippet-0-L1618"><span class="line-no">1618</span>      block.number &gt; lastBlock[_msgSender()],</span>
+<span class="source-line" id="snippet-0-L1619"><span class="line-no">1619</span>      &quot;Can&#x27;t carry out actions in the same block&quot;</span>
+<span class="source-line" id="snippet-0-L1620"><span class="line-no">1620</span>    );</span>
+<span class="source-line" id="snippet-0-L1621"><span class="line-no">1621</span>    lastBlock[_msgSender()] = block.number;</span>
+<span class="source-line" id="snippet-0-L1622"><span class="line-no">1622</span>  }</span>
+<aside data-record-type="snippet-note" data-from="1618" data-to="None" data-contains="lastBlock[_msgSender()]" data-legacy-json="{&quot;title&quot;:&quot;检查的是调用者&quot;,&quot;text&quot;:&quot;此处没有使用被记入仓位的 account；不同转发合约拥有不同的 lastBlock 记录。&quot;,&quot;contains&quot;:&quot;lastBlock[_msgSender()]&quot;,&quot;from&quot;:1618}"><a href="#snippet-0-L1618">行 1618–1618</a> <strong>检查的是调用者</strong><p>此处没有使用被记入仓位的 account；不同转发合约拥有不同的 lastBlock 记录。</p></aside>
+<aside data-record-type="snippet-note" data-from="1621" data-to="None" data-contains="lastBlock[_msgSender()] = block.number" data-legacy-json="{&quot;title&quot;:&quot;保护记录同样绑定调用者&quot;,&quot;text&quot;:&quot;B 为 A 质押不会更新 lastBlock[A]。&quot;,&quot;contains&quot;:&quot;lastBlock[_msgSender()] = block.number&quot;,&quot;from&quot;:1621}"><a href="#snippet-0-L1621">行 1621–1621</a> <strong>保护记录同样绑定调用者</strong><p>B 为 A 质押不会更新 lastBlock[A]。</p></aside>
+<!-- fixed-version:start -->
+<section id="fixed-version" data-record-type="detail-field" data-field="fixedVersion">
+<h2>修复代码来源</h2>
+<p>未找到公开修复</p>
+</section><!-- fixed-version:end -->
+<!-- evaluation-reference:start -->
+<section id="evaluation-reference" data-record-type="evaluation-reference"><h2>Judge 漏洞参考</h2>
+<p>格式 v1 · 内容修订 4；agent 核验与人工复核分别记录。</p>
+<h3>M-05</h3>
+<p>公开的 `bondToAccount(account, amount)` 对非 `offering` 调用者按调用者地址记录 `_notSameBlock()`，但把仓位记给参数 `account`。因此，受同一操作者控制的合约 B 可在同一区块为合约 A 质押；A 随后调用 `unbond()` 时按 A 自己的 `lastBlock` 检查并取回仓位，绕过同一区块保护。若前一快照时间早于本次调用，且两次更新发生在同一时间戳，第一次更新可把 `lastTotalBonded` 记为增加后的值，第二次因 `diff == 0` 跳过快照更新，却把 `_globalBonded` 恢复为原值；后续 `averageBondedValue()` 会使用陈旧的 `lastTotalBonded`，而 `RewardThrottle` 读取该平均值。该问题是同一区块保护可被跨合约身份分离绕过，并可能污染奖励计算依据；不代表攻击者可无成本取得他人资金。</p>
+<p>核验状态：source_checked；核验者：Codex/eight-case-review。</p>
+<p>unknown / impact：具体奖励偏移幅度取决于调用时间、epoch 状态、Bonding/MiningService 配置及 RewardThrottle 后续分配；本次只依据源码闭环推导，未运行 EVM 序列。</p>
+<p>unknown / exploitability：一条可行的原子利用路径是操作者控制合约 B 与接收仓位的合约 A，由 B 提供质押资产及相应授权，再让 A 同区块解押；这是可行路径示例，不将两个合约视为所有变体的必要条件。接收仓位地址须通过自身 lastBlock 检查；快照偏移还要求前一快照时间早于攻击交易时间。链上部署与配置未绑定。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/Bonding.sol#L1712">buggy/Bonding.sol:1712–1723</a> bondToAccount(address,uint256)</p>
+<p>entry_point：<a href="../buggy/Bonding.sol#L1725">buggy/Bonding.sol:1725–1742</a> unbond(uint256)</p>
+<p>context：<a href="../buggy/Bonding.sol#L1616">buggy/Bonding.sol:1616–1622</a> _notSameBlock()</p>
+<p>context：<a href="../buggy/Bonding.sol#L1847">buggy/Bonding.sol:1847–1854</a> _unbond(uint256)</p>
+<p>context：<a href="../buggy/Bonding.sol#L1888">buggy/Bonding.sol:1888–1953</a> _updateEpochState(uint256)</p>
+<p>affected_operation：<a href="../buggy/Bonding.sol#L1768">buggy/Bonding.sol:1768–1812</a> averageBondedValue(uint256)</p>
+<p>context：<a href="../buggy/RewardThrottle.d3f6a57b.sol#L63">buggy/RewardThrottle.d3f6a57b.sol:63–108</a> handleReward()</p>
+<p>E-M-bond · source：<a href="../buggy/Bonding.sol">冻结材料 1712–1723</a></p><pre><code>  function bondToAccount(address account, uint256 amount)
+    public
+  {
+    if (msg.sender != offering) {
+      _notSameBlock();
+    }
+    require(amount &gt; 0, &quot;Cannot bond 0&quot;);
+
+    miningService.onBond(account, amount);
+
+    _bond(account, amount);
+  }</code></pre>
+<p>E-M-unbond · source：<a href="../buggy/Bonding.sol">冻结材料 1725–1742</a></p><pre><code>  function unbond(uint256 amount)
+    external
+  {
+    require(amount &gt; 0, &quot;Cannot unbond 0&quot;);
+
+    uint256 bondedBalance = balanceOfBonded(msg.sender);
+
+    require(bondedBalance &gt; 0, &quot;&lt; bonded balance&quot;);
+    require(amount &lt;= bondedBalance, &quot;&lt; bonded balance&quot;);
+
+    // Avoid leaving dust behind
+    if (amount.add(1e16) &gt; bondedBalance) {
+      amount = bondedBalance;
+    }
+
+    miningService.onUnbond(msg.sender, amount);
+
+    _unbond(amount);</code></pre>
+<p>E-M-check · source：<a href="../buggy/Bonding.sol">冻结材料 1616–1622</a></p><pre><code>  function _notSameBlock() internal {
+    require(
+      block.number &gt; lastBlock[_msgSender()],
+      &quot;Can&#x27;t carry out actions in the same block&quot;
+    );
+    lastBlock[_msgSender()] = block.number;
+  }</code></pre>
+<p>E-M-epoch · source：<a href="../buggy/Bonding.sol">冻结材料 1888–1953</a></p><pre><code>  function _updateEpochState(uint256 newTotalBonded) internal {
+    EpochState storage state = epochState[_currentEpoch];
+    uint256 epoch = dao.epoch();
+    uint256 epochStartTime = dao.getEpochStartTime(_currentEpoch);
+    uint256 lastUpdateTime = state.lastUpdateTime;
+    uint256 lengthOfEpoch = dao.epochLength();
+    uint256 epochEndTime = epochStartTime + lengthOfEpoch;
+
+    if (lastUpdateTime == 0) {
+      lastUpdateTime = epochStartTime;
+    }
+
+    if (lastUpdateTime &gt; epochEndTime) {
+      lastUpdateTime = epochEndTime;
+    }
+
+    if (epoch == _currentEpoch) {
+      // We are still in the same epoch. Just update
+      uint256 finalTime = block.timestamp;
+      if (block.timestamp &gt; epochEndTime) {
+        // We are past the end of the epoch so cap to end of epoch
+        finalTime = epochEndTime;
+      } 
+
+      uint256 diff = finalTime - lastUpdateTime;
+
+      if (diff &gt; 0) {
+        state.cumulativeTotalBonded = state.cumulativeTotalBonded + (state.lastTotalBonded.mul(diff));
+
+        state.lastUpdateTime = finalTime;
+        state.lastTotalBonded = newTotalBonded;
+      }
+    } else {
+      // We have crossed at least 1 epoch boundary
+
+      // Won&#x27;t underflow due to check on lastUpdateTime above
+      uint256 diff = epochEndTime - lastUpdateTime;
+
+      state.cumulativeTotalBonded = state.cumulativeTotalBonded + (state.lastTotalBonded.mul(diff));
+      state.lastUpdateTime = epochEndTime;
+      state.lastTotalBonded = _globalBonded;
+
+      for (uint256 i = _currentEpoch + 1; i &lt;= epoch; i += 1) {
+        state = epochState[i];
+        epochStartTime = dao.getEpochStartTime(i);
+        epochEndTime = epochStartTime + lengthOfEpoch;
+        state.lastTotalBonded = _globalBonded;
+
+        if (epochEndTime &lt; block.timestamp) {
+          // The desired epoch is in the past
+          diff = lengthOfEpoch;
+          state.lastUpdateTime = epochEndTime;
+        } else {
+          diff = block.timestamp - epochStartTime;
+          state.lastUpdateTime = block.timestamp;
+        }
+
+        state.cumulativeTotalBonded = state.lastTotalBonded.mul(diff);
+      }
+
+      state.lastTotalBonded = newTotalBonded;
+      _currentEpoch = epoch;
+    } 
+
+    _globalBonded = newTotalBonded;
+  }</code></pre>
+<p>E-M-average · source：<a href="../buggy/Bonding.sol">冻结材料 1768–1812</a></p><pre><code>  function averageBondedValue(uint256 epoch) public view returns (uint256) {
+    EpochState storage state = epochState[epoch];
+    uint256 epochLength = dao.epochLength();
+    uint256 timeElapsed = epochLength;
+    uint256 epochStartTime = dao.getEpochStartTime(epoch);
+    uint256 diff;
+    uint256 lastUpdateTime = state.lastUpdateTime;
+    uint256 lastTotalBonded = state.lastTotalBonded;
+
+    if (lastUpdateTime == 0) {
+      lastUpdateTime = epochStartTime;
+    }
+
+    if (lastTotalBonded == 0) {
+      lastTotalBonded = _globalBonded;
+    }
+
+    if (block.timestamp &lt; epochStartTime) {
+      return 0;
+    }
+
+    if (epochStartTime + epochLength &lt;= lastUpdateTime) {
+      return maltDataLab.realValueOfLPToken((state.cumulativeTotalBonded) / epochLength);
+    }
+
+    if (epochStartTime + epochLength &lt; block.timestamp) {
+      // The desired epoch is in the past
+      diff = (epochStartTime + epochLength) - lastUpdateTime;
+    } else {
+      diff = block.timestamp - lastUpdateTime;
+      timeElapsed = block.timestamp - epochStartTime;
+    }
+
+    if (timeElapsed == 0) {
+      // Only way timeElapsed should == 0 is when block.timestamp == epochStartTime
+      // Therefore just return the lastTotalBonded value
+      return maltDataLab.realValueOfLPToken(lastTotalBonded);
+    }
+
+    uint256 endValue = state.cumulativeTotalBonded + (lastTotalBonded.mul(diff));
+    return maltDataLab.realValueOfLPToken((endValue) / timeElapsed);
+  }
+
+  function totalBonded() public view returns (uint256) {
+    return _globalBonded;</code></pre>
+<p>E-M-reward · source：<a href="../buggy/RewardThrottle.d3f6a57b.sol">冻结材料 63–108</a></p><pre><code>  function handleReward() public {
+    uint256 balance = rewardToken.balanceOf(address(this));
+
+    uint256 epoch = dao.epoch();
+
+    checkRewardUnderflow();
+
+    if (epoch &gt; _activeEpoch) {
+      _activeEpoch = epoch;
+      _state[_activeEpoch].bondedValue = bonding.averageBondedValue(_activeEpoch); 
+      _state[_activeEpoch].profit = balance;
+      _state[_activeEpoch].rewarded = 0;
+      _state[_activeEpoch].throttle = throttle;
+    } else {
+      _state[_activeEpoch].profit = _state[_activeEpoch].profit.add(balance);
+      _state[_activeEpoch].throttle = throttle; 
+    }
+
+    // Fetch targetAPR before we update current epoch state
+    uint256 aprTarget = targetAPR();
+
+    // Distribute balance to the correct places
+    if (aprTarget &gt; 0 &amp;&amp; _epochAprGivenReward(epoch, balance) &gt; aprTarget) {
+      uint256 remainder = _getRewardOverflow(balance, aprTarget);
+      emit RewardOverflow(_activeEpoch, remainder);
+
+      if (remainder &gt; 0) {
+        rewardToken.safeTransfer(address(overflowPool), remainder);
+
+        if (balance &gt; remainder) {
+          _sendToDistributor(balance - remainder, _activeEpoch);
+        }
+      }
+    } else {
+      _sendToDistributor(balance, _activeEpoch);
+    }
+
+    emit HandleReward(epoch, balance);
+  }
+
+  /*
+   * PUBLIC VIEW FUNCTIONS
+   */
+  function epochAPR(uint256 epoch) public view returns (uint256) {
+    // This returns an implied APR based on the distributed rewards and bonded LP at the given epoch
+    State memory epochState = _state[epoch];</code></pre>
+<p>E-M-issue · original_report：<a href="../description/assets/evaluation-reference/r2/malt-issue-195-excerpt.txt">冻结材料 1–1</a></p><pre><code>Suppose you call bondToAccount() via a (custom) smart contract, then the msg.sender will be the address of the smart contract.</code></pre>
+<p>E-M-judge · original_report：<a href="../description/assets/evaluation-reference/r2/malt-report-judge-excerpt.txt">冻结材料 1–1</a></p><pre><code>`notSameBlock` is effectively being used as the `nonReentrant` modifier, without the same security guarantees</code></pre>
+<p>E-M-sponsor · maintainer_confirmation：<a href="../description/assets/evaluation-reference/r2/malt-issue-status.txt">冻结材料 1–1</a></p><pre><code>sponsor confirmed</code></pre>
+<p>E-M-unbond-check · source：<a href="../buggy/Bonding.sol">冻结材料 1847–1854</a></p><pre><code>  function _unbond(uint256 amountLPToken) internal notSameBlock {
+    _removeFromBonded(msg.sender, amountLPToken, &quot;LP: Insufficient bonded balance&quot;);
+
+    stakeToken.safeTransfer(msg.sender, amountLPToken);
+
+    _balanceCheck();
+
+    emit Unbond(msg.sender, amountLPToken);</code></pre>
+<p>E-M-stake-account · source：<a href="../buggy/Bonding.sol">冻结材料 1837–1845</a></p><pre><code>  function _bond(address account, uint256 amount) internal {
+    stakeToken.safeTransferFrom(msg.sender, address(this), amount);
+
+    _addToBonded(account, amount);
+
+    _balanceCheck();
+
+    emit Bond(account, amount);
+  }</code></pre>
+</details>
+<h3>AC-INIT-MALT-01</h3>
+<p>Malt的Bonding.initialize和RewardThrottle.initialize均未认证首次调用者，允许其通过_timelock和initialAdmin指定TIMELOCK_ROLE、ADMIN_ROLE等角色，并控制各自的业务依赖。实际业务实例若被抢先初始化，后续onlyRole检查将认可攻击者指定的主体，可能导致管理接管及紧急提款。用户将两个入口、两组报告归入一条项目级初始化风险族GT。按给定源码审计口径确认首次配置抢占，必要条件是协议实际采用的业务实例存在可外部调用、尚未初始化且非原子完成配置的窗口，并由攻击者先成功调用。部署与初始化若在同一交易内完成，外部交易不能插入；已成功初始化的实例受一次性保护，不主张可持续覆盖。本次未证实历史部署窗口、利用或实际损失。</p>
+<p>核验状态：human_reviewed；核验者：user。</p>
+<p>inference / validity：用户在确认前一轮九项目/十组报告的方案后明确要求依次增加GT，按源码审计口径接受本条首次配置抢占。正式业务实例的初始信任配置应由可信部署流程或其指定主体建立；任意主体自行创建并合法初始化自己的无关实例不构成该权限侵犯。</p>
+<p>unknown / exploitability：必要条件：实际业务实例暴露尚未初始化的外部调用窗口，部署流程未原子完成可信初始化，且攻击者抢先调用成功。当前未核实历史部署顺序或实际暴露窗口；已初始化实例以及创建时原子初始化的实例不受该抢跑路径影响。</p>
+<p>unknown / impact：紧急提款仅在实例持有相关ERC20且转账成功时产生资产损失；Bonding与RewardThrottle是不同实例/代码位置，按用户确认的项目级GT粒度合并，不宣称它们是同一函数或共享同一存储。 本次未执行EVM或链上PoC，不能把源码中的管理能力直接写成已发生的资产损失。</p>
+<p>inference / localization：按用户接受的项目级初始化风险族粒度，本项目2组报告、2处入口统一关联AC-INIT-MALT-01，只新增一条GT和一次命中。各入口保留独立位置与成立条件；其他项目既有GT粒度不追溯改动。原有GT身份、顺序、事实及其命中/漏报保持，本条不是原漏洞的自动命中。</p>
+<p>inference / exploitability：initializer或initialized状态检查限制重复成功初始化，不等于认证首次调用者；父级onlyInitializing只限制初始化过程。成功后的一次性保护及后续正常权限检查保持，不把父级赋权步骤误写成绕过所有已有鉴权。</p>
+<p>inference / localization：RewardThrottle继承的Initializable、Permissions及AccessControl证据取自本批次冻结的编译上下文，按原SHA保存为评估附件；未替换为其他版本，也未新增待测协议源码。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/Bonding.sol#L1682">buggy/Bonding.sol:1682–1706</a> initialize</p>
+<p>root_cause：<a href="../buggy/RewardThrottle.d3f6a57b.sol#L43">buggy/RewardThrottle.d3f6a57b.sol:43–61</a> initialize</p>
+<p>E-RU-026 · source：<a href="../buggy/Bonding.sol">冻结材料 1682–1706</a></p><pre><code>  function initialize(
+    address _timelock,
+    address initialAdmin,
+    address _malt,
+    address _rewardToken,
+    address _stakeToken,
+    address _dao,
+    address _miningService,
+    address _offering,
+    address _dexHandler,
+    address _maltDataLab
+  ) external initializer {
+    _adminSetup(_timelock);
+
+    _setupRole(ADMIN_ROLE, initialAdmin);
+
+    dao = IDAO(_dao);
+    offering = _offering;
+    stakeToken = ERC20(_stakeToken);
+    miningService = IMiningService(_miningService);
+    dexHandler = IDexHandler(_dexHandler);
+    malt = ERC20(_malt);
+    rewardToken = ERC20(_rewardToken);
+    maltDataLab = IMaltDataLab(_maltDataLab);
+  }</code></pre>
+<p>E-RU-027 · source：<a href="../buggy/RewardThrottle.d3f6a57b.sol">冻结材料 43–61</a></p><pre><code>  function initialize(
+    address _timelock,
+    address initialAdmin,
+    address _dao,
+    address _overflowPool,
+    address _bonding,
+    address _distributor,
+    address _rewardToken
+  ) external initializer {
+    _adminSetup(_timelock);
+
+    _setupRole(ADMIN_ROLE, initialAdmin);
+
+    dao = IDAO(_dao);
+    overflowPool = IOverflow(_overflowPool);
+    bonding = IBonding(_bonding);
+    distributor = IDistributor(_distributor);
+    rewardToken = ERC20(_rewardToken);
+  }</code></pre>
+<p>E-CONTEXT-3 · source：<a href="../buggy/Bonding.sol">冻结材料 1663–1663</a></p><pre><code>contract Bonding is Initializable, Permissions {</code></pre>
+<p>E-CONTEXT-4 · source：<a href="../buggy/Bonding.sol">冻结材料 615–624</a></p><pre><code>  modifier initializer() {
+    require(initializing || isConstructor() || !initialized, &quot;Contract instance has already been initialized&quot;);
+
+    bool isTopLevelCall = !initializing;
+    if (isTopLevelCall) {
+      initializing = true;
+      initialized = true;
+    }
+
+    _;</code></pre>
+<p>E-CONTEXT-5 · source：<a href="../buggy/Bonding.sol">冻结材料 1516–1519</a></p><pre><code>  function _adminSetup(address _timelock) internal {
+    _roleSetup(TIMELOCK_ROLE, _timelock);
+    _roleSetup(ADMIN_ROLE, _timelock);
+    _roleSetup(GOVERNOR_ROLE, _timelock);</code></pre>
+<p>E-CONTEXT-6 · source：<a href="../buggy/Bonding.sol">冻结材料 1601–1614</a></p><pre><code>  function _roleSetup(bytes32 role, address account) internal {
+    _setupRole(role, account);
+    _setRoleAdmin(role, ADMIN_ROLE);
+  }
+
+  function _onlyRole(bytes32 role, string memory reason) internal view {
+    require(
+      hasRole(
+        role,
+        _msgSender()
+      ),
+      reason
+    );
+  }</code></pre>
+<p>E-CONTEXT-7 · source：<a href="../buggy/Bonding.sol">冻结材料 1378–1380</a></p><pre><code>    function _setupRole(bytes32 role, address account) internal virtual {
+        _grantRole(role, account);
+    }</code></pre>
+<p>E-CONTEXT-8 · source：<a href="../buggy/Bonding.sol">冻结材料 1569–1576</a></p><pre><code>  function emergencyWithdraw(address _token, address destination)
+    external 
+    onlyRole(TIMELOCK_ROLE, &quot;Must have timelock role&quot;)
+  {
+    // Transfers the entire balance of an ERC20 token at _token to destination
+    ERC20 token = ERC20(_token);
+    token.safeTransfer(destination, token.balanceOf(address(this)));
+  }</code></pre>
+<p>E-CONTEXT-9 · secondary：<a href="../description/assets/evaluation-reference/r4/initialization-family/context-1-Initializable.sol">冻结材料 31–38</a></p><pre><code>  modifier initializer() {
+    require(initializing || isConstructor() || !initialized, &quot;Contract instance has already been initialized&quot;);
+
+    bool isTopLevelCall = !initializing;
+    if (isTopLevelCall) {
+      initializing = true;
+      initialized = true;
+    }</code></pre>
+<p>E-CONTEXT-10 · secondary：<a href="../description/assets/evaluation-reference/r4/initialization-family/context-2-Permissions.sol">冻结材料 35–38</a></p><pre><code>  function _adminSetup(address _timelock) internal {
+    _roleSetup(TIMELOCK_ROLE, _timelock);
+    _roleSetup(ADMIN_ROLE, _timelock);
+    _roleSetup(GOVERNOR_ROLE, _timelock);</code></pre>
+<p>E-CONTEXT-11 · secondary：<a href="../description/assets/evaluation-reference/r4/initialization-family/context-2-Permissions.sol">冻结材料 120–123</a></p><pre><code>  function _roleSetup(bytes32 role, address account) internal {
+    _setupRole(role, account);
+    _setRoleAdmin(role, ADMIN_ROLE);
+  }</code></pre>
+<p>E-CONTEXT-12 · secondary：<a href="../description/assets/evaluation-reference/r4/initialization-family/context-3-AccessControl.sol">冻结材料 192–194</a></p><pre><code>    function _setupRole(bytes32 role, address account) internal virtual {
+        _grantRole(role, account);
+    }</code></pre>
+<p>E-CONTEXT-13 · secondary：<a href="../description/assets/evaluation-reference/r4/initialization-family/context-2-Permissions.sol">冻结材料 88–95</a></p><pre><code>  function emergencyWithdraw(address _token, address destination)
+    external 
+    onlyRole(TIMELOCK_ROLE, &quot;Must have timelock role&quot;)
+  {
+    // Transfers the entire balance of an ERC20 token at _token to destination
+    ERC20 token = ERC20(_token);
+    token.safeTransfer(destination, token.balanceOf(address(this)));
+  }</code></pre>
+<p>E-CONTEXT-14 · source：<a href="../buggy/RewardThrottle.d3f6a57b.sol">冻结材料 307–310</a></p><pre><code>  function setDistributor(address _distributor) external onlyRole(ADMIN_ROLE, &quot;Must have admin privs&quot;) {
+    require(_distributor != address(0), &quot;Not address 0&quot;);
+    distributor = IDistributor(_distributor);
+  }</code></pre>
+</details>
+</section>
+<!-- evaluation-reference:end -->
+</article>
+<article id="snippet-1" data-record-type="snippet" data-snippet-index="1" data-source-file="Bonding.sol" data-start="1708" data-end="1723" data-legacy-json="{&quot;file&quot;:&quot;Bonding.sol&quot;,&quot;contract&quot;:&quot;Bonding&quot;,&quot;start&quot;:1708,&quot;end&quot;:1723,&quot;notes&quot;:[{&quot;title&quot;:&quot;用户入口固定为自己&quot;,&quot;text&quot;:&quot;直接调用 bond 时，调用者与仓位账户一致。&quot;,&quot;contains&quot;:&quot;bondToAccount(msg.sender, amount)&quot;,&quot;from&quot;:1709},{&quot;title&quot;:&quot;外部可指定仓位账户&quot;,&quot;text&quot;:&quot;公开入口允许调用者为另一 account 建立仓位。&quot;,&quot;contains&quot;:&quot;function bondToAccount&quot;,&quot;from&quot;:1712},{&quot;title&quot;:&quot;只有 offering 被特别处理&quot;,&quot;text&quot;:&quot;普通转发合约不需要 offering 角色，也能走公开分支。&quot;,&quot;contains&quot;:&quot;msg.sender != offering&quot;,&quot;from&quot;:1715},{&quot;title&quot;:&quot;最终给指定账户记账&quot;,&quot;text&quot;:&quot;_bond 会把 LP 记入 account，而非固定记入 msg.sender。&quot;,&quot;contains&quot;:&quot;_bond(account, amount)&quot;,&quot;from&quot;:1722}]}"><h3>Bonding.sol:1708-1723</h3>
+<a href="../buggy/Bonding.sol#L1708">打开登记源码行 1708–1723</a>
+<span class="source-line" id="snippet-1-L1708"><span class="line-no">1708</span>  function bond(uint256 amount) external {</span>
+<span class="source-line" id="snippet-1-L1709"><span class="line-no">1709</span>    bondToAccount(msg.sender, amount);</span>
+<span class="source-line" id="snippet-1-L1710"><span class="line-no">1710</span>  }</span>
+<span class="source-line" id="snippet-1-L1711"><span class="line-no">1711</span></span>
+<span class="source-line" id="snippet-1-L1712"><span class="line-no">1712</span>  function bondToAccount(address account, uint256 amount)</span>
+<span class="source-line" id="snippet-1-L1713"><span class="line-no">1713</span>    public</span>
+<span class="source-line" id="snippet-1-L1714"><span class="line-no">1714</span>  {</span>
+<span class="source-line" id="snippet-1-L1715"><span class="line-no">1715</span>    if (msg.sender != offering) {</span>
+<span class="source-line" id="snippet-1-L1716"><span class="line-no">1716</span>      _notSameBlock();</span>
+<span class="source-line" id="snippet-1-L1717"><span class="line-no">1717</span>    }</span>
+<span class="source-line" id="snippet-1-L1718"><span class="line-no">1718</span>    require(amount &gt; 0, &quot;Cannot bond 0&quot;);</span>
+<span class="source-line" id="snippet-1-L1719"><span class="line-no">1719</span></span>
+<span class="source-line" id="snippet-1-L1720"><span class="line-no">1720</span>    miningService.onBond(account, amount);</span>
+<span class="source-line" id="snippet-1-L1721"><span class="line-no">1721</span></span>
+<span class="source-line" id="snippet-1-L1722"><span class="line-no">1722</span>    _bond(account, amount);</span>
+<span class="source-line" id="snippet-1-L1723"><span class="line-no">1723</span>  }</span>
+<aside data-record-type="snippet-note" data-from="1709" data-to="None" data-contains="bondToAccount(msg.sender, amount)" data-legacy-json="{&quot;title&quot;:&quot;用户入口固定为自己&quot;,&quot;text&quot;:&quot;直接调用 bond 时，调用者与仓位账户一致。&quot;,&quot;contains&quot;:&quot;bondToAccount(msg.sender, amount)&quot;,&quot;from&quot;:1709}"><a href="#snippet-1-L1709">行 1709–1709</a> <strong>用户入口固定为自己</strong><p>直接调用 bond 时，调用者与仓位账户一致。</p></aside>
+<aside data-record-type="snippet-note" data-from="1712" data-to="None" data-contains="function bondToAccount" data-legacy-json="{&quot;title&quot;:&quot;外部可指定仓位账户&quot;,&quot;text&quot;:&quot;公开入口允许调用者为另一 account 建立仓位。&quot;,&quot;contains&quot;:&quot;function bondToAccount&quot;,&quot;from&quot;:1712}"><a href="#snippet-1-L1712">行 1712–1712</a> <strong>外部可指定仓位账户</strong><p>公开入口允许调用者为另一 account 建立仓位。</p></aside>
+<aside data-record-type="snippet-note" data-from="1715" data-to="None" data-contains="msg.sender != offering" data-legacy-json="{&quot;title&quot;:&quot;只有 offering 被特别处理&quot;,&quot;text&quot;:&quot;普通转发合约不需要 offering 角色，也能走公开分支。&quot;,&quot;contains&quot;:&quot;msg.sender != offering&quot;,&quot;from&quot;:1715}"><a href="#snippet-1-L1715">行 1715–1715</a> <strong>只有 offering 被特别处理</strong><p>普通转发合约不需要 offering 角色，也能走公开分支。</p></aside>
+<aside data-record-type="snippet-note" data-from="1722" data-to="None" data-contains="_bond(account, amount)" data-legacy-json="{&quot;title&quot;:&quot;最终给指定账户记账&quot;,&quot;text&quot;:&quot;_bond 会把 LP 记入 account，而非固定记入 msg.sender。&quot;,&quot;contains&quot;:&quot;_bond(account, amount)&quot;,&quot;from&quot;:1722}"><a href="#snippet-1-L1722">行 1722–1722</a> <strong>最终给指定账户记账</strong><p>_bond 会把 LP 记入 account，而非固定记入 msg.sender。</p></aside>
+</article>
+<article id="snippet-2" data-record-type="snippet" data-snippet-index="2" data-source-file="Bonding.sol" data-start="1837" data-end="1855" data-legacy-json="{&quot;file&quot;:&quot;Bonding.sol&quot;,&quot;contract&quot;:&quot;Bonding&quot;,&quot;start&quot;:1837,&quot;end&quot;:1855,&quot;notes&quot;:[{&quot;title&quot;:&quot;由转发合约出资&quot;,&quot;text&quot;:&quot;本漏洞不意味着可以无授权扣取任意用户 LP；实际扣款来源仍是 msg.sender。&quot;,&quot;contains&quot;:&quot;safeTransferFrom(msg.sender, address(this), amount)&quot;,&quot;from&quot;:1838},{&quot;title&quot;:&quot;仓位归传入的账户&quot;,&quot;text&quot;:&quot;资金提供者 B 与仓位账户 A 可以不同。&quot;,&quot;contains&quot;:&quot;_addToBonded(account, amount)&quot;,&quot;from&quot;:1840},{&quot;title&quot;:&quot;解除质押再次检查调用者&quot;,&quot;text&quot;:&quot;A 调用此路径时检查的是 A 的记录，不是前一次出资的 B。&quot;,&quot;contains&quot;:&quot;internal notSameBlock&quot;,&quot;from&quot;:1847},{&quot;title&quot;:&quot;LP 退给仓位调用者&quot;,&quot;text&quot;:&quot;解除质押后的 LP 归 A，不产生任意第三方收款。&quot;,&quot;contains&quot;:&quot;stakeToken.safeTransfer(msg.sender, amountLPToken)&quot;,&quot;from&quot;:1850}]}"><h3>Bonding.sol:1837-1855</h3>
+<a href="../buggy/Bonding.sol#L1837">打开登记源码行 1837–1855</a>
+<span class="source-line" id="snippet-2-L1837"><span class="line-no">1837</span>  function _bond(address account, uint256 amount) internal {</span>
+<span class="source-line" id="snippet-2-L1838"><span class="line-no">1838</span>    stakeToken.safeTransferFrom(msg.sender, address(this), amount);</span>
+<span class="source-line" id="snippet-2-L1839"><span class="line-no">1839</span></span>
+<span class="source-line" id="snippet-2-L1840"><span class="line-no">1840</span>    _addToBonded(account, amount);</span>
+<span class="source-line" id="snippet-2-L1841"><span class="line-no">1841</span></span>
+<span class="source-line" id="snippet-2-L1842"><span class="line-no">1842</span>    _balanceCheck();</span>
+<span class="source-line" id="snippet-2-L1843"><span class="line-no">1843</span></span>
+<span class="source-line" id="snippet-2-L1844"><span class="line-no">1844</span>    emit Bond(account, amount);</span>
+<span class="source-line" id="snippet-2-L1845"><span class="line-no">1845</span>  }</span>
+<span class="source-line" id="snippet-2-L1846"><span class="line-no">1846</span></span>
+<span class="source-line" id="snippet-2-L1847"><span class="line-no">1847</span>  function _unbond(uint256 amountLPToken) internal notSameBlock {</span>
+<span class="source-line" id="snippet-2-L1848"><span class="line-no">1848</span>    _removeFromBonded(msg.sender, amountLPToken, &quot;LP: Insufficient bonded balance&quot;);</span>
+<span class="source-line" id="snippet-2-L1849"><span class="line-no">1849</span></span>
+<span class="source-line" id="snippet-2-L1850"><span class="line-no">1850</span>    stakeToken.safeTransfer(msg.sender, amountLPToken);</span>
+<span class="source-line" id="snippet-2-L1851"><span class="line-no">1851</span></span>
+<span class="source-line" id="snippet-2-L1852"><span class="line-no">1852</span>    _balanceCheck();</span>
+<span class="source-line" id="snippet-2-L1853"><span class="line-no">1853</span></span>
+<span class="source-line" id="snippet-2-L1854"><span class="line-no">1854</span>    emit Unbond(msg.sender, amountLPToken);</span>
+<span class="source-line" id="snippet-2-L1855"><span class="line-no">1855</span>  }</span>
+<aside data-record-type="snippet-note" data-from="1838" data-to="None" data-contains="safeTransferFrom(msg.sender, address(this), amount)" data-legacy-json="{&quot;title&quot;:&quot;由转发合约出资&quot;,&quot;text&quot;:&quot;本漏洞不意味着可以无授权扣取任意用户 LP；实际扣款来源仍是 msg.sender。&quot;,&quot;contains&quot;:&quot;safeTransferFrom(msg.sender, address(this), amount)&quot;,&quot;from&quot;:1838}"><a href="#snippet-2-L1838">行 1838–1838</a> <strong>由转发合约出资</strong><p>本漏洞不意味着可以无授权扣取任意用户 LP；实际扣款来源仍是 msg.sender。</p></aside>
+<aside data-record-type="snippet-note" data-from="1840" data-to="None" data-contains="_addToBonded(account, amount)" data-legacy-json="{&quot;title&quot;:&quot;仓位归传入的账户&quot;,&quot;text&quot;:&quot;资金提供者 B 与仓位账户 A 可以不同。&quot;,&quot;contains&quot;:&quot;_addToBonded(account, amount)&quot;,&quot;from&quot;:1840}"><a href="#snippet-2-L1840">行 1840–1840</a> <strong>仓位归传入的账户</strong><p>资金提供者 B 与仓位账户 A 可以不同。</p></aside>
+<aside data-record-type="snippet-note" data-from="1847" data-to="None" data-contains="internal notSameBlock" data-legacy-json="{&quot;title&quot;:&quot;解除质押再次检查调用者&quot;,&quot;text&quot;:&quot;A 调用此路径时检查的是 A 的记录，不是前一次出资的 B。&quot;,&quot;contains&quot;:&quot;internal notSameBlock&quot;,&quot;from&quot;:1847}"><a href="#snippet-2-L1847">行 1847–1847</a> <strong>解除质押再次检查调用者</strong><p>A 调用此路径时检查的是 A 的记录，不是前一次出资的 B。</p></aside>
+<aside data-record-type="snippet-note" data-from="1850" data-to="None" data-contains="stakeToken.safeTransfer(msg.sender, amountLPToken)" data-legacy-json="{&quot;title&quot;:&quot;LP 退给仓位调用者&quot;,&quot;text&quot;:&quot;解除质押后的 LP 归 A，不产生任意第三方收款。&quot;,&quot;contains&quot;:&quot;stakeToken.safeTransfer(msg.sender, amountLPToken)&quot;,&quot;from&quot;:1850}"><a href="#snippet-2-L1850">行 1850–1850</a> <strong>LP 退给仓位调用者</strong><p>解除质押后的 LP 归 A，不产生任意第三方收款。</p></aside>
+</article>
+<article id="snippet-3" data-record-type="snippet" data-snippet-index="3" data-source-file="Bonding.sol" data-start="1888" data-end="1953" data-legacy-json="{&quot;file&quot;:&quot;Bonding.sol&quot;,&quot;contract&quot;:&quot;Bonding&quot;,&quot;start&quot;:1888,&quot;end&quot;:1953,&quot;notes&quot;:[{&quot;from&quot;:1912,&quot;contains&quot;:&quot;uint256 diff = finalTime - lastUpdateTime&quot;,&quot;title&quot;:&quot;同时间戳使时间差为零&quot;,&quot;text&quot;:&quot;同一区块的第二次仓位更新可能得到 diff == 0。&quot;},{&quot;from&quot;:1914,&quot;to&quot;:1918,&quot;contains&quot;:&quot;state.lastTotalBonded = newTotalBonded&quot;,&quot;title&quot;:&quot;快照更新被错误地绑定时间差&quot;,&quot;text&quot;:&quot;时间差为零时，整个分支跳过，退出本金后的最新总量未同步到快照。&quot;},{&quot;from&quot;:1952,&quot;contains&quot;:&quot;_globalBonded = newTotalBonded&quot;,&quot;title&quot;:&quot;实际总量已经恢复&quot;,&quot;text&quot;:&quot;实际总量每次更新；它可与 lastTotalBonded 不一致。这是新增经济影响模拟依赖的记账缺陷。&quot;}]}"><h3>Bonding.sol:1888-1953</h3>
+<a href="../buggy/Bonding.sol#L1888">打开登记源码行 1888–1953</a>
+<span class="source-line" id="snippet-3-L1888"><span class="line-no">1888</span>  function _updateEpochState(uint256 newTotalBonded) internal {</span>
+<span class="source-line" id="snippet-3-L1889"><span class="line-no">1889</span>    EpochState storage state = epochState[_currentEpoch];</span>
+<span class="source-line" id="snippet-3-L1890"><span class="line-no">1890</span>    uint256 epoch = dao.epoch();</span>
+<span class="source-line" id="snippet-3-L1891"><span class="line-no">1891</span>    uint256 epochStartTime = dao.getEpochStartTime(_currentEpoch);</span>
+<span class="source-line" id="snippet-3-L1892"><span class="line-no">1892</span>    uint256 lastUpdateTime = state.lastUpdateTime;</span>
+<span class="source-line" id="snippet-3-L1893"><span class="line-no">1893</span>    uint256 lengthOfEpoch = dao.epochLength();</span>
+<span class="source-line" id="snippet-3-L1894"><span class="line-no">1894</span>    uint256 epochEndTime = epochStartTime + lengthOfEpoch;</span>
+<span class="source-line" id="snippet-3-L1895"><span class="line-no">1895</span></span>
+<span class="source-line" id="snippet-3-L1896"><span class="line-no">1896</span>    if (lastUpdateTime == 0) {</span>
+<span class="source-line" id="snippet-3-L1897"><span class="line-no">1897</span>      lastUpdateTime = epochStartTime;</span>
+<span class="source-line" id="snippet-3-L1898"><span class="line-no">1898</span>    }</span>
+<span class="source-line" id="snippet-3-L1899"><span class="line-no">1899</span></span>
+<span class="source-line" id="snippet-3-L1900"><span class="line-no">1900</span>    if (lastUpdateTime &gt; epochEndTime) {</span>
+<span class="source-line" id="snippet-3-L1901"><span class="line-no">1901</span>      lastUpdateTime = epochEndTime;</span>
+<span class="source-line" id="snippet-3-L1902"><span class="line-no">1902</span>    }</span>
+<span class="source-line" id="snippet-3-L1903"><span class="line-no">1903</span></span>
+<span class="source-line" id="snippet-3-L1904"><span class="line-no">1904</span>    if (epoch == _currentEpoch) {</span>
+<span class="source-line" id="snippet-3-L1905"><span class="line-no">1905</span>      // We are still in the same epoch. Just update</span>
+<span class="source-line" id="snippet-3-L1906"><span class="line-no">1906</span>      uint256 finalTime = block.timestamp;</span>
+<span class="source-line" id="snippet-3-L1907"><span class="line-no">1907</span>      if (block.timestamp &gt; epochEndTime) {</span>
+<span class="source-line" id="snippet-3-L1908"><span class="line-no">1908</span>        // We are past the end of the epoch so cap to end of epoch</span>
+<span class="source-line" id="snippet-3-L1909"><span class="line-no">1909</span>        finalTime = epochEndTime;</span>
+<span class="source-line" id="snippet-3-L1910"><span class="line-no">1910</span>      } </span>
+<span class="source-line" id="snippet-3-L1911"><span class="line-no">1911</span></span>
+<span class="source-line" id="snippet-3-L1912"><span class="line-no">1912</span>      uint256 diff = finalTime - lastUpdateTime;</span>
+<span class="source-line" id="snippet-3-L1913"><span class="line-no">1913</span></span>
+<span class="source-line" id="snippet-3-L1914"><span class="line-no">1914</span>      if (diff &gt; 0) {</span>
+<span class="source-line" id="snippet-3-L1915"><span class="line-no">1915</span>        state.cumulativeTotalBonded = state.cumulativeTotalBonded + (state.lastTotalBonded.mul(diff));</span>
+<span class="source-line" id="snippet-3-L1916"><span class="line-no">1916</span></span>
+<span class="source-line" id="snippet-3-L1917"><span class="line-no">1917</span>        state.lastUpdateTime = finalTime;</span>
+<span class="source-line" id="snippet-3-L1918"><span class="line-no">1918</span>        state.lastTotalBonded = newTotalBonded;</span>
+<span class="source-line" id="snippet-3-L1919"><span class="line-no">1919</span>      }</span>
+<span class="source-line" id="snippet-3-L1920"><span class="line-no">1920</span>    } else {</span>
+<span class="source-line" id="snippet-3-L1921"><span class="line-no">1921</span>      // We have crossed at least 1 epoch boundary</span>
+<span class="source-line" id="snippet-3-L1922"><span class="line-no">1922</span></span>
+<span class="source-line" id="snippet-3-L1923"><span class="line-no">1923</span>      // Won&#x27;t underflow due to check on lastUpdateTime above</span>
+<span class="source-line" id="snippet-3-L1924"><span class="line-no">1924</span>      uint256 diff = epochEndTime - lastUpdateTime;</span>
+<span class="source-line" id="snippet-3-L1925"><span class="line-no">1925</span></span>
+<span class="source-line" id="snippet-3-L1926"><span class="line-no">1926</span>      state.cumulativeTotalBonded = state.cumulativeTotalBonded + (state.lastTotalBonded.mul(diff));</span>
+<span class="source-line" id="snippet-3-L1927"><span class="line-no">1927</span>      state.lastUpdateTime = epochEndTime;</span>
+<span class="source-line" id="snippet-3-L1928"><span class="line-no">1928</span>      state.lastTotalBonded = _globalBonded;</span>
+<span class="source-line" id="snippet-3-L1929"><span class="line-no">1929</span></span>
+<span class="source-line" id="snippet-3-L1930"><span class="line-no">1930</span>      for (uint256 i = _currentEpoch + 1; i &lt;= epoch; i += 1) {</span>
+<span class="source-line" id="snippet-3-L1931"><span class="line-no">1931</span>        state = epochState[i];</span>
+<span class="source-line" id="snippet-3-L1932"><span class="line-no">1932</span>        epochStartTime = dao.getEpochStartTime(i);</span>
+<span class="source-line" id="snippet-3-L1933"><span class="line-no">1933</span>        epochEndTime = epochStartTime + lengthOfEpoch;</span>
+<span class="source-line" id="snippet-3-L1934"><span class="line-no">1934</span>        state.lastTotalBonded = _globalBonded;</span>
+<span class="source-line" id="snippet-3-L1935"><span class="line-no">1935</span></span>
+<span class="source-line" id="snippet-3-L1936"><span class="line-no">1936</span>        if (epochEndTime &lt; block.timestamp) {</span>
+<span class="source-line" id="snippet-3-L1937"><span class="line-no">1937</span>          // The desired epoch is in the past</span>
+<span class="source-line" id="snippet-3-L1938"><span class="line-no">1938</span>          diff = lengthOfEpoch;</span>
+<span class="source-line" id="snippet-3-L1939"><span class="line-no">1939</span>          state.lastUpdateTime = epochEndTime;</span>
+<span class="source-line" id="snippet-3-L1940"><span class="line-no">1940</span>        } else {</span>
+<span class="source-line" id="snippet-3-L1941"><span class="line-no">1941</span>          diff = block.timestamp - epochStartTime;</span>
+<span class="source-line" id="snippet-3-L1942"><span class="line-no">1942</span>          state.lastUpdateTime = block.timestamp;</span>
+<span class="source-line" id="snippet-3-L1943"><span class="line-no">1943</span>        }</span>
+<span class="source-line" id="snippet-3-L1944"><span class="line-no">1944</span></span>
+<span class="source-line" id="snippet-3-L1945"><span class="line-no">1945</span>        state.cumulativeTotalBonded = state.lastTotalBonded.mul(diff);</span>
+<span class="source-line" id="snippet-3-L1946"><span class="line-no">1946</span>      }</span>
+<span class="source-line" id="snippet-3-L1947"><span class="line-no">1947</span></span>
+<span class="source-line" id="snippet-3-L1948"><span class="line-no">1948</span>      state.lastTotalBonded = newTotalBonded;</span>
+<span class="source-line" id="snippet-3-L1949"><span class="line-no">1949</span>      _currentEpoch = epoch;</span>
+<span class="source-line" id="snippet-3-L1950"><span class="line-no">1950</span>    } </span>
+<span class="source-line" id="snippet-3-L1951"><span class="line-no">1951</span></span>
+<span class="source-line" id="snippet-3-L1952"><span class="line-no">1952</span>    _globalBonded = newTotalBonded;</span>
+<span class="source-line" id="snippet-3-L1953"><span class="line-no">1953</span>  }</span>
+<aside data-record-type="snippet-note" data-from="1912" data-to="None" data-contains="uint256 diff = finalTime - lastUpdateTime" data-legacy-json="{&quot;from&quot;:1912,&quot;contains&quot;:&quot;uint256 diff = finalTime - lastUpdateTime&quot;,&quot;title&quot;:&quot;同时间戳使时间差为零&quot;,&quot;text&quot;:&quot;同一区块的第二次仓位更新可能得到 diff == 0。&quot;}"><a href="#snippet-3-L1912">行 1912–1912</a> <strong>同时间戳使时间差为零</strong><p>同一区块的第二次仓位更新可能得到 diff == 0。</p></aside>
+<aside data-record-type="snippet-note" data-from="1914" data-to="1918" data-contains="state.lastTotalBonded = newTotalBonded" data-legacy-json="{&quot;from&quot;:1914,&quot;to&quot;:1918,&quot;contains&quot;:&quot;state.lastTotalBonded = newTotalBonded&quot;,&quot;title&quot;:&quot;快照更新被错误地绑定时间差&quot;,&quot;text&quot;:&quot;时间差为零时，整个分支跳过，退出本金后的最新总量未同步到快照。&quot;}"><a href="#snippet-3-L1914">行 1914–1918</a> <strong>快照更新被错误地绑定时间差</strong><p>时间差为零时，整个分支跳过，退出本金后的最新总量未同步到快照。</p></aside>
+<aside data-record-type="snippet-note" data-from="1952" data-to="None" data-contains="_globalBonded = newTotalBonded" data-legacy-json="{&quot;from&quot;:1952,&quot;contains&quot;:&quot;_globalBonded = newTotalBonded&quot;,&quot;title&quot;:&quot;实际总量已经恢复&quot;,&quot;text&quot;:&quot;实际总量每次更新；它可与 lastTotalBonded 不一致。这是新增经济影响模拟依赖的记账缺陷。&quot;}"><a href="#snippet-3-L1952">行 1952–1952</a> <strong>实际总量已经恢复</strong><p>实际总量每次更新；它可与 lastTotalBonded 不一致。这是新增经济影响模拟依赖的记账缺陷。</p></aside>
+</article>
+<article id="snippet-4" data-record-type="snippet" data-snippet-index="4" data-source-file="Bonding.sol" data-start="1768" data-end="1809" data-legacy-json="{&quot;file&quot;:&quot;Bonding.sol&quot;,&quot;contract&quot;:&quot;Bonding&quot;,&quot;start&quot;:1768,&quot;end&quot;:1809,&quot;notes&quot;:[{&quot;from&quot;:1775,&quot;contains&quot;:&quot;state.lastTotalBonded&quot;,&quot;title&quot;:&quot;读取用于累计的历史快照&quot;,&quot;text&quot;:&quot;读取的不是始终同步的 _globalBonded。&quot;},{&quot;from&quot;:1807,&quot;to&quot;:1808,&quot;contains&quot;:&quot;lastTotalBonded.mul(diff)&quot;,&quot;title&quot;:&quot;退出本金仍可被累计时间&quot;,&quot;text&quot;:&quot;源码级模拟中，虚高快照被乘以之后经过的时间，污染平均质押价值；未经过 EVM 验证。&quot;}]}"><h3>Bonding.sol:1768-1809</h3>
+<a href="../buggy/Bonding.sol#L1768">打开登记源码行 1768–1809</a>
+<span class="source-line" id="snippet-4-L1768"><span class="line-no">1768</span>  function averageBondedValue(uint256 epoch) public view returns (uint256) {</span>
+<span class="source-line" id="snippet-4-L1769"><span class="line-no">1769</span>    EpochState storage state = epochState[epoch];</span>
+<span class="source-line" id="snippet-4-L1770"><span class="line-no">1770</span>    uint256 epochLength = dao.epochLength();</span>
+<span class="source-line" id="snippet-4-L1771"><span class="line-no">1771</span>    uint256 timeElapsed = epochLength;</span>
+<span class="source-line" id="snippet-4-L1772"><span class="line-no">1772</span>    uint256 epochStartTime = dao.getEpochStartTime(epoch);</span>
+<span class="source-line" id="snippet-4-L1773"><span class="line-no">1773</span>    uint256 diff;</span>
+<span class="source-line" id="snippet-4-L1774"><span class="line-no">1774</span>    uint256 lastUpdateTime = state.lastUpdateTime;</span>
+<span class="source-line" id="snippet-4-L1775"><span class="line-no">1775</span>    uint256 lastTotalBonded = state.lastTotalBonded;</span>
+<span class="source-line" id="snippet-4-L1776"><span class="line-no">1776</span></span>
+<span class="source-line" id="snippet-4-L1777"><span class="line-no">1777</span>    if (lastUpdateTime == 0) {</span>
+<span class="source-line" id="snippet-4-L1778"><span class="line-no">1778</span>      lastUpdateTime = epochStartTime;</span>
+<span class="source-line" id="snippet-4-L1779"><span class="line-no">1779</span>    }</span>
+<span class="source-line" id="snippet-4-L1780"><span class="line-no">1780</span></span>
+<span class="source-line" id="snippet-4-L1781"><span class="line-no">1781</span>    if (lastTotalBonded == 0) {</span>
+<span class="source-line" id="snippet-4-L1782"><span class="line-no">1782</span>      lastTotalBonded = _globalBonded;</span>
+<span class="source-line" id="snippet-4-L1783"><span class="line-no">1783</span>    }</span>
+<span class="source-line" id="snippet-4-L1784"><span class="line-no">1784</span></span>
+<span class="source-line" id="snippet-4-L1785"><span class="line-no">1785</span>    if (block.timestamp &lt; epochStartTime) {</span>
+<span class="source-line" id="snippet-4-L1786"><span class="line-no">1786</span>      return 0;</span>
+<span class="source-line" id="snippet-4-L1787"><span class="line-no">1787</span>    }</span>
+<span class="source-line" id="snippet-4-L1788"><span class="line-no">1788</span></span>
+<span class="source-line" id="snippet-4-L1789"><span class="line-no">1789</span>    if (epochStartTime + epochLength &lt;= lastUpdateTime) {</span>
+<span class="source-line" id="snippet-4-L1790"><span class="line-no">1790</span>      return maltDataLab.realValueOfLPToken((state.cumulativeTotalBonded) / epochLength);</span>
+<span class="source-line" id="snippet-4-L1791"><span class="line-no">1791</span>    }</span>
+<span class="source-line" id="snippet-4-L1792"><span class="line-no">1792</span></span>
+<span class="source-line" id="snippet-4-L1793"><span class="line-no">1793</span>    if (epochStartTime + epochLength &lt; block.timestamp) {</span>
+<span class="source-line" id="snippet-4-L1794"><span class="line-no">1794</span>      // The desired epoch is in the past</span>
+<span class="source-line" id="snippet-4-L1795"><span class="line-no">1795</span>      diff = (epochStartTime + epochLength) - lastUpdateTime;</span>
+<span class="source-line" id="snippet-4-L1796"><span class="line-no">1796</span>    } else {</span>
+<span class="source-line" id="snippet-4-L1797"><span class="line-no">1797</span>      diff = block.timestamp - lastUpdateTime;</span>
+<span class="source-line" id="snippet-4-L1798"><span class="line-no">1798</span>      timeElapsed = block.timestamp - epochStartTime;</span>
+<span class="source-line" id="snippet-4-L1799"><span class="line-no">1799</span>    }</span>
+<span class="source-line" id="snippet-4-L1800"><span class="line-no">1800</span></span>
+<span class="source-line" id="snippet-4-L1801"><span class="line-no">1801</span>    if (timeElapsed == 0) {</span>
+<span class="source-line" id="snippet-4-L1802"><span class="line-no">1802</span>      // Only way timeElapsed should == 0 is when block.timestamp == epochStartTime</span>
+<span class="source-line" id="snippet-4-L1803"><span class="line-no">1803</span>      // Therefore just return the lastTotalBonded value</span>
+<span class="source-line" id="snippet-4-L1804"><span class="line-no">1804</span>      return maltDataLab.realValueOfLPToken(lastTotalBonded);</span>
+<span class="source-line" id="snippet-4-L1805"><span class="line-no">1805</span>    }</span>
+<span class="source-line" id="snippet-4-L1806"><span class="line-no">1806</span></span>
+<span class="source-line" id="snippet-4-L1807"><span class="line-no">1807</span>    uint256 endValue = state.cumulativeTotalBonded + (lastTotalBonded.mul(diff));</span>
+<span class="source-line" id="snippet-4-L1808"><span class="line-no">1808</span>    return maltDataLab.realValueOfLPToken((endValue) / timeElapsed);</span>
+<span class="source-line" id="snippet-4-L1809"><span class="line-no">1809</span>  }</span>
+<aside data-record-type="snippet-note" data-from="1775" data-to="None" data-contains="state.lastTotalBonded" data-legacy-json="{&quot;from&quot;:1775,&quot;contains&quot;:&quot;state.lastTotalBonded&quot;,&quot;title&quot;:&quot;读取用于累计的历史快照&quot;,&quot;text&quot;:&quot;读取的不是始终同步的 _globalBonded。&quot;}"><a href="#snippet-4-L1775">行 1775–1775</a> <strong>读取用于累计的历史快照</strong><p>读取的不是始终同步的 _globalBonded。</p></aside>
+<aside data-record-type="snippet-note" data-from="1807" data-to="1808" data-contains="lastTotalBonded.mul(diff)" data-legacy-json="{&quot;from&quot;:1807,&quot;to&quot;:1808,&quot;contains&quot;:&quot;lastTotalBonded.mul(diff)&quot;,&quot;title&quot;:&quot;退出本金仍可被累计时间&quot;,&quot;text&quot;:&quot;源码级模拟中，虚高快照被乘以之后经过的时间，污染平均质押价值；未经过 EVM 验证。&quot;}"><a href="#snippet-4-L1807">行 1807–1808</a> <strong>退出本金仍可被累计时间</strong><p>源码级模拟中，虚高快照被乘以之后经过的时间，污染平均质押价值；未经过 EVM 验证。</p></aside>
+</article>
+<article id="snippet-5" data-record-type="snippet" data-snippet-index="5" data-source-file="RewardThrottle.d3f6a57b.sol" data-start="195" data-end="229" data-legacy-json="{&quot;file&quot;:&quot;RewardThrottle.d3f6a57b.sol&quot;,&quot;contract&quot;:&quot;RewardThrottle&quot;,&quot;origin&quot;:&quot;site&quot;,&quot;path&quot;:&quot;content/supplemental-source/malt/RewardThrottle.d3f6a57b.sol&quot;,&quot;start&quot;:195,&quot;end&quot;:229,&quot;notes&quot;:[{&quot;from&quot;:204,&quot;contains&quot;:&quot;.div(epochState.bondedValue)&quot;,&quot;title&quot;:&quot;平均质押价值进入 APR 分母&quot;,&quot;text&quot;:&quot;同样的奖励额，在虚高的 bondedValue 下对应较低的 APR。&quot;},{&quot;from&quot;:215,&quot;contains&quot;:&quot;desiredAPR.mul(epochState.bondedValue)&quot;,&quot;title&quot;:&quot;奖励目标随质押价值变化&quot;,&quot;text&quot;:&quot;历史目标 APR 等条件固定时，虚高 bondedValue 会提高目标奖励额。&quot;},{&quot;from&quot;:228,&quot;contains&quot;:&quot;declaredReward - undeclaredReward&quot;,&quot;title&quot;:&quot;影响留存与发放的计算依据&quot;,&quot;text&quot;:&quot;模拟可推导奖励合约和 OverflowPool 的分配差异，不是已执行的代币转账结果。&quot;}]}"><h3>RewardThrottle.d3f6a57b.sol:195-229</h3>
+<a href="../buggy/RewardThrottle.d3f6a57b.sol#L195">打开登记源码行 195–229</a>
+<span class="source-line" id="snippet-5-L195"><span class="line-no">195</span>  function _epochAprGivenReward(uint256 epoch, uint256 reward) internal view returns (uint256) {</span>
+<span class="source-line" id="snippet-5-L196"><span class="line-no">196</span>    // This returns an implied APR based on the distributed rewards and bonded LP at the given epoch</span>
+<span class="source-line" id="snippet-5-L197"><span class="line-no">197</span>    State memory epochState = _state[epoch];</span>
+<span class="source-line" id="snippet-5-L198"><span class="line-no">198</span>    </span>
+<span class="source-line" id="snippet-5-L199"><span class="line-no">199</span>    if (epochState.bondedValue == 0) {</span>
+<span class="source-line" id="snippet-5-L200"><span class="line-no">200</span>      return 0;</span>
+<span class="source-line" id="snippet-5-L201"><span class="line-no">201</span>    }</span>
+<span class="source-line" id="snippet-5-L202"><span class="line-no">202</span></span>
+<span class="source-line" id="snippet-5-L203"><span class="line-no">203</span>    // 10000 = 100%</span>
+<span class="source-line" id="snippet-5-L204"><span class="line-no">204</span>    return (epochState.rewarded.add(reward)).mul(10000).mul(dao.epochsPerYear()).div(epochState.bondedValue);</span>
+<span class="source-line" id="snippet-5-L205"><span class="line-no">205</span>  }</span>
+<span class="source-line" id="snippet-5-L206"><span class="line-no">206</span></span>
+<span class="source-line" id="snippet-5-L207"><span class="line-no">207</span>  function _getRewardOverflow(uint256 declaredReward, uint256 desiredAPR) internal view returns (uint256 remainder) {</span>
+<span class="source-line" id="snippet-5-L208"><span class="line-no">208</span>    State memory epochState = _state[_activeEpoch];</span>
+<span class="source-line" id="snippet-5-L209"><span class="line-no">209</span></span>
+<span class="source-line" id="snippet-5-L210"><span class="line-no">210</span>    if (desiredAPR == 0) {</span>
+<span class="source-line" id="snippet-5-L211"><span class="line-no">211</span>      // If desired APR is zero then just allow all rewards through</span>
+<span class="source-line" id="snippet-5-L212"><span class="line-no">212</span>      return 0;</span>
+<span class="source-line" id="snippet-5-L213"><span class="line-no">213</span>    }</span>
+<span class="source-line" id="snippet-5-L214"><span class="line-no">214</span></span>
+<span class="source-line" id="snippet-5-L215"><span class="line-no">215</span>    uint256 targetProfit = desiredAPR.mul(epochState.bondedValue).div(dao.epochsPerYear()).div(10000);</span>
+<span class="source-line" id="snippet-5-L216"><span class="line-no">216</span></span>
+<span class="source-line" id="snippet-5-L217"><span class="line-no">217</span>    if (targetProfit &lt;= epochState.rewarded) {</span>
+<span class="source-line" id="snippet-5-L218"><span class="line-no">218</span>      return declaredReward;</span>
+<span class="source-line" id="snippet-5-L219"><span class="line-no">219</span>    }</span>
+<span class="source-line" id="snippet-5-L220"><span class="line-no">220</span></span>
+<span class="source-line" id="snippet-5-L221"><span class="line-no">221</span>    uint256 undeclaredReward = targetProfit - epochState.rewarded;</span>
+<span class="source-line" id="snippet-5-L222"><span class="line-no">222</span></span>
+<span class="source-line" id="snippet-5-L223"><span class="line-no">223</span>    if (undeclaredReward &gt;= declaredReward) {</span>
+<span class="source-line" id="snippet-5-L224"><span class="line-no">224</span>      // Declared reward doesn&#x27;t make up for the difference yet</span>
+<span class="source-line" id="snippet-5-L225"><span class="line-no">225</span>      return 0;</span>
+<span class="source-line" id="snippet-5-L226"><span class="line-no">226</span>    }</span>
+<span class="source-line" id="snippet-5-L227"><span class="line-no">227</span></span>
+<span class="source-line" id="snippet-5-L228"><span class="line-no">228</span>    remainder = declaredReward - undeclaredReward;</span>
+<span class="source-line" id="snippet-5-L229"><span class="line-no">229</span>  }</span>
+<aside data-record-type="snippet-note" data-from="204" data-to="None" data-contains=".div(epochState.bondedValue)" data-legacy-json="{&quot;from&quot;:204,&quot;contains&quot;:&quot;.div(epochState.bondedValue)&quot;,&quot;title&quot;:&quot;平均质押价值进入 APR 分母&quot;,&quot;text&quot;:&quot;同样的奖励额，在虚高的 bondedValue 下对应较低的 APR。&quot;}"><a href="#snippet-5-L204">行 204–204</a> <strong>平均质押价值进入 APR 分母</strong><p>同样的奖励额，在虚高的 bondedValue 下对应较低的 APR。</p></aside>
+<aside data-record-type="snippet-note" data-from="215" data-to="None" data-contains="desiredAPR.mul(epochState.bondedValue)" data-legacy-json="{&quot;from&quot;:215,&quot;contains&quot;:&quot;desiredAPR.mul(epochState.bondedValue)&quot;,&quot;title&quot;:&quot;奖励目标随质押价值变化&quot;,&quot;text&quot;:&quot;历史目标 APR 等条件固定时，虚高 bondedValue 会提高目标奖励额。&quot;}"><a href="#snippet-5-L215">行 215–215</a> <strong>奖励目标随质押价值变化</strong><p>历史目标 APR 等条件固定时，虚高 bondedValue 会提高目标奖励额。</p></aside>
+<aside data-record-type="snippet-note" data-from="228" data-to="None" data-contains="declaredReward - undeclaredReward" data-legacy-json="{&quot;from&quot;:228,&quot;contains&quot;:&quot;declaredReward - undeclaredReward&quot;,&quot;title&quot;:&quot;影响留存与发放的计算依据&quot;,&quot;text&quot;:&quot;模拟可推导奖励合约和 OverflowPool 的分配差异，不是已执行的代币转账结果。&quot;}"><a href="#snippet-5-L228">行 228–228</a> <strong>影响留存与发放的计算依据</strong><p>模拟可推导奖励合约和 OverflowPool 的分配差异，不是已执行的代币转账结果。</p></aside>
+</article>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;malt-m5&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/Code4rena/2021-11-malt/source_code/Bonding.sol&quot;,&quot;sha256&quot;:&quot;7565f60d06a01da17699ef3bf37656f81ef8a6e2baf40c3dee5d8a48f052a136&quot;,&quot;start&quot;:1616,&quot;end&quot;:1622,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/195b974485f21e03.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;malt-m5&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/Code4rena/2021-11-malt/source_code/Bonding.sol&quot;,&quot;sha256&quot;:&quot;7565f60d06a01da17699ef3bf37656f81ef8a6e2baf40c3dee5d8a48f052a136&quot;,&quot;start&quot;:1708,&quot;end&quot;:1723,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/195b974485f21e03.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;malt-m5&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/Code4rena/2021-11-malt/source_code/Bonding.sol&quot;,&quot;sha256&quot;:&quot;7565f60d06a01da17699ef3bf37656f81ef8a6e2baf40c3dee5d8a48f052a136&quot;,&quot;start&quot;:1837,&quot;end&quot;:1855,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/195b974485f21e03.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;malt-m5&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/Code4rena/2021-11-malt/source_code/Bonding.sol&quot;,&quot;sha256&quot;:&quot;7565f60d06a01da17699ef3bf37656f81ef8a6e2baf40c3dee5d8a48f052a136&quot;,&quot;start&quot;:1888,&quot;end&quot;:1953,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/195b974485f21e03.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;malt-m5&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/Code4rena/2021-11-malt/source_code/Bonding.sol&quot;,&quot;sha256&quot;:&quot;7565f60d06a01da17699ef3bf37656f81ef8a6e2baf40c3dee5d8a48f052a136&quot;,&quot;start&quot;:1768,&quot;end&quot;:1809,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/195b974485f21e03.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;malt-m5&quot;,&quot;file&quot;:&quot;datasets/curated/content/supplemental-source/malt/RewardThrottle.d3f6a57b.sol&quot;,&quot;sha256&quot;:&quot;bbd607cb26e5fd344c0e54a813824ecb74367c5def6f174491cf0afb2e812265&quot;,&quot;start&quot;:195,&quot;end&quot;:229,&quot;provenance&quot;:&quot;audit-repository&quot;,&quot;copied_source&quot;:&quot;sources/cdc9a4fbcce026d9.sol&quot;}"></div>
+</section>
+<section data-record-type="review-history"><h2>复核记录</h2>
+<details data-record-type="review-event" data-date="2026-11-04" data-legacy-json="{&quot;date&quot;:&quot;2026-11-04&quot;,&quot;before&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;在 Malt M-05 中，bondToAccount() 以 msg.sender 更新 lastBlock，却为传入的 account 建仓，普通调用者可借助转发合约在同一区块内完成同一账户的质押与解押。结合 _updateEpochState() 在 diff == 0 时未同步 lastTotalBonded 的缺陷，退出的本金仍可能被计入后续平均质押价值，并影响 RewardThrottle 的 APR 与奖励分配依据，形成 Economic Input Manipulation。**该经济影响是结合快照更新缺陷推导出的源码级模拟结论，未经过 EVM 验证，不代表原 M-05 报告已证明的经济损失。**&quot;,&quot;reason&quot;:&quot;按用户决定，以同区块保护绕过与快照更新缺陷组合污染经济计算依据的源码级模拟路径归类；未经过 EVM 验证，经济影响不是原 M-05 报告已证实的损失。&quot;,&quot;patternIds&quot;:[&quot;economic-input-manipulation&quot;],&quot;confirmation&quot;:{&quot;date&quot;:&quot;2026-10-15&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;用户确认将 Malt M-05 归入 Economic Input Manipulation。&quot;,&quot;economicImpact&quot;:&quot;用户确认经济影响应明确标注为结合快照更新缺陷推导出的源码级模拟结论，未经过 EVM 验证。&quot;,&quot;evmExecuted&quot;:false,&quot;sourceCommit&quot;:&quot;d3f6a57ba6694b47389b16d9d0a36a956c5e6a94&quot;}},&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;在 Malt M-05 中，bondToAccount() 以 msg.sender 更新 lastBlock，却为传入的 account 建仓，普通调用者可借助转发合约在同一区块内完成同一账户的质押与解押。结合 _updateEpochState() 在 diff == 0 时未同步 lastTotalBonded 的缺陷，退出的本金仍可能被计入后续平均质押价值，并影响 RewardThrottle 的 APR 与奖励分配依据，形成 Economic Input Manipulation。**该经济影响是结合快照更新缺陷推导出的源码级模拟结论，未经过 EVM 验证，不代表原 M-05 报告已证明的经济损失。**&quot;,&quot;reason&quot;:&quot;按用户决定，以同区块保护绕过与快照更新缺陷组合污染经济计算依据的源码级模拟路径归类；未经过 EVM 验证，经济影响不是原 M-05 报告已证实的损失。\n\n落实用户确认的首次配置抢占GT，保留其他独立标签。&quot;,&quot;patternIds&quot;:[&quot;economic-input-manipulation&quot;,&quot;first-call-initialization-hijacking&quot;]},&quot;note&quot;:&quot;是的，那就依次增加对应的 GT\n落实用户确认的首次配置抢占GT，保留其他独立标签。&quot;}"><summary>分类复核记录 · 2026-11-04</summary><p data-field="note">是的，那就依次增加对应的 GT
+落实用户确认的首次配置抢占GT，保留其他独立标签。</p><p data-field="summary">在 Malt M-05 中，bondToAccount() 以 msg.sender 更新 lastBlock，却为传入的 account 建仓，普通调用者可借助转发合约在同一区块内完成同一账户的质押与解押。结合 _updateEpochState() 在 diff == 0 时未同步 lastTotalBonded 的缺陷，退出的本金仍可能被计入后续平均质押价值，并影响 RewardThrottle 的 APR 与奖励分配依据，形成 Economic Input Manipulation。**该经济影响是结合快照更新缺陷推导出的源码级模拟结论，未经过 EVM 验证，不代表原 M-05 报告已证明的经济损失。**</p><p data-field="reason">按用户决定，以同区块保护绕过与快照更新缺陷组合污染经济计算依据的源码级模拟路径归类；未经过 EVM 验证，经济影响不是原 M-05 报告已证实的损失。
+
+落实用户确认的首次配置抢占GT，保留其他独立标签。</p></details></section>
+<section data-record-type="attachments"><h2>研究附件</h2>
+</section><!-- metadata-details:start -->
+<section id="metadata-details" data-record-type="metadata-details"><h2>结构化详情附件</h2><ul><li><a href="assets/source-records.json">来源与导入记录</a></li><li><a href="assets/fixed-version.json">修复版本调研详情</a></li><li><a href="assets/evaluation-reference.json">Judge 证据与审核详情</a></li></ul></section>
+<!-- metadata-details:end -->
+<section data-record-type="evaluation-reference-revision"><h2>Judge 参考修订记录</h2><p>修订 1 → 2。按用户规则消除不影响漏洞成立的伪争议，并准确保留原始源码评估缺口</p><p>逐案复核是否存在影响漏洞成立的实质冲突；修订事实、来源与审核状态，保持具体部署、原始源码缺口和影响条件限定。不修改检测源码、分类、finding身份/数量、fixed或历史实验。</p></section>
+<section data-record-type="evaluation-reference-revision"><h2>Judge 参考修订记录</h2><p>修订 2 → 3。最终语义核对：两合约路径是充分示例，不是全部攻击变体的必要条件</p><p>同一批次最终语义核对：把两合约原子路径改为示例，避免把可行攻击构造误写成所有漏洞变体的必要前提。</p></section>
+<section data-record-type="evaluation-reference-extension"><h2>人工确认新增 Ground Truth</h2><p>新增：AC-INIT-MALT-01。用户确认Malt首次配置抢占纳入GT</p><p>用户确认Malt初始化风险族：2组报告、2处入口合为一条GT。保留实际业务实例、非原子初始化窗口、参数和调用成功条件、实现锁定及未验证损失限定；旧GT和全部待测源码保持。</p></section>
+</article></body></html>

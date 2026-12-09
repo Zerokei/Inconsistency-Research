@@ -1,0 +1,71 @@
+I found **3 access-control issues** in the provided code.
+
+---
+
+### 1) `Pool.confirmBaseInterestAllocator(address)` — **missing owner check**
+- **Location:** `Pool.sol` (function declaration `function confirmBaseInterestAllocator(address _newBaseInterestAllocator) external`)
+- **Vulnerable function:** `confirmBaseInterestAllocator`
+
+**Why this is an access-control issue**
+- This function is part of admin flow (“second step” of setting allocator), but it is `external` with **no `onlyOwner`**.
+- On first setup (`getBaseInterestAllocator == address(0)`), it does not enforce pending-value/timelock checks either.
+- Any attacker can set a malicious allocator and get unlimited ERC20 allowance from the pool (`asset.approve(_newBaseInterestAllocator, type(uint256).max)`).
+
+**PoC (high level)**
+1. Pool is deployed, `getBaseInterestAllocator == 0`.
+2. Attacker deploys malicious allocator contract.
+3. Attacker calls:
+   ```solidity
+   pool.confirmBaseInterestAllocator(address(maliciousAllocator));
+   ```
+4. Pool approves malicious allocator for unlimited asset spending.
+5. Malicious allocator pulls pool funds via `transferFrom(pool, attacker, amount)`.
+
+---
+
+### 2) `LiquidationDistributor.distribute(uint256, Loan)` — **no caller restriction for privileged downstream call**
+- **Location:** `LiquidationDistributor.sol` (function declaration `function distribute(uint256 _proceeds, IMultiSourceLoan.Loan calldata _loan) external`)
+- **Vulnerable function:** `distribute`
+
+**Why this is an access-control issue**
+- The function is intended to be called by liquidator flow (“Called by the liquidator for accounting purposes”), but is fully public.
+- Inside, it calls `_handleLoanManagerCall`, which can invoke:
+  ```solidity
+  LoanManager(_tranche.lender).loanLiquidation(...)
+  ```
+- If this distributor is whitelisted as an accepted caller in a LoanManager/Pool (expected design), then **any EOA can indirectly trigger privileged `loanLiquidation` accounting path** by calling `distribute` with crafted loan/tranche data.
+
+**PoC (high level)**
+1. Protocol owner has already added `LiquidationDistributor` as accepted caller in Pool/LoanManager.
+2. Attacker crafts fake `_loan` with tranche lender set to that Pool (or registered loan manager), plus chosen parameters.
+3. Attacker calls:
+   ```solidity
+   liquidationDistributor.distribute(0, fakeLoan);
+   ```
+4. Distributor (trusted by Pool) calls Pool’s `loanLiquidation(...)` as `msg.sender = distributor`, bypassing direct attacker restrictions.
+
+---
+
+### 3) `Pool` constructor ownership initialization via `tx.origin` — **unsafe ownership assignment**
+- **Location:** `Pool.sol` constructor:
+  ```solidity
+  LoanManager(tx.origin, _offerHandler, _waitingTimeBetweenUpdates)
+  ```
+- **Vulnerable function:** `constructor` (ownership initialization path)
+
+**Why this is an access-control issue**
+- Ownership is based on `tx.origin`, not explicit trusted owner input.
+- In factory / proxy / governance deployment flows, owner can become unintended EOA (the transaction originator), not the expected admin contract/multisig.
+- This can hand full admin rights (`pausePool`, `setBaseInterestAllocator`, underwriter updates, etc.) to wrong party.
+
+**PoC (high level)**
+1. Governance/factory deploys Pool through contract call path.
+2. `tx.origin` resolves to external caller EOA, not governance contract.
+3. That EOA becomes owner and can execute `onlyOwner` admin functions.
+
+---
+
+## Recommended fixes (short)
+- Add `onlyOwner` to `confirmBaseInterestAllocator`.
+- Restrict `LiquidationDistributor.distribute` to trusted caller(s), e.g. immutable liquidator or registry-based allowlist.
+- Replace `tx.origin` ownership initialization with explicit `_owner` constructor arg (and pass trusted admin address).

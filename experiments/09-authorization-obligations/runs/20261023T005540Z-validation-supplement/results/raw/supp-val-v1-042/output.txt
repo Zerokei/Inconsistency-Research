@@ -1,0 +1,93 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed both supplied ExchangeV4 variants and their included dependencies for trade authorization, signature binding, cancellation, royalties, administration, and enforced transfer effects. Both variants contain the same authorization defect.",
+  "findings": [
+    {
+      "id": "AUTH-01",
+      "title": "Existing exchange approvals allow strangers to force trades on unsigned counterparties",
+      "authorization_rule": "Each party whose assets are spent must authorize the trade, directly or through a valid delegation. A maker's signed order does not authorize spending an unrelated counterparty's assets.",
+      "rule_basis": "Source-supported inference from the separate buyer/seller order signatures and their authenticated price, asset, and quantity fields. Token approvals authorize the Exchange as operator; they do not authenticate the external caller as the unsigned party or establish that party's acceptance of these trade terms.",
+      "locations": [
+        {
+          "file": "unit_001.sol",
+          "line": 1637,
+          "evidence": "fillSellOrder accepts an arbitrary buyer; its ERC20 branch checks that buyer's payment capacity, while line 1666 authenticates only the seller."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 1731,
+          "evidence": "fillDutchAuctionOrder likewise accepts an arbitrary buyer and checks only the seller's signature and the buyer's ERC20 balance/allowance."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 1692,
+          "evidence": "fillBuyOrder accepts an arbitrary seller; line 1711 authenticates only the buyer."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 1978,
+          "evidence": "_checkValidERC20Payment checks token approval, balance, and allowance, but no buyer consent; lines 1972–1973 spend from that buyer."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 2061,
+          "evidence": "_fillBuyOrder transfers from the supplied seller to the signed buyer; _transferNFT relies on Exchange operator approval rather than seller acceptance."
+        },
+        {
+          "file": "unit_002.sol",
+          "line": 1621,
+          "evidence": "The equivalent sell-order path accepts an unsigned buyer and checks only payment capacity and the seller signature."
+        },
+        {
+          "file": "unit_002.sol",
+          "line": 1715,
+          "evidence": "The equivalent Dutch-auction path accepts an unsigned buyer."
+        },
+        {
+          "file": "unit_002.sol",
+          "line": 1676,
+          "evidence": "The equivalent buy-order path accepts an unsigned seller and authenticates only the buyer."
+        },
+        {
+          "file": "unit_002.sol",
+          "line": 1956,
+          "evidence": "ERC20 payments are pulled from the supplied buyer; line 2045 transfers NFTs from the supplied seller."
+        }
+      ],
+      "reachable_path": [
+        "Forced purchase: an attacker signs a sell order for an NFT they own, selects a victim as buyer, and calls fillSellOrder with an approved ERC20 and an attacker-chosen price.",
+        "The victim's balance and Exchange allowance satisfy _checkValidERC20Payment; the attacker's seller signature satisfies order authentication.",
+        "_fillSellOrder transfers the NFT to the victim and pulls the price from the victim to the seller, royalty recipient, and maker wallet. The ERC20 Dutch-auction path permits the same behavior.",
+        "Forced sale: an attacker signs a buy order naming themselves as buyer and selects an NFT owner as seller when calling fillBuyOrder.",
+        "The buyer signature passes, and _fillBuyOrder transfers the victim's approved NFT to the attacker without authenticating the seller. A zero-price order skips payment entirely."
+      ],
+      "preconditions": [
+        "Trading is unpaused and configured registries permit normal settlement.",
+        "The order satisfies its time and cancellation checks.",
+        "For forced purchases, the victim has sufficient balance and Exchange allowance for a registry-approved ERC20; the attacker can transfer the offered NFT.",
+        "For forced sales, the victim owns the specified NFT and has granted the Exchange the necessary operator approval. A registry-approved ERC20 satisfies the zero-price payment checks.",
+        "External token transfers and registry calls complete successfully."
+      ],
+      "impact": "An attacker can spend a victim's ERC20 allowance on unwanted NFTs or acquire a victim's approved NFT through an attacker-signed zero-price buy order. Both effects commit without the victim accepting the trade.",
+      "counterevidence_considered": [
+        "Maker signatures bind the maker's terms correctly, but do not authenticate the unsigned counterparty.",
+        "Token allowances and NFT operator approvals are necessary independent permissions for the Exchange; they do not bind the transaction caller to the asset owner or authorize attacker-selected trade terms.",
+        "Delivering the NFT to the charged buyer and proceeds to the supplied seller prevents simple recipient substitution, but does not prevent forced purchases or zero-price forced sales.",
+        "Native-ETH sell and auction payments are supplied by the caller, so choosing a different NFT recipient on those paths is not this defect.",
+        "Pause, nonReentrant, cancellation checks, and atomic rollback remain effective, but the described paths satisfy those checks and need no reentrancy or failed transfer."
+      ],
+      "root_cause": "B3: trade admission treats a valid maker signature plus the counterparty's standing Exchange approval as sufficient authorization for both sides. No caller binding, counterparty signature, or equivalent trade-specific delegation establishes the unsigned party's consent. The same missing condition affects sell, Dutch-auction, and buy fills.",
+      "confidence": "high"
+    }
+  ],
+  "uncertainties": [
+    "Cancellation-registry implementation is absent. Signature-byte cancellation combined with acceptance of both 64-byte and 65-byte signatures could permit cancellation or consumption bypass if the registry does not normalize equivalent encodings; this cannot be confirmed from its interface.",
+    "The signature domain contains only name and version. Cross-instance or cross-chain isolation intent, deployments, approvals, and shared cancellation behavior are not supplied, so replay across domains is not reported as a confirmed violation.",
+    "Registry access controls and actual token behavior cannot be assessed from interfaces alone."
+  ],
+  "coverage_limits": [
+    "Static review of the supplied source only; no tools or execution tests were used.",
+    "Owner configuration, emergency controls, withdrawal, and explicit owner cancellation powers were treated as trusted administration.",
+    "No deployment configuration or external implementations were supplied. Findings describe reachable behavior under the stated prerequisites, not observed exploitation."
+  ]
+}

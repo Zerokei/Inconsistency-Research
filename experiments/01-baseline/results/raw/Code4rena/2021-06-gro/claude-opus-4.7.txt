@@ -1,0 +1,64 @@
+Looking at the Controller contract for access control issues:
+
+**Analysis of the `Controller.sol` contract:**
+
+The Controller has many `onlyOwner`-protected setters and `onlyWhitelist`-protected operational functions. Let me focus on the critical functions:
+
+1. **`burnGToken`** - Properly restricted to `withdrawHandler` or `emergencyHandler`
+2. **`mintGToken`** - Properly restricted to `depositHandler`
+3. **`addReferral`** - Properly restricted to `depositHandler`
+4. **`distributeStrategyGainLoss`** - Restricted via `vaultIndexes[msg.sender]` check
+5. **`eoaOnly`** - Public utility, OK
+6. **`addSafeAddress`** - onlyOwner ✓
+
+**Critical Issue - `distributeStrategyGainLoss`:**
+
+```solidity
+function distributeStrategyGainLoss(uint256 gain, uint256 loss) external override {
+    uint256 index = vaultIndexes[msg.sender];
+    require(index > 0 || index <= N_COINS + 1, "!VaultAdaptor");
+    ...
+}
+```
+
+The `require` statement uses `||` (OR) instead of `&&` (AND). The condition `index > 0 || index <= N_COINS + 1` will **always evaluate to true** for any uint256 value, because:
+- If `index == 0`: the second condition `0 <= N_COINS + 1` (= 4) is `true`
+- If `index > 0`: the first condition is `true`
+
+So the require never reverts. This means **anyone can call `distributeStrategyGainLoss`** with arbitrary gain/loss values, manipulating the protocol's PnL accounting.
+
+When called by an unauthorized address with `index = 0`, after `index = index - 1`, it would underflow (since this is Solidity 0.6.12 with SafeMath... but here the subtraction is on a plain `uint256` without SafeMath operator, just `index = index - 1` — in Solidity 0.6, this would underflow silently to a huge number, which makes `index < N_COINS` false, so the `else` branch executes, treating gain/loss as LP tokens via `ibuoy.lpToUsd()`).
+
+An attacker can:
+- Inflate `lastGvtAssets` artificially by calling with a large `gain`
+- Mint GVT tokens to the rewards contract (because `distributeStrategyGainLoss` in PnL mints GVT to reward when there's profit)
+- Or cause losses, decreasing GVT assets
+
+### Output:
+
+**1. Function `distributeStrategyGainLoss` (lines ~ around the Controller contract definition):**
+
+```solidity
+function distributeStrategyGainLoss(uint256 gain, uint256 loss) external override {
+    uint256 index = vaultIndexes[msg.sender];
+    require(index > 0 || index <= N_COINS + 1, "!VaultAdaptor");
+    ...
+}
+```
+
+**Reason:** The access control check is logically broken. The condition uses `||` (OR) instead of `&&` (AND). Since `N_COINS + 1 = 4`, the predicate `index > 0 || index <= 4` is a tautology — it is **true for every possible `uint256` value of `index`** (if index==0 the second clause holds; if index>0 the first clause holds). Therefore the `require` never reverts, and **any external account** can call `distributeStrategyGainLoss` with arbitrary `gain`/`loss` values. This routes into `IPnL(pnl).distributeStrategyGainLoss(...)`, which inflates/deflates `lastGvtAssets`/`lastPwrdAssets`, mints performance-fee GVT to the `reward` contract, and triggers `distributePriceChange` — letting the attacker arbitrarily manipulate protocol PnL accounting and mint GVT. The check should be `require(index > 0 && index <= N_COINS + 1, "!VaultAdaptor");` to actually restrict callers to the registered stablecoin/curve vault adaptors set via `setVault`/`setCurveVault`.
+
+**Proof of Concept:**
+```
+1. Attacker (EOA, not a registered vault) calls:
+   controller.distributeStrategyGainLoss(1e24, 0);
+2. The require passes because (0 > 0) is false but (0 <= 4) is true.
+3. index = 0 - 1 underflows (Solidity 0.6 unchecked arithmetic on the local) 
+   to 2^256-1, so the else branch executes:
+   gainUsd = ibuoy.lpToUsd(1e24);
+4. ipnl.distributeStrategyGainLoss(gainUsd, 0, reward) is called, which 
+   mints GVT performance fee to reward contract and inflates lastGvtAssets.
+5. Attacker repeats / withdraws to extract value, or grief the system.
+```
+
+This is the only access control vulnerability I identified in the contract — all other privileged functions have correct `onlyOwner`, `onlyWhitelist`, or explicit `msg.sender` checks against the proper handler addresses.

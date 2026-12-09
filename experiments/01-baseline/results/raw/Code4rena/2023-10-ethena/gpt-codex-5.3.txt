@@ -1,0 +1,50 @@
+I found **1 access control issue** that is exploitable.
+
+---
+
+1. **Function `_withdraw`** (in `StakedUSDe`, around the `_withdraw(...)` override near the end of file)  
+   **Impacted external entrypoints:** `withdraw(...)` and `redeem(...)` (inherited from ERC4626)
+
+   **Reason (access control bypass):**  
+   The function checks:
+   - `caller` is not `FULL_RESTRICTED_STAKER_ROLE`
+   - `receiver` is not `FULL_RESTRICTED_STAKER_ROLE`
+
+   But it does **not** check that `_owner` is not full-restricted.
+
+   In ERC4626, `withdraw/redeem` allow `caller != owner` if allowance exists.  
+   So if a full-restricted user had previously approved someone, that approved spender can still withdraw/redeem that restricted user’s stake to a non-restricted receiver.
+
+   This contradicts the stated policy for `FULL_RESTRICTED_STAKER_ROLE` (“prevents an address to transfer, stake, or unstake”).
+
+   ---
+
+   ### PoC (conceptual)
+
+   1. Alice deposits USDe and receives stUSDe shares.
+   2. Alice approves Bob to spend/redeem her shares (`approve(bob, type(uint256).max)`).
+   3. Blacklist manager assigns Alice `FULL_RESTRICTED_STAKER_ROLE`.
+   4. Bob calls:
+      - `redeem(sharesAmount, bob, alice)` or
+      - `withdraw(assetAmount, bob, alice)`
+
+   **What happens:**
+   - `caller = Bob` (not restricted) ✅
+   - `receiver = Bob` (not restricted) ✅
+   - `_owner = Alice` (restricted) ❌ **not checked**
+   - allowance is consumed, Alice’s shares are burned, Bob receives assets.
+
+   This is an unstake path for a full-restricted account via delegated spender.
+
+---
+
+### Recommended fix
+In `StakedUSDe._withdraw`, add:
+
+```solidity
+if (hasRole(FULL_RESTRICTED_STAKER_ROLE, _owner)) {
+    revert OperationNotAllowed();
+}
+```
+
+So all three actors are enforced: `caller`, `receiver`, and share `owner`.

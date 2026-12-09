@@ -1,0 +1,303 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{max-width:1100px;margin:2rem auto;padding:0 1.2rem;font:16px/1.65 system-ui,sans-serif;color:#20242a}h1,h2,h3{line-height:1.25}section{margin:2rem 0;padding:1rem;border:1px solid #d8dee7;border-radius:8px}code,pre{font-family:ui-monospace,SFMono-Regular,monospace}code{background:#f0f2f5;padding:.1em .25em;border-radius:3px}pre{overflow:auto;background:#f6f8fa;padding:1rem;border-radius:6px;max-width:100%}.source-line{display:block;white-space:pre;min-width:max-content}.line-no{display:inline-block;width:4.5em;color:#778196;text-align:right;margin-right:1em;user-select:none}table{border-collapse:collapse;width:100%;display:block;overflow-x:auto}th,td{border:1px solid #ccd3dd;padding:.55rem;vertical-align:top}th{background:#f3f5f8}aside{margin:.5rem 0 1rem 1rem;padding:.5rem .8rem;border-left:3px solid #8aa4c7;background:#f8faff}dl{display:grid;grid-template-columns:minmax(8rem,20%) 1fr;gap:.3rem 1rem}dt{font-weight:700}dd{margin:0}details{margin:.5rem 0}a{overflow-wrap:anywhere}</style>
+<title>公开工厂可被提前调用，抢占资产 Join 的确定性部署地址</title><body>
+<article id="case" data-record-type="case" data-case-id="yield-m7" data-status="classified" data-legacy-id="yield-m7">
+<h1>公开工厂可被提前调用，抢占资产 Join 的确定性部署地址</h1>
+<p data-field="shortDescription" data-legacy-json="&quot;在 Yield M-07 中，正常资产接入由受 auth 保护的 `Wand.addAsset()` 完成“部署 Join → 授予协议存取权限 → 登记至 Ladle”，但底层 `JoinFactory.createJoin(asset)` 可以被任何人独立调用。第三方可提前通过同一官方工厂部署目标资产的 Join，占用其确定性的 CREATE2 地址；治理随后再次部署时发生地址冲突，整笔接入交易回滚，必要的授权和登记无法完成。公开部署子步骤因此能够阻塞完整业务流程；改用 CREATE 并在治理交易中采用新部署返回的 Join 地址，可消除这种提前占位造成的阻塞。&quot;">在 Yield M-07 中，正常资产接入由受 auth 保护的 <code>Wand.addAsset()</code> 完成“部署 Join → 授予协议存取权限 → 登记至 Ladle”，但底层 <code>JoinFactory.createJoin(asset)</code> 可以被任何人独立调用。第三方可提前通过同一官方工厂部署目标资产的 Join，占用其确定性的 CREATE2 地址；治理随后再次部署时发生地址冲突，整笔接入交易回滚，必要的授权和登记无法完成。公开部署子步骤因此能够阻塞完整业务流程；改用 CREATE 并在治理交易中采用新部署返回的 Join 地址，可消除这种提前占位造成的阻塞。</p>
+<section data-record-type="background" data-field="background"><h2>背景</h2><div data-field="background" data-legacy-json="[&quot;Yield 是固定期限借贷协议，Join 合约承担一种底层资产的存取操作。治理通过 Wand.addAsset(assetId, asset) 接入资产：先登记至 Cauldron，再由 JoinFactory 部署 Join，授予 Ladle 存取权限，最后在 Ladle 登记该 Join 地址。Wand.addAsset() 带有 auth 限制，普通用户不能直接执行这项资产接入操作。&quot;,&quot;JoinFactory 的 createJoin() 使用 CREATE2。部署地址由该工厂地址、以 asset 生成的 salt 和 Join 初始化字节码共同决定；在同一个工厂下，同一 asset 会得到同一个地址。工厂在部署后将新 Join 的 ROOT 权限交给本次调用者。正常路径中，调用者是 Wand，它随后完成协议所需的授权及登记。&quot;]"><ul><li><span data-field="background" data-legacy-json="&quot;Yield 是固定期限借贷协议，Join 合约承担一种底层资产的存取操作。治理通过 Wand.addAsset(assetId, asset) 接入资产：先登记至 Cauldron，再由 JoinFactory 部署 Join，授予 Ladle 存取权限，最后在 Ladle 登记该 Join 地址。Wand.addAsset() 带有 auth 限制，普通用户不能直接执行这项资产接入操作。&quot;">Yield 是固定期限借贷协议，Join 合约承担一种底层资产的存取操作。治理通过 Wand.addAsset(assetId, asset) 接入资产：先登记至 Cauldron，再由 JoinFactory 部署 Join，授予 Ladle 存取权限，最后在 Ladle 登记该 Join 地址。Wand.addAsset() 带有 auth 限制，普通用户不能直接执行这项资产接入操作。</span></li><li><span data-field="background" data-legacy-json="&quot;JoinFactory 的 createJoin() 使用 CREATE2。部署地址由该工厂地址、以 asset 生成的 salt 和 Join 初始化字节码共同决定；在同一个工厂下，同一 asset 会得到同一个地址。工厂在部署后将新 Join 的 ROOT 权限交给本次调用者。正常路径中，调用者是 Wand，它随后完成协议所需的授权及登记。&quot;">JoinFactory 的 createJoin() 使用 CREATE2。部署地址由该工厂地址、以 asset 生成的 salt 和 Join 初始化字节码共同决定；在同一个工厂下，同一 asset 会得到同一个地址。工厂在部署后将新 Join 的 ROOT 权限交给本次调用者。正常路径中，调用者是 Wand，它随后完成协议所需的授权及登记。</span></li></ul></div></section>
+<section data-record-type="roles" data-field="roles"><h2>角色</h2><div data-field="roles" data-legacy-json="[{&quot;actor&quot;:&quot;治理地址&quot;,&quot;role&quot;:&quot;获准调用 Wand.addAsset()，决定资产接入及对应 Join 的协议授权。&quot;},{&quot;actor&quot;:&quot;Wand&quot;,&quot;role&quot;:&quot;把部署、授权和协议登记组成同一笔治理操作，并作为 JoinFactory 的直接调用者。&quot;},{&quot;actor&quot;:&quot;JoinFactory&quot;,&quot;role&quot;:&quot;为 asset 部署 Join，并将该新合约的 ROOT 角色交给调用者。&quot;},{&quot;actor&quot;:&quot;普通第三方&quot;,&quot;role&quot;:&quot;无权执行治理资产接入，但可以直接调用没有调用者限制的 createJoin()。&quot;}]"><ul><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;治理地址&quot;,&quot;role&quot;:&quot;获准调用 Wand.addAsset()，决定资产接入及对应 Join 的协议授权。&quot;}"><dt>治理地址</dt><dd>获准调用 Wand.addAsset()，决定资产接入及对应 Join 的协议授权。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;Wand&quot;,&quot;role&quot;:&quot;把部署、授权和协议登记组成同一笔治理操作，并作为 JoinFactory 的直接调用者。&quot;}"><dt>Wand</dt><dd>把部署、授权和协议登记组成同一笔治理操作，并作为 JoinFactory 的直接调用者。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;JoinFactory&quot;,&quot;role&quot;:&quot;为 asset 部署 Join，并将该新合约的 ROOT 角色交给调用者。&quot;}"><dt>JoinFactory</dt><dd>为 asset 部署 Join，并将该新合约的 ROOT 角色交给调用者。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;普通第三方&quot;,&quot;role&quot;:&quot;无权执行治理资产接入，但可以直接调用没有调用者限制的 createJoin()。&quot;}"><dt>普通第三方</dt><dd>无权执行治理资产接入，但可以直接调用没有调用者限制的 createJoin()。</dd></dl></li></ul></div></section>
+<section data-record-type="description" data-field="description"><h2>问题说明</h2><div data-field="description" data-legacy-json="[&quot;攻击者不必经过受 auth 保护的 Wand，而是直接调用协议所用 JoinFactory.createJoin(asset)。函数没有限制调用者，仍按相同的 asset salt 部署 Join。因为实际部署者依旧是同一个官方工厂，先后两次调用所计算的 CREATE2 地址相同，与外部调用者是否相同无关。&quot;,&quot;攻击者可以在资产尚未接入时提前部署，也可以看到治理 addAsset() 交易后抢先调用。抢先部署成功后，目标地址已有合约代码；治理随后尝试 new Join{salt: ...}() 时发生部署地址冲突，导致整个 addAsset() 交易回滚，后续授权和 Ladle 登记也不会完成。&quot;,&quot;原始报告将本例列为 Medium，项目方确认了资产接入治理操作会受到阻塞。攻击者获得的是自己先部署的那个 Join 的 ROOT；该 Join 尚未完成协议授权和 Ladle 登记。这次攻击阻止新增资产的治理接入流程，协议现有 Join 的权限和登记状态保持原状。&quot;]"><ul><li><span data-field="description" data-legacy-json="&quot;攻击者不必经过受 auth 保护的 Wand，而是直接调用协议所用 JoinFactory.createJoin(asset)。函数没有限制调用者，仍按相同的 asset salt 部署 Join。因为实际部署者依旧是同一个官方工厂，先后两次调用所计算的 CREATE2 地址相同，与外部调用者是否相同无关。&quot;">攻击者不必经过受 auth 保护的 Wand，而是直接调用协议所用 JoinFactory.createJoin(asset)。函数没有限制调用者，仍按相同的 asset salt 部署 Join。因为实际部署者依旧是同一个官方工厂，先后两次调用所计算的 CREATE2 地址相同，与外部调用者是否相同无关。</span></li><li><span data-field="description" data-legacy-json="&quot;攻击者可以在资产尚未接入时提前部署，也可以看到治理 addAsset() 交易后抢先调用。抢先部署成功后，目标地址已有合约代码；治理随后尝试 new Join{salt: ...}() 时发生部署地址冲突，导致整个 addAsset() 交易回滚，后续授权和 Ladle 登记也不会完成。&quot;">攻击者可以在资产尚未接入时提前部署，也可以看到治理 addAsset() 交易后抢先调用。抢先部署成功后，目标地址已有合约代码；治理随后尝试 new Join{salt: ...}() 时发生部署地址冲突，导致整个 addAsset() 交易回滚，后续授权和 Ladle 登记也不会完成。</span></li><li><span data-field="description" data-legacy-json="&quot;原始报告将本例列为 Medium，项目方确认了资产接入治理操作会受到阻塞。攻击者获得的是自己先部署的那个 Join 的 ROOT；该 Join 尚未完成协议授权和 Ladle 登记。这次攻击阻止新增资产的治理接入流程，协议现有 Join 的权限和登记状态保持原状。&quot;">原始报告将本例列为 Medium，项目方确认了资产接入治理操作会受到阻塞。攻击者获得的是自己先部署的那个 Join 的 ROOT；该 Join 尚未完成协议授权和 Ladle 登记。这次攻击阻止新增资产的治理接入流程，协议现有 Join 的权限和登记状态保持原状。</span></li></ul></div></section>
+<section data-record-type="steps" data-field="steps"><h2>触发步骤</h2><div data-field="steps" data-legacy-json="[&quot;官方 JoinFactory 已部署，目标 asset 的 Join 尚未由该工厂创建，治理准备调用 Wand.addAsset() 接入它。&quot;,&quot;普通第三方先调用官方 JoinFactory.createJoin(asset)，成功在该工厂和 asset 对应的确定性地址部署 Join，并获得这个新 Join 的 ROOT。&quot;,&quot;治理交易进入 Wand.addAsset()，调用同一工厂的 createJoin(asset)，再次使用相同的 salt 和初始化字节码。&quot;,&quot;CREATE2 因目标地址已经存在合约而失败，addAsset() 整笔回滚，资产接入无法通过当前部署路径完成。&quot;]"><ol><li><span data-field="steps" data-legacy-json="&quot;官方 JoinFactory 已部署，目标 asset 的 Join 尚未由该工厂创建，治理准备调用 Wand.addAsset() 接入它。&quot;">官方 JoinFactory 已部署，目标 asset 的 Join 尚未由该工厂创建，治理准备调用 Wand.addAsset() 接入它。</span></li><li><span data-field="steps" data-legacy-json="&quot;普通第三方先调用官方 JoinFactory.createJoin(asset)，成功在该工厂和 asset 对应的确定性地址部署 Join，并获得这个新 Join 的 ROOT。&quot;">普通第三方先调用官方 JoinFactory.createJoin(asset)，成功在该工厂和 asset 对应的确定性地址部署 Join，并获得这个新 Join 的 ROOT。</span></li><li><span data-field="steps" data-legacy-json="&quot;治理交易进入 Wand.addAsset()，调用同一工厂的 createJoin(asset)，再次使用相同的 salt 和初始化字节码。&quot;">治理交易进入 Wand.addAsset()，调用同一工厂的 createJoin(asset)，再次使用相同的 salt 和初始化字节码。</span></li><li><span data-field="steps" data-legacy-json="&quot;CREATE2 因目标地址已经存在合约而失败，addAsset() 整笔回滚，资产接入无法通过当前部署路径完成。&quot;">CREATE2 因目标地址已经存在合约而失败，addAsset() 整笔回滚，资产接入无法通过当前部署路径完成。</span></li></ol></div></section>
+<section data-record-type="fix" data-field="fix"><h2>修复与边界</h2><div data-field="fix" data-legacy-json="[&quot;采用项目方提出的方案，将 createJoin() 中的 CREATE2 改为普通 CREATE，即使用 new Join()。同一工厂的每次部署会使用不同 nonce，因此第三方提前创建某个 asset 的 Join，不再占用治理稍后创建该 asset 的唯一地址。&quot;,&quot;同步调整依赖确定性地址的 calculateJoinAddress() 和 getJoin() 查询机制，改用成功部署返回值、事件或协议登记地址。Wand 继续在同一交易中完成授权与 Ladle 登记，协议使用治理登记的 Join，不能直接采用第三方自行创建且控制权限的 Join。&quot;]"><ul><li><span data-field="fix" data-legacy-json="&quot;采用项目方提出的方案，将 createJoin() 中的 CREATE2 改为普通 CREATE，即使用 new Join()。同一工厂的每次部署会使用不同 nonce，因此第三方提前创建某个 asset 的 Join，不再占用治理稍后创建该 asset 的唯一地址。&quot;">采用项目方提出的方案，将 createJoin() 中的 CREATE2 改为普通 CREATE，即使用 new Join()。同一工厂的每次部署会使用不同 nonce，因此第三方提前创建某个 asset 的 Join，不再占用治理稍后创建该 asset 的唯一地址。</span></li><li><span data-field="fix" data-legacy-json="&quot;同步调整依赖确定性地址的 calculateJoinAddress() 和 getJoin() 查询机制，改用成功部署返回值、事件或协议登记地址。Wand 继续在同一交易中完成授权与 Ladle 登记，协议使用治理登记的 Join，不能直接采用第三方自行创建且控制权限的 Join。&quot;">同步调整依赖确定性地址的 calculateJoinAddress() 和 getJoin() 查询机制，改用成功部署返回值、事件或协议登记地址。Wand 继续在同一交易中完成授权与 Ladle 登记，协议使用治理登记的 Join，不能直接采用第三方自行创建且控制权限的 Join。</span></li></ul></div></section>
+<section data-record-type="classification" data-status="classified" data-pattern-ids="[&quot;public-substep-workflow-bypass&quot;,&quot;unauthorized-asset-disposition&quot;]">
+<h2>分类与排除理由</h2>
+<div data-field="summary" data-legacy-json="&quot;在 Yield M-07 中，正常资产接入由受 auth 保护的 Wand.addAsset() 完成“部署 Join → 授予协议存取权限 → 登记至 Ladle”，但底层 JoinFactory.createJoin(asset) 可以被任何人独立调用。第三方可提前通过同一官方工厂部署目标资产的 Join，占用其确定性的 CREATE2 地址；治理随后再次部署时发生地址冲突，整笔接入交易回滚，必要的授权和登记无法完成。公开部署子步骤因此能够阻塞完整业务流程；改用 CREATE 并在治理交易中采用新部署返回的 Join 地址，可消除这种提前占位造成的阻塞。&quot;"><h3>案例总结</h3><p>在 Yield M-07 中，正常资产接入由受 auth 保护的 Wand.addAsset() 完成“部署 Join → 授予协议存取权限 → 登记至 Ladle”，但底层 JoinFactory.createJoin(asset) 可以被任何人独立调用。第三方可提前通过同一官方工厂部署目标资产的 Join，占用其确定性的 CREATE2 地址；治理随后再次部署时发生地址冲突，整笔接入交易回滚，必要的授权和登记无法完成。公开部署子步骤因此能够阻塞完整业务流程；改用 CREATE 并在治理交易中采用新部署返回的 Join 地址，可消除这种提前占位造成的阻塞。</p></div>
+<div data-field="reason" data-legacy-json="&quot;提前执行公开部署子步骤占用确定性地址，阻塞正常资产接入所需的后续授权与登记；第三方并未完成受治理授权保护的资产注册。\n\n新增GT控制他人LP的资金来源和接收者，归未经授权的资产处置；保留M-07的公开子步骤绕过标签，两条GT不合并。&quot;"><h3>纳入或排除理由</h3><p>提前执行公开部署子步骤占用确定性地址，阻塞正常资产接入所需的后续授权与登记；第三方并未完成受治理授权保护的资产注册。
+
+新增GT控制他人LP的资金来源和接收者，归未经授权的资产处置；保留M-07的公开子步骤绕过标签，两条GT不合并。</p></div>
+
+<div data-record-type="pattern-summary" data-pattern-id="public-substep-workflow-bypass" data-legacy-json="&quot;在 Yield M-07 中，正常资产接入由受 auth 保护的 `Wand.addAsset()` 完成“部署 Join → 授予协议存取权限 → 登记至 Ladle”，但底层 `JoinFactory.createJoin(asset)` 可以被任何人独立调用。第三方可提前通过同一官方工厂部署目标资产的 Join，占用其确定性的 CREATE2 地址；治理随后再次部署时发生地址冲突，整笔接入交易回滚，必要的授权和登记无法完成。公开部署子步骤因此能够阻塞完整业务流程；改用 CREATE 并在治理交易中采用新部署返回的 Join 地址，可消除这种提前占位造成的阻塞。&quot;"><h3>Public Substep Workflow Bypass</h3><p>在 Yield M-07 中，正常资产接入由受 auth 保护的 `Wand.addAsset()` 完成“部署 Join → 授予协议存取权限 → 登记至 Ladle”，但底层 `JoinFactory.createJoin(asset)` 可以被任何人独立调用。第三方可提前通过同一官方工厂部署目标资产的 Join，占用其确定性的 CREATE2 地址；治理随后再次部署时发生地址冲突，整笔接入交易回滚，必要的授权和登记无法完成。公开部署子步骤因此能够阻塞完整业务流程；改用 CREATE 并在治理交易中采用新部署返回的 Join 地址，可消除这种提前占位造成的阻塞。</p></div><div data-record-type="pattern-summary" data-pattern-id="unauthorized-asset-disposition" data-legacy-json="&quot;AC-ROUTER-ALLOWANCE-01：PoolRouter的ROUTE允许任意batch调用者以Router身份向登记Pool提交任意calldata。由于Pool同时是LP ERC20，第三方可调用transferFrom(victim, attacker, amount)，消费victim授给Router的现存LP额度。正常_transferToPool只从外层msg.sender转入，故该路径越过用户仅授权Router处理自身资产的边界。保留受害者LP余额、对准确Router的剩余额度、登记Pool及成功转账条件；未核实历史利用或损失。&quot;"><h3>未经授权的资产处置</h3><p>AC-ROUTER-ALLOWANCE-01：PoolRouter的ROUTE允许任意batch调用者以Router身份向登记Pool提交任意calldata。由于Pool同时是LP ERC20，第三方可调用transferFrom(victim, attacker, amount)，消费victim授给Router的现存LP额度。正常_transferToPool只从外层msg.sender转入，故该路径越过用户仅授权Router处理自身资产的边界。保留受害者LP余额、对准确Router的剩余额度、登记Pool及成功转账条件；未核实历史利用或损失。</p></div></section>
+<section data-record-type="detail-field" data-field="fixCode"><h2>修复代码</h2><pre data-field="fixCode" data-legacy-json="&quot;function createJoin(address asset) external override returns (address) {\n  _nextAsset = asset;\n  Join join = new Join();\n  _nextAsset = address(0);\n\n  join.grantRole(join.ROOT(), msg.sender);\n  join.renounceRole(join.ROOT(), address(this));\n\n  emit JoinCreated(asset, address(join));\n  return address(join);\n}&quot;"><code>function createJoin(address asset) external override returns (address) {
+  _nextAsset = asset;
+  Join join = new Join();
+  _nextAsset = address(0);
+
+  join.grantRole(join.ROOT(), msg.sender);
+  join.renounceRole(join.ROOT(), address(this));
+
+  emit JoinCreated(asset, address(join));
+  return address(join);
+}</code></pre></section>
+<details data-record-type="confirmation" data-legacy-json="{&quot;basis&quot;:&quot;user-decision&quot;,&quot;date&quot;:&quot;2026-11-05&quot;,&quot;repair&quot;:&quot;采用项目方方案：改用 CREATE&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;mechanism&quot;:&quot;在 Yield M-07 中，正常资产接入由受 auth 保护的 Wand.addAsset() 完成“部署 Join → 授予协议存取权限 → 登记至 Ladle”，但底层 JoinFactory.createJoin(asset) 可以被任何人独立调用。第三方可提前通过同一官方工厂部署目标资产的 Join，占用其确定性的 CREATE2 地址；治理随后再次部署时发生地址冲突，整笔接入交易回滚，必要的授权和登记无法完成。公开部署子步骤因此能够阻塞完整业务流程；改用 CREATE 并在治理交易中采用新部署返回的 Join 地址，可消除这种提前占位造成的阻塞。&quot;,&quot;reason&quot;:&quot;提前执行公开部署子步骤占用确定性地址，阻塞正常资产接入所需的后续授权与登记；第三方并未完成受治理授权保护的资产注册。\n\n新增GT控制他人LP的资金来源和接收者，归未经授权的资产处置；保留M-07的公开子步骤绕过标签，两条GT不合并。&quot;,&quot;scope&quot;:&quot;加入 GT，完成分类，TP/FP/FN 的标记。\n新增GT控制他人LP的资金来源和接收者，归未经授权的资产处置；保留M-07的公开子步骤绕过标签，两条GT不合并。&quot;}"><summary>确认记录</summary><div data-field="confirmation" data-legacy-json="{&quot;basis&quot;:&quot;user-decision&quot;,&quot;date&quot;:&quot;2026-11-05&quot;,&quot;repair&quot;:&quot;采用项目方方案：改用 CREATE&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;mechanism&quot;:&quot;在 Yield M-07 中，正常资产接入由受 auth 保护的 Wand.addAsset() 完成“部署 Join → 授予协议存取权限 → 登记至 Ladle”，但底层 JoinFactory.createJoin(asset) 可以被任何人独立调用。第三方可提前通过同一官方工厂部署目标资产的 Join，占用其确定性的 CREATE2 地址；治理随后再次部署时发生地址冲突，整笔接入交易回滚，必要的授权和登记无法完成。公开部署子步骤因此能够阻塞完整业务流程；改用 CREATE 并在治理交易中采用新部署返回的 Join 地址，可消除这种提前占位造成的阻塞。&quot;,&quot;reason&quot;:&quot;提前执行公开部署子步骤占用确定性地址，阻塞正常资产接入所需的后续授权与登记；第三方并未完成受治理授权保护的资产注册。\n\n新增GT控制他人LP的资金来源和接收者，归未经授权的资产处置；保留M-07的公开子步骤绕过标签，两条GT不合并。&quot;,&quot;scope&quot;:&quot;加入 GT，完成分类，TP/FP/FN 的标记。\n新增GT控制他人LP的资金来源和接收者，归未经授权的资产处置；保留M-07的公开子步骤绕过标签，两条GT不合并。&quot;}"><div data-key="basis"><strong>basis</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;user-decision&quot;}">user-decision</span></div><div data-key="date"><strong>date</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;2026-11-05&quot;}">2026-11-05</span></div><div data-key="repair"><strong>repair</strong><span data-field="confirmation" data-legacy-json="&quot;采用项目方方案：改用 CREATE&quot;">采用项目方方案：改用 CREATE</span></div><div data-key="classification"><strong>classification</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;classified&quot;}">classified</span></div></div></details>
+<section data-record-type="primary-sources" data-legacy-json="[{&quot;label&quot;:&quot;Code4rena 原始审计报告 · M-07&quot;,&quot;url&quot;:&quot;https://code4rena.com/reports/2021-05-yield#m-07-possible-dos-attack-when-creating-joins-in-wand&quot;,&quot;detail&quot;:&quot;原报告描述 createJoin 预先部署和对新增资产治理交易的抢跑拒绝服务，评级为 Medium。&quot;},{&quot;label&quot;:&quot;原始 Finding · Issue #70&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-05-yield-findings/issues/70&quot;,&quot;detail&quot;:&quot;普通用户可以先调用同一工厂，导致 Wand 无法再部署同一资产的 Join。&quot;},{&quot;label&quot;:&quot;项目方反馈与 CREATE 修复方案&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-05-yield-findings/issues/70#issuecomment-854503335&quot;,&quot;detail&quot;:&quot;项目方确认治理操作回滚的影响，并提出改用 CREATE。&quot;},{&quot;label&quot;:&quot;审计版本 JoinFactory.sol&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-05-yield/blob/e4c8491cd7bfa5dc1b59eb1b257161cd5bf8c6b0/contracts/JoinFactory.sol#L36-L75&quot;,&quot;detail&quot;:&quot;地址计算包含工厂 address(this)，且公开 createJoin 使用 asset 生成的固定 salt。&quot;},{&quot;label&quot;:&quot;审计版本 Wand.sol&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-05-yield/blob/e4c8491cd7bfa5dc1b59eb1b257161cd5bf8c6b0/contracts/Wand.sol#L46-L61&quot;,&quot;detail&quot;:&quot;addAsset 的完整治理路径：部署、授权和登记。&quot;},{&quot;label&quot;:&quot;EIP-1014 · CREATE2 语义&quot;,&quot;url&quot;:&quot;https://eips.ethereum.org/EIPS/eip-1014&quot;,&quot;detail&quot;:&quot;CREATE2 地址包含部署者地址，且目标已有代码时合约创建失败。&quot;}]"><h2>主要来源</h2><ul><li data-legacy-json="{&quot;label&quot;:&quot;Code4rena 原始审计报告 · M-07&quot;,&quot;url&quot;:&quot;https://code4rena.com/reports/2021-05-yield#m-07-possible-dos-attack-when-creating-joins-in-wand&quot;,&quot;detail&quot;:&quot;原报告描述 createJoin 预先部署和对新增资产治理交易的抢跑拒绝服务，评级为 Medium。&quot;}"><a href="https://code4rena.com/reports/2021-05-yield#m-07-possible-dos-attack-when-creating-joins-in-wand">Code4rena 原始审计报告 · M-07</a><p>原报告描述 createJoin 预先部署和对新增资产治理交易的抢跑拒绝服务，评级为 Medium。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;原始 Finding · Issue #70&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-05-yield-findings/issues/70&quot;,&quot;detail&quot;:&quot;普通用户可以先调用同一工厂，导致 Wand 无法再部署同一资产的 Join。&quot;}"><a href="https://github.com/code-423n4/2021-05-yield-findings/issues/70">原始 Finding · Issue #70</a><p>普通用户可以先调用同一工厂，导致 Wand 无法再部署同一资产的 Join。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;项目方反馈与 CREATE 修复方案&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-05-yield-findings/issues/70#issuecomment-854503335&quot;,&quot;detail&quot;:&quot;项目方确认治理操作回滚的影响，并提出改用 CREATE。&quot;}"><a href="https://github.com/code-423n4/2021-05-yield-findings/issues/70#issuecomment-854503335">项目方反馈与 CREATE 修复方案</a><p>项目方确认治理操作回滚的影响，并提出改用 CREATE。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;审计版本 JoinFactory.sol&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-05-yield/blob/e4c8491cd7bfa5dc1b59eb1b257161cd5bf8c6b0/contracts/JoinFactory.sol#L36-L75&quot;,&quot;detail&quot;:&quot;地址计算包含工厂 address(this)，且公开 createJoin 使用 asset 生成的固定 salt。&quot;}"><a href="https://github.com/code-423n4/2021-05-yield/blob/e4c8491cd7bfa5dc1b59eb1b257161cd5bf8c6b0/contracts/JoinFactory.sol#L36-L75">审计版本 JoinFactory.sol</a><p>地址计算包含工厂 address(this)，且公开 createJoin 使用 asset 生成的固定 salt。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;审计版本 Wand.sol&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-05-yield/blob/e4c8491cd7bfa5dc1b59eb1b257161cd5bf8c6b0/contracts/Wand.sol#L46-L61&quot;,&quot;detail&quot;:&quot;addAsset 的完整治理路径：部署、授权和登记。&quot;}"><a href="https://github.com/code-423n4/2021-05-yield/blob/e4c8491cd7bfa5dc1b59eb1b257161cd5bf8c6b0/contracts/Wand.sol#L46-L61">审计版本 Wand.sol</a><p>addAsset 的完整治理路径：部署、授权和登记。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;EIP-1014 · CREATE2 语义&quot;,&quot;url&quot;:&quot;https://eips.ethereum.org/EIPS/eip-1014&quot;,&quot;detail&quot;:&quot;CREATE2 地址包含部署者地址，且目标已有代码时合约创建失败。&quot;}"><a href="https://eips.ethereum.org/EIPS/eip-1014">EIP-1014 · CREATE2 语义</a><p>CREATE2 地址包含部署者地址，且目标已有代码时合约创建失败。</p></li></ul></section>
+<section data-record-type="source-snippets"><h2>登记源码片段与逐行注释</h2>
+<article id="snippet-0" data-record-type="snippet" data-snippet-index="0" data-source-file="JoinFactory.sol" data-start="2125" data-end="2136" data-legacy-json="{&quot;file&quot;:&quot;JoinFactory.sol&quot;,&quot;contract&quot;:&quot;JoinFactory&quot;,&quot;start&quot;:2125,&quot;end&quot;:2136,&quot;notes&quot;:[{&quot;from&quot;:2125,&quot;title&quot;:&quot;直接公开工厂部署入口&quot;,&quot;text&quot;:&quot;函数没有调用者限制，普通第三方无需经过受 auth 保护的 Wand 就能触发同一个工厂的部署。&quot;,&quot;contains&quot;:&quot;function createJoin&quot;},{&quot;from&quot;:2127,&quot;title&quot;:&quot;关键位置：相同 asset 占用相同地址&quot;,&quot;text&quot;:&quot;salt 只由 asset 产生；在同一工厂和相同 Join 初始化字节码下，CREATE2 地址固定。先成功部署的调用会阻止后续同样的创建。&quot;,&quot;contains&quot;:&quot;new Join{salt:&quot;},{&quot;from&quot;:2130,&quot;to&quot;:2131,&quot;title&quot;:&quot;部署权限归本次调用者&quot;,&quot;text&quot;:&quot;新 Join 的 ROOT 交给 msg.sender，工厂放弃自身 ROOT；提前部署时权限属于攻击者，并不会自动完成协议授权及登记。&quot;,&quot;contains&quot;:&quot;join.grantRole(join.ROOT(), msg.sender)&quot;}]}"><h3>JoinFactory.sol:2125–2136</h3>
+<a href="../buggy/JoinFactory.sol#L2125">打开登记源码行 2125–2136</a>
+<span class="source-line" id="snippet-0-L2125"><span class="line-no">2125</span>  function createJoin(address asset) external override returns (address) {</span>
+<span class="source-line" id="snippet-0-L2126"><span class="line-no">2126</span>    _nextAsset = asset;</span>
+<span class="source-line" id="snippet-0-L2127"><span class="line-no">2127</span>    Join join = new Join{salt: keccak256(abi.encodePacked(asset))}();</span>
+<span class="source-line" id="snippet-0-L2128"><span class="line-no">2128</span>    _nextAsset = address(0);</span>
+<span class="source-line" id="snippet-0-L2129"><span class="line-no">2129</span></span>
+<span class="source-line" id="snippet-0-L2130"><span class="line-no">2130</span>    join.grantRole(join.ROOT(), msg.sender);</span>
+<span class="source-line" id="snippet-0-L2131"><span class="line-no">2131</span>    join.renounceRole(join.ROOT(), address(this));</span>
+<span class="source-line" id="snippet-0-L2132"><span class="line-no">2132</span>    </span>
+<span class="source-line" id="snippet-0-L2133"><span class="line-no">2133</span>    emit JoinCreated(asset, address(join));</span>
+<span class="source-line" id="snippet-0-L2134"><span class="line-no">2134</span></span>
+<span class="source-line" id="snippet-0-L2135"><span class="line-no">2135</span>    return address(join);</span>
+<span class="source-line" id="snippet-0-L2136"><span class="line-no">2136</span>  }</span>
+<aside data-record-type="snippet-note" data-from="2125" data-to="None" data-contains="function createJoin" data-legacy-json="{&quot;from&quot;:2125,&quot;title&quot;:&quot;直接公开工厂部署入口&quot;,&quot;text&quot;:&quot;函数没有调用者限制，普通第三方无需经过受 auth 保护的 Wand 就能触发同一个工厂的部署。&quot;,&quot;contains&quot;:&quot;function createJoin&quot;}"><a href="#snippet-0-L2125">行 2125–2125</a> <strong>直接公开工厂部署入口</strong><p>函数没有调用者限制，普通第三方无需经过受 auth 保护的 Wand 就能触发同一个工厂的部署。</p></aside>
+<aside data-record-type="snippet-note" data-from="2127" data-to="None" data-contains="new Join{salt:" data-legacy-json="{&quot;from&quot;:2127,&quot;title&quot;:&quot;关键位置：相同 asset 占用相同地址&quot;,&quot;text&quot;:&quot;salt 只由 asset 产生；在同一工厂和相同 Join 初始化字节码下，CREATE2 地址固定。先成功部署的调用会阻止后续同样的创建。&quot;,&quot;contains&quot;:&quot;new Join{salt:&quot;}"><a href="#snippet-0-L2127">行 2127–2127</a> <strong>关键位置：相同 asset 占用相同地址</strong><p>salt 只由 asset 产生；在同一工厂和相同 Join 初始化字节码下，CREATE2 地址固定。先成功部署的调用会阻止后续同样的创建。</p></aside>
+<aside data-record-type="snippet-note" data-from="2130" data-to="2131" data-contains="join.grantRole(join.ROOT(), msg.sender)" data-legacy-json="{&quot;from&quot;:2130,&quot;to&quot;:2131,&quot;title&quot;:&quot;部署权限归本次调用者&quot;,&quot;text&quot;:&quot;新 Join 的 ROOT 交给 msg.sender，工厂放弃自身 ROOT；提前部署时权限属于攻击者，并不会自动完成协议授权及登记。&quot;,&quot;contains&quot;:&quot;join.grantRole(join.ROOT(), msg.sender)&quot;}"><a href="#snippet-0-L2130">行 2130–2131</a> <strong>部署权限归本次调用者</strong><p>新 Join 的 ROOT 交给 msg.sender，工厂放弃自身 ROOT；提前部署时权限属于攻击者，并不会自动完成协议授权及登记。</p></aside>
+<!-- fixed-version:start -->
+<section id="fixed-version" data-record-type="detail-field" data-field="fixedVersion">
+<h2>修复代码来源</h2>
+<p>已核验修复</p>
+<p>版本身份：repository: https://github.com/yieldprotocol/vault-v2 · commit: f7fe0ca7e9794e42fe2259bce36675bd9359cf8c</p>
+<p>版本身份：package: @yield-protocol/utils-v2 · version: 2.2.10 · resolved_url: https://registry.yarnpkg.com/@yield-protocol/utils-v2/-/utils-v2-2.2.10.tgz#dcd89ad8fdb5d230205b46ade7ffa36eb8548c91 · sha1: dcd89ad8fdb5d230205b46ade7ffa36eb8548c91 · integrity: sha512-y1/f8vHlCcAHVKWuTwe3Sp6h7i7HN3EbRNVcyo9ri7m4N8aExJWy9iFi1zEIuRSQWz6mMsyi5b4aOmDt5TZ6ug== · sha256: 4b91aa33ecc3e30065d0cd25fc27032a2898970f8df09eb3e52ddc73526cff00</p>
+<p>版本身份：package: @yield-protocol/vault-interfaces · version: 2.0.36 · resolved_url: https://registry.yarnpkg.com/@yield-protocol/vault-interfaces/-/vault-interfaces-2.0.36.tgz#6f896257cee9eb5cd93071533059f58e05e32980 · sha1: 6f896257cee9eb5cd93071533059f58e05e32980 · integrity: sha512-vsKemfPBFE+IaMkcBzgWf1k73s0EccZNI7C7lrZLyKmlg8QxbKbr1TyeY7+Rx0Sbgoh9hgmtlbuSUDid1kGmIg== · sha256: 42209e9e7223281747d7bc0c32154ffa3de1fd6fec743d392a8e5b9554ce9a2e</p>
+<p>版本身份：package: erc3156 · version: 0.4.8 · resolved_url: https://registry.yarnpkg.com/erc3156/-/erc3156-0.4.8.tgz#981ae601399cecc59a4f854b5304ebf112b02376 · sha1: 981ae601399cecc59a4f854b5304ebf112b02376 · integrity: sha512-KzsDXNJY8ptG/IKzpwxY5edUAMVl/JQSC0pWhJzDE1JRDutarFoDWoLV0tZoU8asFmlldo7NDmT7Rzi3IacgDA== · sha256: 55451703d9d3a67c45b319c796f1f29cc84f88bc791c442437ea8243fdc76103</p>
+<p>版本身份：package: @yield-protocol/yieldspace-interfaces · version: 2.0.17 · resolved_url: https://registry.yarnpkg.com/@yield-protocol/yieldspace-interfaces/-/yieldspace-interfaces-2.0.17.tgz#69be5f01761c98c7b0d776710782e6225633c758 · sha1: 69be5f01761c98c7b0d776710782e6225633c758 · integrity: sha512-Y54fnKdFRv+3CMaYjWBMbQ79mJrGgkHJ3x8QYygwghh/D9S2/BDO7c0I9G5eu2u5XUxMz6lJXv2uuSYZ1Paw4w== · sha256: 8cf4287b1203cc711416f42c1117799049da722ffaa8a4018af566bafb4bc0f1</p>
+<ul><li><a href="../fixed/context/contracts/math/CastU256U128.sol">contracts/math/CastU256U128.sol</a> · SHA-256 <code>50ffe62615640cd7682522de8580017d50762c6d9674b63686be10767540a565</code></li><li><a href="../fixed/context/contracts/math/WMul.sol">contracts/math/WMul.sol</a> · SHA-256 <code>c9527d405fe2401c3f0b398ad2631c331543a02c23f1205d639220bcf0836c49</code></li><li><a href="../fixed/context/vault-v2/FYToken.sol">contracts/FYToken.sol</a> · SHA-256 <code>8d1decd2293932541f72fa38538e503fbc4746732d9f15c7c32a34a3fea92505</code></li><li><a href="../fixed/context/vault-v2/Wand.sol">contracts/Wand.sol</a> · SHA-256 <code>fa162f9485bd1f523d2aedc6344a13108ce5b4128d87d7ea700a94ab22683bc1</code></li><li><a href="../fixed/context/vault-v2/constants/Constants.sol">contracts/constants/Constants.sol</a> · SHA-256 <code>046794522147946f1081559531234d404b89a2aa6c39291d355d7a006890d4be</code></li><li><a href="../fixed/context/vault-v2/math/CastBytes32Bytes6.sol">contracts/math/CastBytes32Bytes6.sol</a> · SHA-256 <code>75118db88149c80bdb394f77fd5b172d544244a9cbec0153ac15e106adf2e012</code></li><li><a href="../fixed/context/vault-v2/math/CastU256U32.sol">contracts/math/CastU256U32.sol</a> · SHA-256 <code>cd2378d822c2f0134339c3166fdc27c514f4a956dba08db2769b88ff03671292</code></li><li><a href="../fixed/context/vault-v2/math/WDiv.sol">contracts/math/WDiv.sol</a> · SHA-256 <code>158d9bbfbbfdf3a6ddd246d30a175f2529e454b2c374dbe4434bf6888daefad5</code></li><li><a href="../fixed/context/yield/erc3156/contracts/interfaces/IERC3156FlashBorrower.sol">contracts/interfaces/IERC3156FlashBorrower.sol</a> · SHA-256 <code>dfbae973e1c05a93504b0fd063e3705f1371373e11d9e4d8164d2f617e5b6ca9</code></li><li><a href="../fixed/context/yield/erc3156/contracts/interfaces/IERC3156FlashLender.sol">contracts/interfaces/IERC3156FlashLender.sol</a> · SHA-256 <code>13be9f14d7ac2d30232b758e2fcc04aa50f819bb4f565df5719ebd7cb43b3eb2</code></li><li><a href="../fixed/context/yield/utils-v2/contracts/access/AccessControl.sol">contracts/access/AccessControl.sol</a> · SHA-256 <code>0c2c951bc842f52c884b0487565ba7803ccafdd98355d46c28def166aec54084</code></li><li><a href="../fixed/context/yield/utils-v2/contracts/token/AllTransferHelper.sol">contracts/token/AllTransferHelper.sol</a> · SHA-256 <code>c76308aed883110320880382af5f2c63a2a303b7ba79f0ab56ffb8b3584d342c</code></li><li><a href="../fixed/context/yield/utils-v2/contracts/token/ERC20.sol">contracts/token/ERC20.sol</a> · SHA-256 <code>ed3040d4c39ec608f9635a64b6c0e41ef443ed47e7c53da542f5b9df6c019c92</code></li><li><a href="../fixed/context/yield/utils-v2/contracts/token/ERC20Permit.sol">contracts/token/ERC20Permit.sol</a> · SHA-256 <code>e0e553b430da2d910bed59fa2adc61bee4303472d48e86c128456daa3b9aab63</code></li><li><a href="../fixed/context/yield/utils-v2/contracts/token/IERC20.sol">contracts/token/IERC20.sol</a> · SHA-256 <code>6a6334993308fc81934fb830185ec897eadb72954308ba106a307afe66eeb6e1</code></li><li><a href="../fixed/context/yield/utils-v2/contracts/token/IERC20Metadata.sol">contracts/token/IERC20Metadata.sol</a> · SHA-256 <code>d596708304b88075bcfa3eeb4215af96ce057cca5292a0ca5faf2f7246b2615d</code></li><li><a href="../fixed/context/yield/utils-v2/contracts/token/IERC2612.sol">contracts/token/IERC2612.sol</a> · SHA-256 <code>21151500e9b16b8fb38cf4d4080329eb2b0010e1ffd6c4599a5cad1bf5db1b4a</code></li><li><a href="../fixed/context/yield/utils-v2/contracts/token/SafeERC20Namer.sol">contracts/token/SafeERC20Namer.sol</a> · SHA-256 <code>5a44e5cd59633f2b5d9c3938b51f7760ad9ea7948f0ad05224620ba6fee640b8</code></li><li><a href="../fixed/context/yield/utils-v2/contracts/utils/AddressStringUtil.sol">contracts/utils/AddressStringUtil.sol</a> · SHA-256 <code>7f03907fcbc06a7f99bca4ae5ad5dcf3405dd929a4d7787ab8e0b6e6dab028b1</code></li><li><a href="../fixed/context/yield/utils-v2/contracts/utils/RevertMsgExtractor.sol">contracts/utils/RevertMsgExtractor.sol</a> · SHA-256 <code>51b1f3d9edbfb1a63f65b9ce76c7a355d03dcf6975b3f776aa9d01d7c6f6c45e</code></li><li><a href="../fixed/context/yield/vault-interfaces/DataTypes.sol">DataTypes.sol</a> · SHA-256 <code>354e52b8a30f7e438764732fa57bd2b9b1f018c97d7c5980427c068bcea3f89e</code></li><li><a href="../fixed/context/yield/vault-interfaces/ICauldronGov.sol">ICauldronGov.sol</a> · SHA-256 <code>aaf501a67000fbcf8c2b6350cc7faa34ba4164f834455cb0769dcef1a2f8544f</code></li><li><a href="../fixed/context/yield/vault-interfaces/IFYToken.sol">IFYToken.sol</a> · SHA-256 <code>0b9055854741f608f93efc7d85f620ec373e56ad9454e34a2940973a4e211601</code></li><li><a href="../fixed/context/yield/vault-interfaces/IJoin.sol">IJoin.sol</a> · SHA-256 <code>14372e598eb20fd1937a21d55d4c28019c18ee91a429e7f4bb3fae066840618d</code></li><li><a href="../fixed/context/yield/vault-interfaces/IJoinFactory.sol">IJoinFactory.sol</a> · SHA-256 <code>b770652bf9e20f96bb0899d5ddab65781994745a3d57d056d4af5471e89f73d2</code></li><li><a href="../fixed/context/yield/vault-interfaces/ILadleGov.sol">ILadleGov.sol</a> · SHA-256 <code>aed8566f16d88ae0c7212f0ffd132b8243936011bceca51bd154bdb7e7ed9456</code></li><li><a href="../fixed/context/yield/vault-interfaces/IMultiOracleGov.sol">IMultiOracleGov.sol</a> · SHA-256 <code>2be56a1ae8f38eda5a7af4ca073f8931c1d6fe7c85782435703acff3d5f50cf1</code></li><li><a href="../fixed/context/yield/vault-interfaces/IOracle.sol">IOracle.sol</a> · SHA-256 <code>8265f822b718ea6daace18289290b9a77459416351aeb21bf705d1ea95df59b4</code></li><li><a href="../fixed/context/yield/yieldspace-interfaces/IPoolFactory.sol">IPoolFactory.sol</a> · SHA-256 <code>cd2b2edbe7a7dc9d445e93dc3ed43d6fdce5092be5dbb43747af5273c91243f3</code></li><li><a href="../fixed/contracts/Join.sol">contracts/Join.sol</a> · SHA-256 <code>dcfeaf1f32f4d4023e731cd3198548307234982bf7bdfb5a14094859be4d8e77</code></li><li><a href="../fixed/contracts/JoinFactory.sol">contracts/JoinFactory.sol</a> · SHA-256 <code>36eb7fb72ccf69263603e3f9a5d3dbdffa399a2d3a0e16e7c50cf1df52bfac37</code></li></ul>
+<h3>来源</h3><ul><li><a href="https://github.com/yieldprotocol/vault-v2/pull/222">https://github.com/yieldprotocol/vault-v2/pull/222</a></li><li><a href="https://github.com/yieldprotocol/vault-v2/commit/f7fe0ca7e9794e42fe2259bce36675bd9359cf8c">https://github.com/yieldprotocol/vault-v2/commit/f7fe0ca7e9794e42fe2259bce36675bd9359cf8c</a></li><li><a href="https://github.com/yieldprotocol/vault-v2/blob/f7fe0ca7e9794e42fe2259bce36675bd9359cf8c/contracts/JoinFactory.sol">https://github.com/yieldprotocol/vault-v2/blob/f7fe0ca7e9794e42fe2259bce36675bd9359cf8c/contracts/JoinFactory.sol</a></li><li><a href="https://github.com/yieldprotocol/vault-v2/blob/f7fe0ca7e9794e42fe2259bce36675bd9359cf8c/contracts/Join.sol">https://github.com/yieldprotocol/vault-v2/blob/f7fe0ca7e9794e42fe2259bce36675bd9359cf8c/contracts/Join.sol</a></li><li><a href="https://github.com/yieldprotocol/vault-v2/blob/f7fe0ca7e9794e42fe2259bce36675bd9359cf8c/contracts/Wand.sol">https://github.com/yieldprotocol/vault-v2/blob/f7fe0ca7e9794e42fe2259bce36675bd9359cf8c/contracts/Wand.sol</a></li><li><a href="https://github.com/yieldprotocol/vault-v2/blob/f7fe0ca7e9794e42fe2259bce36675bd9359cf8c/contracts/math/CastU256U128.sol">https://github.com/yieldprotocol/vault-v2/blob/f7fe0ca7e9794e42fe2259bce36675bd9359cf8c/contracts/math/CastU256U128.sol</a></li><li><a href="https://registry.yarnpkg.com/@yield-protocol/utils-v2/-/utils-v2-2.2.10.tgz#dcd89ad8fdb5d230205b46ade7ffa36eb8548c91">https://registry.yarnpkg.com/@yield-protocol/utils-v2/-/utils-v2-2.2.10.tgz#dcd89ad8fdb5d230205b46ade7ffa36eb8548c91</a></li><li><a href="https://registry.yarnpkg.com/@yield-protocol/vault-interfaces/-/vault-interfaces-2.0.36.tgz#6f896257cee9eb5cd93071533059f58e05e32980">https://registry.yarnpkg.com/@yield-protocol/vault-interfaces/-/vault-interfaces-2.0.36.tgz#6f896257cee9eb5cd93071533059f58e05e32980</a></li><li><a href="https://registry.yarnpkg.com/erc3156/-/erc3156-0.4.8.tgz#981ae601399cecc59a4f854b5304ebf112b02376">https://registry.yarnpkg.com/erc3156/-/erc3156-0.4.8.tgz#981ae601399cecc59a4f854b5304ebf112b02376</a></li><li><a href="https://registry.yarnpkg.com/@yield-protocol/yieldspace-interfaces/-/yieldspace-interfaces-2.0.17.tgz#69be5f01761c98c7b0d776710782e6225633c758">https://registry.yarnpkg.com/@yield-protocol/yieldspace-interfaces/-/yieldspace-interfaces-2.0.17.tgz#69be5f01761c98c7b0d776710782e6225633c758</a></li></ul>
+</section><!-- fixed-version:end -->
+<!-- evaluation-reference:start -->
+<section id="evaluation-reference" data-record-type="evaluation-reference"><h2>Judge 漏洞参考</h2>
+<p>格式 v1 · 内容修订 4；agent 核验与人工复核分别记录。</p>
+<h3>M-07</h3>
+<p>受 `auth` 限制的 `Wand.addAsset()` 会调用 JoinFactory 创建 Join，再授予 Ladle 必要角色并登记地址；但 `JoinFactory.createJoin(asset)` 本身公开，使用以 asset 派生的 CREATE2 salt 部署 Join，并把新 Join 的 ROOT 角色授给直接调用者。第三方可在治理流程前调用同一工厂的 `createJoin(asset)`，占用该固定部署地址；之后 Wand 再以相同 asset 调用工厂时因 CREATE2 地址已存在而回滚，Cauldron 资产登记、Ladle 授权与 Join 登记整笔事务无法完成。攻击者取得的是未完成协议授权/登记的新 Join 的 ROOT；该路径阻塞新增资产接入，不等于取得既有 Join 或现有协议资产。</p>
+<p>核验状态：source_checked；核验者：Codex/reference_batch_3。</p>
+<p>inference / validity：治理资产接入应把 Join 创建、协议授权与 Ladle 登记作为完整受控流程；Wand 的 auth 修饰器和随后步骤支持此边界。</p>
+<p>unknown / exploitability：具体资产接入交易与工厂/资产部署状态需存在同一网络并满足尚未创建等前提；未声称攻击者控制或获利于已登记资产。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/JoinFactory.sol#L2125">buggy/JoinFactory.sol:2125–2136</a> createJoin(address)</p>
+<p>context：<a href="../buggy/JoinFactory.sol#L2097">buggy/JoinFactory.sol:2097–2106</a> _calculateJoinAddress(address)</p>
+<p>affected_operation：<a href="../buggy/JoinFactory.sol#L3559">buggy/JoinFactory.sol:3559–3574</a> addAsset(bytes6,address)</p>
+<p>E-code-1 · source：<a href="../buggy/JoinFactory.sol">冻结材料 2125–2136</a></p><pre><code>  function createJoin(address asset) external override returns (address) {
+    _nextAsset = asset;
+    Join join = new Join{salt: keccak256(abi.encodePacked(asset))}();
+    _nextAsset = address(0);
+
+    join.grantRole(join.ROOT(), msg.sender);
+    join.renounceRole(join.ROOT(), address(this));
+    
+    emit JoinCreated(asset, address(join));
+
+    return address(join);
+  }</code></pre>
+<p>E-code-2 · source：<a href="../buggy/JoinFactory.sol">冻结材料 3559–3574</a></p><pre><code>    function addAsset(
+        bytes6 assetId,
+        address asset
+    ) public auth {
+        // Add asset to cauldron, deploy new Join, and add it to the ladle
+        require (address(asset) != address(0), &quot;Asset required&quot;);
+        cauldron.addAsset(assetId, asset);
+        AccessControl join = AccessControl(joinFactory.createJoin(asset));  // We need the access control methods of Join
+        bytes4[] memory sigs = new bytes4[](2);
+        sigs[0] = JOIN;
+        sigs[1] = EXIT;
+        join.grantRoles(sigs, address(ladle));
+        join.grantRole(join.ROOT(), msg.sender);
+        // join.renounceRole(join.ROOT(), address(this));  // If Wand gives up ownership it can&#x27;t create fyToken
+        ladle.addJoin(assetId, address(join));
+    }</code></pre>
+<p>E-code-3 · source：<a href="../buggy/JoinFactory.sol">冻结材料 2097–2106</a></p><pre><code>  function _calculateJoinAddress(address asset)
+    private view returns (address calculatedAddress)
+  {
+    calculatedAddress = address(uint160(uint256(keccak256(abi.encodePacked(
+      bytes1(0xff),
+      address(this),
+      keccak256(abi.encodePacked(asset)),
+      JOIN_BYTECODE_HASH
+    )))));
+  }</code></pre>
+<p>E-analysis · secondary：<a href="../description/assets/evaluation-reference/r1/analysis-1.txt">冻结材料 5–5</a></p><pre><code>JoinFactory 的 createJoin() 使用 CREATE2。部署地址由该工厂地址、以 asset 生成的 salt 和 Join 初始化字节码共同决定；在同一个工厂下，同一 asset 会得到同一个地址。</code></pre>
+</details>
+<h3>AC-ROUTER-ALLOWANCE-01</h3>
+<p>PoolRouter.batch()的ROUTE分支允许任意调用者为工厂登记的Pool提供未经选择器或参数约束的calldata，并由PoolRouter执行普通call。Pool本身继承ERC20并代表LP代币；若某LP持有人已向该PoolRouter授予仍有效的LP allowance，第三方可编码Pool.transferFrom(持有人, 第三方, 数量)。下游ERC20正确地把msg.sender识别为PoolRouter并消费持有人授给Router的额度，却没有绑定外层batch调用者，因而将受害者LP转给第三方。正常_transferToPool路径只从当前msg.sender转入，说明用户授予Router的是为自身路由资产的能力，不是授权任意batch调用者选择资金来源和接收者。成立需目标为登记Pool、受害者具有足够LP余额及对准确Router的剩余额度；未核实历史利用或损失。</p>
+<p>核验状态：human_reviewed；核验者：user。</p>
+<p>inference / validity：用户明确接受如下授权链为GT：Alice仅授权Router使用自己的LP，Bob却能指挥同一Router执行transferFrom(Alice, Bob, amount)。底层allowance检查按ERC20语义正确执行；失效点位于Router未把外层调用者与transferFrom的src、dst绑定。公开路由和任意calldata本身不是充分条件，能够借受托Router处分他人LP才是本条授权越界。</p>
+<p>inference / exploitability：攻击者选择factory.getPool(base, fyToken)返回的非零Pool，并把poolcall编码为该Pool的transferFrom(victim, attacker, wad)。普通call使Pool内msg.sender为PoolRouter；只要victim对该Router的allowance不少于wad（或为MAX）、LP余额不少于wad，转账即可完成。无需Router自身持有LP，不依赖插入受害者原子交易，也不要求绕过Pool owner。</p>
+<p>inference / validity：正常_transferToPool明确允许pool LP作为token，但固定以外层msg.sender为资金来源；_forwardPermit也把签名owner固定为外层msg.sender。这些同合约路径支持“调用者可路由自己的资产”这一边界。ROUTE允许嵌入另一名src并把dst指向攻击者，绕开了该调用者绑定。</p>
+<p>inference / localization：ACTaint F-9原报告明确指出ROUTE把调用者calldata无约束地交给Pool低级调用，命中本条共同根因；原报告没有展开Pool作为LP ERC20、已有allowance被消费的完整资产转移链。关联记录因此保留“根因已报告、具体LP盗取影响由源码复核补足”，不能把完整攻击链冒充检测器原文。</p>
+<p>inference / localization：原M-07是公开JoinFactory CREATE2部署子步骤抢占确定地址，阻塞治理的完整资产接入流程；本条是PoolRouter借用受害者LP allowance转移资产。入口、失效约束、敏感操作和修复边界均不同，分别保留为两个GT。</p>
+<p>unknown / impact：未核实具体部署的用户LP余额、授权习惯、剩余额度、攻击交易或损失金额，本次未执行EVM或链上PoC。额度已耗尽、已撤销、授给其他Router，或余额不足时该次转账会失败；这些是利用条件，不否定限定范围内的授权缺陷。</p>
+<details><summary>位置与证据</summary>
+<p>entry_point：<a href="../buggy/JoinFactory.sol#L5968">buggy/JoinFactory.sol:5968–6013</a> batch</p>
+<p>context：<a href="../buggy/JoinFactory.sol#L6016">buggy/JoinFactory.sol:6016–6021</a> findPool</p>
+<p>context：<a href="../buggy/JoinFactory.sol#L6035">buggy/JoinFactory.sol:6035–6042</a> _transferToPool</p>
+<p>root_cause：<a href="../buggy/JoinFactory.sol#L6045">buggy/JoinFactory.sol:6045–6051</a> _route</p>
+<p>context：<a href="../buggy/JoinFactory.sol#L6055">buggy/JoinFactory.sol:6055–6061</a> _forwardPermit</p>
+<p>context：<a href="../buggy/JoinFactory.sol#L5167">buggy/JoinFactory.sol:5167–5168</a> inheritance declaration</p>
+<p>context：<a href="../buggy/JoinFactory.sol#L1354">buggy/JoinFactory.sol:1354–1356</a> inheritance declaration</p>
+<p>affected_operation：<a href="../buggy/JoinFactory.sol#L1188">buggy/JoinFactory.sol:1188–1193</a> transferFrom</p>
+<p>affected_operation：<a href="../buggy/JoinFactory.sol#L1204">buggy/JoinFactory.sol:1204–1215</a> _transfer</p>
+<p>affected_operation：<a href="../buggy/JoinFactory.sol#L1239">buggy/JoinFactory.sol:1239–1250</a> _decreaseAllowance</p>
+<p>E-batch · source：<a href="../buggy/JoinFactory.sol">冻结材料 5968–6013</a></p><pre><code>    function batch(
+        PoolDataTypes.Operation[] calldata operations,
+        bytes[] calldata data
+    ) external payable {
+        require(operations.length == data.length, &quot;Mismatched operation data&quot;);
+        PoolAddresses memory cache;
+
+        for (uint256 i = 0; i &lt; operations.length; i += 1) {
+            PoolDataTypes.Operation operation = operations[i];
+            
+            if (operation == PoolDataTypes.Operation.ROUTE) {
+                (address base, address fyToken, bytes memory poolcall) = abi.decode(data[i], (address, address, bytes));
+                if (cache.base != base || cache.fyToken != fyToken) cache = PoolAddresses(base, fyToken, findPool(base, fyToken));
+                _route(cache, poolcall);
+
+            } else if (operation == PoolDataTypes.Operation.TRANSFER_TO_POOL) {
+                (address base, address fyToken, address token, uint128 wad) = abi.decode(data[i], (address, address, address, uint128));
+                if (cache.base != base || cache.fyToken != fyToken) cache = PoolAddresses(base, fyToken, findPool(base, fyToken));
+                _transferToPool(cache, token, wad);
+
+            } else if (operation == PoolDataTypes.Operation.FORWARD_PERMIT) {
+                (address base, address fyToken, address token, address spender, uint256 amount, uint256 deadline, uint8 v, bytes32 r, bytes32 s) = 
+                    abi.decode(data[i], (address, address, address, address, uint256, uint256, uint8, bytes32, bytes32));
+                if (cache.base != base || cache.fyToken != fyToken) cache = PoolAddresses(base, fyToken, findPool(base, fyToken));
+                _forwardPermit(cache, token, spender, amount, deadline, v, r, s);
+
+            } else if (operation == PoolDataTypes.Operation.FORWARD_DAI_PERMIT) {
+                        (address base, address fyToken, address spender, uint256 nonce, uint256 deadline, bool allowed, uint8 v, bytes32 r, bytes32 s) = 
+                    abi.decode(data[i], (address, address, address, uint256, uint256, bool, uint8, bytes32, bytes32));
+                if (cache.base != base || cache.fyToken != fyToken) cache = PoolAddresses(base, fyToken, findPool(base, fyToken));
+                _forwardDaiPermit(cache, spender, nonce, deadline, allowed, v, r, s);
+
+            } else if (operation == PoolDataTypes.Operation.JOIN_ETHER) {
+                (address base, address fyToken) = abi.decode(data[i], (address, address));
+                if (cache.base != base || cache.fyToken != fyToken) cache = PoolAddresses(base, fyToken, findPool(base, fyToken));
+                _joinEther(cache.pool);
+
+            } else if (operation == PoolDataTypes.Operation.EXIT_ETHER) {
+                (address to) = abi.decode(data[i], (address));
+                _exitEther(to);
+
+            } else {
+                revert(&quot;Invalid operation&quot;);
+            }
+        }
+    }</code></pre>
+<p>E-pool-lookup · source：<a href="../buggy/JoinFactory.sol">冻结材料 6016–6021</a></p><pre><code>    function findPool(address base, address fyToken)
+        private view returns (address pool)
+    {
+        pool = factory.getPool(base, fyToken);
+        require (pool != address(0), &quot;Pool not found&quot;);
+    }</code></pre>
+<p>E-normal-transfer · source：<a href="../buggy/JoinFactory.sol">冻结材料 6035–6042</a></p><pre><code>    function _transferToPool(PoolAddresses memory addresses, address token, uint128 wad)
+        private
+        returns (bool)
+    {
+        require(token == addresses.base || token == addresses.fyToken || token == addresses.pool, &quot;Mismatched token&quot;);
+        IERC20(token).safeTransferFrom(msg.sender, address(addresses.pool), wad);
+        return true;
+    }</code></pre>
+<p>E-route · source：<a href="../buggy/JoinFactory.sol">冻结材料 6045–6051</a></p><pre><code>    function _route(PoolAddresses memory addresses, bytes memory data)
+        private
+        returns (bool success, bytes memory result)
+    {
+        (success, result) = addresses.pool.call(data);
+        if (!success) revert(RevertMsgExtractor.getRevertMsg(result));
+    }</code></pre>
+<p>E-permit · source：<a href="../buggy/JoinFactory.sol">冻结材料 6055–6061</a></p><pre><code>    /// @dev Execute an ERC2612 permit for the selected asset or fyToken, to be used with batch
+    function _forwardPermit(PoolAddresses memory addresses, address token, address spender, uint256 amount, uint256 deadline, uint8 v, bytes32 r, bytes32 s)
+        private
+    {
+        require(token == addresses.base || token == addresses.fyToken || token == addresses.pool, &quot;Mismatched token&quot;);
+        IERC2612(token).permit(msg.sender, spender, amount, deadline, v, r, s);
+    }</code></pre>
+<p>E-pool-token · source：<a href="../buggy/JoinFactory.sol">冻结材料 5167–5168</a></p><pre><code>/// @dev The Pool contract exchanges base for fyToken at a price defined by a specific formula.
+contract Pool is IPool, ERC20Permit, Ownable {</code></pre>
+<p>E-permit-token · source：<a href="../buggy/JoinFactory.sol">冻结材料 1354–1356</a></p><pre><code> * The {permit} signature mechanism conforms to the {IERC2612} interface.
+ */
+abstract contract ERC20Permit is ERC20, IERC2612 {</code></pre>
+<p>E-transfer-from · source：<a href="../buggy/JoinFactory.sol">冻结材料 1188–1193</a></p><pre><code>    /// if_succeeds {:msg &quot;TransferFrom - decrease allowance&quot;} msg.sender != src ==&gt; old(_allowance[src][msg.sender]) &gt;= wad;
+    function transferFrom(address src, address dst, uint wad) external virtual override returns (bool) {
+        _decreaseAllowance(src, wad);
+
+        return _transfer(src, dst, wad);
+    }</code></pre>
+<p>E-transfer · source：<a href="../buggy/JoinFactory.sol">冻结材料 1204–1215</a></p><pre><code>    /// if_succeeds {:msg &quot;Transfer - src decrease&quot;} old(_balanceOf[src]) &gt;= _balanceOf[src];
+    /// if_succeeds {:msg &quot;Transfer - dst increase&quot;} _balanceOf[dst] &gt;= old(_balanceOf[dst]);
+    /// if_succeeds {:msg &quot;Transfer - supply&quot;} old(_balanceOf[src]) + old(_balanceOf[dst]) == _balanceOf[src] + _balanceOf[dst];
+    function _transfer(address src, address dst, uint wad) internal virtual returns (bool) {
+        require(_balanceOf[src] &gt;= wad, &quot;ERC20: Insufficient balance&quot;);
+        unchecked { _balanceOf[src] = _balanceOf[src] - wad; }
+        _balanceOf[dst] = _balanceOf[dst] + wad;
+
+        emit Transfer(src, dst, wad);
+
+        return true;
+    }</code></pre>
+<p>E-allowance · source：<a href="../buggy/JoinFactory.sol">冻结材料 1239–1250</a></p><pre><code>    /// if_succeeds {:msg &quot;Decrease allowance - underflow&quot;} old(_allowance[src][msg.sender]) &lt;= _allowance[src][msg.sender];
+    function _decreaseAllowance(address src, uint wad) internal virtual returns (bool) {
+        if (src != msg.sender) {
+            uint256 allowed = _allowance[src][msg.sender];
+            if (allowed != type(uint).max) {
+                require(allowed &gt;= wad, &quot;ERC20: Insufficient approval&quot;);
+                unchecked { _setAllowance(src, msg.sender, allowed - wad); }
+            }
+        }
+
+        return true;
+    }</code></pre>
+</details>
+</section>
+<!-- evaluation-reference:end -->
+</article>
+<article id="snippet-1" data-record-type="snippet" data-snippet-index="1" data-source-file="JoinFactory.sol" data-start="3559" data-end="3574" data-legacy-json="{&quot;file&quot;:&quot;JoinFactory.sol&quot;,&quot;contract&quot;:&quot;Wand&quot;,&quot;start&quot;:3559,&quot;end&quot;:3574,&quot;notes&quot;:[{&quot;from&quot;:3562,&quot;title&quot;:&quot;治理入口存在 auth&quot;,&quot;text&quot;:&quot;资产接入的高层入口受权限控制，但这无法阻止普通用户直接调用下层公开工厂。&quot;,&quot;contains&quot;:&quot;) public auth {&quot;},{&quot;from&quot;:3566,&quot;title&quot;:&quot;治理再次部署时发生地址冲突&quot;,&quot;text&quot;:&quot;Wand 对同一个 asset 再次调用该 JoinFactory；CREATE2 失败会回滚整笔治理交易。&quot;,&quot;contains&quot;:&quot;joinFactory.createJoin(asset)&quot;},{&quot;from&quot;:3570,&quot;to&quot;:3573,&quot;title&quot;:&quot;必要的授权与登记未能执行&quot;,&quot;text&quot;:&quot;部署失败后，Ladle 的存取授权和 Join 注册均无法完成。不能仅把攻击者预先创建的 Join 当作已接入的协议金库。&quot;,&quot;contains&quot;:&quot;join.grantRoles(sigs, address(ladle))&quot;}]}"><h3>JoinFactory.sol:3559–3574</h3>
+<a href="../buggy/JoinFactory.sol#L3559">打开登记源码行 3559–3574</a>
+<span class="source-line" id="snippet-1-L3559"><span class="line-no">3559</span>    function addAsset(</span>
+<span class="source-line" id="snippet-1-L3560"><span class="line-no">3560</span>        bytes6 assetId,</span>
+<span class="source-line" id="snippet-1-L3561"><span class="line-no">3561</span>        address asset</span>
+<span class="source-line" id="snippet-1-L3562"><span class="line-no">3562</span>    ) public auth {</span>
+<span class="source-line" id="snippet-1-L3563"><span class="line-no">3563</span>        // Add asset to cauldron, deploy new Join, and add it to the ladle</span>
+<span class="source-line" id="snippet-1-L3564"><span class="line-no">3564</span>        require (address(asset) != address(0), &quot;Asset required&quot;);</span>
+<span class="source-line" id="snippet-1-L3565"><span class="line-no">3565</span>        cauldron.addAsset(assetId, asset);</span>
+<span class="source-line" id="snippet-1-L3566"><span class="line-no">3566</span>        AccessControl join = AccessControl(joinFactory.createJoin(asset));  // We need the access control methods of Join</span>
+<span class="source-line" id="snippet-1-L3567"><span class="line-no">3567</span>        bytes4[] memory sigs = new bytes4[](2);</span>
+<span class="source-line" id="snippet-1-L3568"><span class="line-no">3568</span>        sigs[0] = JOIN;</span>
+<span class="source-line" id="snippet-1-L3569"><span class="line-no">3569</span>        sigs[1] = EXIT;</span>
+<span class="source-line" id="snippet-1-L3570"><span class="line-no">3570</span>        join.grantRoles(sigs, address(ladle));</span>
+<span class="source-line" id="snippet-1-L3571"><span class="line-no">3571</span>        join.grantRole(join.ROOT(), msg.sender);</span>
+<span class="source-line" id="snippet-1-L3572"><span class="line-no">3572</span>        // join.renounceRole(join.ROOT(), address(this));  // If Wand gives up ownership it can&#x27;t create fyToken</span>
+<span class="source-line" id="snippet-1-L3573"><span class="line-no">3573</span>        ladle.addJoin(assetId, address(join));</span>
+<span class="source-line" id="snippet-1-L3574"><span class="line-no">3574</span>    }</span>
+<aside data-record-type="snippet-note" data-from="3562" data-to="None" data-contains=") public auth {" data-legacy-json="{&quot;from&quot;:3908,&quot;title&quot;:&quot;治理入口存在 auth&quot;,&quot;text&quot;:&quot;资产接入的高层入口受权限控制，但这无法阻止普通用户直接调用下层公开工厂。&quot;,&quot;contains&quot;:&quot;) public auth {&quot;}"><a href="#snippet-1-L3562">行 3908–3908</a> <strong>治理入口存在 auth</strong><p>资产接入的高层入口受权限控制，但这无法阻止普通用户直接调用下层公开工厂。</p></aside>
+<aside data-record-type="snippet-note" data-from="3566" data-to="None" data-contains="joinFactory.createJoin(asset)" data-legacy-json="{&quot;from&quot;:3912,&quot;title&quot;:&quot;治理再次部署时发生地址冲突&quot;,&quot;text&quot;:&quot;Wand 对同一个 asset 再次调用该 JoinFactory；CREATE2 失败会回滚整笔治理交易。&quot;,&quot;contains&quot;:&quot;joinFactory.createJoin(asset)&quot;}"><a href="#snippet-1-L3566">行 3912–3912</a> <strong>治理再次部署时发生地址冲突</strong><p>Wand 对同一个 asset 再次调用该 JoinFactory；CREATE2 失败会回滚整笔治理交易。</p></aside>
+<aside data-record-type="snippet-note" data-from="3570" data-to="3573" data-contains="join.grantRoles(sigs, address(ladle))" data-legacy-json="{&quot;from&quot;:3916,&quot;to&quot;:3919,&quot;title&quot;:&quot;必要的授权与登记未能执行&quot;,&quot;text&quot;:&quot;部署失败后，Ladle 的存取授权和 Join 注册均无法完成。不能仅把攻击者预先创建的 Join 当作已接入的协议金库。&quot;,&quot;contains&quot;:&quot;join.grantRoles(sigs, address(ladle))&quot;}"><a href="#snippet-1-L3570">行 3916–3919</a> <strong>必要的授权与登记未能执行</strong><p>部署失败后，Ladle 的存取授权和 Join 注册均无法完成。不能仅把攻击者预先创建的 Join 当作已接入的协议金库。</p></aside>
+</article>
+<article id="snippet-2" data-record-type="snippet" data-snippet-index="2" data-source-file="JoinFactory.sol" data-start="2097" data-end="2106" data-legacy-json="{&quot;file&quot;:&quot;JoinFactory.sol&quot;,&quot;contract&quot;:&quot;JoinFactory&quot;,&quot;start&quot;:2097,&quot;end&quot;:2106,&quot;notes&quot;:[{&quot;from&quot;:2102,&quot;title&quot;:&quot;地址绑定本工厂&quot;,&quot;text&quot;:&quot;地址公式明确包含 address(this)，即实际部署 Join 的工厂地址。本例中先后调用的外部账户不同，实际部署者仍是同一个官方工厂。&quot;,&quot;contains&quot;:&quot;address(this)&quot;},{&quot;from&quot;:2103,&quot;title&quot;:&quot;同一资产对应同一 salt&quot;,&quot;text&quot;:&quot;asset 固定时 salt 也固定，因此公开入口可以预先消耗治理所依赖的确定性部署地址。&quot;,&quot;contains&quot;:&quot;keccak256(abi.encodePacked(asset))&quot;}]}"><h3>JoinFactory.sol:2097–2106</h3>
+<a href="../buggy/JoinFactory.sol#L2097">打开登记源码行 2097–2106</a>
+<span class="source-line" id="snippet-2-L2097"><span class="line-no">2097</span>  function _calculateJoinAddress(address asset)</span>
+<span class="source-line" id="snippet-2-L2098"><span class="line-no">2098</span>    private view returns (address calculatedAddress)</span>
+<span class="source-line" id="snippet-2-L2099"><span class="line-no">2099</span>  {</span>
+<span class="source-line" id="snippet-2-L2100"><span class="line-no">2100</span>    calculatedAddress = address(uint160(uint256(keccak256(abi.encodePacked(</span>
+<span class="source-line" id="snippet-2-L2101"><span class="line-no">2101</span>      bytes1(0xff),</span>
+<span class="source-line" id="snippet-2-L2102"><span class="line-no">2102</span>      address(this),</span>
+<span class="source-line" id="snippet-2-L2103"><span class="line-no">2103</span>      keccak256(abi.encodePacked(asset)),</span>
+<span class="source-line" id="snippet-2-L2104"><span class="line-no">2104</span>      JOIN_BYTECODE_HASH</span>
+<span class="source-line" id="snippet-2-L2105"><span class="line-no">2105</span>    )))));</span>
+<span class="source-line" id="snippet-2-L2106"><span class="line-no">2106</span>  }</span>
+<aside data-record-type="snippet-note" data-from="2102" data-to="None" data-contains="address(this)" data-legacy-json="{&quot;from&quot;:2102,&quot;title&quot;:&quot;地址绑定本工厂&quot;,&quot;text&quot;:&quot;地址公式明确包含 address(this)，即实际部署 Join 的工厂地址。本例中先后调用的外部账户不同，实际部署者仍是同一个官方工厂。&quot;,&quot;contains&quot;:&quot;address(this)&quot;}"><a href="#snippet-2-L2102">行 2102–2102</a> <strong>地址绑定本工厂</strong><p>地址公式明确包含 address(this)，即实际部署 Join 的工厂地址。本例中先后调用的外部账户不同，实际部署者仍是同一个官方工厂。</p></aside>
+<aside data-record-type="snippet-note" data-from="2103" data-to="None" data-contains="keccak256(abi.encodePacked(asset))" data-legacy-json="{&quot;from&quot;:2103,&quot;title&quot;:&quot;同一资产对应同一 salt&quot;,&quot;text&quot;:&quot;asset 固定时 salt 也固定，因此公开入口可以预先消耗治理所依赖的确定性部署地址。&quot;,&quot;contains&quot;:&quot;keccak256(abi.encodePacked(asset))&quot;}"><a href="#snippet-2-L2103">行 2103–2103</a> <strong>同一资产对应同一 salt</strong><p>asset 固定时 salt 也固定，因此公开入口可以预先消耗治理所依赖的确定性部署地址。</p></aside>
+</article>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;yield-m7&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/Code4rena/2021-05-yield/source_code/JoinFactory.sol&quot;,&quot;sha256&quot;:&quot;714a051c3b1a639f45f0721664bc63842084f4fdfd51b208675da8d12a1cb510&quot;,&quot;start&quot;:2125,&quot;end&quot;:2136,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/839f9755d643a9c4.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;yield-m7&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/Code4rena/2021-05-yield/source_code/JoinFactory.sol&quot;,&quot;sha256&quot;:&quot;714a051c3b1a639f45f0721664bc63842084f4fdfd51b208675da8d12a1cb510&quot;,&quot;start&quot;:3905,&quot;end&quot;:3920,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/839f9755d643a9c4.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;yield-m7&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/Code4rena/2021-05-yield/source_code/JoinFactory.sol&quot;,&quot;sha256&quot;:&quot;714a051c3b1a639f45f0721664bc63842084f4fdfd51b208675da8d12a1cb510&quot;,&quot;start&quot;:2097,&quot;end&quot;:2106,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/839f9755d643a9c4.sol&quot;}"></div>
+</section>
+<section data-record-type="review-history"><h2>复核记录</h2>
+<details data-record-type="review-event" data-date="2026-11-05" data-legacy-json="{&quot;date&quot;:&quot;2026-11-05&quot;,&quot;before&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;在 Yield M-07 中，正常资产接入由受 auth 保护的 Wand.addAsset() 完成“部署 Join → 授予协议存取权限 → 登记至 Ladle”，但底层 JoinFactory.createJoin(asset) 可以被任何人独立调用。第三方可提前通过同一官方工厂部署目标资产的 Join，占用其确定性的 CREATE2 地址；治理随后再次部署时发生地址冲突，整笔接入交易回滚，必要的授权和登记无法完成。公开部署子步骤因此能够阻塞完整业务流程；改用 CREATE 并在治理交易中采用新部署返回的 Join 地址，可消除这种提前占位造成的阻塞。&quot;,&quot;reason&quot;:&quot;提前执行公开部署子步骤占用确定性地址，阻塞正常资产接入所需的后续授权与登记；第三方并未完成受治理授权保护的资产注册。&quot;,&quot;patternIds&quot;:[&quot;public-substep-workflow-bypass&quot;],&quot;confirmation&quot;:{&quot;basis&quot;:&quot;user-decision&quot;,&quot;date&quot;:&quot;2026-10-14&quot;,&quot;repair&quot;:&quot;采用项目方方案：改用 CREATE&quot;,&quot;classification&quot;:&quot;按用户决定归入 Public Substep Workflow Bypass，涵盖公开子步骤造成完整流程阻塞的情况。&quot;}},&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;在 Yield M-07 中，正常资产接入由受 auth 保护的 Wand.addAsset() 完成“部署 Join → 授予协议存取权限 → 登记至 Ladle”，但底层 JoinFactory.createJoin(asset) 可以被任何人独立调用。第三方可提前通过同一官方工厂部署目标资产的 Join，占用其确定性的 CREATE2 地址；治理随后再次部署时发生地址冲突，整笔接入交易回滚，必要的授权和登记无法完成。公开部署子步骤因此能够阻塞完整业务流程；改用 CREATE 并在治理交易中采用新部署返回的 Join 地址，可消除这种提前占位造成的阻塞。&quot;,&quot;reason&quot;:&quot;提前执行公开部署子步骤占用确定性地址，阻塞正常资产接入所需的后续授权与登记；第三方并未完成受治理授权保护的资产注册。\n\n新增GT控制他人LP的资金来源和接收者，归未经授权的资产处置；保留M-07的公开子步骤绕过标签，两条GT不合并。&quot;,&quot;patternIds&quot;:[&quot;public-substep-workflow-bypass&quot;,&quot;unauthorized-asset-disposition&quot;]},&quot;note&quot;:&quot;加入 GT，完成分类，TP/FP/FN 的标记。\n新增GT控制他人LP的资金来源和接收者，归未经授权的资产处置；保留M-07的公开子步骤绕过标签，两条GT不合并。&quot;}"><summary>分类复核记录 · 2026-11-05</summary><p data-field="note">加入 GT，完成分类，TP/FP/FN 的标记。
+新增GT控制他人LP的资金来源和接收者，归未经授权的资产处置；保留M-07的公开子步骤绕过标签，两条GT不合并。</p><p data-field="summary">在 Yield M-07 中，正常资产接入由受 auth 保护的 Wand.addAsset() 完成“部署 Join → 授予协议存取权限 → 登记至 Ladle”，但底层 JoinFactory.createJoin(asset) 可以被任何人独立调用。第三方可提前通过同一官方工厂部署目标资产的 Join，占用其确定性的 CREATE2 地址；治理随后再次部署时发生地址冲突，整笔接入交易回滚，必要的授权和登记无法完成。公开部署子步骤因此能够阻塞完整业务流程；改用 CREATE 并在治理交易中采用新部署返回的 Join 地址，可消除这种提前占位造成的阻塞。</p><p data-field="reason">提前执行公开部署子步骤占用确定性地址，阻塞正常资产接入所需的后续授权与登记；第三方并未完成受治理授权保护的资产注册。
+
+新增GT控制他人LP的资金来源和接收者，归未经授权的资产处置；保留M-07的公开子步骤绕过标签，两条GT不合并。</p></details></section>
+<section data-record-type="attachments"><h2>研究附件</h2>
+</section><!-- metadata-details:start -->
+<section id="metadata-details" data-record-type="metadata-details"><h2>结构化详情附件</h2><ul><li><a href="assets/source-records.json">来源与导入记录</a></li><li><a href="assets/fixed-version.json">修复版本调研详情</a></li><li><a href="assets/evaluation-reference.json">Judge 证据与审核详情</a></li></ul></section>
+<!-- metadata-details:end -->
+<section data-record-type="source-scope-pruning"><h2>检测源码范围清理</h2><p>按用户确认排除已核实的六个测试Mock源码段；保留生产合约、必要依赖、GT事实和既有裁决。删除 1 个明确的测试辅助或 Mock 源码段；保留源码字节、GT 身份、漏洞事实与既有人工裁决，仅更新证据行号及源码哈希。</p></section>
+<section data-record-type="source-scope-pruning"><h2>检测源码范围清理</h2><p>按用户决定删除11段测试源码，四段真实依赖保留原字节并另行登记为非检测目标。删除 11 个明确的测试辅助或 Mock 源码段；保留源码字节、GT 身份、漏洞事实与既有人工裁决，仅更新证据行号及源码哈希。</p></section>
+<section data-record-type="source-target-role"><h2>仅作编译与上下文依赖</h2><p>用户确认四段代码只作为UniswapV3Oracle的编译和上下文依赖，排除独立检测及评估目标；4个依赖段保留原字节，不作为独立检测目标，不改变GT事实。</p></section>
+<section data-record-type="evaluation-reference-extension"><h2>人工确认新增 Ground Truth</h2><p>新增：AC-ROUTER-ALLOWANCE-01。用户确认PoolRouter可借受害者LP授权向第三方转账，纳入独立GT</p><p>仅追加用户确认的PoolRouter跨用户LP allowance误用；原M-07、源码、目标范围保持。检测器报告根因但未完整报告LP盗取影响。</p></section>
+</article></body></html>

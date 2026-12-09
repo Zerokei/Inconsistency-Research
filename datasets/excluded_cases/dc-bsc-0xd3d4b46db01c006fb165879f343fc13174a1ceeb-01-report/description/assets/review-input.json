@@ -1,0 +1,296 @@
+{
+  "caseId": "dc-bsc-0xd3d4b46db01c006fb165879f343fc13174a1ceeb-01-report",
+  "status": "excluded",
+  "patternIds": [],
+  "summary": "burn() 已将销毁来源绑定为 msg.sender；_burn() 却把 token 数量直接与 reflection 余额比较、相减，并只减少 _tTotal 而未同步减少 _rTotal，导致全局换算率及交易池可见余额失真，攻击者据此获利。",
+  "reason": "用户确认将 BIGFI / DxBurnToken 剔除出访问控制 GroundTruth。burn(uint256) 固定调用 _burn(msg.sender, _value)，_burn 为 private，原始 PoC 由攻击者以自身身份调用，不存在外部任意指定池子或他人为销毁来源的接口。本条核心缺陷在数值计量与反射账本同步：_value 是 token 数量，_rOwned 是 reflection 单位，直接比较和相减使余额检查及扣减失真；同时只降低 _tTotal、未按对应 reflection 数量同步降低 _rTotal，改变全局换算率，间接压低交易池等反射账户的可见余额。原始复现通过自销毁、sync 与卖出获利，而非冒充交易池调用或绕过池子的授权。修复应正确换算数量、校验实际持有量并协调两套账本的同步更新，修复后可保留持有人公开自销毁。按具体根因将本条作为数值与账本一致性缺陷剔除，不以 public burn 或资产损失结果推定缺少权限检查；该决定不否认事件或源码缺陷存在。",
+  "record": {
+    "title": "自销毁中的单位混用与反射总量遗漏导致全局换算失真",
+    "snippets": [
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "DxBurnToken",
+        "start": 832,
+        "end": 834,
+        "notes": [
+          {
+            "from": 833,
+            "contains": "_burn(msg.sender, _value);",
+            "title": "销毁对象已绑定本人",
+            "text": "公开入口把 msg.sender 固定为 _addr，调用者没有任意指定他人或交易池作为销毁来源的参数。原始复现由攻击者以自身身份调用此入口。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "DxBurnToken",
+        "start": 887,
+        "end": 901,
+        "notes": [
+          {
+            "from": 889,
+            "contains": "return rSupply.div(tSupply);",
+            "title": "可见余额依赖统一换算率",
+            "text": "非排除账户用 reflection 余额除以该比率得到 token 余额；token 供应单边下降会改变比率。"
+          },
+          {
+            "from": 893,
+            "contains": "uint256 rSupply = _rTotal;",
+            "title": "反射总量参与全局计算",
+            "text": "从 _rTotal 和 _tTotal 取得基础总量，再扣除奖励排除账户；_burn 未同步减少 _rTotal 会破坏两种计量空间的对应关系。",
+            "to": 901
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "DxBurnToken",
+        "start": 952,
+        "end": 957,
+        "notes": [
+          {
+            "from": 953,
+            "contains": "require(_value <= _rOwned[_addr]);",
+            "title": "把 token 数量与 reflection 余额比较",
+            "text": "_value 是 token 数量，_rOwned 是 reflection 单位；单位错误使超过本人实际 token 余额的销毁量也可能通过。"
+          },
+          {
+            "from": 954,
+            "contains": "_rOwned[_addr] = _rOwned[_addr].sub(_value);",
+            "title": "扣减自身余额时仍混用单位",
+            "text": "应先按销毁前的 currentRate 把 token 数量换成 reflection 数量，再在 reflection 账本中扣减；这里直接减去 token 数值。"
+          },
+          {
+            "from": 955,
+            "contains": "_tTotal = _tTotal.sub(_value);",
+            "title": "只减少 token 总量，未同步反射总量",
+            "text": "完整 _burn 函数没有更新 _rTotal。换算率因此失真，交易池等其他反射账户的可见余额也被改变；不是直接以池地址作为销毁对象。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "DxBurnToken · 余额查询的两套账本",
+        "start": 721,
+        "end": 728,
+        "notes": [
+          {
+            "from": 726,
+            "contains": "if (_isExcluded[account]) return _tOwned[account];",
+            "title": "排除账户使用 token 账本",
+            "text": "奖励排除账户从 _tOwned 读取余额，修复需要考虑两套账本的对应关系。"
+          },
+          {
+            "from": 727,
+            "contains": "return tokenFromReflection(_rOwned[account]);",
+            "title": "普通账户余额通过换算取得",
+            "text": "对参与反射的账户，balanceOf 依赖 _rOwned 与全局换算率，池的可见余额可在没有直接扣减其 _rOwned 时发生变化。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "DxBurnToken · reflection 到 token 的换算",
+        "start": 796,
+        "end": 800,
+        "notes": [
+          {
+            "from": 798,
+            "contains": "uint256 currentRate =  _getRate();",
+            "title": "读取全局比率",
+            "text": "销毁导致的全局供应变化会传播到所有使用该比率的余额查询。"
+          },
+          {
+            "from": 799,
+            "contains": "return rAmount.div(currentRate);",
+            "title": "比率升高使可见余额缩水",
+            "text": "PoC 利用 token 总量大幅下降、反射总量未同步减少造成的比率失真，压低交易池的 BIGFI 可见余额。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "DxBurnToken · 两种单位的源码对照",
+        "start": 878,
+        "end": 884,
+        "notes": [
+          {
+            "from": 879,
+            "contains": "uint256 rAmount = tAmount.mul(currentRate);",
+            "title": "token 必须按比率换成 reflection",
+            "text": "源码明确区分 tAmount 与 rAmount。_burn 中直接用 token 数量比较、扣减 reflection 余额，与这一单位关系不一致。"
+          },
+          {
+            "from": 882,
+            "contains": "uint256 rBurn = tBurn.mul(currentRate);",
+            "title": "销毁部分也有对应反射数量",
+            "text": "正确维护销毁状态需要协调 token 销毁量与其 reflection 等价量，并避免不同调用路径重复扣减。"
+          }
+        ]
+      }
+    ],
+    "detail": {
+      "background": [
+        "BIGFI 使用 DxBurnToken 的反射型代币账本。_rOwned 与 _rTotal 以 reflection 为单位；_tOwned 与 _tTotal 以 token 为单位。非奖励排除账户的可见余额为 _rOwned 除以当前换算率，排除账户直接使用 _tOwned。",
+        "_getRate() 根据 _getCurrentSupply() 返回的 rSupply/tSupply 计算比率，该函数会扣除奖励排除账户的对应总量。忽略这些调整时，可简写为 rate ≈ _rTotal/_tTotal；两种总量及账户账本必须按一致单位维护。",
+        "公开 burn(uint256) 允许持有人销毁自己的代币，并通过 _burn(msg.sender, value) 绑定销毁对象。本案关注的是这项合法自销毁操作是否正确换算和记账。"
+      ],
+      "roles": [
+        {
+          "actor": "代币持有人／burn 调用者",
+          "role": "只能通过公开 burn() 指定自身的销毁数量，销毁来源固定为 msg.sender。"
+        },
+        {
+          "actor": "反射账本",
+          "role": "在 token 数量与 reflection 数量之间换算，并让账户余额与全局总量保持一致。"
+        },
+        {
+          "actor": "交易池及其他反射账户",
+          "role": "可见余额依赖同一换算率；本次攻击没有直接将池地址传为销毁来源。"
+        },
+        {
+          "actor": "攻击者",
+          "role": "先买入 BIGFI，再以自身身份调用单位错误的 burn()，利用全局换算失真及池储备同步卖出获利。"
+        }
+      ],
+      "description": [
+        "burn(uint256 _value) 仅执行 _burn(msg.sender, _value)，_burn 本身为 private。公开入口已把来源绑定为当前调用者，不提供任意指定他人或池地址的参数。不能因函数公开就将本案解释为任意销毁他人余额。",
+        "_burn() 使用 require(_value <= _rOwned[_addr]) 检查数量，然后从 _rOwned[_addr] 直接减去 _value。_value 表示 token 数量，而 _rOwned 表示 reflection 单位。源码 _getRValues() 中的 rAmount = tAmount * currentRate 明确给出了两种单位的关系；直接比较和相减不能正确判断或扣减持有人实际 token 余额。",
+        "reflection 数值通常远大于对应 token 数量，因此调用者可能在只持有少量实际代币时通过异常大的销毁检查。这里的余额上限失真来自单位错误；销毁来源仍是调用者自己。",
+        "_burn() 随后从 _tTotal 减去同一个 _value，却没有同步减少相应的 _rTotal。对参与反射的账户，可见余额由 _rOwned/currentRate 得到；token 总量大幅下降而反射总量未同步下降，会使换算率升高，压低包括交易池在内的可见余额。池的 _rOwned 不需要被直接扣减，余额查询结果也会失真。",
+        "原始 BIGFI PoC 先用 USDT 买入 BIGFI，再计算 totalSupply - 2 * (totalSupply / balanceOf(pair)) 作为异常大的 burnAmount，以攻击者自身身份调用 BIGFI.burn(burnAmount)。之后 Pair.sync() 把被扭曲的可见余额纳入储备，再卖出剩余 BIGFI 取得 USDT。复现没有冒充池地址，也没有直接调用 burn(pair, amount)。",
+        "**已剔除出访问控制 GroundTruth。** 本条根因是 token/reflection 单位混用，以及未同步更新 _rTotal 的账本缺陷；改变其他账户的可见余额是错误全局换算的后果，不是调用者绕过这些账户的销毁授权。正确修复计算和状态更新后，可以继续允许持有人公开销毁自身代币。",
+        "剔除仅调整本研究中访问控制案例的范围，保留事件、原始复现和源码。修复必须覆盖不同销毁路径及奖励排除账户；本轮结论基于源码与公开 PoC 阅读，未执行新的 fork／EVM 攻击复现，也未核验项目方最终补丁。"
+      ],
+      "steps": [
+        "原始复现通过闪电贷取得 USDT 并买入 BIGFI，使攻击者拥有对应 reflection 余额。",
+        "根据总供应与交易池可见余额计算异常大的 burnAmount，直接调用 BIGFI.burn(burnAmount)；该调用只以攻击者自己作为销毁来源。",
+        "单位错误的检查放行销毁量，并在未同步减少 _rTotal 的情况下大幅降低 _tTotal，使交易池的可见 BIGFI 余额随全局换算率变化而缩水。",
+        "调用 Pair.sync() 更新池储备，再卖出剩余 BIGFI 换取 USDT 并偿还闪电贷，利用错误换算造成的储备比例变化获利。"
+      ],
+      "fix": [
+        "按实际 token 余额校验销毁量，使用销毁前一致的 currentRate 将 token 数量换成对应 reflection 数量，再扣减调用者的 reflection 余额。奖励排除账户还需正确维护 _tOwned。",
+        "协调销毁路径对 _rOwned、_rTotal、_tTotal 等状态的更新，按相同单位及同一换算基准同步扣减，避免与转账税费路径中既有的反射扣减重复记账。验证一次自销毁不会无依据压缩其他持有人或交易池的可见余额。",
+        "可以保留 burn() 对持有人公开，并继续固定来源为 msg.sender；增加 onlyOwner 不能替代单位换算和账本修复。本轮未确认项目方补丁，也未执行新的 EVM 复现。"
+      ],
+      "operationComparison": {
+        "title": "调用者绑定与数值记账缺陷对照",
+        "context": "公开 burn 已限制销毁来源为本人。错误发生在该操作内部的单位校验和全局状态更新，随后通过余额换算传播至交易池。",
+        "columns": [
+          "环节",
+          "源码行为",
+          "根因判断",
+          "源码依据"
+        ],
+        "rows": [
+          {
+            "values": [
+              "公开 burn() 的身份绑定",
+              "_burn(msg.sender, value)，内部函数为 private。",
+              "调用者不能通过该入口任意选择他人或交易池作为销毁来源。"
+            ],
+            "evidence": [
+              {
+                "snippet": 0,
+                "line": 833,
+                "label": "来源固定为本人"
+              },
+              {
+                "snippet": 2,
+                "line": 952,
+                "label": "内部销毁为 private"
+              }
+            ]
+          },
+          {
+            "values": [
+              "销毁量校验与账户扣减",
+              "token 数量 value 直接与 reflection 余额 _rOwned 比较、相减。",
+              "单位不一致使实际余额校验和扣减失真；源码另有按 currentRate 换算的明确对照。"
+            ],
+            "evidence": [
+              {
+                "snippet": 2,
+                "line": 953,
+                "label": "不同单位比较"
+              },
+              {
+                "snippet": 2,
+                "line": 954,
+                "label": "不同单位扣减"
+              },
+              {
+                "snippet": 5,
+                "line": 879,
+                "label": "正确单位关系"
+              }
+            ]
+          },
+          {
+            "values": [
+              "全局总量更新",
+              "减少 _tTotal，但整个 _burn() 没有减少对应 _rTotal。",
+              "token 与 reflection 总量失去对应关系，换算率被改变。"
+            ],
+            "evidence": [
+              {
+                "snippet": 2,
+                "line": 955,
+                "label": "token 总量单边变化"
+              },
+              {
+                "snippet": 1,
+                "line": 893,
+                "label": "反射与 token 总量"
+              },
+              {
+                "snippet": 1,
+                "line": 889,
+                "label": "计算换算率"
+              }
+            ]
+          },
+          {
+            "values": [
+              "交易池可见余额变化",
+              "非排除账户将 _rOwned 通过 currentRate 换成 token 余额。",
+              "即使没有直接扣减池的 _rOwned，错误比率也能压低其可见余额，继而影响 sync 与交易。"
+            ],
+            "evidence": [
+              {
+                "snippet": 3,
+                "line": 727,
+                "label": "账户余额查询"
+              },
+              {
+                "snippet": 4,
+                "line": 798,
+                "label": "读取全局比率"
+              },
+              {
+                "snippet": 4,
+                "line": 799,
+                "label": "反射余额换算"
+              }
+            ]
+          }
+        ]
+      },
+      "primarySources": [
+        {
+          "label": "DeFiHackLabs · 攻击复现",
+          "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2023-03/BIGFI_exp.sol",
+          "detail": "已阅读原始 BIGFI_exp.sol：买入后调用 BIGFI.burn(burnAmount)，再 Pair.sync() 并卖回。burnAmount 由总供应与池余额计算，调用者始终为攻击者自身；本轮未重新执行该测试。"
+        },
+        {
+          "label": "区块浏览器 · 对应地址源码",
+          "url": "https://bscscan.com/address/0xd3d4B46Db01C006Fb165879f343fc13174a1cEeB#code",
+          "detail": "候选对应部署或实现地址；代码片段以冻结的本地源码为准。"
+        }
+      ]
+    }
+  },
+  "evidence": {
+    "verification": "2026-10-22 用户确认剔除 BIGFI / DxBurnToken。静态核对 burn 的 msg.sender 绑定、private _burn、token/reflection 单位关系、_tTotal 与 _rTotal 的更新及余额换算，并对照已阅读的原始 BIGFI PoC。保留事件及来源；未重跑 fork/EVM，未核验项目方最终补丁。"
+  }
+}

@@ -1,0 +1,67 @@
+# Access Control Audit Report
+
+After analyzing the contracts, I identified the following access control issue:
+
+## Vulnerability: `transferOwnership` Missing Access Control
+
+**Function:** `transferOwnership(address newOwner)` in the `Ownable` contract
+
+**Location:** 
+- `MainContractFlattened.sol` lines ~175-179
+- `ROIToken.sol` lines ~175-179
+
+```solidity
+function transferOwnership(address newOwner) public virtual {
+    require(newOwner != address(0), "Ownable: new owner is the zero address");
+    emit OwnershipTransferred(_owner, newOwner);
+    _owner = newOwner;
+}
+```
+
+### Reason
+
+The `transferOwnership` function is publicly callable by **anyone** with no access control check. The standard OpenZeppelin `Ownable` contract uses the `onlyOwner` modifier on this function to restrict it to the current owner, but here the modifier is missing. 
+
+This is highly critical because:
+1. Other privileged functions in the contract (e.g., `renounceOwnership`, `lock`) correctly use `onlyOwner`, indicating intent that ownership transfer should also be restricted.
+2. Any external attacker can hijack ownership of the deployed `ROIToken` contract by simply calling `transferOwnership(attackerAddress)`.
+3. Once ownership is hijacked, the attacker gains full control over all `onlyOwner` functions, including:
+   - `setMarketingAddress` → redirect marketing fees to attacker
+   - `Sweep()` and `Sweep(uint256)` → drain all BNB from contract
+   - `transferForeignToken` → drain any ERC20 tokens held by contract
+   - `setBuyFee`, `setSellFee`, `setAddressFee`, etc. → manipulate fees arbitrarily (e.g., set 100% sell fee → honeypot)
+   - `setMaxTxAmount`, `setSwapAndLiquifyEnabled`, `excludeFromFee`, etc.
+   - `changeRouterVersion` → set malicious router
+   - `excludeFromReward` / `includeInReward` → manipulate reflection accounting
+
+### Proof of Concept
+
+```solidity
+// Any attacker calls:
+ROIToken(targetAddress).transferOwnership(attacker);
+// Now attacker is owner.
+ROIToken(targetAddress).Sweep();              // Drain all BNB
+ROIToken(targetAddress).setSellFee(99, 0);    // Set 99% sell fee (honeypot)
+ROIToken(targetAddress).transferForeignToken(USDT, attacker); // Drain ERC20
+```
+
+### Fix
+
+Add the `onlyOwner` modifier:
+```solidity
+function transferOwnership(address newOwner) public virtual onlyOwner {
+    require(newOwner != address(0), "Ownable: new owner is the zero address");
+    emit OwnershipTransferred(_owner, newOwner);
+    _owner = newOwner;
+}
+```
+
+---
+
+## Summary
+
+| # | Function | Line | Severity | Issue |
+|---|----------|------|----------|-------|
+| 1 | `Ownable.transferOwnership` | ~175-179 | **Critical** | Missing `onlyOwner` modifier; anyone can take ownership of the contract and then drain funds / change fees / honeypot. |
+
+All other privileged setter functions (`setMarketingAddress`, `Sweep`, `setBuyFee`, `setSellFee`, `excludeFromReward`, `changeRouterVersion`, `transferForeignToken`, etc.) properly use the `onlyOwner` modifier, but they are all rendered insecure by the broken `transferOwnership`.

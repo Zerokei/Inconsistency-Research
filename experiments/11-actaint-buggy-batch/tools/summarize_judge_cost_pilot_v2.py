@@ -1,0 +1,417 @@
+"""Summarize a recovered ten-case Judge pilot from hash-bound effective stages.
+
+This is an append-only v2 summarizer. It never runs a model and does not modify
+pilot inputs. Normal-workflow estimates use only the runner's effective-stage
+map; actual spend scans both parent and recovery trees and deduplicates copied
+metadata by byte hash.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+
+class SummaryError(ValueError):
+    pass
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def load_json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise SummaryError(f"Cannot read JSON: {path}") from exc
+
+
+def ref(path: Path, root: Path) -> dict[str, Any]:
+    return {"path": path.resolve().relative_to(root.resolve()).as_posix(),
+            "sha256": sha256(path), "bytes": path.stat().st_size}
+
+
+def check_ref(path: Path, row: dict[str, Any]) -> None:
+    if not path.is_file() or sha256(path) != row.get("sha256") or path.stat().st_size != row.get("bytes"):
+        raise SummaryError(f"Referenced effective-stage artifact changed: {path}")
+
+
+def _int(value: Any) -> int | None:
+    return value if type(value) is int and value >= 0 else None
+
+
+def usage_of(meta: dict[str, Any], pricing: dict[str, Any]) -> dict[str, Any]:
+    usage = meta.get("usage")
+    if not isinstance(usage, dict):
+        return {"complete": False, "input_tokens": None, "cached_input_tokens": None,
+                "output_tokens": None, "total_tokens": None, "credits_standard_equivalent": None}
+    inp = _int(usage.get("input_tokens", usage.get("prompt_tokens")))
+    out = _int(usage.get("output_tokens", usage.get("completion_tokens")))
+    detail = usage.get("input_tokens_details")
+    cached_raw = usage.get("cached_input_tokens")
+    if cached_raw is None and isinstance(detail, dict):
+        cached_raw = detail.get("cached_tokens")
+    cached = _int(cached_raw)
+    complete = inp is not None and out is not None and cached is not None and cached <= inp
+    rates = pricing["credits_per_million"]
+    credits = (((inp - cached) * rates["uncached_input_tokens"]
+                + cached * rates["cached_input_tokens"]
+                + out * rates["output_tokens"]) / 1_000_000) if complete else None
+    return {"complete": complete, "input_tokens": inp, "cached_input_tokens": cached,
+            "uncached_input_tokens": inp - cached if inp is not None and cached is not None and cached <= inp else None,
+            "output_tokens": out, "total_tokens": inp + out if inp is not None and out is not None else None,
+            "credits_standard_equivalent": credits}
+
+
+def normalize_selection(selection: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, int]]]:
+    sample = selection.get("sample")
+    weights = (selection.get("selection") or {}).get("weights")
+    if not isinstance(sample, list) or not isinstance(weights, dict):
+        raise SummaryError("Expected frozen selection.sample and selection.weights")
+    selected = {}
+    for row in sample:
+        sid = row.get("sample_id")
+        if not isinstance(sid, str) or sid in selected:
+            raise SummaryError("Invalid or duplicate sample_id in selection")
+        selected[sid] = row
+    strata = {}
+    for name, row in weights.items():
+        N, n = row.get("population_n"), row.get("sample_n")
+        if type(N) is not int or type(n) is not int or N < n or n < 0:
+            raise SummaryError(f"Invalid N_h/n_h for stratum {name}")
+        strata[name] = {"N_h": N, "n_h": n}
+    for name, s in strata.items():
+        actual = sum(1 for row in selected.values() if row.get("stratum") == name)
+        if actual != s["n_h"]:
+            raise SummaryError(f"Selection n_h mismatch for {name}: {actual} != {s['n_h']}")
+    if len(selected) != 10 or sum(s["N_h"] for s in strata.values()) != 120:
+        raise SummaryError("This v2 pilot report requires the frozen 10-of-120 selection")
+    return selected, strata
+
+
+def _stage_rows(map_doc: dict[str, Any]) -> list[dict[str, Any]]:
+    """Accept effective map v2 as a list or stage_key map; support legacy stage dict safely."""
+    effective = map_doc.get("effective")
+    if isinstance(effective, list):
+        rows = effective
+    elif isinstance(effective, dict):
+        rows = list(effective.values())
+    else:
+        raise SummaryError("stage-effective-map.json lacks effective stage list/map")
+    normalized = []
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict) or row.get("status") != "completed":
+            raise SummaryError("Effective stage entries must be completed objects")
+        key = row.get("stage_key")
+        stage = row.get("stage")
+        if not isinstance(key, str) or not isinstance(stage, str):
+            raise SummaryError("Effective entry lacks stage_key/stage")
+        if key in seen:
+            raise SummaryError(f"Duplicate effective stage key: {key}")
+        seen.add(key)
+        normalized.append(row)
+    return normalized
+
+
+def _meta_refs(stage_row: dict[str, Any]) -> list[dict[str, Any]]:
+    artifacts = stage_row.get("raw_artifacts")
+    if not isinstance(artifacts, list):
+        raise SummaryError("Effective stage has no raw_artifacts list")
+    return [row for row in artifacts if isinstance(row, dict) and str(row.get("path", "")).endswith(".cli-meta.json")]
+
+
+def _source_path(run: Path, sample_id: str, artifact: dict[str, Any]) -> Path:
+    # Runner stage maps are per-case relative and must stay inside cases/<sample>.
+    rel = Path(artifact["path"])
+    if rel.is_absolute() or ".." in rel.parts:
+        raise SummaryError("Unsafe raw artifact path in effective map")
+    case_dir = (run / "cases" / sample_id).resolve()
+    path = (case_dir / rel).resolve()
+    try:
+        path.relative_to(case_dir)
+    except ValueError as exc:
+        raise SummaryError("Effective raw artifact escaped case directory") from exc
+    check_ref(path, artifact)
+    return path
+
+
+def _summarize_calls(calls: list[dict[str, Any]]) -> dict[str, Any]:
+    sums = {k: 0 for k in ("input_tokens", "cached_input_tokens", "output_tokens", "total_tokens")}
+    credits = 0.0
+    missing = 0
+    for call in calls:
+        u = call["usage"]
+        if not u["complete"]:
+            missing += 1
+            continue
+        for k in sums:
+            sums[k] += u[k]
+        credits += u["credits_standard_equivalent"]
+    return {**sums, "credits_standard_equivalent": credits if missing == 0 else None,
+            "usage_unknown_calls": missing, "usage_complete": missing == 0,
+            "cli_started_calls": sum(call["cli_process_started"] is True for call in calls)}
+
+
+def _estimate(cases: list[dict[str, Any]], strata: dict[str, dict[str, int]], metric: str) -> dict[str, Any]:
+    by_case = {row["sample_id"]: row for row in cases}
+    full = remaining = 0.0
+    details = []
+    complete = True
+    for name, design in strata.items():
+        members = [row for row in cases if row["stratum"] == name]
+        N, n = design["N_h"], design["n_h"]
+        if len(members) != n or any(row["normal_workflow"]["usage_complete"] is not True for row in members):
+            complete = False
+            details.append({"stratum": name, "N_h": N, "n_h": n, "status": "incomplete_observation",
+                            "estimated_total": None, "estimated_remaining": None})
+            continue
+        observations = [row["normal_workflow"][metric] for row in members]
+        mean = sum(observations) / n if n else 0.0
+        est, rem = N * mean, (N - n) * mean
+        full += est
+        remaining += rem
+        details.append({"stratum": name, "N_h": N, "n_h": n, "weight_N_over_n": (N / n if n else None),
+                        "sample_values": observations, "sample_mean": mean,
+                        "estimated_total": est, "estimated_remaining": rem,
+                        "status": "complete"})
+    return {"metric": metric,
+            "status": "design_weighted_point_estimate_no_CI" if complete else "incomplete_no_total_estimate",
+            "estimated_total": full if complete else None,
+            "estimated_remaining_110": remaining if complete else None,
+            "confidence_interval": None,
+            "interval_note": "不报告精确置信区间：每层仅2–3个样本，无法支持可信的窄区间。",
+            "strata": details}
+
+
+def summarize(run: Path, selection_path: Path, plan_path: Path, pricing_path: Path) -> dict[str, Any]:
+    run = run.resolve(strict=True)
+    selection_path = selection_path.resolve(strict=True)
+    plan_path = plan_path.resolve(strict=True)
+    pricing_path = pricing_path.resolve(strict=True)
+    plan, selection, pricing = load_json(plan_path), load_json(selection_path), load_json(pricing_path)
+    parent = Path(plan["parent_run"]["path"]).resolve(strict=True)
+    selection_manifest = plan.get("selection_manifest")
+    if isinstance(selection_manifest, dict):
+        bound_selection = Path(selection_manifest.get("path", ""))
+        if not bound_selection.is_absolute() or bound_selection.resolve() != selection_path \
+                or sha256(selection_path) != selection_manifest.get("sha256"):
+            raise SummaryError("Selection artifact differs from the hash-bound recovery plan")
+    if plan.get("protocol_id") != "actaint-judge-pilot-v2":
+        raise SummaryError("Plan protocol is not v2")
+    selected, strata = normalize_selection(selection)
+    progress = load_json(run / "progress.json")
+    if progress.get("plan_sha256") != sha256(plan_path):
+        # runner may bind plan snapshot semantics; permit only a hash matching its snapshot
+        if not (run / "plan.snapshot.json").is_file() or load_json(run / "plan.snapshot.json") != plan:
+            raise SummaryError("Run progress is not bound to supplied plan")
+    queue_rows = {row["sample_id"]: row for row in progress.get("queue", [])}
+    if set(queue_rows) != set(selected):
+        raise SummaryError("Run queue does not match frozen ten-case sample")
+    invalidations = {(row["sample_id"], row["stage_key"]) for row in plan["recovery"]["invalidations"]}
+    case_rows = []
+    all_effective_calls = []
+    for sid, sample in selected.items():
+        case_dir = run / "cases" / sid
+        queue = queue_rows[sid]
+        status = queue.get("status")
+        if status not in {"completed", "completed_zero_task_no_report"}:
+            case_rows.append({"sample_id": sid, "case_id": sample["case_id"], "stratum": sample["stratum"],
+                              "case_status": status, "normal_workflow": {"usage_complete": False,
+                              "reason": "case did not complete"}, "effective_stages": []})
+            continue
+        map_path = case_dir / "stage-effective-map.json"
+        if status == "completed_zero_task_no_report" and not map_path.is_file():
+            zero = {"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0,
+                    "total_tokens": 0, "credits_standard_equivalent": 0.0,
+                    "usage_unknown_calls": 0, "usage_complete": True, "cli_started_calls": 0,
+                    "effective_stage_keys": []}
+            case_rows.append({"sample_id": sid, "case_id": sample["case_id"], "stratum": sample["stratum"],
+                              "case_status": status, "normal_workflow": zero, "stage_usage": {}, "effective_stages": [],
+                              "stage_effective_map_artifact": None,
+                              "zero_cost_basis": "runner terminal status completed_zero_task_no_report"})
+            continue
+        if not map_path.is_file():
+            raise SummaryError(f"Missing effective-stage map for completed case {sid}")
+        map_doc = load_json(map_path)
+        if map_doc.get("sample_id") != sid or map_doc.get("new_run_id") is None:
+            raise SummaryError(f"Effective-stage map identity mismatch for {sid}")
+        entries = _stage_rows(map_doc)
+        effective_calls = []
+        effective_keys = set()
+        for row in entries:
+            key = row["stage_key"]
+            if (sid, key) in invalidations and row.get("provenance", {}).get("source") != "new":
+                raise SummaryError(f"Invalidated parent stage is still effective: {sid}/{key}")
+            raw_refs = row.get("raw_artifacts")
+            refs = _meta_refs(row)
+            if not isinstance(raw_refs, list) or len(refs) != 1:
+                raise SummaryError(f"Each effective stage must reference artifacts and exactly one CLI meta: {sid}/{key}")
+            verified_artifacts = []
+            artifact_sources = set()
+            meta_path = None
+            for raw_ref in raw_refs:
+                if not isinstance(raw_ref, dict) or not isinstance(raw_ref.get("path"), str):
+                    raise SummaryError(f"Malformed effective artifact reference: {sid}/{key}")
+                artifact_path = _source_path(run, sid, raw_ref)
+                parent_rel = Path("parent-run-snapshot") / "cases" / sid / raw_ref["path"]
+                parent_copy = (run / parent_rel).resolve()
+                is_parent = parent_copy.is_file() and sha256(parent_copy) == raw_ref["sha256"] \
+                    and parent_copy.stat().st_size == raw_ref["bytes"]
+                expected_source = "parent" if is_parent else "new"
+                provenance = raw_ref.get("provenance")
+                if not isinstance(provenance, dict) or provenance.get("source") != expected_source:
+                    raise SummaryError(f"Artifact provenance disagrees with parent snapshot: {artifact_path}")
+                expected_parent_path = parent_rel.as_posix() if is_parent else None
+                if raw_ref.get("parent_snapshot_path") != expected_parent_path:
+                    raise SummaryError(f"Artifact parent snapshot path mismatch: {artifact_path}")
+                artifact_sources.add(expected_source)
+                verified_artifacts.append({**ref(artifact_path, run), "provenance": provenance,
+                                           "parent_snapshot_path": expected_parent_path})
+                if artifact_path.name.endswith(".cli-meta.json"):
+                    meta_path = artifact_path
+            if meta_path is None:
+                raise SummaryError(f"No CLI metadata in effective stage: {sid}/{key}")
+            meta = load_json(meta_path)
+            if meta.get("stage") != row["stage"] or meta.get("cli_process_started") is not True:
+                raise SummaryError(f"Effective stage metadata identity/start mismatch: {meta_path}")
+            entry_provenance = row.get("provenance")
+            expected_entry_source = "parent" if artifact_sources == {"parent"} else "new"
+            if not isinstance(entry_provenance, dict) or entry_provenance.get("source") != expected_entry_source:
+                raise SummaryError(f"Effective entry provenance disagrees with its artifacts: {meta_path}")
+            artifact = {**ref(meta_path, run), "run_provenance": entry_provenance,
+                        "artifacts": verified_artifacts, "stage_key": key, "stage": row["stage"]}
+            call = {"sample_id": sid, "stage": row["stage"], "stage_key": key,
+                    "cli_process_started": True, "usage": usage_of(meta, pricing),
+                    "meta_artifact": artifact, "status": meta.get("status")}
+            effective_calls.append(call)
+            all_effective_calls.append(call)
+            effective_keys.add(key)
+        normal = _summarize_calls(effective_calls)
+        normal["usage_complete"] = normal["usage_complete"] and status == "completed" or (
+            status == "completed_zero_task_no_report" and not effective_calls)
+        normal["effective_stage_keys"] = sorted(effective_keys)
+        stage_usage = {stage: _summarize_calls([call for call in effective_calls if call["stage"] == stage])
+                       for stage in sorted({call["stage"] for call in effective_calls})}
+        case_rows.append({"sample_id": sid, "case_id": sample["case_id"], "stratum": sample["stratum"],
+                          "case_status": status, "normal_workflow": normal, "stage_usage": stage_usage,
+                          "effective_stages": effective_calls,
+                          "stage_effective_map_artifact": ref(map_path, run)})
+
+    # Count actual started work in both runs. Parent metadata and copied child
+    # metadata may be byte-identical; hash dedup prevents double counting.
+    actual_by_identity: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for run_id, root in (("parent", parent), ("recovery", run)):
+        cases_root = root / "cases"
+        for meta_path in sorted(cases_root.rglob("*.cli-meta.json")):
+            digest = sha256(meta_path)
+            meta = load_json(meta_path)
+            if meta.get("cli_process_started") is not True:
+                continue
+            sample_id = meta_path.relative_to(cases_root).parts[0]
+            relative_call = meta_path.relative_to(cases_root).as_posix()
+            identity = (sample_id, relative_call, digest)
+            if identity in actual_by_identity:
+                actual_by_identity[identity]["duplicate_copies"].append({"run_id": run_id, **ref(meta_path, root)})
+                continue
+            actual_by_identity[identity] = {"run_id": run_id, "sample_id": sample_id,
+                "relative_call": relative_call, "stage": meta.get("stage"), "status": meta.get("status"),
+                "cli_process_started": True, "usage": usage_of(meta, pricing),
+                "meta_artifact": ref(meta_path, root), "duplicate_copies": []}
+    actual_calls = list(actual_by_identity.values())
+    actual = _summarize_calls(actual_calls)
+    # Unknown parent task is specifically part of the sealed v1 allowance. It
+    # remains an unknown started task; never convert it to zero spend.
+    actual["known_tokens"] = actual["total_tokens"]
+    actual["unknown_started_tasks"] = [c["meta_artifact"] for c in actual_calls if not c["usage"]["complete"]]
+    actual["known_credits_standard_equivalent"] = sum(
+        c["usage"]["credits_standard_equivalent"] or 0.0 for c in actual_calls if c["usage"]["complete"])
+    actual["exact_total_cost_available"] = not actual["unknown_started_tasks"]
+
+    estimates = {}
+    for metric in ("input_tokens", "cached_input_tokens", "output_tokens", "total_tokens", "credits_standard_equivalent"):
+        estimates[metric] = _estimate(case_rows, strata, metric)
+    observed_stages = sorted({call["stage"] for call in all_effective_calls})
+    stage_estimates = {}
+    for stage in observed_stages:
+        stage_cases = []
+        for case in case_rows:
+            row = dict(case)
+            zero = {"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0,
+                    "total_tokens": 0, "credits_standard_equivalent": 0.0, "usage_complete": True}
+            row["normal_workflow"] = case.get("stage_usage", {}).get(stage, zero)
+            stage_cases.append(row)
+        stage_estimates[stage] = {metric: _estimate(stage_cases, strata, metric)
+                                  for metric in ("input_tokens", "cached_input_tokens", "output_tokens",
+                                                 "total_tokens", "credits_standard_equivalent")}
+    estimates["by_stage"] = stage_estimates
+    screen_calls = [c for c in all_effective_calls if c["stage"] == "screen"]
+    estimates["screen_stage"] = {"status": "not_estimable_no_valid_screen_observed" if not screen_calls else "design_weighted_point_estimate",
+                                  "valid_sample_calls": len(screen_calls),
+                                  "estimated_total": None if not screen_calls else stage_estimates["screen"]["total_tokens"]["estimated_total"],
+                                  "estimated_remaining_110": None if not screen_calls else stage_estimates["screen"]["total_tokens"]["estimated_remaining_110"],
+                                  "note": "只有有效screen样本才可估计；失效的旧screen仅计入实际支出。"}
+    return {
+        "schema_version": 1, "protocol_id": "actaint-judge-cost-pilot-v2-summary",
+        "generated_from": {"run": str(run), "plan": ref(plan_path, plan_path.parent),
+            "selection": ref(selection_path, selection_path.parent), "pricing": ref(pricing_path, pricing_path.parent),
+            "parent_progress": ref(parent / "progress.json", parent),
+            "new_progress": ref(run / "progress.json", run),
+            "parent_binding": {key: plan["parent_run"].get(key) for key in
+                ("plan_sha256", "progress_sha256", "execution_code_seal_sha256", "stopped_run_seal")},
+            "parent_unknown_usage_waiver": plan["parent_run"].get("waiver")},
+        "design": {"population_n": 120, "sample_n": 10, "remaining_n": 110,
+                   "strata": strata, "selection_protocol": selection.get("protocol_id"),
+                   "estimate_note": "各层按N_h/n_h加权；该10案仅作成本试估，层内n=2或3，不报告精确置信区间。"},
+        "effective_workflow": {"completed_cases": sum(c["case_status"] in {"completed", "completed_zero_task_no_report"} for c in case_rows),
+            "usage_complete_cases": sum(c["normal_workflow"].get("usage_complete") is True for c in case_rows),
+            "cases": case_rows,
+            "observed": _summarize_calls(all_effective_calls),
+            "estimates": estimates},
+        "actual_spend_parent_plus_recovery": {**actual,
+            "started_calls": len(actual_calls), "deduplication": "by SHA-256 of cli-meta; copied parent artifacts counted once",
+            "calls": actual_calls,
+            "unknown_usage_note": "已启动但没有完整usage的任务保留为unknown，不按0成本处理；known credits为可观测已知部分。"},
+        "method_limits": ["标准等价credits不是Codex订阅实际扣减或API账单。",
+            "实际总支出因unknown started task不可精确给出。",
+            "仅effective-stage map中的有效流程用于正常成本估计；失败尝试和被替换阶段只计入actual spend。",
+            "没有有效screen观察时不推算screen均值或全量screen成本。"]}
+
+
+def render_text(report: dict[str, Any]) -> str:
+    wf = report["effective_workflow"]
+    actual = report["actual_spend_parent_plus_recovery"]
+    lines = ["ACTaint Judge 成本试点 v2", "", f"有效完成案例：{wf['completed_cases']}/10；usage完整：{wf['usage_complete_cases']}/10",
+             f"有效流程观察：{wf['observed']['input_tokens']} input、{wf['observed']['cached_input_tokens']} cached-input、{wf['observed']['output_tokens']} output、{wf['observed']['total_tokens']} total tokens",
+             f"有效流程Standard等价credits：{wf['observed']['credits_standard_equivalent']}", "", "分层估计（N_h/n_h加权；不提供小样本精确置信区间）："]
+    for metric in ("input_tokens", "cached_input_tokens", "output_tokens", "total_tokens", "credits_standard_equivalent"):
+        row = wf["estimates"][metric]
+        lines.append(f"- {metric}: 全120={row['estimated_total']}; 剩余110={row['estimated_remaining_110']}; {row['status']}")
+    lines.append(f"- screen阶段: {wf['estimates']['screen_stage']['status']}; 全120={wf['estimates']['screen_stage']['estimated_total']}")
+    lines += ["", f"父批次+补跑实际已启动CLI任务：{actual['started_calls']}",
+              f"可观测tokens：{actual['known_tokens']}；unknown任务：{len(actual['unknown_started_tasks'])}",
+              f"已知Standard等价credits：{actual['known_credits_standard_equivalent']}; 精确总费用可得={actual['exact_total_cost_available']}",
+              "注意：unknown不是0；credits仅为Standard等价值，非实际订阅扣额；无有效screen观测时不推算screen全量成本。"]
+    return "\n".join(lines) + "\n"
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--run", type=Path, required=True)
+    ap.add_argument("--selection", type=Path, required=True)
+    ap.add_argument("--plan", type=Path, required=True)
+    ap.add_argument("--pricing", type=Path, required=True)
+    ap.add_argument("--output", type=Path, required=True)
+    args = ap.parse_args()
+    report = summarize(args.run, args.selection, args.plan, args.pricing)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    args.output.with_suffix(".txt").write_text(render_text(report), encoding="utf-8")
+    print(args.output)
+
+
+if __name__ == "__main__":
+    main()

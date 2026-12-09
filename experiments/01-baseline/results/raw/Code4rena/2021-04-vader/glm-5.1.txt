@@ -1,0 +1,90 @@
+Based on my analysis of the provided smart contracts, I've identified several access control issues, primarily in the `Pools.sol` contract. Here are the findings:
+
+## 1. `lockUnits` function (Pools.sol, line ~275)
+
+**Vulnerability:** Missing access control allows anyone to steal LP units from any member.
+
+```solidity
+function lockUnits(uint units, address token, address member) external {
+    mapTokenMember_Units[token][member] -= units;
+    mapTokenMember_Units[token][msg.sender] += units;       // Assign to protocol
+}
+```
+
+**Reason:** This function is intended to be called only by a trusted LendingRouter contract to lock a member's LP units as collateral. However, there is no access control modifier (e.g., `onlyROUTER`). Any external address can call this function, specifying any victim as `member`, and transfer that victim's LP units to themselves (`msg.sender`). This allows direct theft of liquidity provider positions.
+
+**Proof of Concept:**
+```solidity
+// Attacker steals victim's LP units
+function testLockUnitsAttack() public {
+    uint victimUnits = pools.getMemberUnits(token, victim);
+    
+    // Attacker calls lockUnits to steal victim's units
+    vm.prank(attacker);
+    pools.lockUnits(victimUnits, token, victim);
+    
+    // Attacker now owns victim's units
+    assertEq(pools.getMemberUnits(token, attacker), victimUnits);
+    assertEq(pools.getMemberUnits(token, victim), 0);
+}
+```
+
+## 2. `unlockUnits` function (Pools.sol, line ~280)
+
+**Vulnerability:** Missing access control allows unauthorized unit transfers.
+
+```solidity
+function unlockUnits(uint units, address token, address member) external {
+    mapTokenMember_Units[token][msg.sender] -= units;      
+    mapTokenMember_Units[token][member] += units;
+}
+```
+
+**Reason:** Similar to `lockUnits`, this function lacks access control. While it deducts from `msg.sender`, it's intended only for authorized lending contracts to release collateral back to members. Unauthorized callers could manipulate unit accounting.
+
+## 3. `sync` function (Pools.sol, line ~248)
+
+**Vulnerability:** Missing access control allows anyone to manipulate pool accounting.
+
+```solidity
+function sync(address token, address pool) external {
+    uint _actualInput = getAddedAmount(token, pool);
+    if (token == VADER || token == USDV){
+        mapToken_baseAmount[pool] += _actualInput;
+    } else {
+        mapToken_tokenAmount[pool] += _actualInput;
+    }
+}
+```
+
+**Reason:** Anyone can call `sync` to update pool balance accounting. While tokens must be sent first, this function should be restricted to the Router contract to prevent accounting manipulation.
+
+## 4. `deploySynth` function (Pools.sol, line ~258)
+
+**Vulnerability:** Missing access control and logic bug.
+
+```solidity
+function deploySynth(address token) external {
+    require(token != VADER || token != USDV);  // Bug: || should be &&
+    iFACTORY(FACTORY).deploySynth(token);
+}
+```
+
+**Reason:** Two issues: (1) No access control - anyone can deploy synths for any token. (2) The require condition uses `||` instead of `&&`, making it always evaluate to true (any token is either not VADER or not USDV), so VADER and USDV synths can be created.
+
+## 5. `mintSynth` function (Pools.sol, line ~263)
+
+**Vulnerability:** Missing access control on synth minting.
+
+```solidity
+function mintSynth(address base, address token, address member) external returns (uint outputAmount) {
+    require(iFACTORY(FACTORY).isSynth(getSynth(token)), "!synth");
+    // ... mints synth and updates pool state
+}
+```
+
+**Reason:** No access control restricts who can call this function. Anyone can mint synths against a pool, potentially manipulating pool accounting and draining base assets.
+
+## Summary of Most Critical Issue
+
+**Function `lockUnits` (Pools.sol, line ~275)** is the most severe access control vulnerability. It allows any attacker to steal LP units from any victim by calling `lockUnits(victimUnits, token, victimAddress)`, which transfers the victim's units to the attacker. This should be protected by an `onlyROUTER` or similar modifier, consistent with the pattern used in `Factory.sol` which has `onlyPOOLS`.

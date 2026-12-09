@@ -1,0 +1,71 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed the supplied contracts and imports for authorization boundaries across administration, deployment, lender permissions, token allowances, withdrawals, and sanctions escrow.",
+  "findings": [
+    {
+      "id": "AUTH-01",
+      "title": "Prefunding deterministic addresses blocks deployment and defeats escrow creation",
+      "authorization_rule": "Registered borrowers may deploy previously undeployed controllers and markets, subject to the documented prerequisites. Sanctioned assets must enter an actual escrow that supports conditional release.",
+      "rule_basis": "Explicit deployment promises appear in unit_008.sol lines 269–280 and unit_007.sol lines 269–289. Escrow creation and conditional custody are specified in unit_010.sol lines 87–94 and unit_020.sol lines 57–69. An unrelated party is not granted authority to cancel these workflows.",
+      "locations": [
+        {
+          "file": "unit_008.sol",
+          "line": 294,
+          "evidence": "deployController rejects the predicted address whenever controller.codehash != bytes32(0)."
+        },
+        {
+          "file": "unit_007.sol",
+          "line": 351,
+          "evidence": "deployMarket similarly treats any nonzero codehash as an already deployed market."
+        },
+        {
+          "file": "unit_010.sol",
+          "line": 106,
+          "evidence": "createEscrow returns the predicted address without deploying escrow if its codehash is nonzero."
+        },
+        {
+          "file": "unit_034.sol",
+          "line": 172,
+          "evidence": "_blockAccount obtains this address and credits it with the blocked account's market-token balance."
+        },
+        {
+          "file": "unit_037.sol",
+          "line": 166,
+          "evidence": "executeWithdrawal obtains this address and transfers the sanctioned account's underlying assets to it."
+        }
+      ],
+      "reachable_path": [
+        "An unrelated party computes a future controller, market, or escrow address using the supplied public address-computation functions.",
+        "Before deployment, the party sends native currency to that address. An existing, funded account with no code has the nonzero empty-code hash.",
+        "For controllers and markets, the legitimate deployment call now reverts as already deployed despite no contract existing.",
+        "For escrow, createEscrow instead returns the code-free address. Blocking or withdrawal execution can then commit a token credit or asset transfer to that address.",
+        "Subsequent createEscrow calls keep returning without deployment, leaving no escrow implementation through which the beneficiary can release those assets."
+      ],
+      "preconditions": [
+        "The targeted deterministic address has not yet been deployed.",
+        "The attacker funds it with native currency before the legitimate creation call.",
+        "For the escrow impact, a sanctioned account has a market-token balance or a payable withdrawal, and the market remains registered."
+      ],
+      "impact": "An unrelated party can prevent otherwise authorized controller or market deployment and cause sanctioned assets to be committed to a code-free address without the promised release mechanism.",
+      "counterevidence_considered": [
+        "Borrower and registered-market checks remain intact; the attack changes the address-existence test rather than bypassing caller checks.",
+        "Native-currency prefunding does not itself prevent CREATE2 deployment; these source-level codehash checks create the obstruction.",
+        "Controller and market failures revert their transactions, but the attacker's earlier funding persists.",
+        "Escrow transfers need not revert: a code-free address can receive underlying tokens and internal market-token credits.",
+        "No supplied recovery path deploys escrow despite the early-return condition or removes native currency from the code-free address."
+      ],
+      "root_cause": "The creation workflows confuse a nonzero EXTCODEHASH with deployed contract code. A funded account without code also satisfies that condition.",
+      "confidence": "high"
+    }
+  ],
+  "uncertainties": [
+    "Controller interest-rate updates do not enforce the factory's configured minimum and maximum. The source does not unambiguously establish whether these bounds govern subsequent updates or only initial deployment.",
+    "External asset and sanctions-list implementations were not supplied.",
+    "Transfers check stored blocked status rather than live sanctions status. The source does not clearly require live sanctions screening on every transfer."
+  ],
+  "coverage_limits": [
+    "Static source review only; no tools or execution tests were used.",
+    "No deployment state, constructor configuration, or external implementation behavior was assumed.",
+    "Public maintenance operations, fixed-beneficiary payouts, documented authorization caching, and borrower-specific sanctions overrides were considered legitimate workflows rather than flaws solely because they are publicly callable."
+  ]
+}

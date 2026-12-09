@@ -1,0 +1,23 @@
+After analyzing the AstridProtocol contract, I've identified the following access control issue:
+
+1. **Function `processWithdrawals` (AstridProtocol.sol, approximately line 340)** has an access control issue. The function is public and can be called by anyone without any access control restrictions. While this is a common pattern for keeper/gas-relay functions, it allows any external caller to trigger withdrawal processing at any time.
+
+**Reason:** The `processWithdrawals()` function modifies critical state - it changes withdrawal statuses from `REQUESTED` to `PROCESSED`, burns restaked tokens via `IRestakedETH.burn()`, and updates `totalClaimableWithdrawals`. An attacker could strategically call this function right before a positive rebase to process withdrawals at a less favorable exchange rate, causing withdrawers to receive fewer staked tokens than they would if processing occurred after the rebase. The `requestedAmount` is calculated using `scaledBalanceToBalance(request.requestedRestakedTokenShares)` at processing time, meaning the token amount received depends on when processing occurs. This function should be restricted to authorized keepers or operators (e.g., using `onlyRole(DEFAULT_ADMIN_ROLE)` or a dedicated `PROCESSOR_ROLE`), similar to how other sensitive operations like `rebase` are restricted to `REBASER_ROLE`.
+
+**Proof of Concept:**
+```solidity
+// Attacker can call processWithdrawals() at any time without authorization
+// This allows processing withdrawals before a positive rebase, reducing
+// the amount of staked tokens withdrawers receive
+
+// 1. User requests withdrawal (shares are locked)
+// 2. A positive rebase is about to happen (which would increase share value)
+// 3. Attacker calls processWithdrawals() before the rebase
+// 4. Withdrawals are processed at the pre-rebase exchange rate
+// 5. Withdrawers receive fewer tokens than they would have after the rebase
+
+// The fix would be to add access control:
+function processWithdrawals() public nonReentrant whenNotPaused onlyRole(PROCESSOR_ROLE) {
+    _processWithdrawals();
+}
+```

@@ -1,0 +1,43 @@
+I found **1 concrete access-control issue**.
+
+---
+
+1. **Function `initialize(bool _live, address _feeTo)`**  
+   **Location:** `RubiconMarket.sol` (in `contract RubiconMarket`, around the `initialize` function block near the start of that contract)
+
+   **Issue (missing access control):**  
+   `initialize` is `public` and only guarded by `require(!initialized)`. There is **no owner/admin/deployer restriction** on who can execute the first initialization.
+
+   **Why this is an access-control vulnerability:**  
+   The first caller of `initialize` gets to set:
+   - `owner = msg.sender` (full admin authority via `auth`)
+   - `feeTo = _feeTo`
+   - other protocol flags (`AqueductDistributionLive`, defaults, etc.)
+
+   So if deployment/upgrade flow leaves the contract uninitialized even briefly, any attacker can front-run and become protocol admin.
+
+   **Impact:**  
+   Attacker can then call all `auth`-protected admin functions, e.g.:
+   - `setFeeTo(...)` → redirect all taker fees
+   - `setFeeBPS(...)` → raise/manipulate fees
+   - `setBuyEnabled(...)` / `setMatchingEnabled(...)` → disrupt market behavior
+   - `setMinSell(...)`, `setAqueductAddress(...)`, etc.
+
+   **PoC (attack flow):**
+   1. Contract is deployed, `initialized == false`.
+   2. Attacker calls:
+      ```solidity
+      initialize(false, attackerFeeReceiver);
+      ```
+   3. Now attacker is owner (`owner == attacker`).
+   4. Attacker executes privileged calls:
+      ```solidity
+      setFeeTo(attackerFeeReceiver);
+      setFeeBPS(10_000); // example abusive fee
+      setBuyEnabled(false); // optional DoS/grief
+      ```
+   5. Legitimate team can no longer take ownership through `initialize` (already initialized).
+
+---
+
+If you want, I can also provide a **drop-in patch** (e.g., constructor-based ownership for non-proxy deployments or OZ `initializer` + trusted caller gate for proxy deployments).

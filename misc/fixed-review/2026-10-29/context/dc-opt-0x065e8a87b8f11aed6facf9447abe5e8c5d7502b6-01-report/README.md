@@ -1,0 +1,1 @@
+本案未另存外部源码：fixed 的 ExchangeV5 主合约和两份本地 registry interface 均已在 datasets 内逐行审阅，来源记录指向 Optimism Sourcify v2 的同一地址。未能从固定包确认或取得 OpenZeppelin 依赖、registry 实现及部署后的 registry/owner 配置；详见对应 review JSON 的 context.missing_files_or_assumptions。

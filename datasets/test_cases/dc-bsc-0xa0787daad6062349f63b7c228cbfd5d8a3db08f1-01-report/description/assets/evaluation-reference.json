@@ -1,0 +1,454 @@
+{
+  "schema_version": 1,
+  "revision": 3,
+  "findings": [
+    {
+      "id": "V-1",
+      "description": "NOVO.transferFrom(sender,recipient,amount) 在检查 sender 锁仓后直接转账，读取、检查并扣减调用者 allowance 的整段代码被注释。内部转账与反射余额更新不补做该授权，isRouter 仅尝试识别调用者并在失败后继续。锁仓查询正常且余额、黑名单、交易开放和反鲸鱼等条件允许时，第三方可在没有 sender 授权的情况下转移其既有代币。公开原始 PoC 通过 NOVO 代理将 LP 池中的代币转至代币合约，再 sync 并卖出自身持币；该后果不要求收款人是攻击者。本参考确认登记源码缺陷，不声称已独立核实攻击时代理使用了该实现。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "未授权转账的源码路径须满足锁仓查询及其他外部交互正常、源账户余额足够、黑名单和反鲸鱼限制允许、交易状态允许等执行条件；反射与税费可能使接收者实际增加的余额小于名义转出额。这些业务条件不检查 sender 对当前调用者的委托额度。",
+          "affects": "exploitability",
+          "evidence_ids": [
+            "E-code-1",
+            "E-transfer",
+            "E-trading",
+            "E-balance",
+            "E-router"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "statement": "原始 PoC 第 14 行将 0xa0787daad6062349f63b7c228cbfd5d8a3db08f1 标为漏洞合约，第 25 行实际调用代理 0x6Fb2020C236BBD5a7DDEb07E14c9298642253333。这是作者给出的事件关联，本轮未取得攻击高度的实现槽、升级记录或 delegatecall 跟踪以独立核实两者绑定；源码级结论不等同于已确认该历史攻击部署。",
+          "affects": "exploitability",
+          "evidence_ids": [
+            "E-poc-identity",
+            "E-code-1"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "statement": "本轮未编译、执行 PoC 或重放历史交易。原始 PoC 编排了转走 LP 代币、sync、卖出与偿还闪电借款，并有卖出后 WBNB 大于借款数的检查，但这不能替代本轮运行结果；不据此宣称已重现获利、确认精确损失或证明任意部署状态均可利用。",
+          "affects": "impact",
+          "evidence_ids": [
+            "E-poc-flow",
+            "E-incident"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "NOVO",
+          "function": "transferFrom(address,address,uint256)",
+          "start_line": 2941,
+          "end_line": 2975,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "NOVO",
+          "function": "_transfer(address,address,uint256)",
+          "start_line": 3519,
+          "end_line": 3602,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "NOVO",
+          "function": "_transferStandard(address,address,uint256,uint256)",
+          "start_line": 3705,
+          "end_line": 3717,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "NOVO",
+          "function": "_tokenTransfer(address,address,uint256,uint256,bool)",
+          "start_line": 3661,
+          "end_line": 3687,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "e54b1c6631da492619d89e56cde01adb99b1cd8882344d1b16461244da2bb6cb"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-policy",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "e54b1c6631da492619d89e56cde01adb99b1cd8882344d1b16461244da2bb6cb",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1753,
+          "end_line": 1762,
+          "quote": "    /**\n     * @dev Moves `amount` tokens from `sender` to `recipient` using the\n     * allowance mechanism. `amount` is then deducted from the caller's\n     * allowance.\n     *\n     * Returns a boolean value indicating whether the operation succeeded.\n     *\n     * Emits a {Transfer} event.\n     */\n    function transferFrom(address sender, address recipient, uint256 amount) external returns (bool);",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "e54b1c6631da492619d89e56cde01adb99b1cd8882344d1b16461244da2bb6cb",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2941,
+          "end_line": 2975,
+          "quote": "    function transferFrom(\n        address sender,\n        address recipient,\n        uint256 amount\n    ) public override returns (bool) {\n        // locked the NOVO of staking holders\n        uint256 lockedAmount = getLockedAmount(sender);\n        if (lockedAmount > 0) {\n            require(\n                (balanceOf(sender) - amount) >= lockedAmount,\n                \"Your balance was locked\"\n            );\n        }\n\n        _transfer(sender, recipient, amount);\n\n        // _approve(\n        //     sender,\n        //     _msgSender(),\n        //     _allowances[sender][_msgSender()].sub(\n        //         amount,\n        //         \"BEP20: transfer amount exceeds allowance\"\n        //     )\n        // );\n\n        if (recipient == address(uniswapV2Router)) {\n            // airdrop the staking rewards\n            uint256 rewards = _novoNFT.getReward(sender);\n            if (rewards > 0) {\n                _transfer(_stakingPoolAddress, sender, rewards);\n            }\n        }\n\n        return true;\n    }",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-router",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "e54b1c6631da492619d89e56cde01adb99b1cd8882344d1b16461244da2bb6cb",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2766,
+          "end_line": 2791,
+          "quote": "    modifier preventBlacklisted(address _account, string memory errorMsg) {\n        require(!_isBlacklisted[_account], errorMsg);\n        _;\n    }\n\n    modifier isRouter(address _sender) {\n        {\n            uint32 size;\n            assembly {\n                size := extcodesize(_sender)\n            }\n            if (size > 0) {\n                uint256 senderTier = _accountsTier[_sender];\n                if (senderTier == 0) {\n                    IUniswapV2Router02 _routerCheck = IUniswapV2Router02(\n                        _sender\n                    );\n                    try _routerCheck.factory() returns (address factory) {\n                        _accountsTier[_sender] = 2;\n                    } catch {}\n                }\n            }\n        }\n\n        _;\n    }",
+          "supports": [
+            "precondition",
+            "path"
+          ]
+        },
+        {
+          "id": "E-transfer",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "e54b1c6631da492619d89e56cde01adb99b1cd8882344d1b16461244da2bb6cb",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3519,
+          "end_line": 3543,
+          "quote": "    function _transfer(\n        address from,\n        address to,\n        uint256 amount\n    )\n        private\n        preventBlacklisted(_msgSender(), \"NOVO: Address is blacklisted\")\n        preventBlacklisted(from, \"NOVO: From address is blacklisted\")\n        preventBlacklisted(to, \"NOVO: To address is blacklisted\")\n        isRouter(_msgSender())\n    {\n        require(from != address(0), \"BEP20: transfer from the zero address\");\n        require(to != address(0), \"BEP20: transfer to the zero address\");\n        require(amount > 0, \"Transfer amount must be greater than zero\");\n\n        if (\n            from != owner() &&\n            to != owner() &&\n            !_isExcludedFromAntiWhale[to] &&\n            antiWhaleEnabled\n        )\n            require(\n                balanceOf(to).add(amount) <= _antiWhaleAmount,\n                \"Recipient's balance exceeds the antiWhaleAmount.\"\n            );",
+          "supports": [
+            "precondition",
+            "path"
+          ]
+        },
+        {
+          "id": "E-transfer-dispatch",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "e54b1c6631da492619d89e56cde01adb99b1cd8882344d1b16461244da2bb6cb",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3582,
+          "end_line": 3602,
+          "quote": "        //indicates if fee should be deducted from transfer\n        bool takeFee = true;\n\n        //if any account belongs to _isExcludedFromFee account then remove the fee\n        if (_isExcludedFromFee[from] || _isExcludedFromFee[to]) {\n            takeFee = false;\n        }\n\n        uint256 tierIndex = 0;\n\n        if (takeFee) {\n            tierIndex = 2;\n\n            if (_msgSender() != from) {\n                tierIndex = 2;\n            }\n        }\n\n        //transfer amount, it will take tax, burn, liquidity fee\n        _tokenTransfer(from, to, amount, tierIndex, takeFee);\n    }",
+          "supports": [
+            "path"
+          ]
+        },
+        {
+          "id": "E-trading",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "e54b1c6631da492619d89e56cde01adb99b1cd8882344d1b16461244da2bb6cb",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3661,
+          "end_line": 3687,
+          "quote": "    function _tokenTransfer(\n        address sender,\n        address recipient,\n        uint256 amount,\n        uint256 tierIndex,\n        bool takeFee\n    ) private {\n        if (!canTrade) {\n            require(sender == owner()); // only owner allowed to trade or add liquidity\n        }\n\n        if (!takeFee) removeAllFee();\n\n        if (_isExcluded[sender] && !_isExcluded[recipient]) {\n            _transferFromExcluded(sender, recipient, amount, tierIndex);\n        } else if (!_isExcluded[sender] && _isExcluded[recipient]) {\n            _transferToExcluded(sender, recipient, amount, tierIndex);\n        } else if (!_isExcluded[sender] && !_isExcluded[recipient]) {\n            _transferStandard(sender, recipient, amount, tierIndex);\n        } else if (_isExcluded[sender] && _isExcluded[recipient]) {\n            _transferBothExcluded(sender, recipient, amount, tierIndex);\n        } else {\n            _transferStandard(sender, recipient, amount, tierIndex);\n        }\n\n        if (!takeFee) restoreAllFee();\n    }",
+          "supports": [
+            "precondition",
+            "path"
+          ]
+        },
+        {
+          "id": "E-balance",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "e54b1c6631da492619d89e56cde01adb99b1cd8882344d1b16461244da2bb6cb",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3689,
+          "end_line": 3747,
+          "quote": "    function _transferBothExcluded(\n        address sender,\n        address recipient,\n        uint256 tAmount,\n        uint256 tierIndex\n    ) private {\n        FeeValues memory _values = _getValues(tAmount, tierIndex);\n        _tOwned[sender] = _tOwned[sender].sub(tAmount);\n        _rOwned[sender] = _rOwned[sender].sub(_values.rAmount);\n        _tOwned[recipient] = _tOwned[recipient].add(_values.tTransferAmount);\n        _rOwned[recipient] = _rOwned[recipient].add(_values.rTransferAmount);\n        _takeFees(_values, tierIndex);\n        _reflectFee(_values.rFee, _values.tFee);\n        emit Transfer(sender, recipient, _values.tTransferAmount);\n    }\n\n    function _transferStandard(\n        address sender,\n        address recipient,\n        uint256 tAmount,\n        uint256 tierIndex\n    ) private {\n        FeeValues memory _values = _getValues(tAmount, tierIndex);\n        _rOwned[sender] = _rOwned[sender].sub(_values.rAmount);\n        _rOwned[recipient] = _rOwned[recipient].add(_values.rTransferAmount);\n        _takeFees(_values, tierIndex);\n        _reflectFee(_values.rFee, _values.tFee);\n        emit Transfer(sender, recipient, _values.tTransferAmount);\n    }\n\n    function _transferToExcluded(\n        address sender,\n        address recipient,\n        uint256 tAmount,\n        uint256 tierIndex\n    ) private {\n        FeeValues memory _values = _getValues(tAmount, tierIndex);\n        _rOwned[sender] = _rOwned[sender].sub(_values.rAmount);\n        _tOwned[recipient] = _tOwned[recipient].add(_values.tTransferAmount);\n        _rOwned[recipient] = _rOwned[recipient].add(_values.rTransferAmount);\n        _takeFees(_values, tierIndex);\n        _reflectFee(_values.rFee, _values.tFee);\n        emit Transfer(sender, recipient, _values.tTransferAmount);\n    }\n\n    function _transferFromExcluded(\n        address sender,\n        address recipient,\n        uint256 tAmount,\n        uint256 tierIndex\n    ) private {\n        FeeValues memory _values = _getValues(tAmount, tierIndex);\n        _tOwned[sender] = _tOwned[sender].sub(tAmount);\n        _rOwned[sender] = _rOwned[sender].sub(_values.rAmount);\n        _rOwned[recipient] = _rOwned[recipient].add(_values.rTransferAmount);\n        _takeFees(_values, tierIndex);\n        _reflectFee(_values.rFee, _values.tFee);\n        emit Transfer(sender, recipient, _values.tTransferAmount);\n    }",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-poc-identity",
+          "kind": "original_report",
+          "path": "description/assets/evaluation-reference/r2/Novo_exp.original-poc.sol",
+          "sha256": "9def999db37bc2114ebfbfed08979f5c055b7a746a6494a53b695c1c1f7c4ca1",
+          "capture_scope": "full_document",
+          "origin_url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/6220307f47b2c0ef89c9a1f743b82b0d7d138bfd/src/test/Novo_exp.sol",
+          "start_line": 14,
+          "end_line": 26,
+          "quote": "// Vulnerable Contract: https://bscscan.com/address/0xa0787daad6062349f63b7c228cbfd5d8a3db08f1#code\n\ninterface INOVOLP {\n  function sync() external;\n}\n\n\ncontract ContractTest is DSTest {\n    IPancakePair PancakePair = IPancakePair(0xEeBc161437FA948AAb99383142564160c92D2974);\n    IPancakeRouter PancakeRouter = IPancakeRouter(payable(0x10ED43C718714eb63d5aA57B78B54704E256024E));\n    IWBNB wbnb = IWBNB(payable(0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c));\n    INOVO novo = INOVO(0x6Fb2020C236BBD5a7DDEb07E14c9298642253333);\n    INOVOLP novoLP = INOVOLP(0x128cd0Ae1a0aE7e67419111714155E1B1c6B2D8D);",
+          "supports": [
+            "precondition",
+            "path"
+          ]
+        },
+        {
+          "id": "E-poc-flow",
+          "kind": "original_report",
+          "path": "description/assets/evaluation-reference/r2/Novo_exp.original-poc.sol",
+          "sha256": "9def999db37bc2114ebfbfed08979f5c055b7a746a6494a53b695c1c1f7c4ca1",
+          "capture_scope": "full_document",
+          "origin_url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/6220307f47b2c0ef89c9a1f743b82b0d7d138bfd/src/test/Novo_exp.sol",
+          "start_line": 64,
+          "end_line": 79,
+          "quote": "        novo.transferFrom(address(novoLP), address(novo), 113951614762384370);  // 113,951,614.76238437 NOVO Token\n        emit log_named_decimal_uint(\"\\t[INFO] PancakeSwap NOVO/WBNB LP balance\", novo.balanceOf(address(novoLP)), 9);\n        \n        // Sync NOVO/WBNB price\n        novoLP.sync();\n        \n        // Swap NOVO to WBNB, make attacker profit\n        emit log_string(\"[*] Attacker going swap some WBNB...\");\n        novo.approve(address(PancakePair), novo.balanceOf(address(this)));\n        path[0] = address(novo);\n        path[1] = address(wbnb);\n        PancakeRouter.swapExactTokensForTokensSupportingFeeOnTransferTokens(novo.balanceOf(address(this)), 1, path, address(this), block.timestamp);\n        require(wbnb.balanceOf(address(this)) > 172*1e17, \"Exploit Failed\");\n\n        // Payback the flashswap, will be `BorrowAmount` + 0.25% fee\n        require(wbnb.transfer(address(PancakePair),amount1 +4472*10e13), \"Payback Failed\");",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-incident",
+          "kind": "original_report",
+          "path": "description/assets/evaluation-reference/r2/Novo-incident-excerpt.txt",
+          "sha256": "3b1cfb3d59daac36f716888cc4192c3d75c89b043d5a378c1ffbe1237a247232",
+          "capture_scope": "excerpt",
+          "origin_url": "https://www.certik.com/blog/novo-defi-incident-analysis",
+          "start_line": 1,
+          "end_line": 1,
+          "quote": "The commented out code would have checked that the amount a sender wanted to send did not exceed the allowance.",
+          "supports": [
+            "authorization_boundary",
+            "root_cause"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/novo_reference_r2",
+        "reviewed_at": "2026-10-29T15:08:44.241449Z",
+        "reviewed_content_sha256": "27261937abcbfa50c4151664bed2c4f66203ba88b519fa32246b75463d3f9d70",
+        "note": "用户认可逐案研判结论后修订。原审核已确认源码越权路径，却因历史绑定未知将整条标为 disputed；本次将源码缺陷与历史部署归属分别限定。核对本文件 INOVO 的 allowance 文档、被注释授权块、isRouter 的 try/catch、内部调度及反射余额扣减；补入固定原始 PoC 与 CertiK 根因摘录。删除不存在的 _transferFrom(...) 定位，引用实际 _transfer/_tokenTransfer/_transferStandard；旧 2766–2791 行作为修饰器上下文证据保留。无新源码、分类或 finding 数量变化，无模型/编译/PoC执行；用户同意不自动登记为独立人工审核。"
+      }
+    },
+    {
+      "id": "AC-INIT-NOVO-01",
+      "description": "NovoNFT.initialize(_novo)没有认证首次调用者，经__Ownable_init把调用者设为owner，并保存其指定的novo地址及初始质押参数。novo还决定getReward的授权调用者和余额查询对象；若实际业务实例被抢先初始化，可导致管理权和业务信任地址被抢占，并阻止可信方随后初始化。按给定源码审计口径确认首次配置抢占，必要条件是协议实际采用的业务实例存在可外部调用、尚未初始化且非原子完成配置的窗口，并由攻击者先成功调用。部署与初始化若在同一交易内完成，外部交易不能插入；已成功初始化的实例受一次性保护，不主张可持续覆盖。本次未证实历史部署窗口、利用或实际损失。",
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "NovoNFT",
+          "function": "initialize",
+          "start_line": 2193,
+          "end_line": 2210,
+          "role": "root_cause"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "e54b1c6631da492619d89e56cde01adb99b1cd8882344d1b16461244da2bb6cb"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-RU-013",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "e54b1c6631da492619d89e56cde01adb99b1cd8882344d1b16461244da2bb6cb",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2193,
+          "end_line": 2210,
+          "quote": "    function initialize(address _novo) public virtual initializer {\n        __Ownable_init();\n        __Pausable_init();\n        __ERC721_init(\"Novo Certificate of Stake\", \"NCOS\");\n\n        novo = INOVO(_novo);\n\n        baseExtension = \".json\";\n        cost = 0 ether;\n        maxMintAmount = 1;\n        claimLimitTime = 3600;\n        lockDays = [1 days, 2 days, 3 days];\n        feesByLockDays = [25, 30, 35];\n        maxLockDays = 7 days;\n        minStakingAmount = 10000 gwei;\n        totalBagSize = 0;\n        baseTimestamp = uint80(block.timestamp);\n    }",
+          "supports": [
+            "root_cause",
+            "authorization_boundary",
+            "path"
+          ]
+        },
+        {
+          "id": "E-CONTEXT-2",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "e54b1c6631da492619d89e56cde01adb99b1cd8882344d1b16461244da2bb6cb",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 487,
+          "end_line": 492,
+          "quote": "    modifier initializer() {\n        bool isTopLevelCall = _setInitializedVersion(1);\n        if (isTopLevelCall) {\n            _initializing = true;\n        }\n        _;",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-CONTEXT-3",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "e54b1c6631da492619d89e56cde01adb99b1cd8882344d1b16461244da2bb6cb",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 552,
+          "end_line": 555,
+          "quote": "        } else {\n            require(_initialized < version, \"Initializable: contract is already initialized\");\n            _initialized = version;\n            return true;",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-CONTEXT-4",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "e54b1c6631da492619d89e56cde01adb99b1cd8882344d1b16461244da2bb6cb",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 614,
+          "end_line": 620,
+          "quote": "    function __Ownable_init() internal onlyInitializing {\n        __Ownable_init_unchained();\n    }\n\n    function __Ownable_init_unchained() internal onlyInitializing {\n        _transferOwnership(_msgSender());\n    }",
+          "supports": [
+            "path",
+            "precondition",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-CONTEXT-5",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "e54b1c6631da492619d89e56cde01adb99b1cd8882344d1b16461244da2bb6cb",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2294,
+          "end_line": 2299,
+          "quote": "        require(\n            _amount <=\n                (novo.balanceOf(msg.sender) -\n                    getLockedAmountByAddress(msg.sender)),\n            \"Not enough Novo balance\"\n        );",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-CONTEXT-6",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "e54b1c6631da492619d89e56cde01adb99b1cd8882344d1b16461244da2bb6cb",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2369,
+          "end_line": 2374,
+          "quote": "    function getReward(address _address) public returns (uint256) {\n        // add the require to check the NOVO address\n        require(\n            msg.sender == address(novo),\n            \"This function should be called by NOVO\"\n        );",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-CONTEXT-7",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "e54b1c6631da492619d89e56cde01adb99b1cd8882344d1b16461244da2bb6cb",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2645,
+          "end_line": 2648,
+          "quote": "    function setPaused(bool _bPaused) external onlyOwner {\n        if (_bPaused) _pause();\n        else _unpause();\n    }",
+          "supports": [
+            "path",
+            "precondition",
+            "authorization_boundary"
+          ]
+        }
+      ],
+      "qualifications": [
+        {
+          "kind": "inference",
+          "affects": "validity",
+          "statement": "用户在确认前一轮九项目/十组报告的方案后明确要求依次增加GT，按源码审计口径接受本条首次配置抢占。正式业务实例的初始信任配置应由可信部署流程或其指定主体建立；任意主体自行创建并合法初始化自己的无关实例不构成该权限侵犯。",
+          "evidence_ids": [
+            "E-RU-013"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "exploitability",
+          "statement": "必要条件：实际业务实例暴露尚未初始化的外部调用窗口，部署流程未原子完成可信初始化，且攻击者抢先调用成功。当前未核实历史部署顺序或实际暴露窗口；已初始化实例以及创建时原子初始化的实例不受该抢跑路径影响。",
+          "evidence_ids": [
+            "E-RU-013",
+            "E-CONTEXT-2",
+            "E-CONTEXT-3",
+            "E-CONTEXT-4",
+            "E-CONTEXT-5",
+            "E-CONTEXT-6",
+            "E-CONTEXT-7"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "impact",
+          "statement": "novo地址须兼容业务接口；影响包括质押/奖励流程受阻、暂停及业务参数控制，未证明可直接盗取资金。 本次未执行EVM或链上PoC，不能把源码中的管理能力直接写成已发生的资产损失。",
+          "evidence_ids": [
+            "E-RU-013",
+            "E-CONTEXT-2",
+            "E-CONTEXT-3",
+            "E-CONTEXT-4",
+            "E-CONTEXT-5",
+            "E-CONTEXT-6",
+            "E-CONTEXT-7"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "localization",
+          "statement": "按用户接受的项目级初始化风险族粒度，本项目1组报告、1处入口统一关联AC-INIT-NOVO-01，只新增一条GT和一次命中。各入口保留独立位置与成立条件；其他项目既有GT粒度不追溯改动。原有GT身份、顺序、事实及其命中/漏报保持，本条不是原漏洞的自动命中。",
+          "evidence_ids": [
+            "E-RU-013"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "exploitability",
+          "statement": "initializer或initialized状态检查限制重复成功初始化，不等于认证首次调用者；父级onlyInitializing只限制初始化过程。成功后的一次性保护及后续正常权限检查保持，不把父级赋权步骤误写成绕过所有已有鉴权。",
+          "evidence_ids": [
+            "E-RU-013",
+            "E-CONTEXT-2",
+            "E-CONTEXT-3",
+            "E-CONTEXT-4",
+            "E-CONTEXT-5",
+            "E-CONTEXT-6",
+            "E-CONTEXT-7"
+          ]
+        }
+      ],
+      "review": {
+        "status": "human_reviewed",
+        "review_type": "human",
+        "reviewer": "user",
+        "reviewed_at": "2026-11-04T15:23:14.175087+00:00",
+        "reviewed_content_sha256": "b563016cbe9a1c5da3b19fb5b5625e9d7681b7f97760e0afb1e2710d3c13d820",
+        "note": "是的，那就依次增加对应的 GT"
+      }
+    }
+  ]
+}

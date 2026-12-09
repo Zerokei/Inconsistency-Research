@@ -1,0 +1,67 @@
+# Access Control Analysis of LockManager.sol
+
+After carefully reviewing the contract, here are the access control issues I've identified:
+
+## Issue 1: `setLockDuration` does not validate minimum lock duration
+
+**Function:** `setLockDuration` (around line where `function setLockDuration(uint256 _duration) external notPaused`)
+
+**Reason:** The function only checks the maximum duration (`MaxLockDuration`) but does not check against `lockdrop.minLockDuration`. A user can set a duration shorter than the minimum allowed by lockdrop. While this only affects the user's own setting, the more critical issue is that during a lock operation, the duration check is bypassed if `_lockDuration` is set via `setLockDuration` outside the lockdrop window but used inside. However, the more direct access control issue is below.
+
+## Issue 2: `lockOnBehalf` allows locking on behalf of arbitrary accounts without verification
+
+**Function:** `lockOnBehalf` 
+
+**Reason:** Any user can call `lockOnBehalf(_tokenContract, _quantity, _onBehalfOf)` and provide ANY address as `_onBehalfOf`. The function uses `msg.sender` as the token owner (so the caller pays), and credits the locked tokens to `_onBehalfOf`. While this seems intentional (gifting locks), it has a critical side-effect: the `_lock` function reads/writes `playerSettings[_lockRecipient].lockDuration`. If the recipient hasn't set a lock duration, the caller's choice (or default) is forced onto them. More importantly, this can be used to grief users by locking tiny amounts repeatedly to extend their `unlockTime` (since `unlockTime = block.timestamp + lockDuration` is set on every lock, overwriting any previous unlock time). This effectively allows an attacker to permanently prevent another user from ever unlocking their tokens by repeatedly calling `lockOnBehalf` with dust amounts.
+
+## Issue 3: Missing access control verification on `_lock` lockdrop check (Main Issue)
+
+**Function:** `_lock` (private function called by `lock` and `lockOnBehalf`)
+
+**Reason:** Inside `_lock`:
+```solidity
+if (_lockDuration == 0) {
+    _lockDuration = lockdrop.minLockDuration;
+}
+if (
+    lockdrop.start <= uint32(block.timestamp) &&
+    lockdrop.end >= uint32(block.timestamp)
+) {
+    if (
+        _lockDuration < lockdrop.minLockDuration ||
+        _lockDuration > uint32(configStorage.getUint(StorageKey.MaxLockDuration))
+    ) revert InvalidLockDurationError();
+    ...
+}
+```
+
+The `InvalidLockDurationError` check (which validates `_lockDuration >= lockdrop.minLockDuration`) is **only enforced if the current time is within the lockdrop window**. Outside of the lockdrop, a user can set `lockDuration` via `setLockDuration` to any value below `MaxLockDuration` (including very low values like 1 second), then call `lock`. There is no minimum lock duration enforcement outside the lockdrop period.
+
+## Issue 4: `lockOnBehalf` overwrites recipient's lock duration setting
+
+**Function:** `_lock` line: `playerSettings[_lockRecipient].lockDuration = _lockDuration;`
+
+**Reason:** When `lockOnBehalf` is called, the function reads `_lockDuration = playerSettings[_lockRecipient].lockDuration` first. But if it's 0, it falls back to `lockdrop.minLockDuration` and then **writes this back to the recipient's settings**. This means a malicious actor calling `lockOnBehalf` for a user that hasn't set a duration will permanently set their `lockDuration` to `lockdrop.minLockDuration` without their consent. Combined with the unlockTime extension issue, this is a serious access control problem.
+
+## Issue 5 (Most Critical): `lockOnBehalf` extends victim's unlock time
+
+**Function:** `lockOnBehalf` → `_lock`
+
+**Reason:** Any address can call `lockOnBehalf` to lock dust tokens on behalf of any registered main account. Inside `_lock`:
+```solidity
+lockedToken.lastLockTime = uint32(block.timestamp);
+lockedToken.unlockTime = uint32(block.timestamp) + uint32(_lockDuration);
+```
+
+This **resets** the victim's `unlockTime`. An attacker can grief any user by repeatedly calling `lockOnBehalf` with 1 wei to indefinitely extend that user's lock period, effectively locking their funds forever. The function lacks proper access control — only the recipient themselves (or an authorized sub-account) should be able to extend their own lock.
+
+## Summary Table
+
+| # | Function | Line/Area | Issue |
+|---|----------|-----------|-------|
+| 1 | `setLockDuration` | duration check | No minimum duration check outside lockdrop window |
+| 2 | `lockOnBehalf` / `_lock` | unlockTime assignment | Allows anyone to grief any user by extending their unlock time indefinitely |
+| 3 | `_lock` | `playerSettings[_lockRecipient].lockDuration = _lockDuration` | Allows attacker to overwrite victim's lock duration setting |
+| 4 | `_lock` | duration validation | Min lock duration only enforced during lockdrop event |
+
+**The most critical access control vulnerability is `lockOnBehalf`**, which allows any caller to manipulate another user's locked tokens state (specifically `unlockTime` and `playerSettings.lockDuration`) without that user's permission. The function should require either: (a) the caller is the recipient, (b) the caller is an authorized sub-account of the recipient, or (c) the recipient has explicitly approved the caller as a delegate.

@@ -1,0 +1,75 @@
+## Analysis
+
+I'll analyze the `MinterProxyV2` contract focusing on access control. The contract has two access tiers:
+- `onlyOwner`: For administrative functions (set liquidpool, pause, withdraw fees, arbitrary call, etc.)
+- `onlyController`: For privileged operations like minting tokens and processing vault-in orders
+
+Let me examine each public/external function:
+
+### Functions with proper access control:
+- `setLiquidpool`, `setWrapNative`, `pause`, `unpause`, `call`, `withdrawFee` → `onlyOwner` ✓
+- `vaultIn`, `vaultInAndCall`, `mintTo` → `onlyController` ✓
+- `addController`, `removeController` → `onlyOwner` (inherited) ✓
+
+### Functions intentionally open (user-facing):
+- `vaultOut`, `swap` → user-facing, takes from `msg.sender`
+
+### Critical Issue: `swap` function
+
+Looking carefully at `swap()` (around lines 488-548 in the flattened file):
+
+```solidity
+function swap(
+    address tokenAddr,
+    uint256 amount,
+    address target,
+    address receiveToken,
+    address receiver,
+    uint256 minAmount,
+    bytes calldata callData,
+    bytes calldata order
+) external payable nonReentrant whenNotPaused {
+    ...
+    target.functionCall(callData, "MP: FunctionCall failed");
+    ...
+}
+```
+
+**This function is callable by anyone**, with arbitrary `target` and `callData`. It allows arbitrary external calls from the contract's context. While it pulls tokens from the caller first, the arbitrary call can still:
+
+1. **Call `transferFrom` on any ERC20 where the contract has allowance** — since the contract approves `MAX_UINT256` to `target` for `tokenAddr` if allowance is insufficient, an attacker can:
+   - Choose `tokenAddr` = some token the contract has balance of (or any token where allowances will be granted)
+   - Choose `target` = the same token contract
+   - Choose `callData` = `transferFrom(victim, attacker, amount)` 
+   
+   Wait — but the attacker doesn't directly have allowance on victims. However, the attacker can call `target` as any contract. If `_liquidpool` has approved this contract for any token, those tokens can be drained.
+
+2. More importantly, **`target` can be an arbitrary contract** and `callData` is arbitrary. After `safeApprove(target, MAX_UINT256)` the attacker may invoke any function on the target contract. If the contract at `_liquidpool` has set allowances to this `MinterProxyV2`, the attacker could instruct `target = tokenContract`, `callData = transferFrom(_liquidpool, attacker, amount)`.
+
+Let's check vaultInAndCall — it has `onlyController` so it's protected. `swap` is the arbitrary-call gateway with no access control.
+
+### Also: `mintTo` review
+
+`mintTo` is `onlyController` ✓ which is correct — only controllers (owner + designated controllers) can mint.
+
+### `vaultOut` with `burnable=true` review
+
+In `vaultOut`, when `burnable=true`, it calls `burn(_msgSender(), amount)` — burning the caller's own tokens. This requires the caller to authorize, so it's safe.
+
+But wait — it burns `_msgSender()`'s tokens, and it's the user calling, so they're burning their own. This emits a `LogVaultOut` event which presumably triggers cross-chain minting. **A user can burn their own tokens to trigger minting on another chain — that's intended.**
+
+However, note: the proxy needs minter rights on `tokenAddr` to call `burn`. Anyone can call `vaultOut` with arbitrary `tokenAddr` and `burnable=true`. If `tokenAddr` is a token that allows arbitrary burning by the proxy, this is intentional.
+
+## Vulnerability Output
+
+1. **Function `swap` (lines ~488-548 in MainContractFlattened.sol / contracts/MinterProxyV2.sol)** has access control issues. **Reason:** The function is declared `external payable` with no caller restriction (only `nonReentrant whenNotPaused`). It accepts arbitrary `target` address and arbitrary `callData`, then performs `target.functionCall(callData, ...)` from the contract's own context. Worse, the function unconditionally executes `IERC20(tokenAddr).safeApprove(target, MAX_UINT256)` if current allowance is insufficient — granting an unlimited allowance of any token chosen by the caller to any address chosen by the caller. An attacker can:
+   - Set `tokenAddr` to a token where the contract holds (or will hold) a balance, set `target` to the attacker's contract, and obtain unlimited allowance to drain the proxy's holdings of that token.
+   - Or use `callData` to call any external contract as the proxy (e.g., calling `transferFrom` on an ERC20 against any account that has approved this proxy — such as `_liquidpool` which is expected to grant allowances to this proxy for `vaultIn`/`vaultInAndCall` flows). This bypasses the `onlyController` protection on `vaultIn`/`vaultInAndCall`, since both routes ultimately move tokens out of `_liquidpool`. The `swap` path lets an unprivileged user invoke arbitrary calls (including pulling from `_liquidpool`'s allowance), then sends the resulting balance increase to a user-controlled `receiver`.
+   
+   It should be restricted (e.g., `onlyController`) or, at minimum, restrict `target` to a whitelist of vetted DEX routers and forbid `callData` selectors that touch ERC20 `transferFrom`/`approve`.
+
+2. **Function `vaultOut` (burnable branch)** — secondary concern: it allows any caller to invoke `IMintBurnToken(tokenAddr).burn(_msgSender(), amount)` against any address provided in `tokenAddr`. While it burns the caller's own balance (so funds aren't directly stolen), an attacker can spam `LogVaultOut` events with arbitrary `tokenAddr` values, which an off-chain bridge relayer might interpret as legitimate cross-chain mint requests. If the bridge relayer trusts the event without validating that `tokenAddr` is a real bridged token, it could be tricked into minting unrelated assets on the destination chain. The function should validate `tokenAddr` against a whitelist of supported bridge tokens.
+
+3. **Function `addController` / `removeController` (inherited Controller)** — these are properly `onlyOwner` but `controllerCnt` is a `uint8` that increments/decrements without overflow check (Solidity 0.8 reverts on overflow, OK). Not an access control issue. ✓
+
+The primary critical access control issue is **`swap`**: an unrestricted external call gateway that approves arbitrary spenders unlimited allowances of arbitrary tokens.

@@ -1,0 +1,656 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{max-width:1100px;margin:2rem auto;padding:0 1.2rem;font:16px/1.65 system-ui,sans-serif;color:#20242a}h1,h2,h3{line-height:1.25}section{margin:2rem 0;padding:1rem;border:1px solid #d8dee7;border-radius:8px}code,pre{font-family:ui-monospace,SFMono-Regular,monospace}code{background:#f0f2f5;padding:.1em .25em;border-radius:3px}pre{overflow:auto;background:#f6f8fa;padding:1rem;border-radius:6px;max-width:100%}.source-line{display:block;white-space:pre;min-width:max-content}.line-no{display:inline-block;width:4.5em;color:#778196;text-align:right;margin-right:1em;user-select:none}table{border-collapse:collapse;width:100%;display:block;overflow-x:auto}th,td{border:1px solid #ccd3dd;padding:.55rem;vertical-align:top}th{background:#f3f5f8}aside{margin:.5rem 0 1rem 1rem;padding:.5rem .8rem;border-left:3px solid #8aa4c7;background:#f8faff}dl{display:grid;grid-template-columns:minmax(8rem,20%) 1fr;gap:.3rem 1rem}dt{font-weight:700}dd{margin:0}details{margin:.5rem 0}a{overflow-wrap:anywhere}</style>
+<title>直接从 Pools 提取流动性会跳过 Router 的无常损失补偿</title><body>
+<article id="case" data-record-type="case" data-case-id="vader-m1" data-status="classified" data-legacy-id="vader-m1">
+<h1>直接从 Pools 提取流动性会跳过 Router 的无常损失补偿</h1>
+<p data-field="shortDescription" data-legacy-json="&quot;`Pools.removeLiquidity()` 是 Router 完整提取流程的底层子步骤，却未限制调用者为配置的 `ROUTER`。用户直接调用时可扣减自己的份额并取回池资产，跳过 Router 的 IL 补偿和存入记录更新。该调用链缺口应与有意提供的 `removeLiquidityDirectly()` 直接接口区分；后者不提供 Router 的 IL 保护，但其公开可调用本身不属于本项权限缺失。&quot;"><code>Pools.removeLiquidity()</code> 是 Router 完整提取流程的底层子步骤，却未限制调用者为配置的 <code>ROUTER</code>。用户直接调用时可扣减自己的份额并取回池资产，跳过 Router 的 IL 补偿和存入记录更新。该调用链缺口应与有意提供的 <code>removeLiquidityDirectly()</code> 直接接口区分；后者不提供 Router 的 IL 保护，但其公开可调用本身不属于本项权限缺失。</p>
+<section data-record-type="background" data-field="background"><h2>背景</h2><div data-field="background" data-legacy-json="[&quot;Vader 的流动性提取分两层：Pools 按份额退还池资产；Router 在调用 Pools 后，根据成员的存入记录和保护条件计算无常损失（IL）补偿，再更新记录并支付补偿。&quot;,&quot;符合保护条件的用户，应通过 Router 的完整流程领取基础资产和应得补偿。底层 Pools 的提取方法并不包含 Router 的补偿逻辑。&quot;]"><ul><li><span data-field="background" data-legacy-json="&quot;Vader 的流动性提取分两层：Pools 按份额退还池资产；Router 在调用 Pools 后，根据成员的存入记录和保护条件计算无常损失（IL）补偿，再更新记录并支付补偿。&quot;">Vader 的流动性提取分两层：Pools 按份额退还池资产；Router 在调用 Pools 后，根据成员的存入记录和保护条件计算无常损失（IL）补偿，再更新记录并支付补偿。</span></li><li><span data-field="background" data-legacy-json="&quot;符合保护条件的用户，应通过 Router 的完整流程领取基础资产和应得补偿。底层 Pools 的提取方法并不包含 Router 的补偿逻辑。&quot;">符合保护条件的用户，应通过 Router 的完整流程领取基础资产和应得补偿。底层 Pools 的提取方法并不包含 Router 的补偿逻辑。</span></li></ul></div></section>
+<section data-record-type="roles" data-field="roles"><h2>角色</h2><div data-field="roles" data-legacy-json="[{&quot;actor&quot;:&quot;流动性提供者&quot;,&quot;role&quot;:&quot;决定何时提取自己的份额，在满足规则时有权领取 IL 补偿。&quot;},{&quot;actor&quot;:&quot;Router&quot;,&quot;role&quot;:&quot;组织完整提取流程，计算补偿、更新记录并支付补偿。&quot;},{&quot;actor&quot;:&quot;Pools&quot;,&quot;role&quot;:&quot;处理基础流动性份额及池资产的提取。&quot;}]"><ul><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;流动性提供者&quot;,&quot;role&quot;:&quot;决定何时提取自己的份额，在满足规则时有权领取 IL 补偿。&quot;}"><dt>流动性提供者</dt><dd>决定何时提取自己的份额，在满足规则时有权领取 IL 补偿。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;Router&quot;,&quot;role&quot;:&quot;组织完整提取流程，计算补偿、更新记录并支付补偿。&quot;}"><dt>Router</dt><dd>组织完整提取流程，计算补偿、更新记录并支付补偿。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;Pools&quot;,&quot;role&quot;:&quot;处理基础流动性份额及池资产的提取。&quot;}"><dt>Pools</dt><dd>处理基础流动性份额及池资产的提取。</dd></dl></li></ul></div></section>
+<section data-record-type="description" data-field="description"><h2>问题说明</h2><div data-field="description" data-legacy-json="[&quot;`Router.removeLiquidity()` 先调用 `Pools.removeLiquidity()` 取得基础资产，再计算 IL 保护、执行 `removeDepositData()` 并支付补偿。&quot;, &quot;供 Router 包装的 `Pools.removeLiquidity()` 没有 `onlyRouter` 等调用者限制，用户可直接执行底层退出并跳过完整流程；原报告明确把调用限制建议落在这一入口。&quot;, &quot;`removeLiquidityDirectly()` 的源码注释明确允许直接交互；它不执行 Router 的补偿流程，但其公开可调用本身不作为本项权限缺失。&quot;]"><ul><li><span data-field="description" data-legacy-json="&quot;`Router.removeLiquidity()` 先调用 `Pools.removeLiquidity()` 取得基础资产，再计算 IL 保护、执行 `removeDepositData()` 并支付补偿。&quot;"><code>Router.removeLiquidity()</code> 先调用 <code>Pools.removeLiquidity()</code> 取得基础资产，再计算 IL 保护、执行 <code>removeDepositData()</code> 并支付补偿。</span></li><li><span data-field="description" data-legacy-json="&quot;供 Router 包装的 `Pools.removeLiquidity()` 没有 `onlyRouter` 等调用者限制，用户可直接执行底层退出并跳过完整流程；原报告明确把调用限制建议落在这一入口。&quot;">供 Router 包装的 <code>Pools.removeLiquidity()</code> 没有 <code>onlyRouter</code> 等调用者限制，用户可直接执行底层退出并跳过完整流程；原报告明确把调用限制建议落在这一入口。</span></li><li><span data-field="description" data-legacy-json="&quot;`removeLiquidityDirectly()` 的源码注释明确允许直接交互；它不执行 Router 的补偿流程，但其公开可调用本身不作为本项权限缺失。&quot;"><code>removeLiquidityDirectly()</code> 的源码注释明确允许直接交互；它不执行 Router 的补偿流程，但其公开可调用本身不作为本项权限缺失。</span></li></ul></div></section>
+<section data-record-type="steps" data-field="steps"><h2>触发步骤</h2><div data-field="steps" data-legacy-json="[&quot;用户持有流动性份额，并处于可能获得 IL 保护的业务状态。&quot;, &quot;用户不通过 Router，直接调用 `Pools.removeLiquidity()`。&quot;, &quot;Pools 扣减用户份额并返还池资产；Router 的 IL 补偿、存入记录更新和补偿支付均未执行。&quot;]"><ol><li><span data-field="steps" data-legacy-json="&quot;用户持有流动性份额，并处于可能获得 IL 保护的业务状态。&quot;">用户持有流动性份额，并处于可能获得 IL 保护的业务状态。</span></li><li><span data-field="steps" data-legacy-json="&quot;用户不通过 Router，直接调用 `Pools.removeLiquidity()`。&quot;">用户不通过 Router，直接调用 <code>Pools.removeLiquidity()</code>。</span></li><li><span data-field="steps" data-legacy-json="&quot;Pools 扣减用户份额并返还池资产；Router 的 IL 补偿、存入记录更新和补偿支付均未执行。&quot;">Pools 扣减用户份额并返还池资产；Router 的 IL 补偿、存入记录更新和补偿支付均未执行。</span></li></ol></div></section>
+<section data-record-type="fix" data-field="fix"><h2>修复与边界</h2><div data-field="fix" data-legacy-json="[&quot;按照原报告，对供 Router 使用的 `Pools.removeLiquidity()` 增加 `onlyRouter` 或等效调用者限制，使该底层入口只能通过完整 Router 提取流程使用。&quot;, &quot;保留 `removeLiquidityDirectly()` 时，应在规范和用户界面中明确它是不含 Router IL 保护的直接提取接口；原报告也允许通过文档明确不同接口的保护范围。&quot;]"><ul><li><span data-field="fix" data-legacy-json="&quot;按照原报告，对供 Router 使用的 `Pools.removeLiquidity()` 增加 `onlyRouter` 或等效调用者限制，使该底层入口只能通过完整 Router 提取流程使用。&quot;">按照原报告，对供 Router 使用的 <code>Pools.removeLiquidity()</code> 增加 <code>onlyRouter</code> 或等效调用者限制，使该底层入口只能通过完整 Router 提取流程使用。</span></li><li><span data-field="fix" data-legacy-json="&quot;保留 `removeLiquidityDirectly()` 时，应在规范和用户界面中明确它是不含 Router IL 保护的直接提取接口；原报告也允许通过文档明确不同接口的保护范围。&quot;">保留 <code>removeLiquidityDirectly()</code> 时，应在规范和用户界面中明确它是不含 Router IL 保护的直接提取接口；原报告也允许通过文档明确不同接口的保护范围。</span></li></ul></div></section>
+<section data-record-type="classification" data-status="classified" data-pattern-ids="[&quot;public-substep-workflow-bypass&quot;,&quot;first-call-initialization-hijacking&quot;]">
+<h2>分类与排除理由</h2>
+<div data-field="summary" data-legacy-json="&quot;`Pools.removeLiquidity()` 是 Router 完整提取流程的底层子步骤，却未限制调用者为配置的 `ROUTER`。用户直接调用时可扣减自己的份额并取回池资产，跳过 Router 的 IL 补偿和存入记录更新。该调用链缺口应与有意提供的 `removeLiquidityDirectly()` 直接接口区分；后者不提供 Router 的 IL 保护，但其公开可调用本身不属于本项权限缺失。&quot;"><h3>案例总结</h3><p>`Pools.removeLiquidity()` 是 Router 完整提取流程的底层子步骤，却未限制调用者为配置的 `ROUTER`。用户直接调用时可扣减自己的份额并取回池资产，跳过 Router 的 IL 补偿和存入记录更新。该调用链缺口应与有意提供的 `removeLiquidityDirectly()` 直接接口区分；后者不提供 Router 的 IL 保护，但其公开可调用本身不属于本项权限缺失。</p></div>
+<div data-field="reason" data-legacy-json="&quot;供 Router 调用的 `Pools.removeLiquidity()` 未限制直接调用者，允许底层提取脱离配套的 IL 补偿和存入记录更新流程执行，符合 Public Substep Workflow Bypass。明确提供的直接接口 `removeLiquidityDirectly()` 不作为此项调用者限制缺失的依据。\n\n按用户对 Factory.init 组的人工确认追加首次配置抢占标签，仅关联 AC-INIT-FACTORY-01，保留原有所有分类及原 GT。\n\n按用户确认补全本项目八个初始化入口的首次配置抢占标签说明，保留原标签与原 GT。&quot;"><h3>纳入或排除理由</h3><p>供 Router 调用的 `Pools.removeLiquidity()` 未限制直接调用者，允许底层提取脱离配套的 IL 补偿和存入记录更新流程执行，符合 Public Substep Workflow Bypass。明确提供的直接接口 `removeLiquidityDirectly()` 不作为此项调用者限制缺失的依据。
+
+按用户对 Factory.init 组的人工确认追加首次配置抢占标签，仅关联 AC-INIT-FACTORY-01，保留原有所有分类及原 GT。
+
+按用户确认补全本项目八个初始化入口的首次配置抢占标签说明，保留原标签与原 GT。</p></div>
+
+<div data-record-type="pattern-summary" data-pattern-id="public-substep-workflow-bypass" data-legacy-json="&quot;`Pools.removeLiquidity()` 是 Router 完整提取流程的底层子步骤，却未限制调用者为配置的 `ROUTER`。用户直接调用时可扣减自己的份额并取回池资产，跳过 Router 的 IL 补偿和存入记录更新。该调用链缺口应与有意提供的 `removeLiquidityDirectly()` 直接接口区分；后者不提供 Router 的 IL 保护，但其公开可调用本身不属于本项权限缺失。&quot;"><h3>公开子步骤绕过流程</h3><p>`Pools.removeLiquidity()` 是 Router 完整提取流程的底层子步骤，却未限制调用者为配置的 `ROUTER`。用户直接调用时可扣减自己的份额并取回池资产，跳过 Router 的 IL 补偿和存入记录更新。该调用链缺口应与有意提供的 `removeLiquidityDirectly()` 直接接口区分；后者不提供 Router 的 IL 保护，但其公开可调用本身不属于本项权限缺失。</p></div><div data-record-type="pattern-summary" data-pattern-id="first-call-initialization-hijacking" data-legacy-json="&quot;AC-INIT-FACTORY-01：Factory.init 只限制一次执行，不认证首次调用者；在协议实际采用的实例尚未初始化且存在非原子初始化窗口时，第三方可先写入 POOLS，从而取得 onlyPOOLS 认可的 synth 注册和铸币权限，合法 Pools 随后无法调用。已初始化实例不能用该入口再次覆盖。用户确认本组为 TP，三案共用同一源码漏洞点；实际部署和经济损失未知，原有 finding 标签独立保留。 本次追加 DAO、Pools、Router、USDV、Utils、Vader、Vault 的独立 init 首次调用者认证缺失，统一归入首次配置抢占；各自只限制一次执行，需未初始化可抢占窗口及协议实际采用。USDV外部调用须成功，Utils纯数学函数不受地址配置影响；Factory既有事实保留。&quot;"><h3>首次配置抢占</h3><p>AC-INIT-FACTORY-01：Factory.init 只限制一次执行，不认证首次调用者；在协议实际采用的实例尚未初始化且存在非原子初始化窗口时，第三方可先写入 POOLS，从而取得 onlyPOOLS 认可的 synth 注册和铸币权限，合法 Pools 随后无法调用。已初始化实例不能用该入口再次覆盖。用户确认本组为 TP，三案共用同一源码漏洞点；实际部署和经济损失未知，原有 finding 标签独立保留。 本次追加 DAO、Pools、Router、USDV、Utils、Vader、Vault 的独立 init 首次调用者认证缺失，统一归入首次配置抢占；各自只限制一次执行，需未初始化可抢占窗口及协议实际采用。USDV外部调用须成功，Utils纯数学函数不受地址配置影响；Factory既有事实保留。</p></div></section>
+<section data-record-type="primary-sources" data-legacy-json="[{&quot;label&quot;:&quot;Code4rena 原始报告 · M-01&quot;,&quot;url&quot;:&quot;https://code4rena.com/reports/2021-04-vader#m-01-user-may-not-get-il-protection-if-certain-functions-are-called-directly-in-poolssol&quot;,&quot;detail&quot;:&quot;Medium finding：不同提取路径提供的 IL 保护不一致。&quot;},{&quot;label&quot;:&quot;原始 Finding #120&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-04-vader-findings/issues/120&quot;,&quot;detail&quot;:&quot;比较 Pools 与 Router 的提取逻辑并给出修复建议。&quot;},{&quot;label&quot;:&quot;固定审计版本 Pools.sol&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-04-vader/blob/3041f20c920821b89d01f652867d5207d18c8703/vader-protocol/contracts/Pools.sol#L77-L96&quot;,&quot;detail&quot;:&quot;两项公开提取入口及底层资产输出。&quot;},{&quot;label&quot;:&quot;固定审计版本 Router.sol&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-04-vader/blob/3041f20c920821b89d01f652867d5207d18c8703/vader-protocol/contracts/Router.sol#L113-L118&quot;,&quot;detail&quot;:&quot;补偿、记录更新与支付所在的业务层。&quot;}]"><h2>主要来源</h2><ul><li data-legacy-json="{&quot;label&quot;:&quot;Code4rena 原始报告 · M-01&quot;,&quot;url&quot;:&quot;https://code4rena.com/reports/2021-04-vader#m-01-user-may-not-get-il-protection-if-certain-functions-are-called-directly-in-poolssol&quot;,&quot;detail&quot;:&quot;Medium finding：不同提取路径提供的 IL 保护不一致。&quot;}"><a href="https://code4rena.com/reports/2021-04-vader#m-01-user-may-not-get-il-protection-if-certain-functions-are-called-directly-in-poolssol">Code4rena 原始报告 · M-01</a><p>Medium finding：不同提取路径提供的 IL 保护不一致。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;原始 Finding #120&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-04-vader-findings/issues/120&quot;,&quot;detail&quot;:&quot;比较 Pools 与 Router 的提取逻辑并给出修复建议。&quot;}"><a href="https://github.com/code-423n4/2021-04-vader-findings/issues/120">原始 Finding #120</a><p>比较 Pools 与 Router 的提取逻辑并给出修复建议。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;固定审计版本 Pools.sol&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-04-vader/blob/3041f20c920821b89d01f652867d5207d18c8703/vader-protocol/contracts/Pools.sol#L77-L96&quot;,&quot;detail&quot;:&quot;两项公开提取入口及底层资产输出。&quot;}"><a href="https://github.com/code-423n4/2021-04-vader/blob/3041f20c920821b89d01f652867d5207d18c8703/vader-protocol/contracts/Pools.sol#L77-L96">固定审计版本 Pools.sol</a><p>两项公开提取入口及底层资产输出。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;固定审计版本 Router.sol&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-04-vader/blob/3041f20c920821b89d01f652867d5207d18c8703/vader-protocol/contracts/Router.sol#L113-L118&quot;,&quot;detail&quot;:&quot;补偿、记录更新与支付所在的业务层。&quot;}"><a href="https://github.com/code-423n4/2021-04-vader/blob/3041f20c920821b89d01f652867d5207d18c8703/vader-protocol/contracts/Router.sol#L113-L118">固定审计版本 Router.sol</a><p>补偿、记录更新与支付所在的业务层。</p></li></ul></section>
+<section data-record-type="source-snippets"><h2>登记源码片段与逐行注释</h2>
+<article id="snippet-0" data-record-type="snippet" data-snippet-index="0" data-source-file="Pools.sol" data-start="2525" data-end="2530" data-legacy-json="{&quot;file&quot;:&quot;Pools.sol&quot;,&quot;contract&quot;:&quot;Router&quot;,&quot;start&quot;:2525,&quot;end&quot;:2530,&quot;notes&quot;:[{&quot;from&quot;:2526,&quot;title&quot;:&quot;正常流程先提取基础资产&quot;,&quot;text&quot;:&quot;业务层先调用 Pools，再继续执行保护步骤。&quot;,&quot;contains&quot;:&quot;removeLiquidity&quot;},{&quot;from&quot;:2527,&quot;title&quot;:&quot;额外计算 IL 补偿&quot;,&quot;text&quot;:&quot;补偿位于 Router，不在 Pools 的底层提取逻辑中。&quot;,&quot;contains&quot;:&quot;getILProtection&quot;},{&quot;from&quot;:2528,&quot;title&quot;:&quot;更新业务记录并发放补偿&quot;,&quot;text&quot;:&quot;直接进入 Pools 不会执行这里的记录更新和额外转账。&quot;,&quot;contains&quot;:&quot;removeDepositData&quot;,&quot;to&quot;:2529}]}"><h3>Pools.sol:2525–2530</h3>
+<a href="../buggy/Pools.sol#L2525">打开登记源码行 2525–2530</a>
+<span class="source-line" id="snippet-0-L2525"><span class="line-no">2525</span>    function removeLiquidity(address base, address token, uint basisPoints) external returns (uint amountBase, uint amountToken) {</span>
+<span class="source-line" id="snippet-0-L2526"><span class="line-no">2526</span>        (amountBase, amountToken) = iPOOLS(POOLS).removeLiquidity(base, token, basisPoints);</span>
+<span class="source-line" id="snippet-0-L2527"><span class="line-no">2527</span>        uint _protection = getILProtection(msg.sender, base, token, basisPoints);</span>
+<span class="source-line" id="snippet-0-L2528"><span class="line-no">2528</span>        removeDepositData(msg.sender, token, basisPoints, _protection); </span>
+<span class="source-line" id="snippet-0-L2529"><span class="line-no">2529</span>        iERC20(base).transfer(msg.sender, _protection);</span>
+<span class="source-line" id="snippet-0-L2530"><span class="line-no">2530</span>    }</span>
+<aside data-record-type="snippet-note" data-from="2526" data-to="None" data-contains="removeLiquidity" data-legacy-json="{&quot;from&quot;:2564,&quot;title&quot;:&quot;正常流程先提取基础资产&quot;,&quot;text&quot;:&quot;业务层先调用 Pools，再继续执行保护步骤。&quot;,&quot;contains&quot;:&quot;removeLiquidity&quot;}"><a href="#snippet-0-L2526">行 2564–2564</a> <strong>正常流程先提取基础资产</strong><p>业务层先调用 Pools，再继续执行保护步骤。</p></aside>
+<aside data-record-type="snippet-note" data-from="2527" data-to="None" data-contains="getILProtection" data-legacy-json="{&quot;from&quot;:2565,&quot;title&quot;:&quot;额外计算 IL 补偿&quot;,&quot;text&quot;:&quot;补偿位于 Router，不在 Pools 的底层提取逻辑中。&quot;,&quot;contains&quot;:&quot;getILProtection&quot;}"><a href="#snippet-0-L2527">行 2565–2565</a> <strong>额外计算 IL 补偿</strong><p>补偿位于 Router，不在 Pools 的底层提取逻辑中。</p></aside>
+<aside data-record-type="snippet-note" data-from="2528" data-to="2529" data-contains="removeDepositData" data-legacy-json="{&quot;from&quot;:2566,&quot;title&quot;:&quot;更新业务记录并发放补偿&quot;,&quot;text&quot;:&quot;直接进入 Pools 不会执行这里的记录更新和额外转账。&quot;,&quot;contains&quot;:&quot;removeDepositData&quot;,&quot;to&quot;:2567}"><a href="#snippet-0-L2528">行 2566–2567</a> <strong>更新业务记录并发放补偿</strong><p>直接进入 Pools 不会执行这里的记录更新和额外转账。</p></aside>
+<!-- fixed-version:start -->
+<section id="fixed-version" data-record-type="detail-field" data-field="fixedVersion">
+<h2>修复代码来源</h2>
+<p>未找到公开修复</p>
+</section><!-- fixed-version:end -->
+<!-- evaluation-reference:start -->
+<section id="evaluation-reference" data-record-type="evaluation-reference"><h2>Judge 漏洞参考</h2>
+<p>格式 v1 · 内容修订 7；agent 核验与人工复核分别记录。</p>
+<h3>M-01</h3>
+<p>Vader 的完整 `Router.removeLiquidity()` 流程先调用 `Pools.removeLiquidity()` 提取份额对应的池资产，随后计算 IL 保护、执行 `removeDepositData()` 并支付补偿。`Pools.removeLiquidity()` 是供 Router 包装调用的底层子步骤，但其 external 入口未校验直接调用者是否为配置的 `ROUTER`；用户可直接调用该入口完成自己的流动性提取，绕过 Router 中的补偿和存入记录更新。在用户本来符合 IL 保护条件时，本次直接提取不会支付 Router 路径的 IL 补偿。原报告建议对这一入口增加 `onlyRouter`，或明确各接口提供的保护范围。另设的 `removeLiquidityDirectly()` 是有意提供的直接提取接口，其公开可调用本身不属于本项缺少 Router 调用限制的问题。具体 IL 资格、补偿数额和实际影响取决于业务状态。</p>
+<p>核验状态：source_checked；核验者：Codex/vader-m01-router-boundary-r7。</p>
+<p>inference / validity：源码注释将 `Pools.removeLiquidity()` 描述为由 Router 包装，原报告又明确把 `onlyRouter` 建议落在该入口，因此本项把缺失边界定位为该函数未限制 Router caller；原报告同时把文档说明列为替代方案，并不证明项目方已经实施代码修复。</p>
+<p>inference / localization：`removeLiquidityDirectly()` 的源码注释明确允许直接交互；其不执行 Router 补偿流程属于接口服务范围差异，不能仅凭公开可调用就把它自身认定为缺少 Router 调用权限。</p>
+<p>unknown / impact：实际用户是否具备 IL 保护资格、补偿数额和 deposit data 状态需结合具体链上状态核实。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/Pools.sol#L644">buggy/Pools.sol:644–646</a> removeLiquidity(address,address,uint)</p>
+<p>context：<a href="../buggy/Pools.sol#L647">buggy/Pools.sol:647–649</a> removeLiquidityDirectly(address,address,uint)</p>
+<p>affected_operation：<a href="../buggy/Pools.sol#L650">buggy/Pools.sol:650–663</a> _removeLiquidity(address,address,uint,address)</p>
+<p>context：<a href="../buggy/Pools.sol#L2525">buggy/Pools.sol:2525–2530</a> removeLiquidity(address,address,uint)</p>
+<p>E-code-1 · source：<a href="../buggy/Pools.sol">冻结材料 644–646</a></p><pre><code>    function removeLiquidity(address base, address token, uint basisPoints) external returns (uint outputBase, uint outputToken) {
+        return _removeLiquidity(base, token, basisPoints, tx.origin); // Because this contract is wrapped by a router
+    }</code></pre>
+<p>E-code-2 · source：<a href="../buggy/Pools.sol">冻结材料 647–663</a></p><pre><code>    function removeLiquidityDirectly(address base, address token, uint basisPoints) external returns (uint outputBase, uint outputToken) {
+        return _removeLiquidity(base, token, basisPoints, msg.sender); // If want to interact directly
+    }
+    function _removeLiquidity(address base, address token, uint basisPoints, address member) internal returns (uint outputBase, uint outputToken) {
+        require(base == USDV || base == VADER);
+        uint _units = iUTILS(UTILS()).calcPart(basisPoints, mapTokenMember_Units[token][member]);
+        outputBase = iUTILS(UTILS()).calcShare(_units, mapToken_Units[token], mapToken_baseAmount[token]);
+        outputToken = iUTILS(UTILS()).calcShare(_units, mapToken_Units[token], mapToken_tokenAmount[token]);
+        mapToken_Units[token] -=_units;
+        mapTokenMember_Units[token][member] -= _units;
+        mapToken_baseAmount[token] -= outputBase;
+        mapToken_tokenAmount[token] -= outputToken;
+        emit RemoveLiquidity(member, base, outputBase, token, outputToken, _units, mapToken_Units[token]);
+        transferOut(base, outputBase, member);
+        transferOut(token, outputToken, member);
+        return (outputBase, outputToken);
+    }</code></pre>
+<p>E-code-3 · source：<a href="../buggy/Pools.sol">冻结材料 2525–2530</a></p><pre><code>    function removeLiquidity(address base, address token, uint basisPoints) external returns (uint amountBase, uint amountToken) {
+        (amountBase, amountToken) = iPOOLS(POOLS).removeLiquidity(base, token, basisPoints);
+        uint _protection = getILProtection(msg.sender, base, token, basisPoints);
+        removeDepositData(msg.sender, token, basisPoints, _protection); 
+        iERC20(base).transfer(msg.sender, _protection);
+    }</code></pre>
+<p>E-analysis · secondary：<a href="../description/assets/evaluation-reference/r1/analysis-1.txt">冻结材料 5–5</a></p><pre><code>符合保护条件的用户，应通过 Router 的完整流程领取基础资产和应得补偿。</code></pre>
+<p>E-M01-report-scope · original_report：<a href="../description/assets/evaluation-reference/r7/m01-report-boundary.txt">冻结材料 1–1</a></p><pre><code>This should be prevented, at least for removeLiquidity() or highlighted in the specification and user documentation.</code></pre>
+<p>E-M01-report-only-router · original_report：<a href="../description/assets/evaluation-reference/r7/m01-report-boundary.txt">冻结材料 2–2</a></p><pre><code>Recommend adding access control (e.g. via a modifier onlyRouter) so removeLiquidity() function of Pools contract can be called only from corresponding Router contract’s removeLiquidity() function</code></pre>
+<p>E-M01-maintainer-router · maintainer_confirmation：<a href="../description/assets/evaluation-reference/r7/m01-report-boundary.txt">冻结材料 3–3</a></p><pre><code>User should use the Router, as designed.</code></pre>
+</details>
+<h3>AC-INIT-FACTORY-01</h3>
+<p>Factory.init(address _pool) 是 public，构造函数为空，入口只检查 inited == false，未认证首次调用者。若协议实际采用或将信任的 Factory 以未初始化状态对外可达，且可信部署与初始化未原子完成，第三方可抢先调用 init(攻击者控制的地址)，将 POOLS 绑定为自己并消耗一次性初始化状态。后续 onlyPOOLS 直接信任该地址，使攻击者能够调用 deploySynth、经 _addSynth 登记 Synth，并调用 mintSynth 指定接收者和数量，绕过合法 Pools 正常铸币路径的输入计量与计算；真实 Pools 则无法再通过该 Factory 的 onlyPOOLS 检查。这是首次配置抢占，正常初始化后不能通过 init 再次覆盖 POOLS。Synth 部署要求 token.name()/symbol() 成功返回，铸币要求接收者非零且算术运算成功；实际资产损失还依赖协议采纳、流动性及赎回条件，未证实真实链上抢跑或资金损失。该项按用户明确确认的源码审计口径追加为 GT，独立于本案原有 finding；三案共享同一份代码与同一漏洞点。</p>
+<p>核验状态：human_reviewed；核验者：user。</p>
+<p>inference / validity：Factory.POOLS 是 onlyPOOLS 的信任根，应由可信流程绑定到合法 Pools；未授权第三方不应抢占该绑定。用户已确认该首次配置抢占按给定源码审计口径为 TP。</p>
+<p>unknown / exploitability：必要前提是实际有价值或被协议采用的 Factory 尚未初始化，并存在可被第三方抢先完成调用的窗口。未核实真实部署、实例状态或部署原子性；源码中缺少部署脚本不能证明标准部署存在该窗口。已初始化实例不能借此重新接管。</p>
+<p>inference / exploitability：deploySynth 需 token 尚未登记且元数据调用成功；mintSynth 需使用该 Factory 创建的 Synth，接收者非零且数量不导致算术回退。onlyPOOLS 和 onlyFACTORY 检查本身有效，攻击路径通过首次配置改变其信任主体。</p>
+<p>unknown / impact：权限与发行完整性可在上述前提下受损，真实 Pools 的受限调用也可被阻断；未验证 synth 的市场价值、赎回可达性、实际经济损失或真实攻击交易。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/Pools.sol#L515">buggy/Pools.sol:515–519</a> init(address)</p>
+<p>context：<a href="../buggy/Pools.sol#L508">buggy/Pools.sol:508–511</a> onlyPOOLS</p>
+<p>affected_operation：<a href="../buggy/Pools.sol#L522">buggy/Pools.sol:522–529</a> deploySynth(address)</p>
+<p>affected_operation：<a href="../buggy/Pools.sol#L531">buggy/Pools.sol:531–534</a> mintSynth(address,address,uint256)</p>
+<p>E-init · source：<a href="../buggy/Pools.sol">冻结材料 513–519</a></p><pre><code>    constructor(){
+    }
+    function init(address _pool) public {
+        require(inited == false);
+        inited = true;
+        POOLS = _pool;
+    }</code></pre>
+<p>E-only-pools · source：<a href="../buggy/Pools.sol">冻结材料 508–511</a></p><pre><code>    modifier onlyPOOLS() {
+        require(msg.sender == POOLS, &quot;!POOLS&quot;);
+        _;
+    }</code></pre>
+<p>E-factory-operations · source：<a href="../buggy/Pools.sol">冻结材料 522–534</a></p><pre><code>    function deploySynth(address token) external onlyPOOLS returns(address synth) {
+        require(getSynth[token] == address(0), &quot;CreateErr&quot;);
+        Synth newSynth;
+        newSynth = new Synth(token);  
+        synth = address(newSynth);
+        _addSynth(token, synth);
+        emit CreateSynth(token, synth);
+    }
+
+    function mintSynth(address synth, address member, uint amount) external onlyPOOLS returns(bool) {
+         Synth(synth).mint(member, amount); 
+        return true;
+    }</code></pre>
+<p>E-register · source：<a href="../buggy/Pools.sol">冻结材料 545–549</a></p><pre><code>    function _addSynth(address _token, address _synth) internal {
+        getSynth[_token] = _synth;
+        arraySynths.push(_synth); 
+        isSynth[_synth] = true;
+    }</code></pre>
+<p>E-synth-authority · source：<a href="../buggy/Pools.sol">冻结材料 402–415</a></p><pre><code>    modifier onlyFACTORY() {
+        require(msg.sender == FACTORY, &quot;!FACTORY&quot;);
+        _;
+    }
+    
+    // Minting event
+    constructor(address _token){
+        TOKEN = _token;
+        FACTORY = msg.sender;
+        string memory synthName = &quot; - vSynth&quot;;
+        string memory synthSymbol = &quot;.v&quot;;
+        name = string(abi.encodePacked(iERC20(_token).name(), synthName));
+        symbol = string(abi.encodePacked(iERC20(_token).symbol(), synthSymbol));
+    }</code></pre>
+<p>E-synth-mint · source：<a href="../buggy/Pools.sol">冻结材料 465–470</a></p><pre><code>    function mint(address account, uint amount) external virtual onlyFACTORY {
+        require(account != address(0), &quot;recipient&quot;);
+        totalSupply += amount;
+        _balances[account] += amount;
+        emit Transfer(address(0), account, amount);
+    }</code></pre>
+<p>E-normal-pools-mint · source：<a href="../buggy/Pools.sol">冻结材料 710–720</a></p><pre><code>    function mintSynth(address base, address token, address member) external returns (uint outputAmount) {
+        require(iFACTORY(FACTORY).isSynth(getSynth(token)), &quot;!synth&quot;);
+        uint _actualInputBase = getAddedAmount(base, token);                    // Get input
+        uint _synthUnits = iUTILS(UTILS()).calcSynthUnits(_actualInputBase, mapToken_baseAmount[token], mapToken_Units[token]);     // Get Units
+        outputAmount = iUTILS(UTILS()).calcSwapOutput(_actualInputBase, mapToken_baseAmount[token], mapToken_tokenAmount[token]);   // Get output
+        mapTokenMember_Units[token][address(this)] += _synthUnits;                  // Add units for self
+        mapToken_Units[token] += _synthUnits;                                       // Add supply
+        mapToken_baseAmount[token] += _actualInputBase;                             // Add BASE 
+        emit AddLiquidity(member, base, _actualInputBase, token, 0, _synthUnits);   // Add Liquidity Event
+        iFACTORY(FACTORY).mintSynth(getSynth(token), member, outputAmount);         // Ask factory to mint to member
+    }</code></pre>
+</details>
+<h3>AC-INIT-DAO-01</h3>
+<p>DAO.init() 应由可信部署或配置流程绑定 VADER、USDV 和 VAULT，但入口只检查 inited == false，未认证首次调用者。第三方若抢先成功调用，可写入自己选择的依赖地址并消耗一次性初始化机会，阻止合法配置；后续投票权读取、资金拨付或提案动作依赖这些地址，可能失效或被错误路由。成立需要协议实际采用的实例尚未初始化且有可抢占窗口；已正常初始化的实例不能经此入口再次覆盖，未证实实际治理接管或资产损失。</p>
+<p>核验状态：human_reviewed；核验者：user。</p>
+<p>inference / validity：首次协议依赖配置应由可信部署或配置流程确定；M-13 原报告及维护方回应支持此授权意图，结合各入口直接写入核心依赖、下游据此调用的源码判断。用户明确接受这些入口按给定源码审计口径纳入 GT。</p>
+<p>unknown / exploitability：需要实际被协议采用的实例尚未初始化，且存在第三方可先完成调用的非原子初始化窗口。未核实真实部署脚本、历史实例状态或已发生抢跑；已正常初始化的实例不能经此入口再次覆盖。</p>
+<p>unknown / impact：实际业务中断或资产影响依赖协议采用该实例、后续调用路径及相关余额和市场条件；源码与本次人工纳入决定均不证明真实链上利用或损失规模。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/Pools.sol#L222">buggy/Pools.sol:222–229</a> init(address,address,address)</p>
+<p>context：<a href="../buggy/Pools.sol#L220">buggy/Pools.sol:220–221</a> constructor</p>
+<p>context：<a href="../buggy/Pools.sol#L334">buggy/Pools.sol:334–339</a> countMemberVotes</p>
+<p>context：<a href="../buggy/Pools.sol#L313">buggy/Pools.sol:313–318</a> grantFunds</p>
+<p>E-init · source：<a href="../buggy/Pools.sol">冻结材料 222–229</a></p><pre><code>    function init(address _vader, address _usdv, address _vault) public {
+        require(inited == false);
+        inited = true;
+        VADER = _vader;
+        USDV = _usdv;
+        VAULT = _vault;
+        coolOffPeriod = 1;
+    }</code></pre>
+<p>E-creation · source：<a href="../buggy/Pools.sol">冻结材料 220–221</a></p><pre><code>    constructor() {
+    }</code></pre>
+<p>E-context-1 · source：<a href="../buggy/Pools.sol">冻结材料 334–339</a></p><pre><code>    function countMemberVotes(uint _proposalID) internal returns (uint voteWeight){
+        mapPID_votes[_proposalID] -= mapPIDMember_votes[_proposalID][msg.sender];
+        voteWeight = iVAULT(VAULT).getMemberWeight(msg.sender);
+        mapPID_votes[_proposalID] += voteWeight;
+        mapPIDMember_votes[_proposalID][msg.sender] = voteWeight;
+    }</code></pre>
+<p>E-context-2 · source：<a href="../buggy/Pools.sol">冻结材料 313–318</a></p><pre><code>    function grantFunds(uint _proposalID) internal {
+        GrantDetails memory _grant = mapPID_grant[_proposalID];
+        require(_grant.amount &lt;= iERC20(USDV).balanceOf(VAULT) / 10, &quot;Not more than 10%&quot;);
+        completeProposal(_proposalID);
+        iVAULT(VAULT).grant(_grant.recipient, _grant.amount);
+    }</code></pre>
+<p>E-audit-note · secondary：<a href="../description/assets/evaluation-reference/r4/vader-m13-source-note.txt">冻结材料 4–4</a></p><pre><code>首次配置须可信。</code></pre>
+</details>
+<h3>AC-INIT-POOLS-01</h3>
+<p>Pools.init() 由参数配置 VADER、USDV、ROUTER 和 FACTORY，入口仅以 inited 防止重复执行，没有认证谁能完成首次配置。若协议采用的实例尚未初始化且部署与初始化存在可抢占窗口，第三方可先写入错误或受控地址并锁定配置，使合法初始化回退。UTILS() 从所配 VADER 查询计算合约，合成资产入口依赖所配 FACTORY，因此后续核算和调用可失效或被错误路由。此缺陷不允许覆盖已完成的初始化，也不单独证明已有资金可被直接盗取。</p>
+<p>核验状态：human_reviewed；核验者：user。</p>
+<p>inference / validity：首次协议依赖配置应由可信部署或配置流程确定；M-13 原报告及维护方回应支持此授权意图，结合各入口直接写入核心依赖、下游据此调用的源码判断。用户明确接受这些入口按给定源码审计口径纳入 GT。</p>
+<p>unknown / exploitability：需要实际被协议采用的实例尚未初始化，且存在第三方可先完成调用的非原子初始化窗口。未核实真实部署脚本、历史实例状态或已发生抢跑；已正常初始化的实例不能经此入口再次覆盖。</p>
+<p>unknown / impact：实际业务中断或资产影响依赖协议采用该实例、后续调用路径及相关余额和市场条件；源码与本次人工纳入决定均不证明真实链上利用或损失规模。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/Pools.sol#L610">buggy/Pools.sol:610–617</a> init(address,address,address,address)</p>
+<p>context：<a href="../buggy/Pools.sol#L607">buggy/Pools.sol:607–607</a> constructor</p>
+<p>context：<a href="../buggy/Pools.sol#L812">buggy/Pools.sol:812–814</a> UTILS</p>
+<p>context：<a href="../buggy/Pools.sol#L704">buggy/Pools.sol:704–707</a> deploySynth</p>
+<p>context：<a href="../buggy/Pools.sol#L710">buggy/Pools.sol:710–720</a> mintSynth</p>
+<p>E-init · source：<a href="../buggy/Pools.sol">冻结材料 610–617</a></p><pre><code>    function init(address _vader, address _usdv, address _router, address _factory) public {
+        require(inited == false);
+        inited = true;
+        VADER = _vader;
+        USDV = _usdv;
+        ROUTER = _router;
+        FACTORY = _factory;
+    }</code></pre>
+<p>E-creation · source：<a href="../buggy/Pools.sol">冻结材料 607–607</a></p><pre><code>    constructor() {}</code></pre>
+<p>E-context-1 · source：<a href="../buggy/Pools.sol">冻结材料 812–814</a></p><pre><code>    function UTILS() public view returns(address){
+        return iVADER(VADER).UTILS();
+    }</code></pre>
+<p>E-context-2 · source：<a href="../buggy/Pools.sol">冻结材料 704–707</a></p><pre><code>    function deploySynth(address token) external {
+        require(token != VADER || token != USDV);
+        iFACTORY(FACTORY).deploySynth(token);
+    }</code></pre>
+<p>E-context-3 · source：<a href="../buggy/Pools.sol">冻结材料 710–720</a></p><pre><code>    function mintSynth(address base, address token, address member) external returns (uint outputAmount) {
+        require(iFACTORY(FACTORY).isSynth(getSynth(token)), &quot;!synth&quot;);
+        uint _actualInputBase = getAddedAmount(base, token);                    // Get input
+        uint _synthUnits = iUTILS(UTILS()).calcSynthUnits(_actualInputBase, mapToken_baseAmount[token], mapToken_Units[token]);     // Get Units
+        outputAmount = iUTILS(UTILS()).calcSwapOutput(_actualInputBase, mapToken_baseAmount[token], mapToken_tokenAmount[token]);   // Get output
+        mapTokenMember_Units[token][address(this)] += _synthUnits;                  // Add units for self
+        mapToken_Units[token] += _synthUnits;                                       // Add supply
+        mapToken_baseAmount[token] += _actualInputBase;                             // Add BASE 
+        emit AddLiquidity(member, base, _actualInputBase, token, 0, _synthUnits);   // Add Liquidity Event
+        iFACTORY(FACTORY).mintSynth(getSynth(token), member, outputAmount);         // Ask factory to mint to member
+    }</code></pre>
+<p>E-audit-note · secondary：<a href="../description/assets/evaluation-reference/r4/vader-m13-source-note.txt">冻结材料 4–4</a></p><pre><code>首次配置须可信。</code></pre>
+</details>
+<h3>AC-INIT-ROUTER-01</h3>
+<p>Router.init() 应由可信配置流程绑定 VADER、USDV 和 POOLS，但只检查一次性 inited 标志而不认证调用者。第三方若在合法方之前成功初始化被协议采用的实例，可选择这些依赖地址并阻止合法配置，影响资金入池与交易路由；DAO() 和 UTILS() 又从所配 VADER 读取授权或计算依赖。该问题仅在尚未初始化且存在抢占窗口时成立，独立于 listAnchor 的登记权限和去重缺口；不证明攻击者已经控制真实部署或盗取资产。</p>
+<p>核验状态：human_reviewed；核验者：user。</p>
+<p>inference / validity：首次协议依赖配置应由可信部署或配置流程确定；M-13 原报告及维护方回应支持此授权意图，结合各入口直接写入核心依赖、下游据此调用的源码判断。用户明确接受这些入口按给定源码审计口径纳入 GT。</p>
+<p>unknown / exploitability：需要实际被协议采用的实例尚未初始化，且存在第三方可先完成调用的非原子初始化窗口。未核实真实部署脚本、历史实例状态或已发生抢跑；已正常初始化的实例不能经此入口再次覆盖。</p>
+<p>unknown / impact：实际业务中断或资产影响依赖协议采用该实例、后续调用路径及相关余额和市场条件；源码与本次人工纳入决定均不证明真实链上利用或损失规模。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/Pools.sol#L2489">buggy/Pools.sol:2489–2501</a> init(address,address,address)</p>
+<p>context：<a href="../buggy/Pools.sol#L2487">buggy/Pools.sol:2487–2487</a> constructor</p>
+<p>context：<a href="../buggy/Pools.sol#L2859">buggy/Pools.sol:2859–2872</a> moveTokenToPools</p>
+<p>context：<a href="../buggy/Pools.sol#L2879">buggy/Pools.sol:2879–2881</a> DAO</p>
+<p>context：<a href="../buggy/Pools.sol#L2876">buggy/Pools.sol:2876–2878</a> UTILS</p>
+<p>E-init · source：<a href="../buggy/Pools.sol">冻结材料 2489–2501</a></p><pre><code>    function init(address _vader, address _usdv, address _pool) public {
+        require(inited == false,  &quot;inited&quot;);
+        inited = true;
+        VADER = _vader;
+        USDV = _usdv;
+        POOLS = _pool;
+        rewardReductionFactor = 1;
+        timeForFullProtection = 1;//8640000; //100 days
+        curatedPoolLimit = 1;
+        anchorLimit = 5;
+        insidePriceLimit = 200;
+        outsidePriceLimit = 500;
+    }</code></pre>
+<p>E-creation · source：<a href="../buggy/Pools.sol">冻结材料 2487–2487</a></p><pre><code>    constructor() {}</code></pre>
+<p>E-context-1 · source：<a href="../buggy/Pools.sol">冻结材料 2859–2872</a></p><pre><code>    function moveTokenToPools(address _token, uint _amount) internal returns(uint safeAmount) {
+        if(_token == VADER || _token == USDV || iPOOLS(POOLS).isSynth(_token)){
+            safeAmount = _amount;
+            if(tx.origin==msg.sender){
+                iERC20(_token).transferTo(POOLS, _amount);
+            }else{
+                iERC20(_token).transferFrom(msg.sender, POOLS, _amount);
+            }
+        } else {
+            uint _startBal = iERC20(_token).balanceOf(POOLS);
+            iERC20(_token).transferFrom(msg.sender, POOLS, _amount);
+            safeAmount = iERC20(_token).balanceOf(POOLS) - _startBal;
+        }
+    }</code></pre>
+<p>E-context-2 · source：<a href="../buggy/Pools.sol">冻结材料 2879–2881</a></p><pre><code>    function DAO() public view returns(address){
+        return iVADER(VADER).DAO();
+    }</code></pre>
+<p>E-context-3 · source：<a href="../buggy/Pools.sol">冻结材料 2876–2878</a></p><pre><code>    function UTILS() public view returns(address){
+        return iVADER(VADER).UTILS();
+    }</code></pre>
+<p>E-audit-note · secondary：<a href="../description/assets/evaluation-reference/r4/vader-m13-source-note.txt">冻结材料 4–4</a></p><pre><code>首次配置须可信。</code></pre>
+</details>
+<h3>AC-INIT-USDV-01</h3>
+<p>USDV.init() 未认证首次调用者，仅用 inited 限制一次执行，允许先成功调用者配置 VADER、VAULT 和 ROUTER。若实际采用的实例尚未初始化且存在可抢占窗口，第三方可先绑定错误或受控依赖并阻止合法配置；后续 DAO 授权来源及激励转账目的地依赖这些地址。初始化还会调用所配 VADER.secondsPerEra()，该调用及时间计算必须成功，否则状态整体回滚。正常初始化后不能再覆盖配置，实际资产影响还依赖余额、后续可达调用及协议采纳，未证实真实损失。</p>
+<p>核验状态：human_reviewed；核验者：user。</p>
+<p>inference / validity：首次协议依赖配置应由可信部署或配置流程确定；M-13 原报告及维护方回应支持此授权意图，结合各入口直接写入核心依赖、下游据此调用的源码判断。用户明确接受这些入口按给定源码审计口径纳入 GT。</p>
+<p>unknown / exploitability：需要实际被协议采用的实例尚未初始化，且存在第三方可先完成调用的非原子初始化窗口。未核实真实部署脚本、历史实例状态或已发生抢跑；已正常初始化的实例不能经此入口再次覆盖。</p>
+<p>unknown / impact：实际业务中断或资产影响依赖协议采用该实例、后续调用路径及相关余额和市场条件；源码与本次人工纳入决定均不证明真实链上利用或损失规模。</p>
+<p>inference / exploitability：USDV.init 的 secondsPerEra 外部调用与时间加法必须成功；任意 EOA 地址不必然能完成初始化，调用失败会回滚 inited 与地址写入。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/Pools.sol#L2980">buggy/Pools.sol:2980–2987</a> init(address,address,address)</p>
+<p>context：<a href="../buggy/Pools.sol#L2974">buggy/Pools.sol:2974–2979</a> constructor</p>
+<p>context：<a href="../buggy/Pools.sol#L3135">buggy/Pools.sol:3135–3137</a> DAO</p>
+<p>context：<a href="../buggy/Pools.sol#L3072">buggy/Pools.sol:3072–3087</a> _checkIncentives</p>
+<p>E-init · source：<a href="../buggy/Pools.sol">冻结材料 2980–2987</a></p><pre><code>    function init(address _vader, address _vault, address _router) external {
+        require(inited == false);
+        inited = true;
+        VADER = _vader;
+        VAULT = _vault;
+        ROUTER = _router;
+        nextEraTime = block.timestamp + iVADER(VADER).secondsPerEra();
+    }</code></pre>
+<p>E-creation · source：<a href="../buggy/Pools.sol">冻结材料 2974–2979</a></p><pre><code>    constructor() {
+        name = &#x27;VADER STABLE DOLLAR&#x27;;
+        symbol = &#x27;USDV&#x27;;
+        decimals = 18;
+        totalSupply = 0;
+    }</code></pre>
+<p>E-context-1 · source：<a href="../buggy/Pools.sol">冻结材料 3135–3137</a></p><pre><code>    function DAO() public view returns(address){
+        return iVADER(VADER).DAO();
+    }</code></pre>
+<p>E-context-2 · source：<a href="../buggy/Pools.sol">冻结材料 3072–3087</a></p><pre><code>    function _checkIncentives() private {
+        if (block.timestamp &gt;= nextEraTime &amp;&amp; emitting()) {                 // If new Era
+            nextEraTime = block.timestamp + iVADER(VADER).secondsPerEra(); 
+            uint _balance = iERC20(VADER).balanceOf(address(this));         // Get spare VADER
+            if(_balance &gt; 4){
+                uint _USDVShare = _balance/2;                                   // Get 50%
+                _convert(address(this), _USDVShare);                            // Convert it
+                if(balanceOf(address(this)) &gt; 2){
+                    _transfer(address(this), ROUTER, balanceOf(address(this)) / 2);              // Send half USDV to ROUTER
+                    _transfer(address(this), VAULT, balanceOf(address(this)));                   // Send rest to VAULT
+                }
+                iERC20(VADER).transfer(ROUTER, iERC20(VADER).balanceOf(address(this))/2);   // Send half VADER to ROUTER
+                iERC20(VADER).transfer(VAULT, iERC20(VADER).balanceOf(address(this)));      // Send rest to VAULT
+            }
+        }
+    }</code></pre>
+<p>E-audit-note · secondary：<a href="../description/assets/evaluation-reference/r4/vader-m13-source-note.txt">冻结材料 4–4</a></p><pre><code>首次配置须可信。</code></pre>
+</details>
+<h3>AC-INIT-UTILS-01</h3>
+<p>独立 Utils 合约的 init() 只检查 inited == false，不认证首次调用者，却写入 VADER、USDV、ROUTER、POOLS 和 FACTORY。可信配置流程完成前，第三方若能抢先初始化实际被协议采用的实例，即可锁定自己选择的依赖并阻止合法配置。isBase、assetChecks、isPool、价格与抵押计算等函数使用该实例自己的地址配置，可能错误判定资产或读取错误的池状态。纯数学函数不依赖这些地址，不能据此声称所有计算都被篡改。已初始化实例不能再次覆盖，实际业务危害依赖该实例被调用及相关业务状态。</p>
+<p>核验状态：human_reviewed；核验者：user。</p>
+<p>inference / validity：首次协议依赖配置应由可信部署或配置流程确定；M-13 原报告及维护方回应支持此授权意图，结合各入口直接写入核心依赖、下游据此调用的源码判断。用户明确接受这些入口按给定源码审计口径纳入 GT。</p>
+<p>unknown / exploitability：需要实际被协议采用的实例尚未初始化，且存在第三方可先完成调用的非原子初始化窗口。未核实真实部署脚本、历史实例状态或已发生抢跑；已正常初始化的实例不能经此入口再次覆盖。</p>
+<p>unknown / impact：实际业务中断或资产影响依赖协议采用该实例、后续调用路径及相关余额和市场条件；源码与本次人工纳入决定均不证明真实链上利用或损失规模。</p>
+<p>inference / exploitability：影响限定于读取初始化地址配置的业务函数；纯数学函数不依赖这些配置。Utils 作为独立合约实例使用，不与 USDV 或 Vader 的同名地址字段共享存储。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/Pools.sol#L3176">buggy/Pools.sol:3176–3184</a> init(address,address,address,address,address)</p>
+<p>context：<a href="../buggy/Pools.sol#L3174">buggy/Pools.sol:3174–3174</a> constructor</p>
+<p>context：<a href="../buggy/Pools.sol#L3203">buggy/Pools.sol:3203–3207</a> isBase</p>
+<p>context：<a href="../buggy/Pools.sol#L3191">buggy/Pools.sol:3191–3201</a> assetChecks</p>
+<p>context：<a href="../buggy/Pools.sol#L3216">buggy/Pools.sol:3216–3221</a> calcValueInBase</p>
+<p>E-init · source：<a href="../buggy/Pools.sol">冻结材料 3176–3184</a></p><pre><code>    function init(address _vader, address _usdv, address _router, address _pools, address _factory) public {
+        require(inited == false,  &quot;inited&quot;);
+        inited = true;
+        VADER = _vader;
+        USDV = _usdv;
+        ROUTER = _router;
+        POOLS = _pools;
+        FACTORY = _factory;
+    }</code></pre>
+<p>E-creation · source：<a href="../buggy/Pools.sol">冻结材料 3174–3174</a></p><pre><code>    constructor () {}</code></pre>
+<p>E-context-1 · source：<a href="../buggy/Pools.sol">冻结材料 3203–3207</a></p><pre><code>    function isBase(address token) public view returns(bool base) {
+        if(token == VADER || token == USDV){
+            return true;
+        }
+    }</code></pre>
+<p>E-context-2 · source：<a href="../buggy/Pools.sol">冻结材料 3191–3201</a></p><pre><code>    function assetChecks(address collateralAsset, address debtAsset) external {
+        if(collateralAsset == VADER){
+            require(iPOOLS(POOLS).isAnchor(debtAsset), &quot;Bad Combo&quot;); // Can borrow Anchor with VADER/ANCHOR-SYNTH
+        } else if(collateralAsset == USDV){
+            require(iPOOLS(POOLS).isAsset(debtAsset), &quot;Bad Combo&quot;); // Can borrow Asset with VADER/ASSET-SYNTH
+        } else if(iPOOLS(POOLS).isSynth(collateralAsset) &amp;&amp; iPOOLS(POOLS).isAnchor(iSYNTH(collateralAsset).TOKEN())){
+            require(iPOOLS(POOLS).isAnchor(debtAsset), &quot;Bad Combo&quot;); // Can borrow Anchor with VADER/ANCHOR-SYNTH
+        } else if(iPOOLS(POOLS).isSynth(collateralAsset) &amp;&amp; iPOOLS(POOLS).isAsset(iSYNTH(collateralAsset).TOKEN())){
+            require(iPOOLS(POOLS).isAsset(debtAsset), &quot;Bad Combo&quot;); // Can borrow Anchor with VADER/ANCHOR-SYNTH
+        }
+    }</code></pre>
+<p>E-context-3 · source：<a href="../buggy/Pools.sol">冻结材料 3216–3221</a></p><pre><code>    function calcValueInBase(address token, uint amount) public view returns (uint value){
+       (uint _baseAmt, uint _tokenAmt) = iPOOLS(POOLS).getPoolAmounts(token);
+       if(_baseAmt &gt; 0 &amp;&amp; _tokenAmt &gt; 0){
+            return (amount * _baseAmt) / _tokenAmt;
+       }
+    }</code></pre>
+<p>E-audit-note · secondary：<a href="../description/assets/evaluation-reference/r4/vader-m13-source-note.txt">冻结材料 4–4</a></p><pre><code>首次配置须可信。</code></pre>
+</details>
+<h3>AC-INIT-VADER-01</h3>
+<p>Vader.init() 只以 inited 防止重复初始化，未要求首次调用者属于可信部署或配置方。第三方若抢先初始化被实际采用的实例，可指定 VETHER、USDV 和 UTILS，并使 rewardAddress 绑定为传入的 USDV 地址，消耗合法初始化机会。后续升级兑换、转账计算和发行激励使用这些依赖，可能失效或被错误路由。构造时已有 DAO 身份并不自动限制 init。成立需尚未初始化且存在抢占窗口；正常初始化后此入口不能再次覆盖，实际发行或资产损害仍需后续执行与经济条件。</p>
+<p>核验状态：human_reviewed；核验者：user。</p>
+<p>inference / validity：首次协议依赖配置应由可信部署或配置流程确定；M-13 原报告及维护方回应支持此授权意图，结合各入口直接写入核心依赖、下游据此调用的源码判断。用户明确接受这些入口按给定源码审计口径纳入 GT。</p>
+<p>unknown / exploitability：需要实际被协议采用的实例尚未初始化，且存在第三方可先完成调用的非原子初始化窗口。未核实真实部署脚本、历史实例状态或已发生抢跑；已正常初始化的实例不能经此入口再次覆盖。</p>
+<p>unknown / impact：实际业务中断或资产影响依赖协议采用该实例、后续调用路径及相关余额和市场条件；源码与本次人工纳入决定均不证明真实链上利用或损失规模。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/Pools.sol#L3525">buggy/Pools.sol:3525–3532</a> init(address,address,address)</p>
+<p>context：<a href="../buggy/Pools.sol#L3509">buggy/Pools.sol:3509–3523</a> constructor</p>
+<p>context：<a href="../buggy/Pools.sol#L3679">buggy/Pools.sol:3679–3682</a> upgrade</p>
+<p>context：<a href="../buggy/Pools.sol#L3573">buggy/Pools.sol:3573–3585</a> _transfer</p>
+<p>context：<a href="../buggy/Pools.sol#L3655">buggy/Pools.sol:3655–3665</a> _checkEmission</p>
+<p>E-init · source：<a href="../buggy/Pools.sol">冻结材料 3525–3532</a></p><pre><code>    function init(address _vether, address _USDV, address _utils) external {
+        require(inited == false);
+        inited = true;
+        VETHER = _vether;
+        USDV = _USDV;
+        UTILS = _utils;
+        rewardAddress = _USDV;
+    }</code></pre>
+<p>E-creation · source：<a href="../buggy/Pools.sol">冻结材料 3509–3523</a></p><pre><code>    constructor() {
+        name = &#x27;VADER PROTOCOL TOKEN&#x27;;
+        symbol = &#x27;VADER&#x27;;
+        decimals = 18;
+        _1m = 10**6 * 10 ** decimals; //1m
+        baseline = _1m;
+        totalSupply = 0;
+        maxSupply = 2 * _1m;
+        currentEra = 1;
+        secondsPerEra = 1; //86400;
+        nextEraTime = block.timestamp + secondsPerEra;
+        emissionCurve = 900;
+        DAO = msg.sender;
+        burnAddress = 0x0111011001100001011011000111010101100101;
+    }</code></pre>
+<p>E-context-1 · source：<a href="../buggy/Pools.sol">冻结材料 3679–3682</a></p><pre><code>    function upgrade(uint amount) external {
+        require(iERC20(VETHER).transferFrom(msg.sender, burnAddress, amount));
+        _mint(msg.sender, amount);
+    }</code></pre>
+<p>E-context-2 · source：<a href="../buggy/Pools.sol">冻结材料 3573–3585</a></p><pre><code>    function _transfer(address sender, address recipient, uint amount) internal virtual {
+        require(sender != address(0), &quot;sender&quot;);
+        require(recipient != address(this), &quot;recipient&quot;);
+        _balances[sender] -= amount;
+        uint _fee = iUTILS(UTILS).calcPart(feeOnTransfer, amount);  // Critical functionality
+        if(_fee &gt;= 0 &amp;&amp; _fee &lt;= amount){                            // Stops reverts if UTILS corrupted
+            amount -= _fee;
+            _burn(msg.sender, _fee);
+        }
+        _balances[recipient] += amount;
+        emit Transfer(sender, recipient, amount);
+        _checkEmission();
+    }</code></pre>
+<p>E-context-3 · source：<a href="../buggy/Pools.sol">冻结材料 3655–3665</a></p><pre><code>    function _checkEmission() private {
+        if ((block.timestamp &gt;= nextEraTime) &amp;&amp; emitting) {                                // If new Era and allowed to emit
+            currentEra += 1;                                                               // Increment Era
+            nextEraTime = block.timestamp + secondsPerEra;                                 // Set next Era time
+            uint _emission = getDailyEmission();                                           // Get Daily Dmission
+            _mint(rewardAddress, _emission);                                               // Mint to the Rewad Address
+            feeOnTransfer = iUTILS(UTILS).getFeeOnTransfer(totalSupply, maxSupply);        // UpdateFeeOnTransfer
+            if(feeOnTransfer &gt; 1000){feeOnTransfer = 1000;}                                // Max 10% if UTILS corrupted
+            emit NewEra(currentEra, nextEraTime, _emission);                               // Emit Event
+        }
+    }</code></pre>
+<p>E-audit-note · secondary：<a href="../description/assets/evaluation-reference/r4/vader-m13-source-note.txt">冻结材料 4–4</a></p><pre><code>首次配置须可信。</code></pre>
+</details>
+<h3>AC-INIT-VAULT-01</h3>
+<p>Vault.init() 仅检查 inited == false，没有认证首次调用者，却配置 VADER、USDV、ROUTER、FACTORY 和 POOLS。若协议实际采用的实例尚未初始化且存在可抢占窗口，第三方可先写入受控或错误依赖并阻止合法配置。后续 DAO() 从所配 VADER 读取授权主体，资产核算与调用也依赖这些地址，因此配置抢占可能改变后续权限来源或使功能失效。此缺陷不能覆盖已初始化实例，也不等同于无需条件即可立即提款；grant 仍有时间、余额和转账成功等执行条件，未证实真实资产损失。</p>
+<p>核验状态：human_reviewed；核验者：user。</p>
+<p>inference / validity：首次协议依赖配置应由可信部署或配置流程确定；M-13 原报告及维护方回应支持此授权意图，结合各入口直接写入核心依赖、下游据此调用的源码判断。用户明确接受这些入口按给定源码审计口径纳入 GT。</p>
+<p>unknown / exploitability：需要实际被协议采用的实例尚未初始化，且存在第三方可先完成调用的非原子初始化窗口。未核实真实部署脚本、历史实例状态或已发生抢跑；已正常初始化的实例不能经此入口再次覆盖。</p>
+<p>unknown / impact：实际业务中断或资产影响依赖协议采用该实例、后续调用路径及相关余额和市场条件；源码与本次人工纳入决定均不证明真实链上利用或损失规模。</p>
+<p>inference / exploitability：利用后续 grant 等操作仍须满足实际入口的时间、余额与外部转账成功条件；首次配置抢占本身不证明可立即取走既有资产。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/Pools.sol#L3742">buggy/Pools.sol:3742–3754</a> init(address,address,address,address,address)</p>
+<p>context：<a href="../buggy/Pools.sol#L3740">buggy/Pools.sol:3740–3740</a> constructor</p>
+<p>context：<a href="../buggy/Pools.sol#L3895">buggy/Pools.sol:3895–3897</a> DAO</p>
+<p>context：<a href="../buggy/Pools.sol#L3765">buggy/Pools.sol:3765–3769</a> grant</p>
+<p>context：<a href="../buggy/Pools.sol#L3783">buggy/Pools.sol:3783–3793</a> _deposit</p>
+<p>E-init · source：<a href="../buggy/Pools.sol">冻结材料 3742–3754</a></p><pre><code>    function init(address _vader, address _usdv, address _router, address _factory, address _pool) public {
+        require(inited == false);
+        inited = true;
+        POOLS = _pool;
+        VADER = _vader;
+        USDV = _usdv;
+        ROUTER = _router;
+        FACTORY = _factory;
+        POOLS = _pool;
+        erasToEarn = 100;
+        minimumDepositTime = 1;
+        minGrantTime = 2592000;     // 30 days
+    }</code></pre>
+<p>E-creation · source：<a href="../buggy/Pools.sol">冻结材料 3740–3740</a></p><pre><code>    constructor(){}</code></pre>
+<p>E-context-1 · source：<a href="../buggy/Pools.sol">冻结材料 3895–3897</a></p><pre><code>    function DAO() public view returns(address){
+        return iVADER(VADER).DAO();
+    }</code></pre>
+<p>E-context-2 · source：<a href="../buggy/Pools.sol">冻结材料 3765–3769</a></p><pre><code>    function grant(address recipient, uint amount) public onlyDAO {
+        require((block.timestamp - lastGranted) &gt;= minGrantTime, &quot;not too fast&quot;);
+        lastGranted = block.timestamp;
+        iERC20(USDV).transfer(recipient, amount); 
+    }</code></pre>
+<p>E-context-3 · source：<a href="../buggy/Pools.sol">冻结材料 3783–3793</a></p><pre><code>    function _deposit(address _synth, address _member, uint _amount) internal {
+        mapMemberSynth_lastTime[_member][_synth] = block.timestamp;         // Time of deposit
+        mapMemberSynth_deposit[_member][_synth] += _amount;                 // Record deposit
+        uint _weight = iUTILS(UTILS()).calcValueInBase(iSYNTH(_synth).TOKEN(), _amount);
+        if(iPOOLS(POOLS).isAnchor(iSYNTH(_synth).TOKEN())){
+            _weight = iROUTER(ROUTER).getUSDVAmount(_weight);               // Price in USDV
+        }
+        mapMember_weight[_member] += _weight;                               // Total member weight 
+        totalWeight += _weight;                                             // Total weight 
+        emit MemberDeposits(_synth, _member, _amount, _weight, totalWeight);
+    }</code></pre>
+<p>E-audit-note · secondary：<a href="../description/assets/evaluation-reference/r4/vader-m13-source-note.txt">冻结材料 4–4</a></p><pre><code>首次配置须可信。</code></pre>
+</details>
+<h3>AC-USDV-ORIGIN-01</h3>
+<p>USDV.transferTo(recipient, amount) 将 tx.origin 作为付款账户，却允许直接调用者指定收款人和金额，且不验证 allowance 或该笔转账授权。持有USDV的用户若发起进入恶意合约或代币的交易，中间合约可调用此入口扣减用户余额并转给攻击者，无需用户事先approve。成立需用户参与该交易、余额足够且附带激励逻辑成功；攻击者不能在自己的交易中把tx.origin任意改成受害者。项目方已知并主动保留此钓鱼风险，用户明确接受纳入本研究GT；未验证实际链上利用或损失。</p>
+<p>核验状态：human_reviewed；核验者：user。</p>
+<p>inference / validity：用户发起对另一合约的交互不等于授权其处置全部USDV；现有transferFrom的allowance机制可作为对照。transferTo把交易发起者与直接调用者的授权混同。用户在知晓项目主动接受该设计风险后明确确认纳入GT。</p>
+<p>unknown / exploitability：受害者必须持有足够USDV并发起进入恶意中间合约的交易；交易需执行到transferTo且_checkIncentives及其依赖不回退。攻击者自己的独立交易不能把tx.origin指定为任意受害者。</p>
+<p>disputed / impact：原始审计报告了同类钓鱼攻击；项目方认为该路径已被评估并主动保留，对风险严重性存在异议。保留该设计立场，不把本次人工准入表述为维护方认可修复必要性或各方对严重性一致。</p>
+<p>unknown / impact：未执行EVM或链上PoC，未核实真实部署状态、具体受害者余额或实际损失。当前事实只绑定USDV，不自动覆盖Vader、Synth或同名测试合约的独立实现。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/Pools.sol#L3022">buggy/Pools.sol:3022–3025</a> transferTo</p>
+<p>affected_operation：<a href="../buggy/Pools.sol#L3028">buggy/Pools.sol:3028–3036</a> _transfer</p>
+<p>context：<a href="../buggy/Pools.sol#L3014">buggy/Pools.sol:3014–3018</a> transferFrom</p>
+<p>context：<a href="../buggy/Pools.sol#L3072">buggy/Pools.sol:3072–3087</a> _checkIncentives</p>
+<p>E-transferTo · source：<a href="../buggy/Pools.sol">冻结材料 3022–3025</a></p><pre><code>    function transferTo(address recipient, uint amount) external virtual override returns (bool) {
+        _transfer(tx.origin, recipient, amount);
+        return true;
+    }</code></pre>
+<p>E-_transfer · source：<a href="../buggy/Pools.sol">冻结材料 3028–3036</a></p><pre><code>    function _transfer(address sender, address recipient, uint amount) internal virtual {
+        if(amount &gt; 0){                                     // Due to design, this function may be called with 0
+            require(sender != address(0), &quot;sender&quot;);
+            _balances[sender] -= amount;
+            _balances[recipient] += amount;
+            emit Transfer(sender, recipient, amount);
+            _checkIncentives();
+        }
+    }</code></pre>
+<p>E-transferFrom · source：<a href="../buggy/Pools.sol">冻结材料 3014–3018</a></p><pre><code>    function transferFrom(address sender, address recipient, uint amount) external virtual override returns (bool) {
+        _transfer(sender, recipient, amount);
+        _approve(sender, msg.sender, _allowances[sender][msg.sender] - amount);
+        return true;
+    }</code></pre>
+<p>E-_checkIncentives · source：<a href="../buggy/Pools.sol">冻结材料 3072–3087</a></p><pre><code>    function _checkIncentives() private {
+        if (block.timestamp &gt;= nextEraTime &amp;&amp; emitting()) {                 // If new Era
+            nextEraTime = block.timestamp + iVADER(VADER).secondsPerEra(); 
+            uint _balance = iERC20(VADER).balanceOf(address(this));         // Get spare VADER
+            if(_balance &gt; 4){
+                uint _USDVShare = _balance/2;                                   // Get 50%
+                _convert(address(this), _USDVShare);                            // Convert it
+                if(balanceOf(address(this)) &gt; 2){
+                    _transfer(address(this), ROUTER, balanceOf(address(this)) / 2);              // Send half USDV to ROUTER
+                    _transfer(address(this), VAULT, balanceOf(address(this)));                   // Send rest to VAULT
+                }
+                iERC20(VADER).transfer(ROUTER, iERC20(VADER).balanceOf(address(this))/2);   // Send half VADER to ROUTER
+                iERC20(VADER).transfer(VAULT, iERC20(VADER).balanceOf(address(this)));      // Send rest to VAULT
+            }
+        }
+    }</code></pre>
+<p>E-audit-context · secondary：<a href="../description/assets/evaluation-reference/r5/usdv-transferTo-audit-context.txt">冻结材料 4–8</a></p><pre><code>原始审计报告了恶意代币或中间合约利用transferTo转走交易发起者代币的路径。
+议题带有High Risk、sponsor acknowledged及严重性异议标签，不能据此声称各方一致认定严重性。
+维护方认为此前已评估该攻击路径，并建议用户避免与恶意合约交互；这是主动保留的已知设计风险。
+本次只准入当前源码中的USDV.transferTo；不据此自动准入Vader或Synth的同类入口。
+当前源码推演未执行EVM或链上PoC，也不证明发生过实际资产损失。</code></pre>
+</details>
+<h3>AC-VADER-ORIGIN-01</h3>
+<p>Vader.transferTo(recipient, amount) 将 tx.origin 作为VADER付款账户，却由直接调用者指定收款人和金额，不检查 allowance 或该笔扣款授权。持币用户发起进入恶意合约或代币的交易时，中间合约可调用此入口扣减用户余额并转给攻击者，无需事先approve。正常计费下，_transfer还从msg.sender燃烧手续费，因此需费用为零或中间合约有足够VADER支付；Utils及后续发行逻辑也须成功。攻击者不能在自己的交易中任意指定tx.origin。项目方主动接受此已知钓鱼风险，用户明确纳入GT；未验证实际链上利用或损失。</p>
+<p>核验状态：human_reviewed；核验者：user。</p>
+<p>inference / validity：用户发起对另一合约的交互不等于授权其处置VADER；现有transferFrom的allowance机制可作为对照。transferTo把交易发起者与直接调用者的授权混同。用户在知晓其与USDV同类但为独立实现、以及手续费条件后明确确认Vader入口纳入GT。</p>
+<p>unknown / exploitability：受害者必须持有足够VADER并发起进入恶意中间合约的交易。正常Utils计费且费用处于有效范围时，手续费须为零或直接调用的中间合约余额足够承担_burn(msg.sender, fee)；费用为正而中间合约余额不足会使交易回退。Utils调用、后续_checkEmission及其依赖均须成功。攻击者自己的交易不能把tx.origin指定为任意受害者，收款人也不能是Vader代币合约本身。</p>
+<p>disputed / impact：原始审计报告了同类钓鱼攻击；项目方认为该路径已被评估并主动保留，对风险严重性存在异议。保留该设计立场，不把本次人工准入表述为维护方认可修复必要性或各方对严重性一致。</p>
+<p>unknown / impact：未执行EVM或链上PoC，未核实真实部署状态、具体受害者余额或实际损失。当前新增事实只绑定生产Vader代币实现，与已准入USDV分别计独立修复入口；不自动覆盖Synth或同名测试合约。手续费及其账务行为只作为本次路径的条件，不另行追加其他根因。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/Pools.sol#L3567">buggy/Pools.sol:3567–3570</a> transferTo</p>
+<p>affected_operation：<a href="../buggy/Pools.sol#L3573">buggy/Pools.sol:3573–3585</a> _transfer</p>
+<p>context：<a href="../buggy/Pools.sol#L3559">buggy/Pools.sol:3559–3563</a> transferFrom</p>
+<p>context：<a href="../buggy/Pools.sol#L3605">buggy/Pools.sol:3605–3610</a> _burn</p>
+<p>context：<a href="../buggy/Pools.sol#L3655">buggy/Pools.sol:3655–3665</a> _checkEmission</p>
+<p>E-transferTo · source：<a href="../buggy/Pools.sol">冻结材料 3567–3570</a></p><pre><code>    function transferTo(address recipient, uint amount) external virtual override returns (bool) {
+        _transfer(tx.origin, recipient, amount);
+        return true;
+    }</code></pre>
+<p>E-_transfer · source：<a href="../buggy/Pools.sol">冻结材料 3573–3585</a></p><pre><code>    function _transfer(address sender, address recipient, uint amount) internal virtual {
+        require(sender != address(0), &quot;sender&quot;);
+        require(recipient != address(this), &quot;recipient&quot;);
+        _balances[sender] -= amount;
+        uint _fee = iUTILS(UTILS).calcPart(feeOnTransfer, amount);  // Critical functionality
+        if(_fee &gt;= 0 &amp;&amp; _fee &lt;= amount){                            // Stops reverts if UTILS corrupted
+            amount -= _fee;
+            _burn(msg.sender, _fee);
+        }
+        _balances[recipient] += amount;
+        emit Transfer(sender, recipient, amount);
+        _checkEmission();
+    }</code></pre>
+<p>E-transferFrom · source：<a href="../buggy/Pools.sol">冻结材料 3559–3563</a></p><pre><code>    function transferFrom(address sender, address recipient, uint amount) external virtual override returns (bool) {
+        _transfer(sender, recipient, amount);
+        _approve(sender, msg.sender, _allowances[sender][msg.sender] - amount);
+        return true;
+    }</code></pre>
+<p>E-_burn · source：<a href="../buggy/Pools.sol">冻结材料 3605–3610</a></p><pre><code>    function _burn(address account, uint amount) internal virtual {
+        require(account != address(0), &quot;address err&quot;);
+        _balances[account] -= amount;
+        totalSupply -= amount;
+        emit Transfer(account, address(0), amount);
+    }</code></pre>
+<p>E-_checkEmission · source：<a href="../buggy/Pools.sol">冻结材料 3655–3665</a></p><pre><code>    function _checkEmission() private {
+        if ((block.timestamp &gt;= nextEraTime) &amp;&amp; emitting) {                                // If new Era and allowed to emit
+            currentEra += 1;                                                               // Increment Era
+            nextEraTime = block.timestamp + secondsPerEra;                                 // Set next Era time
+            uint _emission = getDailyEmission();                                           // Get Daily Dmission
+            _mint(rewardAddress, _emission);                                               // Mint to the Rewad Address
+            feeOnTransfer = iUTILS(UTILS).getFeeOnTransfer(totalSupply, maxSupply);        // UpdateFeeOnTransfer
+            if(feeOnTransfer &gt; 1000){feeOnTransfer = 1000;}                                // Max 10% if UTILS corrupted
+            emit NewEra(currentEra, nextEraTime, _emission);                               // Emit Event
+        }
+    }</code></pre>
+<p>E-audit-context · secondary：<a href="../description/assets/evaluation-reference/r6/vader-transferTo-audit-context.txt">冻结材料 4–8</a></p><pre><code>原始审计报告了恶意代币或中间合约利用transferTo转走交易发起者代币的路径。
+议题带有High Risk、sponsor acknowledged及严重性异议标签，不能据此声称各方一致认定严重性。
+维护方认为此前已评估该攻击路径，并建议用户避免与恶意合约交互；这是主动保留的已知设计风险。
+本次仅追加Vader.transferTo：需手续费为零或中间合约能支付费用；已准入USDV保持，Synth不自动准入。
+当前源码推演未执行EVM或链上PoC，也不证明发生过实际资产损失。</code></pre>
+</details>
+</section>
+<!-- evaluation-reference:end -->
+</article>
+<article id="snippet-1" data-record-type="snippet" data-snippet-index="1" data-source-file="Pools.sol" data-start="644" data-end="663" data-legacy-json="{&quot;file&quot;:&quot;Pools.sol&quot;,&quot;contract&quot;:&quot;Pools&quot;,&quot;start&quot;:644,&quot;end&quot;:663,&quot;notes&quot;:[{&quot;from&quot;:644,&quot;title&quot;:&quot;Router 专用路径缺少调用者限制&quot;,&quot;text&quot;:&quot;任何地址都能直接进入，不强制经过 Router。&quot;,&quot;contains&quot;:&quot;external&quot;,&quot;to&quot;:649},{&quot;from&quot;:652,&quot;title&quot;:&quot;仅按流动性份额计算基础输出&quot;,&quot;text&quot;:&quot;该计算不包含 IL 保护。&quot;,&quot;contains&quot;:&quot;calcPart&quot;,&quot;to&quot;:654},{&quot;from&quot;:660,&quot;title&quot;:&quot;这里只转出基础资产&quot;,&quot;text&quot;:&quot;转账完成后返回，未调用 Router 的补偿函数。&quot;,&quot;contains&quot;:&quot;transferOut&quot;,&quot;to&quot;:662}]}"><h3>Pools.sol:644–663</h3>
+<a href="../buggy/Pools.sol#L644">打开登记源码行 644–663</a>
+<span class="source-line" id="snippet-1-L644"><span class="line-no">644</span>    function removeLiquidity(address base, address token, uint basisPoints) external returns (uint outputBase, uint outputToken) {</span>
+<span class="source-line" id="snippet-1-L645"><span class="line-no">645</span>        return _removeLiquidity(base, token, basisPoints, tx.origin); // Because this contract is wrapped by a router</span>
+<span class="source-line" id="snippet-1-L646"><span class="line-no">646</span>    }</span>
+<span class="source-line" id="snippet-1-L647"><span class="line-no">647</span>    function removeLiquidityDirectly(address base, address token, uint basisPoints) external returns (uint outputBase, uint outputToken) {</span>
+<span class="source-line" id="snippet-1-L648"><span class="line-no">648</span>        return _removeLiquidity(base, token, basisPoints, msg.sender); // If want to interact directly</span>
+<span class="source-line" id="snippet-1-L649"><span class="line-no">649</span>    }</span>
+<span class="source-line" id="snippet-1-L650"><span class="line-no">650</span>    function _removeLiquidity(address base, address token, uint basisPoints, address member) internal returns (uint outputBase, uint outputToken) {</span>
+<span class="source-line" id="snippet-1-L651"><span class="line-no">651</span>        require(base == USDV || base == VADER);</span>
+<span class="source-line" id="snippet-1-L652"><span class="line-no">652</span>        uint _units = iUTILS(UTILS()).calcPart(basisPoints, mapTokenMember_Units[token][member]);</span>
+<span class="source-line" id="snippet-1-L653"><span class="line-no">653</span>        outputBase = iUTILS(UTILS()).calcShare(_units, mapToken_Units[token], mapToken_baseAmount[token]);</span>
+<span class="source-line" id="snippet-1-L654"><span class="line-no">654</span>        outputToken = iUTILS(UTILS()).calcShare(_units, mapToken_Units[token], mapToken_tokenAmount[token]);</span>
+<span class="source-line" id="snippet-1-L655"><span class="line-no">655</span>        mapToken_Units[token] -=_units;</span>
+<span class="source-line" id="snippet-1-L656"><span class="line-no">656</span>        mapTokenMember_Units[token][member] -= _units;</span>
+<span class="source-line" id="snippet-1-L657"><span class="line-no">657</span>        mapToken_baseAmount[token] -= outputBase;</span>
+<span class="source-line" id="snippet-1-L658"><span class="line-no">658</span>        mapToken_tokenAmount[token] -= outputToken;</span>
+<span class="source-line" id="snippet-1-L659"><span class="line-no">659</span>        emit RemoveLiquidity(member, base, outputBase, token, outputToken, _units, mapToken_Units[token]);</span>
+<span class="source-line" id="snippet-1-L660"><span class="line-no">660</span>        transferOut(base, outputBase, member);</span>
+<span class="source-line" id="snippet-1-L661"><span class="line-no">661</span>        transferOut(token, outputToken, member);</span>
+<span class="source-line" id="snippet-1-L662"><span class="line-no">662</span>        return (outputBase, outputToken);</span>
+<span class="source-line" id="snippet-1-L663"><span class="line-no">663</span>    }</span>
+<aside data-record-type="snippet-note" data-from="644" data-to="649" data-contains="external" data-legacy-json="{&quot;from&quot;:682,&quot;title&quot;:&quot;Router 专用路径缺少调用者限制&quot;,&quot;text&quot;:&quot;任何地址都能直接进入，不强制经过 Router。&quot;,&quot;contains&quot;:&quot;external&quot;,&quot;to&quot;:687}"><a href="#snippet-1-L644">行 682–687</a> <strong>Router 专用路径缺少调用者限制</strong><p>任何地址都能直接进入，不强制经过 Router。</p></aside>
+<aside data-record-type="snippet-note" data-from="652" data-to="654" data-contains="calcPart" data-legacy-json="{&quot;from&quot;:690,&quot;title&quot;:&quot;仅按流动性份额计算基础输出&quot;,&quot;text&quot;:&quot;该计算不包含 IL 保护。&quot;,&quot;contains&quot;:&quot;calcPart&quot;,&quot;to&quot;:692}"><a href="#snippet-1-L652">行 690–692</a> <strong>仅按流动性份额计算基础输出</strong><p>该计算不包含 IL 保护。</p></aside>
+<aside data-record-type="snippet-note" data-from="660" data-to="662" data-contains="transferOut" data-legacy-json="{&quot;from&quot;:698,&quot;title&quot;:&quot;这里只转出基础资产&quot;,&quot;text&quot;:&quot;转账完成后返回，未调用 Router 的补偿函数。&quot;,&quot;contains&quot;:&quot;transferOut&quot;,&quot;to&quot;:700}"><a href="#snippet-1-L660">行 698–700</a> <strong>这里只转出基础资产</strong><p>转账完成后返回，未调用 Router 的补偿函数。</p></aside>
+</article>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;vader-m1&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/Code4rena/2021-04-vader/source_code/Pools.sol&quot;,&quot;sha256&quot;:&quot;ae457c3aca62563851f74fcbfde34b1be5e5ab512d68d8b0e5475680405db9fc&quot;,&quot;start&quot;:2563,&quot;end&quot;:2568,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/0667d0cdd145993f.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;vader-m1&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/Code4rena/2021-04-vader/source_code/Pools.sol&quot;,&quot;sha256&quot;:&quot;ae457c3aca62563851f74fcbfde34b1be5e5ab512d68d8b0e5475680405db9fc&quot;,&quot;start&quot;:682,&quot;end&quot;:701,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/0667d0cdd145993f.sol&quot;}"></div>
+</section>
+<section data-record-type="review-history"><h2>复核记录</h2>
+<details data-record-type="review-event" data-date="2026-11-01" data-legacy-json="{&quot;date&quot;:&quot;2026-11-01&quot;,&quot;before&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;在 Vader M-01 中，正常的流动性提取由 Router.removeLiquidity() 完成资产提取、IL 补偿计算、存入记录更新和补偿支付，但底层 Pools.removeLiquidity() 和 removeLiquidityDirectly() 均可被外部单独调用。用户直接进入这些底层入口时，只完成份额扣减和资产返还，却跳过 Router 的 IL 补偿及记录更新。在应当提供 IL 保护的提取场景中，必要的补偿和记账步骤因此被遗漏，破坏了完整提取流程的业务规则。&quot;,&quot;reason&quot;:&quot;底层资产提取入口可以脱离 Router 的完整流程执行，遗漏受保护提取必须配套的 IL 补偿和记录更新。&quot;,&quot;patternIds&quot;:[&quot;public-substep-workflow-bypass&quot;]},&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;在 Vader M-01 中，正常的流动性提取由 Router.removeLiquidity() 完成资产提取、IL 补偿计算、存入记录更新和补偿支付，但底层 Pools.removeLiquidity() 和 removeLiquidityDirectly() 均可被外部单独调用。用户直接进入这些底层入口时，只完成份额扣减和资产返还，却跳过 Router 的 IL 补偿及记录更新。在应当提供 IL 保护的提取场景中，必要的补偿和记账步骤因此被遗漏，破坏了完整提取流程的业务规则。&quot;,&quot;reason&quot;:&quot;底层资产提取入口可以脱离 Router 的完整流程执行，遗漏受保护提取必须配套的 IL 补偿和记录更新。\n\n按用户对 Factory.init 组的人工确认追加首次配置抢占标签，仅关联 AC-INIT-FACTORY-01，保留原有所有分类及原 GT。&quot;,&quot;patternIds&quot;:[&quot;public-substep-workflow-bypass&quot;,&quot;first-call-initialization-hijacking&quot;]},&quot;note&quot;:&quot;是的，视作 TP。用户逐组复核时确认 Vader Factory.init；对应 vader-h14/F-6、vader-m1/F-2、vader-m11/F-2。三案同一源码漏洞点；本次决定不覆盖其余初始化候选。\n按用户对 Factory.init 组的人工确认追加首次配置抢占标签，仅关联 AC-INIT-FACTORY-01，保留原有所有分类及原 GT。&quot;}"><summary>分类复核记录 · 2026-11-01</summary><p data-field="note">是的，视作 TP。用户逐组复核时确认 Vader Factory.init；对应 vader-h14/F-6、vader-m1/F-2、vader-m11/F-2。三案同一源码漏洞点；本次决定不覆盖其余初始化候选。
+按用户对 Factory.init 组的人工确认追加首次配置抢占标签，仅关联 AC-INIT-FACTORY-01，保留原有所有分类及原 GT。</p><p data-field="summary">在 Vader M-01 中，正常的流动性提取由 Router.removeLiquidity() 完成资产提取、IL 补偿计算、存入记录更新和补偿支付，但底层 Pools.removeLiquidity() 和 removeLiquidityDirectly() 均可被外部单独调用。用户直接进入这些底层入口时，只完成份额扣减和资产返还，却跳过 Router 的 IL 补偿及记录更新。在应当提供 IL 保护的提取场景中，必要的补偿和记账步骤因此被遗漏，破坏了完整提取流程的业务规则。</p><p data-field="reason">底层资产提取入口可以脱离 Router 的完整流程执行，遗漏受保护提取必须配套的 IL 补偿和记录更新。
+
+按用户对 Factory.init 组的人工确认追加首次配置抢占标签，仅关联 AC-INIT-FACTORY-01，保留原有所有分类及原 GT。</p></details><details data-record-type="review-event" data-date="2026-11-03" data-legacy-json="{&quot;date&quot;:&quot;2026-11-03&quot;,&quot;before&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;在 Vader M-01 中，正常的流动性提取由 Router.removeLiquidity() 完成资产提取、IL 补偿计算、存入记录更新和补偿支付，但底层 Pools.removeLiquidity() 和 removeLiquidityDirectly() 均可被外部单独调用。用户直接进入这些底层入口时，只完成份额扣减和资产返还，却跳过 Router 的 IL 补偿及记录更新。在应当提供 IL 保护的提取场景中，必要的补偿和记账步骤因此被遗漏，破坏了完整提取流程的业务规则。&quot;,&quot;reason&quot;:&quot;底层资产提取入口可以脱离 Router 的完整流程执行，遗漏受保护提取必须配套的 IL 补偿和记录更新。\n\n按用户对 Factory.init 组的人工确认追加首次配置抢占标签，仅关联 AC-INIT-FACTORY-01，保留原有所有分类及原 GT。&quot;,&quot;patternIds&quot;:[&quot;public-substep-workflow-bypass&quot;,&quot;first-call-initialization-hijacking&quot;]},&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;在 Vader M-01 中，正常的流动性提取由 Router.removeLiquidity() 完成资产提取、IL 补偿计算、存入记录更新和补偿支付，但底层 Pools.removeLiquidity() 和 removeLiquidityDirectly() 均可被外部单独调用。用户直接进入这些底层入口时，只完成份额扣减和资产返还，却跳过 Router 的 IL 补偿及记录更新。在应当提供 IL 保护的提取场景中，必要的补偿和记账步骤因此被遗漏，破坏了完整提取流程的业务规则。&quot;,&quot;reason&quot;:&quot;底层资产提取入口可以脱离 Router 的完整流程执行，遗漏受保护提取必须配套的 IL 补偿和记录更新。\n\n按用户对 Factory.init 组的人工确认追加首次配置抢占标签，仅关联 AC-INIT-FACTORY-01，保留原有所有分类及原 GT。\n\n按用户确认补全本项目八个初始化入口的首次配置抢占标签说明，保留原标签与原 GT。&quot;,&quot;patternIds&quot;:[&quot;public-substep-workflow-bypass&quot;,&quot;first-call-initialization-hijacking&quot;]},&quot;note&quot;:&quot;明白了，那就把剩下这些合约的初始化抢跑问题也补充到 GT，统一归入首次配置抢占，并更新 ACTaint 的 TP/FN 统计。\n按用户确认补全本项目八个初始化入口的首次配置抢占标签说明，保留原标签与原 GT。&quot;}"><summary>分类复核记录 · 2026-11-03</summary><p data-field="note">明白了，那就把剩下这些合约的初始化抢跑问题也补充到 GT，统一归入首次配置抢占，并更新 ACTaint 的 TP/FN 统计。
+按用户确认补全本项目八个初始化入口的首次配置抢占标签说明，保留原标签与原 GT。</p><p data-field="summary">在 Vader M-01 中，正常的流动性提取由 Router.removeLiquidity() 完成资产提取、IL 补偿计算、存入记录更新和补偿支付，但底层 Pools.removeLiquidity() 和 removeLiquidityDirectly() 均可被外部单独调用。用户直接进入这些底层入口时，只完成份额扣减和资产返还，却跳过 Router 的 IL 补偿及记录更新。在应当提供 IL 保护的提取场景中，必要的补偿和记账步骤因此被遗漏，破坏了完整提取流程的业务规则。</p><p data-field="reason">底层资产提取入口可以脱离 Router 的完整流程执行，遗漏受保护提取必须配套的 IL 补偿和记录更新。
+
+按用户对 Factory.init 组的人工确认追加首次配置抢占标签，仅关联 AC-INIT-FACTORY-01，保留原有所有分类及原 GT。
+
+按用户确认补全本项目八个初始化入口的首次配置抢占标签说明，保留原标签与原 GT。</p></details><details data-record-type="review-event" data-date="2026-11-11" data-legacy-json="{&quot;date&quot;:&quot;2026-11-11&quot;,&quot;before&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;在 Vader M-01 中，正常的流动性提取由 Router.removeLiquidity() 完成资产提取、IL 补偿计算、存入记录更新和补偿支付，但底层 Pools.removeLiquidity() 和 removeLiquidityDirectly() 均可被外部单独调用。用户直接进入这些底层入口时，只完成份额扣减和资产返还，却跳过 Router 的 IL 补偿及记录更新。在应当提供 IL 保护的提取场景中，必要的补偿和记账步骤因此被遗漏，破坏了完整提取流程的业务规则。&quot;,&quot;reason&quot;:&quot;底层资产提取入口可以脱离 Router 的完整流程执行，遗漏受保护提取必须配套的 IL 补偿和记录更新。\n\n按用户对 Factory.init 组的人工确认追加首次配置抢占标签，仅关联 AC-INIT-FACTORY-01，保留原有所有分类及原 GT。\n\n按用户确认补全本项目八个初始化入口的首次配置抢占标签说明，保留原标签与原 GT。&quot;,&quot;patternIds&quot;:[&quot;public-substep-workflow-bypass&quot;,&quot;first-call-initialization-hijacking&quot;]},&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;`Pools.removeLiquidity()` 是 Router 完整提取流程的底层子步骤，却未限制调用者为配置的 `ROUTER`。用户直接调用时可扣减自己的份额并取回池资产，跳过 Router 的 IL 补偿和存入记录更新。该调用链缺口应与有意提供的 `removeLiquidityDirectly()` 直接接口区分；后者不提供 Router 的 IL 保护，但其公开可调用本身不属于本项权限缺失。&quot;,&quot;reason&quot;:&quot;供 Router 调用的 `Pools.removeLiquidity()` 未限制直接调用者，允许底层提取脱离配套的 IL 补偿和存入记录更新流程执行，符合 Public Substep Workflow Bypass。明确提供的直接接口 `removeLiquidityDirectly()` 不作为此项调用者限制缺失的依据。\n\n按用户对 Factory.init 组的人工确认追加首次配置抢占标签，仅关联 AC-INIT-FACTORY-01，保留原有所有分类及原 GT。\n\n按用户确认补全本项目八个初始化入口的首次配置抢占标签说明，保留原标签与原 GT。&quot;,&quot;patternIds&quot;:[&quot;public-substep-workflow-bypass&quot;,&quot;first-call-initialization-hijacking&quot;]},&quot;note&quot;:&quot;用户依据原 Code4rena M-01 确认收窄描述：`onlyRouter` 缺口仅指 `Pools.removeLiquidity()`；`removeLiquidityDirectly()` 作为明确直接入口，不再描述为权限缺失。&quot;}"><summary>分类复核记录 · 2026-11-11</summary><p data-field="note">用户依据原 Code4rena M-01 确认收窄描述：`onlyRouter` 缺口仅指 `Pools.removeLiquidity()`；`removeLiquidityDirectly()` 作为明确直接入口，不再描述为权限缺失。</p><p data-field="summary">`Pools.removeLiquidity()` 是 Router 完整提取流程的底层子步骤，却未限制调用者为配置的 `ROUTER`。用户直接调用时可扣减自己的份额并取回池资产，跳过 Router 的 IL 补偿和存入记录更新。该调用链缺口应与有意提供的 `removeLiquidityDirectly()` 直接接口区分；后者不提供 Router 的 IL 保护，但其公开可调用本身不属于本项权限缺失。</p><p data-field="reason">供 Router 调用的 `Pools.removeLiquidity()` 未限制直接调用者，允许底层提取脱离配套的 IL 补偿和存入记录更新流程执行，符合 Public Substep Workflow Bypass。明确提供的直接接口 `removeLiquidityDirectly()` 不作为此项调用者限制缺失的依据。
+
+按用户对 Factory.init 组的人工确认追加首次配置抢占标签，仅关联 AC-INIT-FACTORY-01，保留原有所有分类及原 GT。
+
+按用户确认补全本项目八个初始化入口的首次配置抢占标签说明，保留原标签与原 GT。</p></details></section>
+<section data-record-type="attachments"><h2>研究附件</h2>
+</section><!-- metadata-details:start -->
+<section id="metadata-details" data-record-type="metadata-details"><h2>结构化详情附件</h2><ul><li><a href="assets/source-records.json">来源与导入记录</a></li><li><a href="assets/fixed-version.json">修复版本调研详情</a></li><li><a href="assets/evaluation-reference.json">Judge 证据与审核详情</a></li></ul></section>
+<!-- metadata-details:end -->
+<section data-record-type="evaluation-reference-extension"><h2>人工确认新增 Ground Truth</h2><p>新增：AC-INIT-FACTORY-01。用户确认 Vader Factory.init 组三案为 TP，追加首次配置抢占 GT</p><p>仅追加用户确认的 Factory.init 首次配置抢占；旧 finding、检测源码、历史实验保持。三案例复用同一源代码漏洞点，逐案例各计一条参考，协议去重后为一个问题。</p></section>
+<section data-record-type="source-scope-pruning"><h2>检测源码范围清理</h2><p>按用户确认排除 Vader 攻击测试辅助、测试代币与明确 Mock；保留生产源码及既有 GT 裁决。删除 3 个明确的测试辅助或 Mock 源码段；保留源码字节、GT 身份、漏洞事实与既有人工裁决，仅更新证据行号及源码哈希。</p></section>
+<section data-record-type="evaluation-reference-extension"><h2>人工确认新增 Ground Truth</h2><p>新增：AC-INIT-DAO-01, AC-INIT-POOLS-01, AC-INIT-ROUTER-01, AC-INIT-USDV-01, AC-INIT-UTILS-01, AC-INIT-VADER-01, AC-INIT-VAULT-01。用户确认 Vader V1 剩余七个初始化入口纳入 GT，保留 Factory 与原参考</p><p>按独立可修复的初始化入口追加七条参考；原审计将八个入口合并为M-13，本参考按入口展开。Factory及原案例GT逐字保留。同源三案各保存一组，另报协议去重结果；Utils不因未被工具报告而排除。保留首次配置窗口与实际采用条件，不改变源码或历史检测。</p></section>
+<section data-record-type="evaluation-reference-extension"><h2>人工确认新增 Ground Truth</h2><p>新增：AC-USDV-ORIGIN-01。用户确认USDV.transferTo的已知钓鱼扣款风险纳入GT</p><p>仅追加USDV.transferTo授权错位；三案同一源码漏洞，案例级各一条、协议去重一条。保留全部原参考、源码及分类。</p></section>
+<section data-record-type="evaluation-reference-extension"><h2>人工确认新增 Ground Truth</h2><p>新增：AC-VADER-ORIGIN-01。用户确认Vader.transferTo的已知钓鱼扣款风险纳入GT，保留手续费条件</p><p>仅追加Vader.transferTo授权错位并保留手续费条件；三案同一源码漏洞，案例级各一条、协议去重一条。保留USDV及全部其他原参考、源码及分类。</p></section>
+<section data-record-type="evaluation-reference-revision"><h2>Judge 参考修订记录</h2><p>修订 6 → 7。将 Vader M-01 收窄为 Pools.removeLiquidity 缺少 Router 调用者限制；明确 removeLiquidityDirectly 为设计上的直接入口</p><p>仅修订 Vader M-01 的调用边界描述：onlyRouter 建议针对 Pools.removeLiquidity；removeLiquidityDirectly 作为有意开放的直接接口保留。其余十条 finding、检测源码与分类身份不变。</p></section>
+</article></body></html>

@@ -1,0 +1,79 @@
+# Access Control Analysis of UTB.sol
+
+## Context Analysis
+
+The `UTB` contract is an entry point for cross-chain swap-and-execute and bridge-and-execute functionality. It interacts with:
+- An executor (`IUTBExecutor`)
+- A fee collector (`IUTBFeeCollector`)
+- Swappers (`ISwapper`)
+- Bridge adapters (`IBridgeAdapter`)
+
+The `receiveFromBridge` function is intended to be called by a registered bridge adapter when funds arrive from another chain. The funds (and the corresponding swap/payment intent) come from the bridge. This means the call should originate from a trusted bridge adapter — otherwise an attacker can supply arbitrary instructions and have the contract execute them with whatever assets it currently holds (and approvals it currently has).
+
+## Vulnerability Found
+
+### `receiveFromBridge` (lines ~334-342)
+
+```solidity
+function receiveFromBridge(
+    SwapInstructions memory postBridge,
+    address target,
+    address paymentOperator,
+    bytes memory payload,
+    address payable refund
+) public {
+    _swapAndExecute(postBridge, target, paymentOperator, payload, refund);
+}
+```
+
+**Reason:** This function is declared `public` with no access control whatsoever. It directly invokes `_swapAndExecute`, which:
+1. Performs a swap via a registered swapper using the contract's funds/approvals.
+2. Sends `value: amountOut` ETH or approves and forwards ERC20 from the UTB contract to `executor.execute(...)`.
+
+It is meant to be invoked only by a registered bridge adapter (`bridgeAdapters[...]`) after funds are received from the bridge. Because the function is unrestricted, anyone can call `receiveFromBridge` and:
+
+- Provide an arbitrary `target` and `payload` to be executed with any tokens currently sitting in / approvable by UTB.
+- Steal funds that are temporarily held in the UTB contract (e.g., between accounting steps, residual balances from previous swaps, or refunds awaiting forwarding).
+- Use UTB's approvals to drain tokens from any user who has previously approved UTB.
+
+### Proof of Concept
+
+1. Owner registers swapper with id `1`. Suppose the swapper's `swap` simply transfers the token already held by UTB out (or it's a benign swap of UTB's residual balance).
+2. Some user has an open ERC20 approval to UTB (very common usage pattern), or there is residual native ETH in the UTB contract from a previous transaction (UTB has `receive()` and `fallback()` payable — funds can accumulate).
+3. Attacker calls:
+   ```solidity
+   utb.receiveFromBridge(
+       SwapInstructions({swapperId: 1, swapPayload: maliciousPayload}),
+       attackerControlledTarget,
+       attackerControlledOperator,
+       attackerCraftedPayload,
+       payable(attacker)
+   );
+   ```
+4. `_swapAndExecute` executes the swap (using existing approvals or balances) and forwards the resulting token/ETH (`amountOut`) to `executor.execute(...)`, where `target` and `payload` are attacker-controlled — letting the attacker route tokens / ETH to themselves (e.g., by calling a token contract's `transfer` to the attacker through the executor, or by setting `target = attacker` and forwarding native ETH to them as the value).
+
+In particular, `swapPayload` is decoded as `SwapParams`, and if `tokenIn != address(0)` and `retrieveTokenIn` is true (the default in `performSwap(SwapInstructions)`), the contract calls `IERC20(tokenIn).transferFrom(msg.sender, address(this), amountIn)`. An attacker can pre-approve a worthless token they control as `tokenIn`, return whatever desired `tokenOut` (any address) and `amountOut` from the malicious swapper they pre-register? — they cannot register one (owner-only). However, abuse is still possible by:
+- Crafting `tokenIn = address(0)` and supplying `msg.value`, but more importantly, by calling `_swapAndExecute` to push **already-held** native ETH out via `executor.execute{value: amountOut}(target, ...)`. The `executor` typically forwards the value to `target`. With attacker-chosen `target`, those funds leave UTB's custody.
+
+### Fix
+
+Add access control restricting the caller to registered bridge adapters, e.g.:
+
+```solidity
+modifier onlyBridgeAdapter() {
+    bool ok;
+    // iterate / check that msg.sender is a registered bridge adapter
+    require(ok, "not a bridge adapter");
+    _;
+}
+```
+
+or maintain a `mapping(address => bool) public isBridgeAdapter;` populated in `registerBridge`, and check `require(isBridgeAdapter[msg.sender], "unauthorized")` in `receiveFromBridge`.
+
+## Summary
+
+| Function | Line | Issue |
+|---|---|---|
+| `receiveFromBridge` | ~334-342 | `public` function with no access control. It triggers `_swapAndExecute`, which can move UTB-held native funds and use UTB's token approvals / allowances — allowing arbitrary callers to execute swap+payment flows on UTB's behalf. Should be restricted to registered bridge adapters only. |
+
+All other state-mutating administrative functions (`setExecutor`, `setWrapped`, `setFeeCollector`, `registerSwapper`, `registerBridge`) are properly gated by `onlyOwner`. The user-facing `swapAndExecute` and `bridgeAndExecute` are correctly callable by anyone (they pull funds from `msg.sender` and collect fees). The only access-control flaw is `receiveFromBridge`.

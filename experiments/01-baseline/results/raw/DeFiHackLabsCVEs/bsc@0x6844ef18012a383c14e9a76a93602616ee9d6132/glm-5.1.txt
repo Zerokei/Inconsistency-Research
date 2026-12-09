@@ -1,0 +1,78 @@
+# Access Control Audit Report for AISPACE Contract
+
+## Analysis
+
+The `AISPACE` contract implements a custom ERC20 token with tax/fee mechanisms on trades through designated swap pairs. The `Pairs` mapping is critical infrastructure — it determines whether the 5% buy tax or 10% sell tax applies during transfers. The `harvestMarket` function mints new tokens to the `MarketAddress`. Both of these sensitive operations require proper access control.
+
+---
+
+## Issues Found
+
+### 1. `setSwapPairs` — Missing `onlyOwner` Modifier (Critical)
+
+**Location:** AISPACE.sol, lines ~393-395 (and MainContractFlattened.sol equivalent)
+
+```solidity
+function setSwapPairs(address _address) public { //onlyOwner {
+    Pairs[_address] = true;
+}
+```
+
+**Reason:** The `onlyOwner` modifier is commented out (`//onlyOwner`), making this function callable by **any external address**. The `Pairs` mapping controls the entire tax logic in `_transferAIS`:
+- If `Pairs[from]` is true → 5% pending burn on receiver + 4% market mint
+- If `Pairs[to]` is true → 10% pending burn on sender + 8% market mint
+
+An attacker can:
+1. **Add their own address as a pair**, causing anyone transferring tokens *to* them to be hit with the 10% sell-side tax (griefing).
+2. **Add arbitrary addresses as pairs** to manipulate the token's tax economics.
+3. There is **no function to remove** a pair (`Pairs[_address] = false`), so any malicious addition is **irreversible**.
+
+**Proof of Concept:**
+```solidity
+// Attacker adds their own address as a swap pair
+AISPACE token = AISPACE(0x...);
+token.setSwapPairs(attackerAddress); // succeeds — no access check
+
+// Now any victim transferring to attacker pays 10% sell tax
+token.transfer(attackerAddress, 1000e18); 
+// Victim loses 10% to pending burn + 8% to market mint
+```
+
+---
+
+### 2. `harvestMarket` — No Access Control (Medium)
+
+**Location:** AISPACE.sol, lines ~406-409 (and MainContractFlattened.sol equivalent)
+
+```solidity
+function harvestMarket() public {
+    require(PendingMint>MintPosition, "No Pending available");
+    _mint(MarketAddress, PendingMint-MintPosition);
+    MintPosition = PendingMint;
+}
+```
+
+**Reason:** This function mints new tokens to `MarketAddress` and is callable by **anyone**. While the destination (`MarketAddress`) is owner-controlled, the **timing** of minting should be restricted. An attacker can:
+1. Front-run the owner's intended harvest call to force minting at an unfavorable time.
+2. Repeatedly call `harvestMarket` as soon as pending mint accumulates, denying the owner control over market reward distribution timing.
+
+**Proof of Concept:**
+```solidity
+// Anyone can trigger market minting at any time
+AISPACE token = AISPACE(0x...);
+token.harvestMarket(); // mints tokens to MarketAddress without authorization
+```
+
+---
+
+## Summary
+
+| # | Function | Line | Severity | Issue |
+|---|----------|------|----------|-------|
+| 1 | `setSwapPairs` | ~393-395 | **Critical** | `onlyOwner` is commented out; anyone can add addresses to `Pairs`, permanently altering tax logic for all users with no way to remove pairs |
+| 2 | `harvestMarket` | ~406-409 | **Medium** | No access control; anyone can trigger token minting to `MarketAddress`, controlling the timing of market reward distribution |
+
+**Recommended Fixes:**
+1. Uncomment `onlyOwner` in `setSwapPairs`: `function setSwapPairs(address _address) public onlyOwner {`
+2. Add `onlyOwner` to `harvestMarket`: `function harvestMarket() public onlyOwner {`
+3. Add a `removeSwapPairs(address _address)` function to allow removing pairs.

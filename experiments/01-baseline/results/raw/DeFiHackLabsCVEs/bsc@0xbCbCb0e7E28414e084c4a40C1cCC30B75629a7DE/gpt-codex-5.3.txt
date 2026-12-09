@@ -1,0 +1,41 @@
+You have a **single `Reward` contract duplicated in both files**, so findings apply to both.
+
+## Access-control findings
+
+1. **Function `init` (MainContractFlattened.sol: lines 105–113)**  
+   **Issue:** No access restriction. Any address can reconfigure core protocol parameters (`_mineDaliyRatio`, `_decimals`, `_mainPair`) at any time.  
+   **Why this is dangerous:** This is effectively an admin function (global config), but it is public and unprotected.  
+   **PoC:**  
+   - Legit team initializes once.  
+   - Attacker later calls `init(100, 18, attacker)` and overwrites settings.  
+   - All subsequent reward generation uses attacker-chosen configuration.
+
+2. **Function `setReward` (lines 115–129)**  
+   **Issue:** No access restriction. Any address can create reward entries for any `rewardSender`, including themselves.  
+   **Why this is dangerous:** This modifies core accounting (`reward`, `rewardKeys`, `_totalRemainCnt`) and should be authorized (owner/operator/main contract only).  
+   **PoC:**  
+   - Attacker calls `setReward(attacker, 1_000_000e18, 1_000_000e18, 1e18)`.  
+   - Contract accepts fake reward and increases `_totalRemainCnt`.  
+   - Attacker can then trigger release flow on this injected entry.
+
+3. **Function `generateReward` (lines 139–188)**  
+   **Issue:** No access restriction, and caller controls `coinPrice`.  
+   **Why this is dangerous:** Any user can force reward generation timing and pricing, directly affecting `waitRelease`, `historyTotal`, `_totalMineCnt`, and `remain`. This is privileged economic logic.  
+   **PoC:**  
+   - After adding/inheriting rewards, attacker calls `generateReward(1)` (or any manipulated price).  
+   - Release calculation becomes attacker-influenced, potentially releasing maximal amounts immediately (capped by `remain`).  
+   - Global reward accounting is irreversibly altered.
+
+4. **Function `releaseCoin` (lines 189–194)**  
+   **Issue:** No access restriction and takes arbitrary `sender` parameter.  
+   **Why this is dangerous:** Anyone can zero out another user’s `waitRelease[sender]` balance (state-destructive action on behalf of others).  
+   **PoC:**  
+   - Victim has pending reward: `waitRelease[victim] > 0`.  
+   - Attacker calls `releaseCoin(victim)`.  
+   - `waitRelease[victim]` becomes `0` without victim consent.
+
+---
+
+### Notes
+- The contract has **no owner/role model at all**, while multiple functions are clearly administrative or sensitive.
+- Same issues are present in `contracts/Reward.sol` (same code).

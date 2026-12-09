@@ -1,0 +1,130 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "findings": [
+    {
+      "id": "V-1",
+      "description": "ERC20 transfer() 路径在 value 被解释为 NFT tokenId 且接收地址为包装合约或底层 NFT 时，会由重写的 _update() 直接进入 transform()，跳过 NFT isAuthorized() 检查和先行 safeTransferFrom。转换函数内 owner 检查被注释，成功销毁后按调用者增发包装币。可转换的 NFT 必须满足底层 burn 条件；另一路 transferFrom() 则先验证授权并转移 NFT。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "NFT 处置应由持有人或有效授权者发起，是由相邻 transferFrom 路径显式验证 isAuthorized 并先转移 NFT 推断；成功仍取决于底层 burn 对该 tokenId 的状态条件。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-code-1",
+            "E-code-2",
+            "E-code-3"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "P404Token",
+          "function": "_update(address,address,uint256)",
+          "start_line": 923,
+          "end_line": 952,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "P404Token",
+          "function": "_erc721ToErc20(uint256)",
+          "start_line": 1070,
+          "end_line": 1079,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "P404Token",
+          "function": "transferFrom(...)",
+          "start_line": 903,
+          "end_line": 921,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "64fc5736fd6de77f1df6cc97f49d8d31ffe52a39664cda6f1e10e41f5e22a5dc"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "64fc5736fd6de77f1df6cc97f49d8d31ffe52a39664cda6f1e10e41f5e22a5dc",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 923,
+          "end_line": 952,
+          "quote": "    function _update(\n        address from,\n        address to,\n        uint256 value\n    ) internal override {\n        // if to is this contract, transform\n        if (!isValidTokenId(value)) {\n            super._update(from, to, value);\n        }\n\n        if (to == address(this) || to == erc721) {\n            transform(value);\n        } else {\n            if (isValidTokenId(value)) {\n                // erc721 transfer\n                // check auth\n                if (from != address(0)) {\n                    require(\n                        iERC721CheckAuth(erc721).isAuthorized(\n                            from,\n                            msg.sender,\n                            value\n                        ),\n                        \"P404: not authorized\"\n                    );\n                }\n                IERC721(erc721).safeTransferFrom(from, to, value);\n            }\n        }\n    }",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "64fc5736fd6de77f1df6cc97f49d8d31ffe52a39664cda6f1e10e41f5e22a5dc",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1070,
+          "end_line": 1079,
+          "quote": "    function _erc721ToErc20(uint256 _tokenId) internal {\n        // require(ownerOf(_tokenId) == msg.sender, \"P404: not owner\");\n        IERC721Burnable(erc721).burn(_tokenId);\n        _mint(\n            msg.sender,\n            (TRANSFORM_PRICE * (10000 - TRANSFORM_LOSE_RATE)) / 10000\n        );\n        // _mint(address(0), (TRANSFORM_PRICE * TRANSFORM_LOSE_RATE) / 10000);\n        emit FromNFTToToken(msg.sender, _tokenId);\n    }",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "64fc5736fd6de77f1df6cc97f49d8d31ffe52a39664cda6f1e10e41f5e22a5dc",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 903,
+          "end_line": 921,
+          "quote": "    function transferFrom(\n        address from,\n        address to,\n        uint256 value\n    ) public override returns (bool) {\n        if (isValidTokenId(value)) {\n            require(\n                iERC721CheckAuth(erc721).isAuthorized(from, msg.sender, value),\n                \"P404: not authorized\"\n            );\n            IERC721(erc721).safeTransferFrom(from, to, value);\n            if (to == address(this)) {\n                transform(value);\n            }\n        } else {\n            super.transferFrom(from, to, value);\n        }\n        return true;\n    }",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "323c9918142f621010bbb7e42f695da432f7626564257eafa05a71860c454925",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "继承的普通 transfer() 经 _transfer() 调用重写的 _update()。当 value 被识别为 NFT ID 时，不执行父类 ERC20 余额更新；若 to == address(this) || to == erc721，则直接调用 transform(value)，绕开 else 中的 NFT isAuthorized() 检查和 safeTransferFrom()。主要缺陷是 _update() 特殊接收地址分支遗漏授权，transfer() 是利用入口。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_1",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "01ca810aff56cb63f72567667d128e1c7eb30374d2e052c4cba0abf964d5b78c",
+        "note": "对照 _update 特殊分支、转换内被注释的 owner 检查及另一路授权转移；仅记录原 case 一个 finding，相关双路径约束是同一转换操作的漏洞机制。"
+      }
+    }
+  ]
+}

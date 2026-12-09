@@ -1,0 +1,108 @@
+{
+  "caseId": "dc-eth-0xe58acb560fc33e283ab70c700a0f2eed0e333e0a-01-report",
+  "status": "classified",
+  "patternIds": ["unauthorized-configuration-modification"],
+  "summary": "公开 init() 缺少一次性初始化约束，任何人可覆盖 owner；攻击者接管持币代理后，正常通过 withdraw() 的 onlyOwner 检查并提走托管代币。",
+  "reason": "按用户确认归入 Unauthorized Configuration Modification。init()（L858–867）为普通 public 函数，无一次性初始化标记或调用者检查，可覆盖 token、periods、interval，并将 owner 设为调用者。正常 transferOwner()（L1190–1193）对同一 owner 字段的变更要求 onlyOwner，说明管理员身份不能由第三方任意重设。攻击者通过持币代理调用 init() 后，代理 owner 被覆盖，随后 withdraw()（L1179–1188）的 onlyOwner 检查正常通过并转出 FLIX。根因是未经授权重新初始化、覆盖有业务效力的管理配置；提现是接管后的结果，不是 withdraw() 自身遗漏角色检查。复现作用于持币代理实例的存储与资产，不是仅接管共享实现本体。本次采用用户确认的 UCM 标签。",
+  "record": {
+    "title": "公开重新初始化覆盖 owner，接管后提走托管代币",
+    "snippets": [
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "LinearVesting",
+        "start": 858,
+        "end": 877,
+        "notes": [
+          {
+            "from": 862,
+            "contains": ") public {",
+            "title": "公开且没有一次性初始化约束",
+            "text": "init 是普通 public 函数，实例投入使用后仍可再次调用，没有初始化状态检查或调用者限制。"
+          },
+          {
+            "from": 866,
+            "contains": "owner = _msgSender()",
+            "title": "将当前实例的 owner 覆盖为调用者",
+            "text": "同时覆盖 token、periods、interval；通过代理执行时，改变的是代理存储中的配置及 owner。"
+          },
+          {
+            "from": 875,
+            "contains": "require(owner == _msgSender()",
+            "title": "onlyOwner 正常读取已被覆盖的身份",
+            "text": "这里仍有无条件的 owner 检查，前面的特殊地址分支不构成实际豁免。问题在于 init 允许攻击者先改写检查所依据的 owner。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "LinearVesting",
+        "start": 1176,
+        "end": 1193,
+        "notes": [
+          {
+            "from": 1183,
+            "contains": ") public virtual onlyOwner",
+            "title": "接管后通过正常管理员检查",
+            "text": "withdraw 已有 onlyOwner；攻击者通过 init 成为 owner 后获得提款权限。"
+          },
+          {
+            "from": 1187,
+            "contains": "otherToken.safeTransfer(receiver, amount)",
+            "title": "将指定托管代币转给自选接收者",
+            "text": "新 owner 可指定真实 FLIX、提款数量与 receiver；otherToken 参数独立于 init 写入的 token 字段。"
+          },
+          {
+            "from": 1190,
+            "to": 1193,
+            "contains": "function transferOwner(address owner_) public onlyOwner",
+            "title": "正常 owner 变更要求现任 owner 授权",
+            "text": "transferOwner 受到 onlyOwner 保护，公开 init 却能直接覆盖同一字段，绕过既有所有权变更权限。"
+          }
+        ]
+      }
+    ],
+    "detail": {
+      "background": [
+        "LinearVesting 托管用于按计划释放的代币，owner 管理配置及管理员提款，handler 按权限建立释放计划，受益人按计划领取资产。",
+        "候选目录收录地址 0xe58acb560fc33e283ab70c700a0f2eed0e333e0a 上的 LinearVesting 实现源码；公开复现针对持有 FLIX 的代理 0x2c7112245Fc4af701EBf90399264a7e89205Dad4 执行该逻辑。初始化写入、权限检查及资产转出均发生在代理执行上下文。"
+      ],
+      "roles": [
+        {"actor": "合法 owner", "role": "管理配置、通过 transferOwner 转移管理身份，并执行 withdraw 等管理员操作。"},
+        {"actor": "handler / 受益人", "role": "分别按既有权限建立释放计划、领取对应托管代币。"},
+        {"actor": "持币代理实例", "role": "保存 owner 等业务状态并托管 FLIX，通过代理执行 LinearVesting 逻辑。"},
+        {"actor": "攻击者", "role": "无需原 owner 授权即可重复调用 init，将代理 owner 覆盖为自身，再以管理员身份提款。"}
+      ],
+      "description": [
+        "init(initToken, initPeriods, initInterval) 虽被注释称为 constructor，实际是普通 public 函数。它没有一次性初始化约束或调用者权限检查，每次执行都会覆盖 token、periods、interval，并执行 owner = _msgSender()。已经投入使用的实例因此可以被任意第三方重新初始化。",
+        "源码中的正常所有权转移入口 transferOwner(address owner_) 要求 onlyOwner；setHandler 等配置入口同样依赖 owner 权限。init 却能直接改写这些检查依据的 owner，说明缺口是未经授权覆盖管理配置，而不是协议有意允许任意调用者接管。",
+        "攻击者对持币代理调用 init 后，代理存储中的 owner 变成攻击者。随后 withdraw(otherToken, amount, receiver) 的 onlyOwner 检查正常通过，合约检查余额和接收者后，通过 otherToken.safeTransfer(receiver, amount) 转出托管代币。提现入口本身并未缺少 owner 检查，其授权依据已在重新初始化阶段被污染。",
+        "DeFiHackLabs 的 DN404 复现先读取代理的 FLIX 余额，再调用 init(WETH, initPeriods, initInterval)，随后调用 withdraw(FLIX, amount, attacker)。withdraw 的 otherToken 参数独立于初始化的 token 配置，因此明确的盗币路径是 owner 接管后直接管理员提款，不依赖证明 periods、interval 的覆盖改变了已有释放计划。",
+        "归入 Unauthorized Configuration Modification 的依据是公开初始化入口允许第三方覆盖所有权及有业务效力的配置。资产流失是接管后的结果；复现修改的是实际持币代理的状态，并非只初始化共享实现本体，也不依赖 selfdestruct。本轮核对源码和公开复现，未重新执行链上 fork 测试。"
+      ],
+      "steps": [
+        "攻击者选择持有 FLIX 的受害代理，并读取其 FLIX 余额。",
+        "对代理调用公开 init()；缺少一次性保护，代理 owner 被覆盖为攻击者。",
+        "调用 withdraw(FLIX, balance, attacker)，以新 owner 身份通过 onlyOwner 检查。",
+        "代理将托管的 FLIX 转给攻击者指定的 receiver，原受益人的释放资金被转走。"
+      ],
+      "operationComparison": {
+        "title": "owner 配置变更与管理员提款的代码对照",
+        "context": "公开 init 可覆盖正常权限检查所依赖的 owner；提现检查仍然执行，但已无法区分非法接管产生的 owner。",
+        "columns": ["操作", "状态写入或执行效果", "权限依据与缺口", "源码依据"],
+        "rows": [
+          {"values": ["init", "覆盖 token / periods / interval，并设置 owner = caller", "public，无一次性初始化或调用者检查"], "evidence": [{"label": "重新初始化 L858–867", "snippet": 0, "line": 858}]},
+          {"values": ["transferOwner", "更新同一 owner 字段", "正常路径要求现任 owner 授权，形成直接源码对照"], "evidence": [{"label": "正常变更 L1190–1193", "snippet": 1, "line": 1190}]},
+          {"values": ["onlyOwner → withdraw", "检查当前 owner，再向指定 receiver 转出代币", "攻击者先覆盖 owner 后正常通过检查，取得管理员提款能力"], "evidence": [{"label": "owner 检查 L875", "snippet": 0, "line": 875}, {"label": "管理员提款 L1179–1188", "snippet": 1, "line": 1179}]}
+        ]
+      },
+      "fix": [
+        "为每个代理实例的 init 添加可靠的一次性初始化保护，初始化后禁止再次执行；在代理创建的同一交易中完成初始化，避免首次初始化被第三方抢占。管理身份的后续变更应经受现任 owner 授权的 transferOwner 等明确入口。",
+        "如采用可升级实现，应在其初始化体系下锁定共享实现本体的初始化入口，同时确保每个持币代理自己的初始化状态得到保护。仅锁定实现地址不能替代代理实例的一次性约束。",
+        "对已经部署且允许重新初始化的实例，需要通过受控升级或迁移消除入口；验证重复 init 不能覆盖 owner，原 owner 的正常管理与提款流程仍可执行。以上为基于源码缺口的修复建议，不标为已核验的项目方补丁。"
+      ],
+      "primarySources": [
+        {"label": "DeFiHackLabs · 原始复现", "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2024-02/DN404_exp.sol", "detail": "复现针对持币代理，依次执行 init(WETH, ...) 与 withdraw(FLIX, amount, attacker)；已阅读调用路径和对应地址，本次没有重新运行链上 fork 测试。"}
+      ]
+    }
+  }
+}

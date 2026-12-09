@@ -1,0 +1,75 @@
+# Access Control Issues Analysis
+
+After analyzing the provided smart contracts, I've identified the following access control issues:
+
+## Issue 1: `parameterize` function in BurnFlashStakeDeposit
+
+**Function:** `parameterize` (lines ~247-253 in BurnFlashStakeDeposit.sol)
+
+**Reason:** The `parameterize` function is public and only protected by the `notCurrent` modifier, which merely prevents modification while the proposal is actively being voted on. Any external address can call this function to set arbitrary parameters for the burn operation, including:
+- Setting `user` to any target address
+- Setting `asset` and `amount` to burn arbitrary tokens from any user
+- Setting `flashGoverner` to a malicious contract address
+
+When the DAO later calls `orchestrateExecute()`, it will execute the burn using whatever parameters were last set, potentially burning an innocent user's collateral or interacting with a malicious contract.
+
+**Proof of Concept:**
+```solidity
+// Attacker sets malicious parameters before DAO executes
+BurnFlashStakeDeposit proposal = BurnFlashStakeDeposit(proposalAddress);
+proposal.parameterize(
+    victimAddress,        // target any user
+    eyeTokenAddress,      // asset to burn
+    1000e18,              // large amount
+    flashGovernerAddress, // could be malicious
+    targetContractAddress
+);
+// When DAO executes this proposal, it burns victim's tokens
+```
+
+## Issue 2: `setEnforcement` function in FlashGovernanceArbiter
+
+**Function:** `setEnforcement` (lines ~395-397 in FlashGovernanceArbiter.sol)
+
+**Reason:** The `setEnforcement` function is public with no access control. Any address can call `setEnforcement(false)` to disable tolerance enforcement for themselves. This allows any contract or address to bypass the change tolerance limits when making flash governance decisions, which are meant to restrict the magnitude of variable changes through flash governance.
+
+The `enforceTolerance` function checks `enforceLimitsActive[msg.sender]`, so a caller who has disabled enforcement for themselves can make unlimited changes to governed variables.
+
+**Proof of Concept:**
+```solidity
+// Attacker disables enforcement for their contract
+FlashGovernanceArbiter arbiter = FlashGovernanceArbiter(arbiterAddress);
+
+// From a malicious contract:
+function attack() external {
+    arbiter.setEnforcement(false); // Disable tolerance for this contract
+    // Now when this contract calls governed functions with flash governance,
+    // it can change variables by any amount, bypassing changeTolerance limits
+}
+```
+
+## Issue 3: `endConfiguration` function in Governable
+
+**Function:** `endConfiguration` (lines ~100-102 in Governable.sol, included in both files)
+
+**Reason:** The `endConfiguration` function is public with no access control. Anyone can call this function to set `configured = true`, which enables governance enforcement prematurely. This could disrupt the initial setup phase where contracts are being calibrated without strict governance requirements.
+
+**Proof of Concept:**
+```solidity
+// Anyone can lock in configuration prematurely
+Governable governedContract = Governable(governedAddress);
+governedContract.endConfiguration(); // Now configured = true, governance enforced
+// This prevents any further setup without proper governance approval
+```
+
+---
+
+## Summary
+
+| # | Function | File | Line | Severity |
+|---|----------|------|------|----------|
+| 1 | `parameterize` | BurnFlashStakeDeposit.sol | ~247-253 | High |
+| 2 | `setEnforcement` | FlashGovernanceArbiter.sol | ~395-397 | High |
+| 3 | `endConfiguration` | Governable.sol | ~100-102 | Medium |
+
+**Issue 1** is the most critical as it directly allows manipulation of burn parameters that affect user funds. **Issue 2** undermines the tolerance enforcement mechanism that protects against excessive flash governance changes. **Issue 3** allows premature locking of configuration but has more limited impact.

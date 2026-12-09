@@ -1,0 +1,71 @@
+Analyzing the AISPACE contract for access control issues:
+
+## Access Control Issues Found
+
+### 1. `setSwapPairs` - Missing Access Control (Critical)
+
+**Location:** `AISPACE.sol`, function `setSwapPairs`
+
+```solidity
+function setSwapPairs(address _address) public { //onlyOwner {
+    Pairs[_address] = true;
+}
+```
+
+**Reason:** The `onlyOwner` modifier has been commented out (the developer's own comment `//onlyOwner {` makes it clear this was intended to be owner-restricted). This function allows any arbitrary address to be marked as a swap pair in the `Pairs` mapping. 
+
+This is severely exploitable because the `_transferAIS` logic treats `Pairs` addresses with special tax/burn/mint logic:
+- If an attacker marks their own EOA as a "Pair", any tokens transferred TO that EOA from a normal user will trigger `PendingMint += value*4/100`. 
+- An attacker marks address X as a pair, then transfers tokens to X. In `_transferAIS`, `Pairs[from]` is true, so it sets `PendingBrun[to]=value*5/100` and increases `PendingMint`. Then anyone can call `harvestMarket()` to mint inflated supply to `MarketAddress`.
+- Also, the contract calls `IMarketVault(MarketAddress).addMarketValue(...)` — if `MarketAddress` is not yet set or has no such function, all transfers via pairs will revert (DoS), or if it is a valid contract, attackers can artificially inflate market value by self-transfers through self-declared pairs.
+
+**PoC:**
+```
+1. Attacker calls setSwapPairs(attackerAddress) — succeeds (no access control).
+2. Attacker calls transfer from attackerAddress to anyAddress — branch Pairs[from] taken.
+   PendingMint accrues value*4/100 (and addMarketValue called).
+3. Anyone calls harvestMarket() — _mint(MarketAddress, PendingMint - MintPosition) executes, inflating supply arbitrarily.
+```
+
+This breaks tokenomics, allows unlimited inflation, and can be used to grief or manipulate the market vault.
+
+---
+
+### 2. `harvestMarket` - Unrestricted Mint Trigger (Medium, depends on #1)
+
+**Location:** `AISPACE.sol`, function `harvestMarket`
+
+```solidity
+function harvestMarket() public {
+    require(PendingMint>MintPosition, "No Pending available");
+    _mint(MarketAddress, PendingMint-MintPosition);
+    MintPosition = PendingMint;
+}
+```
+
+**Reason:** Anyone can trigger minting. While by itself this only mints to a pre-configured `MarketAddress` and `PendingMint` is supposed to grow only through legitimate pair-based transfers, combined with issue #1 (any user can register themselves as a Pair) this becomes a path to unlimited inflation. There is no governance/guard on who triggers minting and no max cap. Best practice: restrict to MarketAddress or owner.
+
+---
+
+### 3. `setMarketAddress` - No Validation (Low/Informational)
+
+**Location:** `AISPACE.sol`, function `setMarketAddress`
+
+```solidity
+function setMarketAddress(address _address) public onlyOwner {
+    MarketAddress = _address;
+}
+```
+
+This is restricted by `onlyOwner` — properly access-controlled, but it lacks zero-address checks. Not strictly an access control issue.
+
+---
+
+## Summary
+
+| # | Function | Line | Issue |
+|---|----------|------|-------|
+| 1 | `setSwapPairs(address)` | ~ in AISPACE | **Missing `onlyOwner` (commented out).** Any user can register any address as a Pair, which (a) enables unlimited inflation via `PendingMint`/`harvestMarket`, (b) allows arbitrary calls into `MarketAddress.addMarketValue`, and (c) can DoS normal transfers if a victim address is marked as a pair (the `balanceOf(from) > value*111/100` requirement and forced `PendingBrun` would break their balances). |
+| 2 | `harvestMarket()` | ~ in AISPACE | No access control, combined with #1 leads to arbitrary inflation. Should be restricted (e.g., onlyOwner or onlyMarket). |
+
+The primary critical issue is **`setSwapPairs` missing the `onlyOwner` modifier** that the developer clearly intended (as evidenced by the commented-out `//onlyOwner` annotation in the source).

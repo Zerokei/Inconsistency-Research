@@ -1,0 +1,55 @@
+Analyzing the Minter.sol contract for access control issues:
+
+## Context Analysis
+
+The `Minter` contract:
+- Mints BKD tokens (inflation-based for LPs/keepers/AMMs, plus non-inflation distribution)
+- Has functions restricted by `onlyGovernance` (setToken, startInflation, mintNonInflationTokens)
+- Has `mint()` restricted to the `inflationManager`
+- Has `executeInflationRateUpdate()` which updates inflation rates
+
+## Vulnerability Found
+
+### 1. `executeInflationRateUpdate()` lacks access control
+
+```solidity
+function executeInflationRateUpdate() external override returns (bool) {
+    return _executeInflationRateUpdate();
+}
+```
+
+This function is `external` and can be called by **anyone**. It calls `_executeInflationRateUpdate()` which:
+
+1. Updates `totalAvailableToNow += (currentTotalInflation * (block.timestamp - lastEvent))`
+2. Sets `lastEvent = block.timestamp`
+3. If `block.timestamp >= lastInflationDecay + _INFLATION_DECAY_PERIOD`, decays the inflation rates and calls `checkpointAllGauges()`.
+
+**Reason this is a vulnerability:**
+
+A malicious actor can call `executeInflationRateUpdate()` immediately after the inflation decay period has elapsed (or even right before someone else does). This prematurely decays the inflation rate for LPs, keepers, and AMM. Specifically:
+
+- The `_INFLATION_DECAY_PERIOD` check (`block.timestamp >= lastInflationDecay + _INFLATION_DECAY_PERIOD`) only verifies the minimum elapsed time. There is no upper bound enforcement, so someone can call it the very second the decay period ends.
+- Once `lastInflationDecay = block.timestamp` is set, the next decay won't happen for another full year.
+- More critically, the rate decay reduces all future inflation rewards. This means an attacker can repeatedly grief LPs/keepers/AMMs by calling this exactly at the decay boundary, ensuring they receive lower rewards than they would if the call were delayed.
+- Additionally, if `initialPeriodEnded == false`, the first call after one year (which can be triggered by any anonymous user) sets `initialPeriodEnded = true` permanently, switching keeper/AMM rates from the higher `_initialPeriodKeeperInflation/_initialPeriodAmmInflation` rate to the lower `_annualInflationRateKeeper/_annualInflationRateAmm` rate. An attacker can ensure this transition happens at the earliest possible moment, denying LPs/keepers/AMMs of bonus rewards.
+
+### Proof of Concept
+
+```solidity
+// 1. Governance calls startInflation() at time T0
+// 2. At time T0 + 365 days (exactly), an attacker (any EOA) calls:
+minter.executeInflationRateUpdate();
+// This triggers initialPeriodEnded = true and decays inflation rates immediately.
+// keeper inflation drops from initialPeriodKeeperInflation/year to annualInflationRateKeeper/year
+// All gauges are checkpointed at the new lower rate, reducing rewards owed to users.
+// 3. The next decay won't happen until T0 + 730 days, locking in the lower rate.
+```
+
+## Output
+
+**Vulnerable function: `executeInflationRateUpdate` (the public wrapper around `_executeInflationRateUpdate`)**
+
+- **Lines:** approximately 116-118 (`function executeInflationRateUpdate() external override returns (bool) { return _executeInflationRateUpdate(); }`)
+- **Reason:** The function is publicly callable with no access control. It performs critical state updates including decaying inflation rates, switching off the initial bonus inflation period (`initialPeriodEnded = true`), updating `lastEvent` and `lastInflationDecay`, and checkpointing all gauges. Any attacker can call this exactly at the decay-period boundary to prematurely shrink reward rates for LPs/keepers/AMMs and irreversibly end the higher initial inflation period for keepers/AMMs at the earliest possible moment, griefing all reward recipients. It should be restricted (e.g., `onlyGovernance` or `onlyRole(Roles.MAINTENANCE)`), or the decay logic should be made permissionless-safe by rewarding/snapping to fixed scheduled checkpoints rather than `block.timestamp` of the trigger.
+
+Note: While `mint()` correctly restricts callers to the `inflationManager`, and `setToken`/`startInflation`/`mintNonInflationTokens` use `onlyGovernance`, the `executeInflationRateUpdate` function is the only inflation-state-changing function that lacks any access control, making it the principal access-control vulnerability in this contract.

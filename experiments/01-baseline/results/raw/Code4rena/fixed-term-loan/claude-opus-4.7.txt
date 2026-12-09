@@ -1,0 +1,62 @@
+# Access Control Audit: MapleLoan.sol
+
+After analyzing the contract, I've identified the following access control issues:
+
+## Issue 1: `closeLoan` function lacks borrower access control
+
+**Location:** `closeLoan` function (around line of `function closeLoan(uint256 amount_)`)
+
+```solidity
+function closeLoan(uint256 amount_) external override returns (uint256 principal_, uint256 interest_) {
+    require(amount_ == uint256(0) || ERC20Helper.transferFrom(_fundsAsset, msg.sender, address(this), amount_), "ML:CL:TRANSFER_FROM_FAILED");
+    ( principal_, interest_ ) = _closeLoan();
+    emit LoanClosed(principal_, interest_);
+}
+```
+
+**Reason:** The `closeLoan` function does not check that `msg.sender == _borrower`. While anyone could conceivably help close the loan early by paying it off, this can cause issues:
+1. A third-party can force-close a borrower's loan early, potentially incurring early-fee charges that the borrower may not want at that time.
+2. It's inconsistent with `drawdownFunds`, `proposeNewTerms`, `removeCollateral`, etc., which all enforce borrower-only.
+3. It also lacks the `whenProtocolNotPaused` modifier, while related state-changing functions (e.g., `makePayment` ironically, but `drawdownFunds`, `postCollateral`, etc.) include it.
+
+## Issue 2: `makePayment` lacks `whenProtocolNotPaused`
+
+**Location:** `makePayment` function
+
+**Reason:** Almost every state-changing function (drawdownFunds, postCollateral, proposeNewTerms, removeCollateral, returnFunds, acceptNewTerms, claimFunds, fundLoan, repossess, skim) is gated by `whenProtocolNotPaused`. `makePayment` and `closeLoan` are notably missing this modifier, which is an inconsistency that may allow operations during a protocol pause. Not strictly an access-control bug per role, but an authorization-context inconsistency.
+
+## Issue 3: `setPendingLender` allows lender to set arbitrary pending lender — but no significant control issue here (correct).
+
+## Issue 4: `acceptBorrower` / `acceptLender` — correctly gated. ✓
+
+## Issue 5: `skim` — correctly gated to borrower or lender. ✓
+
+## Issue 6: `fundLoan` — Anyone can call, but the design intentionally allows anyone to fund the loan; the lender address is determined by parameter passing. However:
+
+**Location:** `fundLoan` function
+
+```solidity
+function fundLoan(address lender_, uint256 amount_) external override whenProtocolNotPaused returns (uint256 fundsLent_) {
+    require(amount_ == uint256(0) || ERC20Helper.transferFrom(_fundsAsset, msg.sender, address(this), amount_), "ML:FL:TRANSFER_FROM_FAILED");
+    if (_nextPaymentDueDate == uint256(0)) {
+        emit Funded(lender_, fundsLent_ = _fundLoan(lender_), _nextPaymentDueDate);
+    }
+    ...
+}
+```
+
+**Reason:** Any caller can specify an arbitrary `lender_` address. If a malicious actor front-runs the legitimate funder by transferring the required principal directly to the loan contract first and then calling `fundLoan(attacker, 0)`, the attacker could become the registered lender of the loan. The function does not validate that `lender_` is associated with `msg.sender`, nor that the lender address is a sanctioned pool. This is a real access-control / authorization issue around who can claim the lender role.
+
+## Issue 7: `migrate` and `setImplementation` — correctly gated to factory. ✓
+
+## Issue 8: `upgrade` — gated to borrower. ✓
+
+---
+
+### Primary Findings Summary
+
+1. **`closeLoan` (no borrower check, no protocol-pause modifier):** Anyone can pay off and close someone else's active loan, prematurely settling it and possibly causing the borrower unwanted fee/timing implications. Should add `require(msg.sender == _borrower, ...)` and `whenProtocolNotPaused`.
+
+2. **`fundLoan` (lender_ is attacker-controlled):** Allows an arbitrary caller to register any `lender_` address as the loan's lender, enabling an attacker to front-run a legitimate funder by directly sending tokens to the contract and calling `fundLoan(attacker, 0)`. The lender then becomes attacker, meaning all subsequent claim/repossess flows go to attacker.
+
+3. **`makePayment` (no `whenProtocolNotPaused`):** Inconsistent pause-gating compared to peer functions; minor authorization-context issue.

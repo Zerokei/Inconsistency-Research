@@ -1,0 +1,31 @@
+Access-control findings in `EtherCartel.sol` (same issues are duplicated in `MainContractFlattened.sol`):
+
+1. **Function `DrugDealer` (line 17-19) — Critical access control issue**
+   - **Reason:** This function is intended to initialize admin (`ceoAddress`) but is **public** and callable by anyone at any time.
+   - In Solidity `0.4.18`, constructor must be named exactly as the contract (`EtherCartel`), not `DrugDealer`. So this is a normal external function, not a constructor.
+   - Any attacker can set themselves as CEO and receive all protocol fees from `buyDrugs()` and `sellDrugs()`.
+
+   **PoC:**
+   1. Deploy contract.
+   2. Attacker calls `DrugDealer()`.
+   3. `ceoAddress == attacker`.
+   4. Any user calling `buyDrugs`/`sellDrugs` sends fee via `ceoAddress.transfer(...)` to attacker.
+
+---
+
+2. **Function `seedMarket` (line 71-75) — Missing authorization for critical initialization**
+   - **Reason:** `seedMarket(uint256 drugs)` changes critical global state (`initialized`, `marketDrugs`) but has no owner/role check.
+   - It is only gated by `require(marketDrugs==0)`, so **any account can front-run first initialization** and permanently set launch parameters.
+   - This is an access control failure on one-time privileged setup.
+
+   **PoC:**
+   1. Fresh deploy (`marketDrugs == 0`).
+   2. Attacker calls `seedMarket(1)` first.
+   3. Contract becomes initialized with attacker-chosen `marketDrugs`.
+   4. Legitimate operator can no longer call `seedMarket` (reverts forever due to `marketDrugs != 0`).
+
+---
+
+### Notes
+- These two issues combine dangerously: attacker can initialize market and/or seize CEO role, then extract all future fees.
+- Recommended fix: introduce proper constructor (`function EtherCartel() public { ... }` in 0.4.18), `onlyCEO` modifier, and protect `seedMarket` + any privileged admin state changes.

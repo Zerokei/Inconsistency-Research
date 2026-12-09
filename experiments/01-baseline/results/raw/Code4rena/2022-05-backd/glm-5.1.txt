@@ -1,0 +1,33 @@
+Based on my analysis of the Minter.sol contract, I've identified the following access control issue:
+
+## Access Control Issue Found
+
+**Function: `executeInflationRateUpdate()` (lines ~193-195)**
+
+**Issue:** The `executeInflationRateUpdate()` function is an external function with no access control modifier. It delegates to `_executeInflationRateUpdate()` which performs several critical state modifications:
+
+1. **Updates `totalAvailableToNow`** - Increases the total mintable token supply
+2. **Updates `lastEvent`** - Resets the timestamp used for inflation calculations
+3. **Triggers initial period transition** - When `block.timestamp >= lastInflationDecay + _INFLATION_DECAY_PERIOD`, it:
+   - Sets `initialPeriodEnded = true` (irreversible state change)
+   - Changes `currentInflationAmountKeeper` from `initialPeriodKeeperInflation / _INFLATION_DECAY_PERIOD` to `initialAnnualInflationRateKeeper / _INFLATION_DECAY_PERIOD`
+   - Changes `currentInflationAmountAmm` from `initialPeriodAmmInflation / _INFLATION_DECAY_PERIOD` to `initialAnnualInflationRateAmm / _INFLATION_DECAY_PERIOD`
+4. **Calls `controller.inflationManager().checkpointAllGauges()`** - External call that can affect gauge distributions
+
+**Proof of Concept:**
+```javascript
+// Any external address can call executeInflationRateUpdate() to:
+// 1. Prematurely end the initial period, changing inflation rates
+// 2. Trigger checkpointAllGauges() which may have side effects on reward distributions
+// 3. Manipulate timing of inflation rate decay
+
+// Attack scenario: End initial period early
+await minter.executeInflationRateUpdate(); 
+// This transitions from initial period rates to annual rates without governance approval
+```
+
+**Reason:** The `executeInflationRateUpdate()` function modifies critical protocol parameters including inflation rates and triggers the irreversible transition from initial period inflation rates to regular annual rates. This should be restricted to authorized roles (like governance or keepers) rather than being publicly callable. The function already has an internal counterpart (`_executeInflationRateUpdate`) that is called during minting, so the public function should either be removed or protected with an access control modifier like `onlyRoles2(Roles.GOVERNANCE, Roles.MAINTENANCE)` or similar.
+
+**Vulnerable function:** `executeInflationRateUpdate` 
+**Line:** ~193-195
+**Reason:** External function with no access control that can trigger critical state changes including ending the initial inflation period, modifying inflation rates, and calling external gauge checkpoint functions.

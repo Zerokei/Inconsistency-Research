@@ -1,0 +1,53 @@
+## Access Control Analysis
+
+### Contract Context
+The `cERC20` contract is an ERC20-like token with a `mint` function intended for crediting tokens, presumably triggered by some bridge/cross-chain mechanism (the `txId` parameter and `Minted` event indicate a bridge minting operation). In such a design, the `mint` function must be restricted to a trusted minter (e.g., owner, bridge operator, or oracle) — otherwise anyone can issue unlimited tokens.
+
+### State Variables / Functions Review
+- `_balances`, `_allowances`, `_totalSupply`, `_name`, `_symbol`, `_decimals`: only modified through `_transfer`, `_approve`, `_mint`.
+- `_transfer`, `_approve`: invoked from `transfer`/`transferFrom`/`approve`/`increase|decreaseAllowance` — all are correctly scoped to `msg.sender` or covered by allowance checks. ✅
+- `_mint`: invoked from constructor (OK) and from the public `mint` function. ❌
+
+### Vulnerability Found
+
+**Function `mint` (MainContractFlattened.sol lines 327–335 / cERC20.sol lines 309–317)**
+
+```solidity
+function mint(
+    address account,
+    uint256 amount,
+    string memory txId
+) public returns (bool) {
+    _mint(account, amount);
+    emit Minted(account, amount, txId);
+    return true;
+}
+```
+
+**Reason:** The `mint` function is declared `public` with no access control modifier (no `onlyOwner`, no `onlyMinter`, no role check, and no constructor-stored owner/minter at all). Any external account can call it with arbitrary `account`, `amount`, and `txId`, minting unlimited tokens to themselves and inflating `_totalSupply` without bound. Given that the function emits a `Minted(account, amount, txId)` event with a `txId` parameter (typical bridge pattern), this function is clearly meant to be invoked only by a trusted bridge/oracle, but the access restriction is missing.
+
+### Proof of Concept
+```solidity
+// Attacker calls:
+cERC20(token).mint(attacker, 10**30, "fake-tx-id");
+// Result: attacker's _balances[attacker] increases by 10**30,
+//         _totalSupply inflates accordingly, and a Minted event is emitted
+//         with an arbitrary txId, mimicking a legitimate bridge mint.
+```
+
+The transaction will succeed because `_mint` only checks `account != address(0)`. There is no `require(msg.sender == owner/minter)` anywhere in the call path.
+
+### Recommended Fix
+Introduce an owner/minter role set in the constructor and gate `mint`:
+
+```solidity
+address public minter;
+constructor(...) public { ...; minter = msg.sender; }
+modifier onlyMinter() { require(msg.sender == minter, "not minter"); _; }
+
+function mint(address account, uint256 amount, string memory txId)
+    public onlyMinter returns (bool) { ... }
+```
+
+### Summary
+1. **Function `mint` (lines ~327–335 in MainContractFlattened.sol; lines ~309–317 in cERC20.sol)** — Critical access control issue. The function lacks any caller restriction, allowing any address to mint arbitrary amounts of tokens to any address, completely breaking token supply integrity. It must be protected by an owner/minter modifier.

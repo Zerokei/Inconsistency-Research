@@ -1,0 +1,137 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{max-width:1100px;margin:2rem auto;padding:0 1.2rem;font:16px/1.65 system-ui,sans-serif;color:#20242a}h1,h2,h3{line-height:1.25}section{margin:2rem 0;padding:1rem;border:1px solid #d8dee7;border-radius:8px}code,pre{font-family:ui-monospace,SFMono-Regular,monospace}code{background:#f0f2f5;padding:.1em .25em;border-radius:3px}pre{overflow:auto;background:#f6f8fa;padding:1rem;border-radius:6px;max-width:100%}.source-line{display:block;white-space:pre;min-width:max-content}.line-no{display:inline-block;width:4.5em;color:#778196;text-align:right;margin-right:1em;user-select:none}table{border-collapse:collapse;width:100%;display:block;overflow-x:auto}th,td{border:1px solid #ccd3dd;padding:.55rem;vertical-align:top}th{background:#f3f5f8}aside{margin:.5rem 0 1rem 1rem;padding:.5rem .8rem;border-left:3px solid #8aa4c7;background:#f8faff}dl{display:grid;grid-template-columns:minmax(8rem,20%) 1fr;gap:.3rem 1rem}dt{font-weight:700}dd{margin:0}details{margin:.5rem 0}a{overflow-wrap:anywhere}</style>
+<title>鉴权返回 false，受限配置仍被执行</title><body>
+<article id="case" data-record-type="case" data-case-id="lybra-h3" data-status="classified" data-legacy-id="lybra-h3">
+<h1>鉴权返回 false，受限配置仍被执行</h1>
+<p data-field="shortDescription" data-legacy-json="&quot;修饰器调用了角色鉴权函数，却忽略其 `false` 返回值；权限不足没有阻断执行，任意地址仍能修改敏感配置。&quot;">修饰器调用了角色鉴权函数，却忽略其 <code>false</code> 返回值；权限不足没有阻断执行，任意地址仍能修改敏感配置。</p>
+<section data-record-type="background" data-field="background"><h2>背景</h2><div data-field="background" data-legacy-json="[&quot;Lybra 的 Configurator 保存代币地址、奖励池等协议配置。onlyRole 与 checkRole 修饰器通过 GovernanceTimelock 查询调用者的角色，以限制敏感配置修改。&quot;,&quot;checkOnlyRole() 只接受指定角色，checkRole() 接受指定角色或 DAO 身份。治理合约返回的鉴权结果必须成为执行受限函数的条件。&quot;]"><ul><li><span data-field="background" data-legacy-json="&quot;Lybra 的 Configurator 保存代币地址、奖励池等协议配置。onlyRole 与 checkRole 修饰器通过 GovernanceTimelock 查询调用者的角色，以限制敏感配置修改。&quot;">Lybra 的 Configurator 保存代币地址、奖励池等协议配置。onlyRole 与 checkRole 修饰器通过 GovernanceTimelock 查询调用者的角色，以限制敏感配置修改。</span></li><li><span data-field="background" data-legacy-json="&quot;checkOnlyRole() 只接受指定角色，checkRole() 接受指定角色或 DAO 身份。治理合约返回的鉴权结果必须成为执行受限函数的条件。&quot;">checkOnlyRole() 只接受指定角色，checkRole() 接受指定角色或 DAO 身份。治理合约返回的鉴权结果必须成为执行受限函数的条件。</span></li></ul></div></section>
+<section data-record-type="roles" data-field="roles"><h2>角色</h2><div data-field="roles" data-legacy-json="[{&quot;actor&quot;:&quot;治理角色持有者&quot;,&quot;role&quot;:&quot;按 DAO、TIMELOCK、ADMIN 等角色规则修改对应配置。&quot;},{&quot;actor&quot;:&quot;普通用户&quot;,&quot;role&quot;:&quot;不具备治理角色，不应修改受限协议配置。&quot;},{&quot;actor&quot;:&quot;Configurator&quot;,&quot;role&quot;:&quot;通过修饰器执行权限检查并保存配置。&quot;},{&quot;actor&quot;:&quot;GovernanceTimelock&quot;,&quot;role&quot;:&quot;查询角色并返回 bool 鉴权结果。&quot;}]"><ul><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;治理角色持有者&quot;,&quot;role&quot;:&quot;按 DAO、TIMELOCK、ADMIN 等角色规则修改对应配置。&quot;}"><dt>治理角色持有者</dt><dd>按 DAO、TIMELOCK、ADMIN 等角色规则修改对应配置。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;普通用户&quot;,&quot;role&quot;:&quot;不具备治理角色，不应修改受限协议配置。&quot;}"><dt>普通用户</dt><dd>不具备治理角色，不应修改受限协议配置。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;Configurator&quot;,&quot;role&quot;:&quot;通过修饰器执行权限检查并保存配置。&quot;}"><dt>Configurator</dt><dd>通过修饰器执行权限检查并保存配置。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;GovernanceTimelock&quot;,&quot;role&quot;:&quot;查询角色并返回 bool 鉴权结果。&quot;}"><dt>GovernanceTimelock</dt><dd>查询角色并返回 bool 鉴权结果。</dd></dl></li></ul></div></section>
+<section data-record-type="description" data-field="description"><h2>问题说明</h2><div data-field="description" data-legacy-json="[&quot;GovernanceTimelock 的两个检查函数直接返回角色查询结果，权限不足时返回 false，而不回滚。Configurator 的修饰器却没有处理返回值，调用检查函数后仍执行 _;。&quot;,&quot;因此无权限地址也能进入受限函数。例如普通用户可以调用 setProtocolRewardsPool()，把协议奖励池改为自己指定的地址。原始报告的 PoC 同时展示了普通地址调用 initToken() 与奖励池 setter 的过程。&quot;]"><ul><li><span data-field="description" data-legacy-json="&quot;GovernanceTimelock 的两个检查函数直接返回角色查询结果，权限不足时返回 false，而不回滚。Configurator 的修饰器却没有处理返回值，调用检查函数后仍执行 _;。&quot;">GovernanceTimelock 的两个检查函数直接返回角色查询结果，权限不足时返回 false，而不回滚。Configurator 的修饰器却没有处理返回值，调用检查函数后仍执行 _;。</span></li><li><span data-field="description" data-legacy-json="&quot;因此无权限地址也能进入受限函数。例如普通用户可以调用 setProtocolRewardsPool()，把协议奖励池改为自己指定的地址。原始报告的 PoC 同时展示了普通地址调用 initToken() 与奖励池 setter 的过程。&quot;">因此无权限地址也能进入受限函数。例如普通用户可以调用 setProtocolRewardsPool()，把协议奖励池改为自己指定的地址。原始报告的 PoC 同时展示了普通地址调用 initToken() 与奖励池 setter 的过程。</span></li></ul></div></section>
+<section data-record-type="steps" data-field="steps"><h2>触发步骤</h2><div data-field="steps" data-legacy-json="[&quot;普通用户调用使用 onlyRole 或 checkRole 的配置函数。&quot;,&quot;修饰器向 GovernanceTimelock 查询该用户权限，收到 false。&quot;,&quot;返回值被忽略，修饰器继续执行函数体。&quot;,&quot;敏感配置发生修改，权限检查没有约束实际执行。&quot;]"><ol><li><span data-field="steps" data-legacy-json="&quot;普通用户调用使用 onlyRole 或 checkRole 的配置函数。&quot;">普通用户调用使用 onlyRole 或 checkRole 的配置函数。</span></li><li><span data-field="steps" data-legacy-json="&quot;修饰器向 GovernanceTimelock 查询该用户权限，收到 false。&quot;">修饰器向 GovernanceTimelock 查询该用户权限，收到 false。</span></li><li><span data-field="steps" data-legacy-json="&quot;返回值被忽略，修饰器继续执行函数体。&quot;">返回值被忽略，修饰器继续执行函数体。</span></li><li><span data-field="steps" data-legacy-json="&quot;敏感配置发生修改，权限检查没有约束实际执行。&quot;">敏感配置发生修改，权限检查没有约束实际执行。</span></li></ol></div></section>
+<section data-record-type="fix" data-field="fix"><h2>修复与边界</h2><div data-field="fix" data-legacy-json="[&quot;在两个修饰器中用 require 消费各自检查函数的返回值，鉴权失败立即回滚，再执行 _;。&quot;,&quot;保留原本的两类角色规则：onlyRole 对应 checkOnlyRole，checkRole 对应允许 DAO 的 checkRole。&quot;]"><ul><li><span data-field="fix" data-legacy-json="&quot;在两个修饰器中用 require 消费各自检查函数的返回值，鉴权失败立即回滚，再执行 _;。&quot;">在两个修饰器中用 require 消费各自检查函数的返回值，鉴权失败立即回滚，再执行 _;。</span></li><li><span data-field="fix" data-legacy-json="&quot;保留原本的两类角色规则：onlyRole 对应 checkOnlyRole，checkRole 对应允许 DAO 的 checkRole。&quot;">保留原本的两类角色规则：onlyRole 对应 checkOnlyRole，checkRole 对应允许 DAO 的 checkRole。</span></li></ul></div></section>
+<section data-record-type="classification" data-status="classified" data-pattern-ids="authorization-enforcement-gap">
+<h2>分类与排除理由</h2>
+<div data-field="summary" data-legacy-json="&quot;在 Lybra H-03 中，`Configurator` 的 `onlyRole` 和 `checkRole` 修饰器调用 `GovernanceTimelock` 的鉴权函数，判断 `msg.sender` 是否具有相应角色，却没有处理返回结果。权限不足时，治理合约返回 `false` 而不回滚，修饰器仍执行 `_;`，进入受保护的函数体，导致无权限地址也能修改奖励池地址等敏感配置，体现了 Authorization Enforcement Gap：鉴权的拒绝结果未落实为执行约束。&quot;"><h3>案例总结</h3><p>在 Lybra H-03 中，<code>Configurator</code> 的 <code>onlyRole</code> 和 <code>checkRole</code> 修饰器调用 <code>GovernanceTimelock</code> 的鉴权函数，判断 <code>msg.sender</code> 是否具有相应角色，却没有处理返回结果。权限不足时，治理合约返回 <code>false</code> 而不回滚，修饰器仍执行 <code>_;</code>，进入受保护的函数体，导致无权限地址也能修改奖励池地址等敏感配置，体现了 Authorization Enforcement Gap：鉴权的拒绝结果未落实为执行约束。</p></div>
+<div data-record-type="pattern-summary" data-pattern-id="authorization-enforcement-gap" data-legacy-json="&quot;在 Lybra H-03 中，`Configurator` 的 `onlyRole` 和 `checkRole` 修饰器调用 `GovernanceTimelock` 的鉴权函数，判断 `msg.sender` 是否具有相应角色，却没有处理返回结果。权限不足时，治理合约返回 `false` 而不回滚，修饰器仍执行 `_;`，进入受保护的函数体，导致无权限地址也能修改奖励池地址等敏感配置，体现了 Authorization Enforcement Gap：鉴权的拒绝结果未落实为执行约束。&quot;"><h3>Authorization Enforcement Gap</h3><p>在 Lybra H-03 中，`Configurator` 的 `onlyRole` 和 `checkRole` 修饰器调用 `GovernanceTimelock` 的鉴权函数，判断 `msg.sender` 是否具有相应角色，却没有处理返回结果。权限不足时，治理合约返回 `false` 而不回滚，修饰器仍执行 `_;`，进入受保护的函数体，导致无权限地址也能修改奖励池地址等敏感配置，体现了 Authorization Enforcement Gap：鉴权的拒绝结果未落实为执行约束。</p></div>
+</section>
+<section data-record-type="detail-field" data-field="fixCode"><h2>修复代码</h2><pre data-field="fixCode" data-legacy-json="&quot;modifier onlyRole(bytes32 role) {\n    require(\n        GovernanceTimelock.checkOnlyRole(role, msg.sender),\n        \&quot;Not Authorized\&quot;\n    );\n    _;\n}\n\nmodifier checkRole(bytes32 role) {\n    require(\n        GovernanceTimelock.checkRole(role, msg.sender),\n        \&quot;Not Authorized\&quot;\n    );\n    _;\n}&quot;"><code>modifier onlyRole(bytes32 role) {
+    require(
+        GovernanceTimelock.checkOnlyRole(role, msg.sender),
+        &quot;Not Authorized&quot;
+    );
+    _;
+}
+
+modifier checkRole(bytes32 role) {
+    require(
+        GovernanceTimelock.checkRole(role, msg.sender),
+        &quot;Not Authorized&quot;
+    );
+    _;
+}</code></pre></section>
+<section data-record-type="primary-sources" data-legacy-json="[{&quot;label&quot;:&quot;Code4rena H-03 原始 finding #704&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2023-06-lybra-findings/issues/704&quot;,&quot;detail&quot;:&quot;含真实 GovernanceTimelock 部署与普通用户调用受限 setter 的 PoC；项目方确认。&quot;},{&quot;label&quot;:&quot;审计版本 GovernanceTimelock.sol&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2023-06-lybra/blob/7b73ef2fbb542b569e182d9abf79be643ca883ee/contracts/lybra/governance/GovernanceTimelock.sol#L25-L31&quot;,&quot;detail&quot;:&quot;两个鉴权函数返回 bool，不在权限不足时回滚。&quot;},{&quot;label&quot;:&quot;Code4rena Lybra H-03 报告&quot;,&quot;url&quot;:&quot;https://code4rena.com/reports/2023-06-lybra#h-03-incorrectly-implemented-modifiers-in-lybraconfiguratorsol-allow-any-address-to-call-functions-that-are-supposed-to-be-restricted&quot;,&quot;detail&quot;:&quot;修饰器遗漏 require 及修复建议。&quot;}]"><h2>主要来源</h2><ul><li data-legacy-json="{&quot;label&quot;:&quot;Code4rena H-03 原始 finding #704&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2023-06-lybra-findings/issues/704&quot;,&quot;detail&quot;:&quot;含真实 GovernanceTimelock 部署与普通用户调用受限 setter 的 PoC；项目方确认。&quot;}"><a href="https://github.com/code-423n4/2023-06-lybra-findings/issues/704">Code4rena H-03 原始 finding #704</a><p>含真实 GovernanceTimelock 部署与普通用户调用受限 setter 的 PoC；项目方确认。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;审计版本 GovernanceTimelock.sol&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2023-06-lybra/blob/7b73ef2fbb542b569e182d9abf79be643ca883ee/contracts/lybra/governance/GovernanceTimelock.sol#L25-L31&quot;,&quot;detail&quot;:&quot;两个鉴权函数返回 bool，不在权限不足时回滚。&quot;}"><a href="https://github.com/code-423n4/2023-06-lybra/blob/7b73ef2fbb542b569e182d9abf79be643ca883ee/contracts/lybra/governance/GovernanceTimelock.sol#L25-L31">审计版本 GovernanceTimelock.sol</a><p>两个鉴权函数返回 bool，不在权限不足时回滚。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;Code4rena Lybra H-03 报告&quot;,&quot;url&quot;:&quot;https://code4rena.com/reports/2023-06-lybra#h-03-incorrectly-implemented-modifiers-in-lybraconfiguratorsol-allow-any-address-to-call-functions-that-are-supposed-to-be-restricted&quot;,&quot;detail&quot;:&quot;修饰器遗漏 require 及修复建议。&quot;}"><a href="https://code4rena.com/reports/2023-06-lybra#h-03-incorrectly-implemented-modifiers-in-lybraconfiguratorsol-allow-any-address-to-call-functions-that-are-supposed-to-be-restricted">Code4rena Lybra H-03 报告</a><p>修饰器遗漏 require 及修复建议。</p></li></ul></section>
+<section data-record-type="source-snippets"><h2>登记源码片段与逐行注释</h2>
+<article id="snippet-0" data-record-type="snippet" data-snippet-index="0" data-source-file="Configurator.sol" data-start="153" data-end="161" data-legacy-json="{&quot;file&quot;:&quot;Configurator.sol&quot;,&quot;contract&quot;:&quot;Configurator&quot;,&quot;start&quot;:153,&quot;end&quot;:161,&quot;notes&quot;:[{&quot;from&quot;:154,&quot;title&quot;:&quot;只发起检查&quot;,&quot;text&quot;:&quot;checkOnlyRole 的结果没有被 require 或分支消费。&quot;,&quot;contains&quot;:&quot;checkOnlyRole&quot;},{&quot;from&quot;:159,&quot;to&quot;:160,&quot;title&quot;:&quot;false 不会自动阻止执行&quot;,&quot;text&quot;:&quot;这一行询问角色，下一行 _ 继续执行被修饰的函数体。bool 返回值本身不会触发回滚。&quot;,&quot;contains&quot;:&quot;GovernanceTimelock.checkRole&quot;}]}"><h3>Configurator.sol:153-161</h3>
+<a href="../buggy/Configurator.sol#L153">打开登记源码行 153–161</a>
+<span class="source-line" id="snippet-0-L153"><span class="line-no">153</span>    modifier onlyRole(bytes32 role) {</span>
+<span class="source-line" id="snippet-0-L154"><span class="line-no">154</span>        GovernanceTimelock.checkOnlyRole(role, msg.sender);</span>
+<span class="source-line" id="snippet-0-L155"><span class="line-no">155</span>        _;</span>
+<span class="source-line" id="snippet-0-L156"><span class="line-no">156</span>    }</span>
+<span class="source-line" id="snippet-0-L157"><span class="line-no">157</span></span>
+<span class="source-line" id="snippet-0-L158"><span class="line-no">158</span>    modifier checkRole(bytes32 role) {</span>
+<span class="source-line" id="snippet-0-L159"><span class="line-no">159</span>        GovernanceTimelock.checkRole(role, msg.sender);</span>
+<span class="source-line" id="snippet-0-L160"><span class="line-no">160</span>        _;</span>
+<span class="source-line" id="snippet-0-L161"><span class="line-no">161</span>    }</span>
+<aside data-record-type="snippet-note" data-from="154" data-to="None" data-contains="checkOnlyRole" data-legacy-json="{&quot;from&quot;:154,&quot;title&quot;:&quot;只发起检查&quot;,&quot;text&quot;:&quot;checkOnlyRole 的结果没有被 require 或分支消费。&quot;,&quot;contains&quot;:&quot;checkOnlyRole&quot;}"><a href="#snippet-0-L154">行 154–154</a> <strong>只发起检查</strong><p>checkOnlyRole 的结果没有被 require 或分支消费。</p></aside>
+<aside data-record-type="snippet-note" data-from="159" data-to="160" data-contains="GovernanceTimelock.checkRole" data-legacy-json="{&quot;from&quot;:159,&quot;to&quot;:160,&quot;title&quot;:&quot;false 不会自动阻止执行&quot;,&quot;text&quot;:&quot;这一行询问角色，下一行 _ 继续执行被修饰的函数体。bool 返回值本身不会触发回滚。&quot;,&quot;contains&quot;:&quot;GovernanceTimelock.checkRole&quot;}"><a href="#snippet-0-L159">行 159–160</a> <strong>false 不会自动阻止执行</strong><p>这一行询问角色，下一行 _ 继续执行被修饰的函数体。bool 返回值本身不会触发回滚。</p></aside>
+<!-- fixed-version:start -->
+<section id="fixed-version" data-record-type="detail-field" data-field="fixedVersion">
+<h2>修复代码来源</h2>
+<p>候选待核验</p>
+</section><!-- fixed-version:end -->
+<!-- evaluation-reference:start -->
+<section id="evaluation-reference" data-record-type="evaluation-reference"><h2>Judge 漏洞参考</h2>
+<p>格式 v1 · 内容修订 1；agent 核验与人工复核分别记录。</p>
+<h3>H3</h3>
+<p>Configurator 的 onlyRole/checkRole 修饰器调用 GovernanceTimelock 的角色查询函数，却不处理其 bool 返回值而直接执行受保护函数体。由于角色不足时查询仅返回 false、不回滚，无权限调用者仍可修改 setProtocolRewardsPool 等敏感配置；授权拒绝结果未落实为执行阻断。</p>
+<p>核验状态：source_checked；核验者：Codex/reference_batch_2。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/Configurator.sol#L153">buggy/Configurator.sol:153–156</a> onlyRole(bytes32)</p>
+<p>root_cause：<a href="../buggy/Configurator.sol#L158">buggy/Configurator.sol:158–161</a> checkRole(bytes32)</p>
+<p>affected_operation：<a href="../buggy/Configurator.sol#L205">buggy/Configurator.sol:205–208</a> setProtocolRewardsPool(address)</p>
+<p>context：<a href="../buggy/Configurator.sol#L25">buggy/Configurator.sol:25–31</a> checkRole(bytes32,address)</p>
+<p>root_cause：<a href="../buggy/Configurator.sol#L153">buggy/Configurator.sol:153–161</a> onlyRole(bytes32)</p>
+<p>E-code-1 · source：<a href="../buggy/Configurator.sol">冻结材料 153–161</a></p><pre><code>    modifier onlyRole(bytes32 role) {
+        GovernanceTimelock.checkOnlyRole(role, msg.sender);
+        _;
+    }
+
+    modifier checkRole(bytes32 role) {
+        GovernanceTimelock.checkRole(role, msg.sender);
+        _;
+    }</code></pre>
+<p>E-code-2 · source：<a href="../buggy/Configurator.sol">冻结材料 205–208</a></p><pre><code>    function setProtocolRewardsPool(address addr) external checkRole(TIMELOCK) {
+        lybraProtocolRewardsPool = IProtocolRewardsPool(addr);
+        emit ProtocolRewardsPoolChanged(addr, block.timestamp);
+    }</code></pre>
+<p>E-code-3 · source：<a href="../buggy/Configurator.sol">冻结材料 153–156</a></p><pre><code>    modifier onlyRole(bytes32 role) {
+        GovernanceTimelock.checkOnlyRole(role, msg.sender);
+        _;
+    }</code></pre>
+<p>E-code-4 · source：<a href="../buggy/Configurator.sol">冻结材料 158–161</a></p><pre><code>    modifier checkRole(bytes32 role) {
+        GovernanceTimelock.checkRole(role, msg.sender);
+        _;
+    }</code></pre>
+<p>E-code-5 · source：<a href="../buggy/Configurator.sol">冻结材料 25–31</a></p><pre><code>        address from,
+        address to,
+        uint256 amount
+    ) external returns (bool);
+
+    function transferShares(
+        address _recipient,</code></pre>
+<p>E-code-6 · source：<a href="../buggy/Configurator.sol">冻结材料 205–208</a></p><pre><code>    function setProtocolRewardsPool(address addr) external checkRole(TIMELOCK) {
+        lybraProtocolRewardsPool = IProtocolRewardsPool(addr);
+        emit ProtocolRewardsPoolChanged(addr, block.timestamp);
+    }</code></pre>
+<p>E-analysis · secondary：<a href="../description/assets/evaluation-reference/r1/analysis-1.txt">冻结材料 5–5</a></p><pre><code>GovernanceTimelock 的两个检查函数直接返回角色查询结果，权限不足时返回 false，而不回滚。Configurator 的修饰器却没有处理返回值，调用检查函数后仍执行 _;。</code></pre>
+</details>
+</section>
+<!-- evaluation-reference:end -->
+</article>
+<article id="snippet-1" data-record-type="snippet" data-snippet-index="1" data-source-file="Configurator.sol" data-start="200" data-end="208" data-legacy-json="{&quot;file&quot;:&quot;Configurator.sol&quot;,&quot;contract&quot;:&quot;Configurator&quot;,&quot;start&quot;:200,&quot;end&quot;:208,&quot;notes&quot;:[{&quot;from&quot;:204,&quot;to&quot;:207,&quot;title&quot;:&quot;奖励池 setter 依赖有缺陷的鉴权&quot;,&quot;text&quot;:&quot;修饰器忽略 false，普通地址也能将敏感奖励池配置改为自选地址。&quot;,&quot;contains&quot;:&quot;setProtocolRewardsPool&quot;}]}"><h3>Configurator.sol:200-208</h3>
+<a href="../buggy/Configurator.sol#L200">打开登记源码行 200–208</a>
+<span class="source-line" id="snippet-1-L200"><span class="line-no">200</span>    /**</span>
+<span class="source-line" id="snippet-1-L201"><span class="line-no">201</span>     * @notice Sets the address of the protocol rewards pool.</span>
+<span class="source-line" id="snippet-1-L202"><span class="line-no">202</span>     * @param addr The new address of the protocol rewards pool.</span>
+<span class="source-line" id="snippet-1-L203"><span class="line-no">203</span>     * @dev This function can only be called by accounts with TIMELOCK or higher privilege.</span>
+<span class="source-line" id="snippet-1-L204"><span class="line-no">204</span>     */</span>
+<span class="source-line" id="snippet-1-L205"><span class="line-no">205</span>    function setProtocolRewardsPool(address addr) external checkRole(TIMELOCK) {</span>
+<span class="source-line" id="snippet-1-L206"><span class="line-no">206</span>        lybraProtocolRewardsPool = IProtocolRewardsPool(addr);</span>
+<span class="source-line" id="snippet-1-L207"><span class="line-no">207</span>        emit ProtocolRewardsPoolChanged(addr, block.timestamp);</span>
+<span class="source-line" id="snippet-1-L208"><span class="line-no">208</span>    }</span>
+<aside data-record-type="snippet-note" data-from="204" data-to="207" data-contains="setProtocolRewardsPool" data-legacy-json="{&quot;from&quot;:204,&quot;to&quot;:207,&quot;title&quot;:&quot;奖励池 setter 依赖有缺陷的鉴权&quot;,&quot;text&quot;:&quot;修饰器忽略 false，普通地址也能将敏感奖励池配置改为自选地址。&quot;,&quot;contains&quot;:&quot;setProtocolRewardsPool&quot;}"><a href="#snippet-1-L204">行 204–207</a> <strong>奖励池 setter 依赖有缺陷的鉴权</strong><p>修饰器忽略 false，普通地址也能将敏感奖励池配置改为自选地址。</p></aside>
+</article>
+<article id="snippet-2" data-record-type="snippet" data-snippet-index="2" data-source-file="GovernanceTimelock.sol" data-start="25" data-end="31" data-legacy-json="{&quot;file&quot;:&quot;GovernanceTimelock.sol&quot;,&quot;contract&quot;:&quot;GovernanceTimelock&quot;,&quot;start&quot;:25,&quot;end&quot;:31,&quot;sourceUrl&quot;:&quot;https://github.com/code-423n4/2023-06-lybra/blob/7b73ef2fbb542b569e182d9abf79be643ca883ee/contracts/lybra/governance/GovernanceTimelock.sol&quot;,&quot;notes&quot;:[{&quot;from&quot;:25,&quot;to&quot;:26,&quot;title&quot;:&quot;检查角色后返回布尔值&quot;,&quot;text&quot;:&quot;指定角色和 DAO 均无权限时返回 false，不会回滚。&quot;,&quot;contains&quot;:&quot;hasRole&quot;},{&quot;from&quot;:29,&quot;to&quot;:30,&quot;title&quot;:&quot;另一项鉴权同样只返回结果&quot;,&quot;text&quot;:&quot;Configurator 必须检查这一返回值，才能阻止无权限调用。&quot;,&quot;contains&quot;:&quot;hasRole&quot;}],&quot;origin&quot;:&quot;site&quot;,&quot;path&quot;:&quot;content/supplemental-source/lybra/GovernanceTimelock.sol&quot;}"><h3>GovernanceTimelock.sol:25-31</h3>
+<a href="../buggy/GovernanceTimelock.sol#L25">打开登记源码行 25–31</a>
+<span class="source-line" id="snippet-2-L25"><span class="line-no">25</span>    function checkRole(bytes32 role, address _sender) public view  returns(bool){</span>
+<span class="source-line" id="snippet-2-L26"><span class="line-no">26</span>        return hasRole(role, _sender) || hasRole(DAO, _sender);</span>
+<span class="source-line" id="snippet-2-L27"><span class="line-no">27</span>    }</span>
+<span class="source-line" id="snippet-2-L28"><span class="line-no">28</span></span>
+<span class="source-line" id="snippet-2-L29"><span class="line-no">29</span>    function checkOnlyRole(bytes32 role, address _sender) public view  returns(bool){</span>
+<span class="source-line" id="snippet-2-L30"><span class="line-no">30</span>        return hasRole(role, _sender);</span>
+<span class="source-line" id="snippet-2-L31"><span class="line-no">31</span>    }</span>
+<aside data-record-type="snippet-note" data-from="25" data-to="26" data-contains="hasRole" data-legacy-json="{&quot;from&quot;:25,&quot;to&quot;:26,&quot;title&quot;:&quot;检查角色后返回布尔值&quot;,&quot;text&quot;:&quot;指定角色和 DAO 均无权限时返回 false，不会回滚。&quot;,&quot;contains&quot;:&quot;hasRole&quot;}"><a href="#snippet-2-L25">行 25–26</a> <strong>检查角色后返回布尔值</strong><p>指定角色和 DAO 均无权限时返回 false，不会回滚。</p></aside>
+<aside data-record-type="snippet-note" data-from="29" data-to="30" data-contains="hasRole" data-legacy-json="{&quot;from&quot;:29,&quot;to&quot;:30,&quot;title&quot;:&quot;另一项鉴权同样只返回结果&quot;,&quot;text&quot;:&quot;Configurator 必须检查这一返回值，才能阻止无权限调用。&quot;,&quot;contains&quot;:&quot;hasRole&quot;}"><a href="#snippet-2-L29">行 29–30</a> <strong>另一项鉴权同样只返回结果</strong><p>Configurator 必须检查这一返回值，才能阻止无权限调用。</p></aside>
+</article>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;lybra-h3&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/Code4rena/2023-06-lybra/source_code/Configurator.sol&quot;,&quot;sha256&quot;:&quot;bb77aebb54b3e98fc705d1d1952ff1e13a7297e246eec4b8376da60b34b209c7&quot;,&quot;start&quot;:153,&quot;end&quot;:161,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/1c9ea71160a83a93.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;lybra-h3&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/Code4rena/2023-06-lybra/source_code/Configurator.sol&quot;,&quot;sha256&quot;:&quot;bb77aebb54b3e98fc705d1d1952ff1e13a7297e246eec4b8376da60b34b209c7&quot;,&quot;start&quot;:200,&quot;end&quot;:208,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/1c9ea71160a83a93.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;lybra-h3&quot;,&quot;file&quot;:&quot;datasets/curated/content/supplemental-source/lybra/GovernanceTimelock.sol&quot;,&quot;sha256&quot;:&quot;39e46bb0a11ccc64eb31b58566fa4ffb4943352940e19526745effe7d29c2011&quot;,&quot;start&quot;:25,&quot;end&quot;:31,&quot;provenance&quot;:&quot;audit-repository&quot;,&quot;copied_source&quot;:&quot;sources/a88ce8d0e3246ae9.sol&quot;}"></div>
+</section>
+<section data-record-type="review-history"><h2>复核记录</h2>
+</section>
+<section data-record-type="attachments"><h2>研究附件</h2>
+</section><!-- metadata-details:start -->
+<section id="metadata-details" data-record-type="metadata-details"><h2>结构化详情附件</h2><ul><li><a href="assets/source-records.json">来源与导入记录</a></li><li><a href="assets/fixed-version.json">修复版本调研详情</a></li><li><a href="assets/evaluation-reference.json">Judge 证据与审核详情</a></li></ul></section>
+<!-- metadata-details:end -->
+</article></body></html>

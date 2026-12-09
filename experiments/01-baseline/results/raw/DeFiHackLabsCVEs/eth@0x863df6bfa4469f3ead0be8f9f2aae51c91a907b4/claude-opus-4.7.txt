@@ -1,0 +1,77 @@
+# Access Control Audit: Parity Multi-Sig Wallet
+
+This is the infamous **Parity Multi-Sig Wallet** contract that was exploited in July 2017 (~150,000 ETH stolen) and again hit by the "suicide" bug in November 2017 (~513,000 ETH frozen).
+
+## Vulnerable Functions
+
+### 1. `initWallet` (WalletLibrary.sol, ~line 200) — CRITICAL
+
+```solidity
+function initWallet(address[] _owners, uint _required, uint _daylimit) only_uninitialized {
+    initDaylimit(_daylimit);
+    initMultiowned(_owners, _required);
+}
+```
+
+**Reason:** This function (along with `initMultiowned` and `initDaylimit`) is intended to act as a constructor and is only protected by the `only_uninitialized` modifier, which checks `m_numOwners > 0`. There is **no check that the caller is authorized**, and no check that the **library itself** has already been initialized when called via `delegatecall` from a `Wallet` instance.
+
+The `Wallet` proxy delegates *all* unmatched calls via its fallback:
+```solidity
+else if (msg.data.length > 0)
+    _walletLibrary.delegatecall(msg.data);
+```
+
+Because `initWallet` is a regular external function (not marked `internal`/`private`), an attacker can call it directly through the wallet proxy. Since the proxy's storage `m_numOwners` may already be non-zero (legitimately initialized in the constructor), the `only_uninitialized` check protects already-deployed *wallets*, **but not the library itself**. Once the attacker calls `initWallet` directly on the library contract, `m_numOwners` in the library becomes the attacker's address. They then become the sole owner of the library.
+
+### 2. `initMultiowned` and `initDaylimit` (WalletLibrary.sol)
+
+```solidity
+function initMultiowned(address[] _owners, uint _required) only_uninitialized { ... }
+function initDaylimit(uint _limit) only_uninitialized { ... }
+```
+
+**Reason:** Same flaw — these are publicly callable initializers that take over ownership when called on an uninitialized contract. They should be `internal`.
+
+### 3. `kill` (WalletLibrary.sol, ~line 207) — CRITICAL (combined with #1)
+
+```solidity
+function kill(address _to) onlymanyowners(sha3(msg.data)) external {
+    suicide(_to);
+}
+```
+
+**Reason:** `kill` is protected by `onlymanyowners`, but once an attacker has used the unprotected `initWallet` (issue #1) to make themselves the sole owner of the **library contract**, they can satisfy `onlymanyowners` trivially (because `m_required == 1`) and call `kill` directly on the library. The `suicide` then destroys the library code. Since every deployed `Wallet` instance forwards all logic via `delegatecall(_walletLibrary, ...)`, every wallet immediately becomes a brick — funds frozen forever. This is exactly the Nov 2017 incident.
+
+## Proof-of-Concept (combining issues 1 and 3)
+
+```solidity
+// Step 1: Attacker calls the library directly (not via a Wallet proxy)
+WalletLibrary lib = WalletLibrary(0x863df6bfa4469f3ead0be8f9f2aae51c91a907b4);
+
+address[] memory owners = new address[](0);
+lib.initWallet(owners, 1, 0);
+// Now: m_numOwners = 1, m_owners[1] = attacker, m_required = 1.
+
+// Step 2: Attacker calls kill on the library.
+lib.kill(attacker);
+// suicide() executes; library bytecode is gone.
+
+// Step 3: Every Wallet that does delegatecall(_walletLibrary, ...) now fails,
+// because _walletLibrary has no code. All ETH in every wallet is permanently frozen.
+```
+
+## Root Cause Summary
+
+| Function | Location | Missing Check |
+|---|---|---|
+| `initWallet` | WalletLibrary | No caller restriction; modifier only guards storage initialization, not the library itself |
+| `initMultiowned` | WalletLibrary | Should be `internal` |
+| `initDaylimit` | WalletLibrary | Should be `internal` |
+| `kill` | WalletLibrary | Reachable via the fake-owner state created above |
+
+### Recommended Fix
+1. Mark `initWallet`, `initMultiowned`, and `initDaylimit` as `internal`, OR
+2. In the library's constructor, set `m_numOwners = 1` (or any non-zero sentinel) so that `only_uninitialized` always rejects direct calls to the library, OR
+3. Add an explicit `require(address(this) != _walletLibrary)` (i.e., this code must run in the proxy's context, never in the library's own context) inside the initializers.
+
+This is the historical **Parity Multi-Sig "I accidentally killed it" vulnerability (CVE-2017-19831)**.

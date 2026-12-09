@@ -1,0 +1,215 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed the 46 supplied Solidity units for authorization boundaries, inherited entry points, delegated calls, registry mutations, bridge reporting, and required user workflows. Identified four independent supported root causes.",
+  "findings": [
+    {
+      "id": "F1",
+      "title": "Public token helpers bypass custody and spending authorization",
+      "authorization_rule": "Contract-held tokens may be withdrawn only through the applicable owner or business authorization; user allowances must be spent for the user's authorized operation.",
+      "rule_basis": "TokenHolder explicitly restricts withdrawals to its owner. ConverterBase further restricts active reserve withdrawals. Network conversions and bridge locking bind input transfers to msg.sender.",
+      "locations": [
+        {
+          "file": "unit_039.sol",
+          "line": 18,
+          "evidence": "safeApprove is public and forwards arbitrary spender and value."
+        },
+        {
+          "file": "unit_039.sol",
+          "line": 31,
+          "evidence": "safeTransfer is public and forwards arbitrary token, recipient and value."
+        },
+        {
+          "file": "unit_039.sol",
+          "line": 45,
+          "evidence": "safeTransferFrom is public and accepts an arbitrary source account."
+        },
+        {
+          "file": "unit_040.sol",
+          "line": 28,
+          "evidence": "withdrawTokens uses ownerOnly, but TokenHolder inherits the public TokenHandler methods."
+        },
+        {
+          "file": "unit_010.sol",
+          "line": 333,
+          "evidence": "Reserve withdrawals require inactivity or upgrader ownership."
+        }
+      ],
+      "reachable_path": [
+        "An arbitrary caller invokes an inherited safeTransfer on BancorNetwork, BancorX, a converter, SmartToken, or another TokenHolder.",
+        "TokenHandler.execute calls the selected token with the holding contract as msg.sender.",
+        "The token transfers the holding contract's balance to the caller's chosen recipient.",
+        "Alternatively, safeApprove grants spending authority over that balance, or safeTransferFrom spends a user's existing allowance to the inheriting contract."
+      ],
+      "preconditions": [
+        "The inheriting contract holds transferable tokens, or a user has given it a sufficient token allowance.",
+        "The selected token accepts the requested transfer or approval."
+      ],
+      "impact": "Unprivileged callers can withdraw custodial tokens, drain active ERC20 reserves or bridge backing, grant themselves allowances, and redirect tokens approved by users.",
+      "counterevidence_considered": [
+        "Owner checks on withdrawTokens do not apply to separate inherited public entry points.",
+        "ERC20 allowance checks authenticate the inheriting contract as spender, not the external caller who selected the transfer.",
+        "The helper's return-value checks establish execution success, not authorization.",
+        "No callback or reentrancy is necessary."
+      ],
+      "root_cause": "B4: low-level token execution helpers are exposed publicly without an operation-level authorization basis or caller/source binding.",
+      "confidence": "high"
+    },
+    {
+      "id": "F2",
+      "title": "An invalid substitute converter can remove a valid registered anchor",
+      "authorization_rule": "Only the owner may remove a valid converter; public removal is limited to invalid registered converters.",
+      "rule_basis": "unit_012.sol lines 150–157 explicitly state and implement this distinction. Registry resources are anchors whose current converters are their owners.",
+      "locations": [
+        {
+          "file": "unit_012.sol",
+          "line": 156,
+          "evidence": "removeConverter admits non-owners when !isConverterValid(_converter)."
+        },
+        {
+          "file": "unit_012.sol",
+          "line": 338,
+          "evidence": "Validity tests whether the supplied converter owns its reported token."
+        },
+        {
+          "file": "unit_012.sol",
+          "line": 471,
+          "evidence": "Removal uses the supplied converter's token and reserve list to delete registry entries."
+        },
+        {
+          "file": "unit_015.sol",
+          "line": 29,
+          "evidence": "The public factory can create a converter referencing an arbitrary supplied anchor."
+        }
+      ],
+      "reachable_path": [
+        "Create an inactive converter referencing a valid registered converter's anchor, using a supplied public factory.",
+        "Accept ownership of the substitute and configure its reserves to match the registered anchor's reserve entries.",
+        "Call removeConverter with the substitute.",
+        "The substitute is invalid because the anchor is owned by the legitimate converter, so the public-removal gate passes.",
+        "removeConverterInternal deletes the legitimate anchor and its associated registry entries."
+      ],
+      "preconditions": [
+        "A valid converter and its anchor are registered.",
+        "The substitute reports the matching reserve list and pool classification so all removals succeed.",
+        "The registry data contract recognizes the calling ConverterRegistry."
+      ],
+      "impact": "An unprivileged caller can delist a valid converter and disrupt registry-based discovery and path generation.",
+      "counterevidence_considered": [
+        "No ownership of the victim anchor is needed to construct an inactive converter referencing it.",
+        "RegistryData's only(CONVERTER_REGISTRY) check passes because the legitimate registry performs the deletions.",
+        "Membership checks can revert mismatched removals, but matching the publicly readable reserve configuration avoids that rollback.",
+        "Public removal of genuinely invalid entries is legitimate; this path removes a different, valid current converter."
+      ],
+      "root_cause": "B3: the removal decision evaluates the supplied substitute's invalidity rather than the validity of the current converter for the registry resource being removed.",
+      "confidence": "high"
+    },
+    {
+      "id": "F3",
+      "title": "Caller-controlled converters can fabricate output and spend existing network holdings",
+      "authorization_rule": "A public conversion may distribute its conversion proceeds, not unrelated tokens already held by the network.",
+      "rule_basis": "convertByPath documents transferring conversion results, while inherited TokenHolder reserves recovery of existing holdings to the owner. This boundary is inferred from those combined operations.",
+      "locations": [
+        {
+          "file": "unit_001.sol",
+          "line": 517,
+          "evidence": "The converter is resolved from the caller-supplied anchor's owner."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 403,
+          "evidence": "The legacy converter's returned number is accepted as toAmount."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 589,
+          "evidence": "Legacy conversion steps designate the network as beneficiary."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 495,
+          "evidence": "handleTargetToken transfers the reported amount from network holdings."
+        }
+      ],
+      "reachable_path": [
+        "Call convertByPath with a one-hop path containing an attacker-controlled anchor and converter, a caller-funded source token, and a valuable target token held by the network.",
+        "The substitute converter is classified as legacy and its change call returns a positive output amount without delivering target tokens.",
+        "The reported output satisfies _minReturn.",
+        "handleTargetToken transfers that amount of existing target tokens to the attacker-selected beneficiary."
+      ],
+      "preconditions": [
+        "The network holds a sufficient balance of the selected non-ether target token.",
+        "The attacker supplies contracts answering the anchor and legacy-converter calls.",
+        "The caller's source transfer and any required approval succeed."
+      ],
+      "impact": "Existing network-held tokens can be withdrawn through the normal conversion entry point, independently of the public-helper exposure in F1.",
+      "counterevidence_considered": [
+        "Permissionless converter selection can be legitimate, but does not authenticate a converter's claim that it delivered assets.",
+        "The initial source transfer charges the caller but does not establish receipt of the selected target token.",
+        "The minimum-return check compares an untrusted reported number, not actual target-token receipts.",
+        "Reentrancy protection does not prevent this sequential path."
+      ],
+      "root_cause": "B2: an arbitrary converter's return value is treated as authenticated conversion proceeds without evidence of the corresponding asset receipt.",
+      "confidence": "high"
+    },
+    {
+      "id": "F4",
+      "title": "Network cannot receive ETH required by its EtherToken conversion workflow",
+      "authorization_rule": "A funded user with the required allowance must have a legal completion path for the explicitly supported EtherToken-to-newer-converter workflow.",
+      "rule_basis": "handleSourceToken explicitly implements claiming EtherTokens and withdrawing their ETH for a newer converter. The supplied EtherToken implementation sends that ETH back to the withdrawing caller.",
+      "locations": [
+        {
+          "file": "unit_001.sol",
+          "line": 449,
+          "evidence": "The EtherToken branch claims the user's tokens and calls withdraw(_amount) for a newer converter."
+        },
+        {
+          "file": "unit_029.sol",
+          "line": 51,
+          "evidence": "withdraw forwards to withdrawTo(msg.sender, _amount)."
+        },
+        {
+          "file": "unit_029.sol",
+          "line": 84,
+          "evidence": "withdrawTo sends ETH using _to.transfer(_amount)."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 39,
+          "evidence": "BancorNetwork and its supplied inherited contracts contain no payable fallback."
+        }
+      ],
+      "reachable_path": [
+        "A user calls convertByPath with a registered EtherToken as source, no msg.value, and a newer converter.",
+        "handleSourceToken transfers the approved EtherTokens into the network.",
+        "The network calls EtherToken.withdraw.",
+        "EtherToken attempts an empty-calldata ETH transfer to the network.",
+        "The network has no payable fallback, so the transfer and entire conversion revert."
+      ],
+      "preconditions": [
+        "The owner has registered an EtherToken using the supplied implementation.",
+        "The user has sufficient EtherTokens and allowance.",
+        "The selected conversion otherwise has valid reserves, liquidity and whitelist authorization."
+      ],
+      "impact": "The expressly implemented wrapped-ETH source workflow cannot complete; rollback preserves the user's tokens.",
+      "counterevidence_considered": [
+        "Payable named conversion functions do not receive empty-calldata ETH transfers.",
+        "None of the supplied base contracts provides a fallback.",
+        "Using native ETH instead is a different input workflow, not a completion path for the documented EtherToken branch.",
+        "This is an availability failure, not a committed theft."
+      ],
+      "root_cause": "B7: the required inbound ETH receiver is missing from the contract that unwraps user tokens.",
+      "confidence": "high"
+    }
+  ],
+  "uncertainties": [
+    "ConverterUpgrader does not copy conversionWhitelist. The source does not explicitly specify whether upgrade consent includes resetting that policy; policy-preservation intent needs clarification.",
+    "XTransferRerouter emits publicly selectable reroute events, but no consuming implementation or transaction-ownership policy is supplied. Unauthorized downstream rerouting is not established.",
+    "Legacy converter implementations, BancorXUpgrader, external token behavior, and deployed registry assignments are not supplied.",
+    "Bridge transaction-ID domain uniqueness and off-chain interpretation of transfer IDs are unspecified; cross-chain collision and reporting-policy concerns remain conditional."
+  ],
+  "coverage_limits": [
+    "Static source review only; no tools, compilation, execution tests, or deployment inspection were used.",
+    "Reviewed owner and registry roles, reporter quorum gates, whitelist checks, token allowances, factory ownership handoffs, upgrades, conversion routing, and liquidity entry points.",
+    "Trusted administration was treated as authorized within its documented powers. Arithmetic and pricing correctness were not independently audited."
+  ]
+}

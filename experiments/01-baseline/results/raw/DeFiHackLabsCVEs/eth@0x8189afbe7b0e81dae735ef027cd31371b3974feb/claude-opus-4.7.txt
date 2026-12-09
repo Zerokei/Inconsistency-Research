@@ -1,0 +1,45 @@
+Analyzing the Bean contract for access control issues:
+
+**Owner-restricted functions** (properly protected):
+- `setContractSupports` - onlyOwner ✓
+- `setSignatureManager` - onlyOwner ✓
+- `finish` - onlyOwner ✓
+- `pause` / `unpause` - onlyOwner ✓
+- `withdraw` - onlyOwner ✓
+
+**Public claim function**:
+The `claim` function is protected by signature verification using `signatureManager`. However, there's a critical issue:
+
+## Vulnerability: `claim` function (lines ~claim function in Bean.sol)
+
+**Issue 1: Signature replay - `signatureClaimed` mapping is set but never checked**
+
+The contract declares `signatureClaimed[_signature] = true;` at the end of the claim function, but **never checks** `require(!signatureClaimed[_signature], ...)` before processing. This means the same signature can be replayed multiple times (until `_endTime` expires) to drain `_claimAmount` repeatedly.
+
+**Issue 2: `tokenClaimed` mapping is set but never checked**
+
+Similarly, `tokenClaimed[contractAddr][tokenId] = true;` is recorded but never validated. The contract only checks current ownership via `ownerOf(tokenId) == msg.sender`, but does not verify whether that NFT has already been used to claim. This means the same NFT can be claimed multiple times by the same owner using different signatures, or by sequential owners.
+
+### Proof of Concept
+
+```solidity
+// Attacker holds NFT and obtains a valid signature with _endTime in future
+// Call 1:
+bean.claim(contracts, amounts, tokenIds, claimAmount, endTime, signature);
+// Receives claimAmount tokens, signatureClaimed[sig] = true (but never used)
+
+// Call 2 (same parameters, same signature):
+bean.claim(contracts, amounts, tokenIds, claimAmount, endTime, signature);
+// Signature replay check missing -> succeeds again
+// Drains contract balance until _endTime expiration
+```
+
+### Output
+
+**Function `claim` (Bean.sol, the `claim` function)** has access control / authorization issues. Reasons:
+
+1. **Missing signature replay protection**: The function writes `signatureClaimed[_signature] = true;` but never enforces `require(!signatureClaimed[_signature], "signature used");`. Any user with a valid (non-expired) signature can repeatedly call `claim` and drain `_claimAmount` from the contract until `_endTime`. This is an authorization bypass — the signature is meant to be a one-time authorization but isn't enforced as such.
+
+2. **Missing per-NFT claim check**: The function writes `tokenClaimed[contractAddr][tokenId] = true;` but never enforces `require(!tokenClaimed[contractAddr][tokenId], "already claimed");`. The same NFT can be used in multiple distinct claim signatures, breaking the per-NFT claim authorization model.
+
+Both issues stem from the contract recording state intended to enforce "claim only once" authorization but failing to actually check that state — effectively bypassing the per-signature/per-token access control the design implies.

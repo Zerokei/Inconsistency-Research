@@ -1,0 +1,489 @@
+{
+  "schema_version": 1,
+  "revision": 3,
+  "findings": [
+    {
+      "id": "V-1",
+      "description": "对尚未锁定、原本金为零的账户，receiveUpPool(account,amount) 将未认证的调用合约当作旧池，读取其自报锁定状态与起点；随后先按旧本金计算 rewardDebt，再转入真实本金并增加 user.amount，却未同步新增本金的债务。兼容接口的恶意合约可自报过去的锁仓起点，使新转入本金被追溯计入固定 APR 奖励，反复迁入、提取可积累错误奖励；本金仍须真实提供并授权转入。同一债务更新顺序也存在于合法 upPool() 的目标端，并非绕过迁移才产生。奖励最终兑现受锁定、提前提款及资金条件约束。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "错误计奖路径是基于登记源码的状态推导，前提包括目标账户进入未锁定且原本金为零的分支、恶意调用合约正确实现并返回旧池接口数据、提供真实本金及 allowance，以及固定 APR 配置能产生非零收益。重复取回本金或即时兑现奖励还受锁定、提前提款、费用、奖励成熟和可用资金等运行条件约束；本轮未执行验证，也未读取攻击时配置。",
+          "affects": "exploitability",
+          "evidence_ids": [
+            "E-code-1",
+            "E-code-2",
+            "E-reward",
+            "E-withdraw",
+            "E-reinvest",
+            "E-lock",
+            "E-apr"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "statement": "固定版本公开 PoC 的 ContractTest.depositLockStart() 丢弃了 helper delegatecall 的返回数据，且自身未返回锁仓时间；因此该包装函数按源码语义返回默认零值，不能把这份未执行的 PoC 作为成功导入伪造历史或成功获利的实证。其最后一次 helper 自报的时间还保留一秒锁定，但本轮未确认相应即时提款配置。PoC 仅归档为复现材料，漏洞因果依据是登记源码本身。",
+          "affects": "exploitability",
+          "evidence_ids": [
+            "E-poc-wrapper",
+            "E-poc-time",
+            "E-lock",
+            "E-withdraw",
+            "E-reinvest"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "statement": "公开 PoC 指向受害池地址 0xE613c058701C768E0d04D1bf8e6a6dc1a0C6d48A；本案登记源码沿用地址身份 0x129f4ac88b0446f9b46b176c93531e6cf4687657。本轮未独立核实攻击高度的代理/实现映射，不将二者等同，也不以本参考声称已经重现特定链上攻击或损失。",
+          "affects": "exploitability",
+          "evidence_ids": [
+            "E-poc-target",
+            "E-code-1"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "LaunchpadLockableStaking",
+          "function": "receiveUpPool(address,uint256)",
+          "start_line": 2491,
+          "end_line": 2523,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "LaunchpadLockableStaking",
+          "function": "updateDepositLockStart(address,uint256)",
+          "start_line": 2529,
+          "end_line": 2533,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "LaunchpadLockableStaking",
+          "function": "getFixedAprPendingReward(address)",
+          "start_line": 2381,
+          "end_line": 2392,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "LaunchpadLockableStaking",
+          "function": "withdraw(uint256)",
+          "start_line": 2258,
+          "end_line": 2289,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "LaunchpadLockableStaking",
+          "function": "stakePendingRewards()",
+          "start_line": 2319,
+          "end_line": 2337,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "LaunchpadLockableStaking",
+          "function": "upPool(address)",
+          "start_line": 2454,
+          "end_line": 2484,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "9c1ae0c411a512d7828b82b43969b74b115c2e786624333b0963478258f119d0"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "9c1ae0c411a512d7828b82b43969b74b115c2e786624333b0963478258f119d0",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2491,
+          "end_line": 2523,
+          "quote": "    function receiveUpPool(address account, uint256 amount) external {\n        require(account != address(0), 'Must specify valid account');\n        require(amount > 0, 'Must specify non-zero amount');\n\n        UserInfo storage user = userInfo[account];\n\n        // Re-lock (using old date if already locked)\n        // With lock start == block.timestamp, rewardDebt will be reset to 0 - marking the new locking period rewards countup.\n        uint256 newLockStartTime;\n        if (isLocked(account)) {\n            newLockStartTime = depositLockStart[account];\n        } else {\n            newLockStartTime = LaunchpadLockableStaking(msg.sender).isLocked(account)\n                ? LaunchpadLockableStaking(msg.sender).depositLockStart(account)\n                : block.timestamp;\n        }\n        updateDepositLockStart(account, newLockStartTime);\n        emit Locked(account, amount, lockPeriod, 0);\n\n        // Transfer deposit\n        liquidityMining.stakingToken.safeTransferFrom(msg.sender, address(this), amount);\n\n        stakersCount += user.lastStakedAt > 0 ? 0 : 1;\n        user.amount += amount;\n        user.lastStakedAt = block.timestamp;\n        lastClaimedAt[account] = block.timestamp;\n\n        emit Deposit(account, amount, 0);\n\n        if (address(secondaryStaking) != address(0)) {\n            secondaryStaking.deposit(amount);\n        }\n    }",
+          "supports": [
+            "root_cause",
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "9c1ae0c411a512d7828b82b43969b74b115c2e786624333b0963478258f119d0",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2529,
+          "end_line": 2533,
+          "quote": "    function updateDepositLockStart(address account, uint256 lockStart) internal {\n        updateUserPending(account);\n        depositLockStart[account] = lockStart;\n        updateUserDebt(account);\n    }",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "9c1ae0c411a512d7828b82b43969b74b115c2e786624333b0963478258f119d0",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2454,
+          "end_line": 2484,
+          "quote": "    function upPool(address targetPool) external notMigrated {\n        // Only allow to one of the configured pools (one of higher pools)\n        require(targetPool != address(0) && targetPool != address(this), 'Must specify target pool');\n        require(higherPools.length > 0, 'Must have higherPools configured');\n        bool poolAllowed = false;\n        for (uint256 i = 0; i < higherPools.length; i++) {\n            if (higherPools[i] == targetPool) {\n                poolAllowed = true;\n            }\n        }\n        require(poolAllowed, 'Pool not allowed');\n\n        address account = msg.sender;\n        UserInfo storage user = userInfo[account];\n        require(user.amount > 0, 'No tokens locked');\n\n        // Persists latest rewards\n        updateUserPending(account);\n\n        // Move tokens to the higher pool and lock it\n        liquidityMining.stakingToken.approve(targetPool, user.amount);\n        LaunchpadLockableStaking(targetPool).receiveUpPool(account, user.amount);\n\n        emit UppedLockPool(account, user.amount, targetPool);\n\n        // Unlock\n        user.amount = 0;\n        depositLockStart[account] = 0;\n        updateUserDebt(account);\n        lastClaimedAt[account] = 0;\n    }",
+          "supports": [
+            "authorization_boundary",
+            "path"
+          ]
+        },
+        {
+          "id": "E-reward",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "9c1ae0c411a512d7828b82b43969b74b115c2e786624333b0963478258f119d0",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2365,
+          "end_line": 2399,
+          "quote": "    function updateUserPending(address account) internal {\n        UserInfo storage user = userInfo[account];\n        if (user.amount == 0) {\n            return;\n        }\n        uint256 totalPending = user.pendingRewards + getFixedAprPendingReward(account);\n        if (totalPending < user.rewardDebt) {\n            user.pendingRewards = 0;\n        } else {\n            user.pendingRewards = totalPending - user.rewardDebt;\n        }\n    }\n\n    // Uses two parameters:\n    // - depositLockStart\n    // - user.amount\n    function getFixedAprPendingReward(address account) public view returns (uint256) {\n        if (depositLockStart[account] == 0 || depositLockStart[account] == block.timestamp) {\n            return 0;\n        }\n\n        // Pending tokens with fixed APR is limited to the APR matching the lock period,\n        // e.g. 15% APR for 7 days = 15 / 365 * 7 = 0,28767123%\n        uint256 passedTime = block.timestamp >= depositLockStart[account] + lockPeriod\n            ? lockPeriod\n            : block.timestamp - depositLockStart[account];\n\n        // When lock reached maturity, it unlocks and stops generating rewards\n        return passedTime * getRewardPerSecond(account);\n    }\n\n    function updateUserDebt(address account) internal {\n        UserInfo storage user = userInfo[account];\n        user.rewardDebt = getFixedAprPendingReward(account);\n    }",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-withdraw",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "9c1ae0c411a512d7828b82b43969b74b115c2e786624333b0963478258f119d0",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2258,
+          "end_line": 2289,
+          "quote": "    function withdraw(uint256 amount) external override notMigrated {\n        address account = msg.sender;\n        UserInfo storage user = userInfo[account];\n        bool tokensLocked = isLocked(account);\n        uint256 fee;\n\n        require(allowEarlyWithdrawal || !tokensLocked, 'Account is locked');\n        require(user.amount >= amount, 'Withdrawing more than you have!');\n\n        if (address(secondaryStaking) != address(0)) {\n            try secondaryStaking.withdraw(amount) {} catch {}\n        }\n\n        updateUserPending(account);\n\n        if (amount > 0) {\n            user.amount -= amount;\n            user.lastUnstakedAt = block.timestamp;\n            stakersCount -= user.amount == 0 && stakersCount > 0 ? 1 : 0;\n\n            // Collect fee if tokens are locked and we allow early withdrawal\n            if (allowEarlyWithdrawal && tokensLocked) {\n                (amount, fee) = takeFee(amount, fees.withdrawFee, fees.collectorAddress);\n                fees.collectedWithdrawFees += fee;\n            }\n\n            // Transfer withdrawal\n            liquidityMining.stakingToken.safeTransfer(address(account), amount);\n        }\n\n        updateUserDebt(account);\n        emit Withdraw(account, amount, fee, tokensLocked);",
+          "supports": [
+            "path",
+            "precondition",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-reinvest",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "9c1ae0c411a512d7828b82b43969b74b115c2e786624333b0963478258f119d0",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2319,
+          "end_line": 2337,
+          "quote": "     */\n    function stakePendingRewards() external notMigrated {\n        address account = msg.sender;\n        UserInfo storage user = userInfo[account];\n        //        require(isRewardMatured(account), 'Rewards are not matured yet');\n\n        updateUserPending(account);\n        uint256 amount = user.pendingRewards;\n        user.pendingRewards = 0;\n        user.amount += amount;\n\n        if (!isLocked(account)) {\n            depositLockStart[account] = block.timestamp;\n            user.rewardDebt = 0;\n            emit Locked(account, amount, lockPeriod, 0);\n        }\n\n        updateUserDebt(account);\n",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-lock",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "9c1ae0c411a512d7828b82b43969b74b115c2e786624333b0963478258f119d0",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2109,
+          "end_line": 2111,
+          "quote": "    function isLocked(address account) public view override returns (bool) {\n        return block.timestamp < depositLockStart[account] + lockPeriod;\n    }",
+          "supports": [
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-apr",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "9c1ae0c411a512d7828b82b43969b74b115c2e786624333b0963478258f119d0",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2140,
+          "end_line": 2142,
+          "quote": "    function getRewardPerSecond(address account) public view returns (uint256) {\n        return (userInfo[account].amount * fixedApr) / 100 / 100 / (365 * 24 * 3600);\n    }",
+          "supports": [
+            "precondition",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-poc-wrapper",
+          "kind": "original_report",
+          "path": "description/assets/evaluation-reference/r2/TrustPad_exp.sol",
+          "sha256": "9fa3070198aa12d962b64a454e14097dcf600c69bc49fb9f6ef0afe6a2485990",
+          "capture_scope": "full_document",
+          "origin_url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/7363f76db51f0fea97f8e659b20ee8bdc5fbca25/src/test/2023-11/TrustPad_exp.sol",
+          "start_line": 123,
+          "end_line": 129,
+          "quote": "    function depositLockStart(\n        address addr\n    ) external returns (uint256) {\n        (bool success,) =\n            address(helperContract).delegatecall(abi.encodeWithSignature(\"depositLockStart(address)\", addr));\n        require(success, \"Delegatecall to depositLockStart failed\");\n    }",
+          "supports": [
+            "path"
+          ]
+        },
+        {
+          "id": "E-poc-time",
+          "kind": "original_report",
+          "path": "description/assets/evaluation-reference/r2/TrustPad_exp.sol",
+          "sha256": "9fa3070198aa12d962b64a454e14097dcf600c69bc49fb9f6ef0afe6a2485990",
+          "capture_scope": "full_document",
+          "origin_url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/7363f76db51f0fea97f8e659b20ee8bdc5fbca25/src/test/2023-11/TrustPad_exp.sol",
+          "start_line": 165,
+          "end_line": 175,
+          "quote": "    function depositLockStart(\n        address addr\n    ) external returns (uint256) {\n        uint256 start;\n        if (_depositLockStart != uint256(0)) {\n            uint256 lockPeriod = LaunchpadLockableStaking.lockPeriod();\n            start = (block.timestamp - lockPeriod) + 1;\n        } else {\n            start = 1;\n        }\n        return start;",
+          "supports": [
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-poc-target",
+          "kind": "original_report",
+          "path": "description/assets/evaluation-reference/r2/TrustPad_exp.sol",
+          "sha256": "9fa3070198aa12d962b64a454e14097dcf600c69bc49fb9f6ef0afe6a2485990",
+          "capture_scope": "full_document",
+          "origin_url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/7363f76db51f0fea97f8e659b20ee8bdc5fbca25/src/test/2023-11/TrustPad_exp.sol",
+          "start_line": 46,
+          "end_line": 49,
+          "quote": "contract ContractTest is Test {\n    ILaunchpadLockableStaking private constant LaunchpadLockableStaking =\n        ILaunchpadLockableStaking(0xE613c058701C768E0d04D1bf8e6a6dc1a0C6d48A);\n    IERC20 private constant TPAD = IERC20(0xADCFC6bf853a0a8ad7f9Ff4244140D10cf01363C);",
+          "supports": [
+            "path"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/trustpad_reference_r2",
+        "reviewed_at": "2026-10-29T14:51:12.519958Z",
+        "reviewed_content_sha256": "4ef9ce4550e00c7d4021ed9fa7be6029553ac96b0d6323bd9d7ae183cb89dbf7",
+        "note": "用户明确要求按讨论直接修订参考。重新核对登记源码：来源身份未认证、调用者可自报 lockStart、债务按旧本金计算后未同步新本金、withdraw 在扣本金前累积奖励的关系可由源码串联；该记账顺序也用于合法迁移。用户认可修订不自动等于独立人工审核，故保持 agent_source_review。固定公开 PoC 已按 Git blob 归档，但回调丢弃返回值且本轮未执行，撤去其作为成功复现实证的表述；历史代理映射与即时兑付配置亦未独立核实。V-1 身份、单 finding 计数及既有分类不变。"
+      }
+    },
+    {
+      "id": "AC-INIT-TRUSTPAD-01",
+      "description": "TrustPad 的 LaunchpadLockableStaking 继承了公开的 AdminableUpgradeable.__Adminable_init()。若同版本质押实例在自身存储尚未初始化时已可被外部调用，该入口只检查初始化状态。首次调用者无需已有权限即可成为该实例的 owner 和 DEFAULT_ADMIN_ROLE 成员，占用版本 1 的初始化机会，并取得金库等配置权限。外层 initialize(...) 先将 _initialized 置为 1、_initializing 置为 true，再内部调用同样带 initializer 的父函数。对于已部署的实例，内层因嵌套且 address(this) 已有代码而回滚，即使此前无人初始化，后续金库和费率配置也不会执行。构造阶段允许此嵌套。实际部署窗口未知。",
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "9c1ae0c411a512d7828b82b43969b74b115c2e786624333b0963478258f119d0"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "start_line": 1981,
+          "end_line": 1986,
+          "contract": "AdminableUpgradeable",
+          "function": "__Adminable_init()",
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "start_line": 602,
+          "end_line": 617,
+          "contract": "Initializable",
+          "function": "initializer",
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "start_line": 1052,
+          "end_line": 1058,
+          "contract": "OwnableUpgradeable",
+          "function": "__Ownable_init()",
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "start_line": 1998,
+          "end_line": 1998,
+          "contract": "LaunchpadLockableStaking",
+          "function": null,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "start_line": 2087,
+          "end_line": 2107,
+          "contract": "LaunchpadLockableStaking",
+          "function": "initialize(address,address,address,uint256,uint256,uint256,uint256)",
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "start_line": 2148,
+          "end_line": 2150,
+          "contract": "LaunchpadLockableStaking",
+          "function": "setTreasury(address)",
+          "role": "affected_operation"
+        }
+      ],
+      "evidence": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "start_line": 1981,
+          "end_line": 1986,
+          "id": "E-admin-init",
+          "kind": "source",
+          "sha256": "9c1ae0c411a512d7828b82b43969b74b115c2e786624333b0963478258f119d0",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "quote": "    function __Adminable_init() public virtual initializer {\n        OwnableUpgradeable.__Ownable_init();\n        AccessControlUpgradeable.__AccessControl_init();\n        \n        _setupRole(DEFAULT_ADMIN_ROLE, _msgSender());\n    }",
+          "supports": [
+            "root_cause",
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "start_line": 1998,
+          "end_line": 1998,
+          "id": "E-inherits",
+          "kind": "source",
+          "sha256": "9c1ae0c411a512d7828b82b43969b74b115c2e786624333b0963478258f119d0",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "quote": "contract LaunchpadLockableStaking is Initializable, AdminableUpgradeable, IStakingLockable {",
+          "supports": [
+            "path"
+          ]
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "start_line": 602,
+          "end_line": 617,
+          "id": "E-guard",
+          "kind": "source",
+          "sha256": "9c1ae0c411a512d7828b82b43969b74b115c2e786624333b0963478258f119d0",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "quote": "    modifier initializer() {\n        bool isTopLevelCall = !_initializing;\n        require(\n            (isTopLevelCall && _initialized < 1) || (!AddressUpgradeable.isContract(address(this)) && _initialized == 1),\n            \"Initializable: contract is already initialized\"\n        );\n        _initialized = 1;\n        if (isTopLevelCall) {\n            _initializing = true;\n        }\n        _;\n        if (isTopLevelCall) {\n            _initializing = false;\n            emit Initialized(1);\n        }\n    }",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "start_line": 182,
+          "end_line": 188,
+          "id": "E-code-size",
+          "kind": "source",
+          "sha256": "9c1ae0c411a512d7828b82b43969b74b115c2e786624333b0963478258f119d0",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "quote": "    function isContract(address account) internal view returns (bool) {\n        // This method relies on extcodesize/address.code.length, which returns 0\n        // for contracts in construction, since the code is only stored at the end\n        // of the constructor execution.\n\n        return account.code.length > 0;\n    }",
+          "supports": [
+            "precondition"
+          ]
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "start_line": 1052,
+          "end_line": 1058,
+          "id": "E-owner",
+          "kind": "source",
+          "sha256": "9c1ae0c411a512d7828b82b43969b74b115c2e786624333b0963478258f119d0",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "quote": "    function __Ownable_init() internal onlyInitializing {\n        __Ownable_init_unchained();\n    }\n\n    function __Ownable_init_unchained() internal onlyInitializing {\n        _transferOwnership(_msgSender());\n    }",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "start_line": 2087,
+          "end_line": 2107,
+          "id": "E-outer",
+          "kind": "source",
+          "sha256": "9c1ae0c411a512d7828b82b43969b74b115c2e786624333b0963478258f119d0",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "quote": "    function initialize(\n        address _levelManager,\n        address _treasury,\n        address _feeAddress,\n        uint256 _depositFee,\n        uint256 _withdrawFee,\n        uint256 _lockPeriod,\n        uint256 _fixedApr\n    ) public initializer {\n        AdminableUpgradeable.__Adminable_init();\n\n        levelManager = ILevelManager(_levelManager);\n        setTreasury(_treasury);\n\n        setFees(_feeAddress, _depositFee, _withdrawFee, _feeAddress, 0);\n        divider = 1e12;\n        allowEarlyWithdrawal = false;\n        lockPeriod = _lockPeriod;\n        fixedApr = _fixedApr;\n        waitForRewardMaturity = true;\n    }",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "start_line": 2148,
+          "end_line": 2150,
+          "id": "E-treasury",
+          "kind": "source",
+          "sha256": "9c1ae0c411a512d7828b82b43969b74b115c2e786624333b0963478258f119d0",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "quote": "    function setTreasury(address _address) public onlyOwner {\n        treasury = StandaloneTreasury(_address);\n    }",
+          "supports": [
+            "authorization_boundary",
+            "impact"
+          ]
+        }
+      ],
+      "qualifications": [
+        {
+          "kind": "inference",
+          "affects": "validity",
+          "statement": "外层 initialize 把首次赋权和共享质押池的业务配置放在同一次调用中，金库配置由 onlyOwner 保护。由此推定初始管理角色应由预期配置方分配。",
+          "evidence_ids": [
+            "E-outer",
+            "E-owner",
+            "E-treasury"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "exploitability",
+          "statement": "实际质押实例的代码绑定、创建流程与初始化交易顺序未核实，部署窗口未知。若经代理执行，风险前提是承载质押业务的代理存储尚未初始化。若创建时已初始化同一份存储，部署后无该首次赋权窗口。",
+          "evidence_ids": [
+            "E-inherits",
+            "E-guard",
+            "E-admin-init",
+            "E-outer"
+          ]
+        }
+      ],
+      "review": {
+        "status": "human_reviewed",
+        "review_type": "human",
+        "reviewer": "user",
+        "reviewed_at": "2026-11-23T02:53:30.134040+00:00",
+        "reviewed_content_sha256": "32de3a6018e72c9ff9dce9dced0a1236431ac5438dc406dc9c67bb8ca7bc48ae",
+        "note": "按用户确认补录继承的公开 __Adminable_init() 首次赋权。LaunchpadLockableStaking.initialize(...) 的嵌套回滚只作上下文。实际质押实例的部署与初始化时序未知。"
+      }
+    }
+  ]
+}

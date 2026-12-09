@@ -1,0 +1,76 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed the supplied loan, refinancing, initialization, factory, proxy and ERC20 sources for authorization violations.",
+  "findings": [
+    {
+      "id": "AUTH-001",
+      "title": "Public repayments can consume the borrower's allocated drawable funds",
+      "authorization_rule": "Public repayment assistance should not let an unrelated caller consume funds already allocated for the borrower to draw.",
+      "rule_basis": "Source-supported inference: drawableFunds is documented as funds awaiting withdrawal by the borrower, and drawdown is borrower-only. Public repayment is supported, but its optional caller contribution does not establish authority over that existing allocation.",
+      "locations": [
+        {
+          "file": "unit_006.sol",
+          "line": 41,
+          "evidence": "Defines drawableFunds as funds that have yet to be drawn down by the borrower."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 66,
+          "evidence": "drawdownFunds requires msg.sender == _borrower."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 56,
+          "evidence": "closeLoan accepts any caller and permits amount_ == 0."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 86,
+          "evidence": "makePayment accepts any caller and permits amount_ == 0."
+        },
+        {
+          "file": "unit_004.sol",
+          "line": 140,
+          "evidence": "_closeLoan subtracts totalPaid_ from existing drawable funds plus unaccounted funds, then credits claimable funds and clears loan accounting."
+        },
+        {
+          "file": "unit_004.sol",
+          "line": 163,
+          "evidence": "_makePayment likewise permits existing drawable funds to cover repayment, despite the preceding comment describing sufficient added funds."
+        }
+      ],
+      "reachable_path": [
+        "A loan is funded, allocating the net funding to _drawableFunds.",
+        "Before the borrower draws those funds, an unrelated account calls closeLoan(0).",
+        "For a loan with zero origination and early-payment fees, drawable funds equal principal and satisfy the subtraction without any caller contribution.",
+        "The loan's entire drawable allocation becomes lender-claimable and the loan accounting is cleared.",
+        "Alternatively, makePayment(0) consumes drawable funds whenever they cover an installment."
+      ],
+      "preconditions": [
+        "An active loan has drawable funds sufficient to cover all or part of the chosen repayment.",
+        "For early closure, the next payment is not late.",
+        "The zero-contribution full-closure example requires zero origination and early-payment fees; otherwise the caller can supply the shortfall."
+      ],
+      "impact": "An unrelated caller can reduce or eliminate the borrower's available borrowing facility, including closing a freshly funded loan before drawdown. The consumed funds become claimable by the lender rather than the caller.",
+      "counterevidence_considered": [
+        "Public repayment sponsorship and optional zero-amount calls are legitimate workflows; the issue is consumption of an existing borrower allocation rather than acceptance of third-party funds.",
+        "Checked arithmetic prevents underfunded repayments, but counts existing drawable funds as available payment funding.",
+        "No tokens are redirected to the unrelated caller, and principal is repaid; the violated entitlement is control over the allocated borrowing facility.",
+        "The subtraction is explicitly implemented, so the restriction on third-party consumption is inferred from the documented borrower allocation rather than an explicit borrower-only repayment requirement."
+      ],
+      "root_cause": "Public repayment paths combine unaccounted contributions with borrower-allocated drawable funds without distinguishing who may authorize consumption of the latter.",
+      "confidence": "medium"
+    }
+  ],
+  "uncertainties": [
+    "External lender and MapleGlobals implementations and deployed configurations were not supplied.",
+    "Factory documentation mentions caller-bound deployment salts, whereas implementation binds salts to arguments. Identical arguments preserve the resulting loan's roles; an independent authorization violation from deployment front-running is not established.",
+    "Refinance commitments survive borrower transfers and loan closure. The supplied source does not establish that these events must revoke prior proposals."
+  ],
+  "coverage_limits": [
+    "Static review only; no tools or execution tests were used.",
+    "Reviewed role transfers, withdrawal limits, default repossession, refinancing approvals, initialization reachability, upgrade controls and ERC20 allowances.",
+    "Direct initializer and refinancer calls affect their own storage; loan-storage execution is structurally gated through factory migration or borrower proposal plus lender acceptance.",
+    "Trusted governor configuration and explicitly documented public funding and excess-fund redirection were not treated as unauthorized behavior."
+  ]
+}

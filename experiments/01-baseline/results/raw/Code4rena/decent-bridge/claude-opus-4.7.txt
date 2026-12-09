@@ -1,0 +1,41 @@
+Analyzing the contracts for access control issues:
+
+## DcntEth.sol
+
+**1. `setRouter` function (DcntEth.sol):**
+```solidity
+function setRouter(address _router) public {
+    router = _router;
+}
+```
+This function has **no access control**. Any external address can call `setRouter` to set themselves as the router. Since the `router` address controls the `mint` and `burn` functions (via the `onlyRouter` modifier), an attacker can:
+
+1. Call `setRouter(attackerAddress)` to become the router
+2. Call `mint(attackerAddress, hugeAmount)` to mint unlimited DcntEth tokens
+3. Bridge those tokens to drain WETH/ETH from the `DecentEthRouter` on other chains
+
+This is a **critical access control vulnerability**.
+
+**Proof of Concept:**
+```solidity
+// Attacker's transaction
+DcntEth dcntEth = DcntEth(dcntEthAddress);
+dcntEth.setRouter(attacker); // No access control - succeeds
+dcntEth.mint(attacker, 1000000 ether); // Now passes onlyRouter check
+// Attacker can now bridge these tokens or use them in liquidity pools
+```
+
+## Output
+
+1. **Function `setRouter` (DcntEth.sol, lines ~`function setRouter(address _router) public`)** has the access control issue. 
+
+   **Reason:** The `setRouter` function is declared `public` with no access control modifier (no `onlyOwner` or similar check). Since `router` controls the privileged `mint` and `burn` functions (gated by `onlyRouter` modifier), any attacker can call `setRouter` to assign themselves as the router, then call `mint` to create arbitrary amounts of `DcntEth` tokens. This effectively allows minting unlimited tokens, which can be bridged via LayerZero to drain liquidity (WETH/ETH) from the `DecentEthRouter` contracts on other chains. The function should be protected by `onlyOwner`, matching the pattern used by `mintByOwner` and `burnByOwner`, and the same pattern used in `DecentEthRouter.registerDcntEth` which is properly protected with `onlyOwner`.
+
+   **Fix:**
+   ```solidity
+   function setRouter(address _router) public onlyOwner {
+       router = _router;
+   }
+   ```
+
+No other access control issues were found. The other privileged functions (`mint`, `burn`, `mintByOwner`, `burnByOwner` in DcntEth, and `registerDcntEth`, `addDestinationBridge` in DecentEthRouter) are properly protected with `onlyRouter` or `onlyOwner` modifiers. The `onOFTReceived` function is properly gated by `onlyLzApp`.

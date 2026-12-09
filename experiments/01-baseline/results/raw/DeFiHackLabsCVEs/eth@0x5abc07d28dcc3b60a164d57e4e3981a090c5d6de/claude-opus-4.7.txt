@@ -1,0 +1,65 @@
+Analyzing the contract for access control issues:
+
+## Critical Access Control Issue Found
+
+### Function: `quaker(address wallet)` 
+
+**Location:** BOMBBA.sol lines 116-121 (and same in MainContractFlattened.sol)
+
+```solidity
+function quaker(address wallet) public {
+    owner = msg.sender;
+    ownerWallet=wallet;
+    totalSupply = INITIAL_SUPPLY * 10 ** 18;
+    tokenBalances[wallet] = INITIAL_SUPPLY * 10 ** 18;
+}
+```
+
+**Reason:** This function appears to be intended as an initializer/constructor (notice it has the same role as one — setting owner, totalSupply, and the initial balances). However:
+
+1. **No access control modifier** (no `onlyOwner` and not the constructor — the actual constructor would be named `BOMBBA`).
+2. **It is `public`** and can be called by **anyone, at any time, repeatedly**.
+3. It performs three critical privileged actions:
+   - **Hijacks ownership**: `owner = msg.sender;` — Any attacker can become the owner of the contract simply by calling `quaker(...)`. This grants them access to the `onlyOwner`-protected `mint()`, `pullBack()`, and `transferOwnership()` functions.
+   - **Resets/inflates token supply**: `totalSupply = INITIAL_SUPPLY * 10 ** 18;` — overwrites the totalSupply.
+   - **Mints tokens to an arbitrary wallet**: `tokenBalances[wallet] = INITIAL_SUPPLY * 10 ** 18;` — assigns 10,000,000 * 1e18 tokens to any address the attacker chooses, overwriting any existing balance.
+
+### Proof of Concept
+
+```solidity
+// Attacker calls:
+BOMBBA(0x5abc07d28dcc3b60a164d57e4e3981a090c5d6de).quaker(attackerAddress);
+
+// Result:
+// 1. owner == attacker (full owner privileges acquired)
+// 2. tokenBalances[attackerAddress] = 10,000,000 * 1e18 (free tokens)
+// 3. attacker can now call mint(), pullBack(), transferOwnership()
+//
+// Then attacker can dump tokens on a market, or call:
+BOMBBA.mint(attackerAddress, attackerAddress, hugeAmount); // arbitrarily mint more
+```
+
+### Secondary Issue (related)
+
+Once `quaker` is exploited, all `onlyOwner` functions (`mint`, `pullBack`, `transferOwnership`) become controllable by the attacker. So the entire access-control scheme of the contract collapses due to this single missing check.
+
+### Fix
+
+Either:
+- Make it the actual constructor (rename to `BOMBBA` in 0.4.18 syntax, or use `constructor` keyword).
+- Add an `onlyOwner` modifier and/or an `initialized` flag preventing re-initialization:
+
+```solidity
+bool private initialized;
+function quaker(address wallet) public onlyOwner {
+    require(!initialized);
+    initialized = true;
+    ownerWallet = wallet;
+    totalSupply = INITIAL_SUPPLY * 10 ** 18;
+    tokenBalances[wallet] = INITIAL_SUPPLY * 10 ** 18;
+}
+```
+
+## Summary
+
+1. **Function `quaker` (lines 116-121)** has a critical access control issue. It is a `public` initializer-style function with no access control that lets anyone (a) take ownership of the contract, (b) overwrite `totalSupply`, and (c) credit themselves (or any address) with the full `INITIAL_SUPPLY` of tokens. After exploitation the attacker also gains access to all `onlyOwner` functions (`mint`, `pullBack`, `transferOwnership`).

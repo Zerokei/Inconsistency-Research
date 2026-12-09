@@ -1,0 +1,50 @@
+### Access Control Findings
+
+I reviewed the role model first:
+
+- `Owned` is intended to provide privileged access via `owner` + `onlyOwner`.
+- Any function that sets/changing `owner` must be tightly restricted.
+- In this codebase, the critical owner-changing functions are `owned()` and `transferOwnership()`.
+
+---
+
+1. **Function `owned()` has an access control issue**  
+   - **File/lines**:  
+     - `B2X.sol` **line 25-27**  
+     - `MainContractFlattened.sol` **line 29-31**  
+   - **Reason**:  
+     `owned()` is written like a constructor, but its name does **not** match the contract name `Owned` (case-sensitive in Solidity 0.4.x).  
+     Therefore it is a normal public function callable by anyone at any time:
+     ```solidity
+     function owned() public {
+         owner = msg.sender;
+     }
+     ```
+     This allows any external account to set itself as `owner`, bypassing intended authorization and taking over all `onlyOwner` capabilities (e.g., `transferOwnership`).
+
+---
+
+### Proof of Concept (PoC)
+
+1. Deploy `B2X` from `deployer`.
+2. Attacker calls:
+   ```solidity
+   b2x.owned();
+   ```
+3. Check:
+   ```solidity
+   b2x.owner() == attacker // true
+   ```
+4. Attacker now successfully calls owner-only function:
+   ```solidity
+   b2x.transferOwnership(attacker2); // succeeds
+   ```
+
+This confirms unrestricted ownership takeover due to missing access control on `owned()`.
+
+---
+
+### Notes
+
+- This same vulnerability appears in both provided files because `MainContractFlattened.sol` contains the same logic.
+- Recommended fix: use a proper constructor (`function Owned() public { ... }` for 0.4.x) or migrate to modern constructor syntax (`constructor() public { ... }`) and remove any public owner-initialization function.

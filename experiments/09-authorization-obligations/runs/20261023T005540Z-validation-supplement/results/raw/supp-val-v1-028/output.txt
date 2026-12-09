@@ -1,0 +1,75 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed both supplied Safemoon sources, including initialization, ownership, allowances, blacklist enforcement, fee tiers, migration, bridge operations, and swap-related authorization. Both sources contain the same supported authorization flaw.",
+  "findings": [
+    {
+      "id": "AUTH-001",
+      "title": "Anyone can move another holder's tokens through burn",
+      "authorization_rule": "Debiting a holder's tokens requires that holder's action, an approved allowance, or an explicitly authorized privileged workflow.",
+      "rule_basis": "The interface documents caller-owned transfers and allowance-based delegated spending. transfer binds the source to msg.sender, transferFrom consumes the source holder's allowance, and migration and bridge minting have explicit caller restrictions. These establish a source-supported holder authorization boundary.",
+      "locations": [
+        {
+          "file": "unit_001.sol",
+          "line": 1736,
+          "evidence": "Public burn(from, amount) passes an arbitrary from directly to _tokenTransfer without checking the caller or an allowance."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 1547,
+          "evidence": "_transferStandard subtracts rAmount from _rOwned[sender] and credits the recipient."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 922,
+          "evidence": "transferFrom separately enforces and consumes _allowances[sender][_msgSender()], unlike burn."
+        },
+        {
+          "file": "unit_002.sol",
+          "line": 1733,
+          "evidence": "The same unrestricted burn entry point calls _tokenTransfer(from, bridgeBurnAddress, amount, 0, false)."
+        },
+        {
+          "file": "unit_002.sol",
+          "line": 1544,
+          "evidence": "_transferStandard commits the arbitrary sender debit and recipient credit."
+        },
+        {
+          "file": "unit_002.sol",
+          "line": 919,
+          "evidence": "transferFrom enforces the holder's allowance; burn does not use this path."
+        }
+      ],
+      "reachable_path": [
+        "An unrelated caller invokes burn(victim, amount).",
+        "burn calls _tokenTransfer(victim, bridgeBurnAddress, amount, 0, false), bypassing _transfer and transferFrom.",
+        "_tokenTransfer temporarily removes fees and selects the applicable included/excluded balance-transfer implementation.",
+        "The implementation debits the victim and credits bridgeBurnAddress; fees are restored and the transaction completes without any holder authorization check."
+      ],
+      "preconditions": [
+        "The contract is initialized and its balance accounting permits the selected transfer.",
+        "The victim has sufficient transferable balance for a positive amount.",
+        "The victim differs from bridgeBurnAddress."
+      ],
+      "impact": "An unprivileged caller can forcibly remove tokens from arbitrary holders, including contract-held balances, without approval. Tokens are credited to the configured bridge address rather than necessarily destroyed. The path also bypasses normal transfer blacklist and transaction-limit checks.",
+      "counterevidence_considered": [
+        "SafeMath prevents spending beyond available balances but does not authorize spending them.",
+        "The destination is fixed by the owner, limiting direct attacker-directed receipt but not preventing unauthorized victim debits.",
+        "mint is whitelist-restricted, but that modifier does not apply to burn.",
+        "A public bridge deposit workflow could legitimately accept holder-authorized deposits; no caller binding, allowance, signature, or independent approval is present here.",
+        "Unlike transferFrom, no later allowance check exists that would roll back an unauthorized burn."
+      ],
+      "root_cause": "An unrestricted external operation exposes the internal balance-transfer primitive with a caller-selected source account.",
+      "confidence": "high"
+    }
+  ],
+  "uncertainties": [
+    "Deployment initialization, proxy configuration, current balances, and bridge address settings were not supplied.",
+    "Automatic tier-1 assignment accepts contracts whose factory() call succeeds. The source permits structural router classification; it does not establish a stronger router identity requirement sufficient to confirm a separate authorization flaw.",
+    "External router, migration, and bridge implementations were not supplied. Their independent authorization and business requirements cannot be assessed."
+  ],
+  "coverage_limits": [
+    "Static review of the two supplied source texts only; no tools or execution tests were used.",
+    "Owner-controlled configuration and withdrawals were treated as trusted administrative powers.",
+    "This authorization-focused review does not establish correctness of reflection accounting, economic behavior, or external integrations."
+  ]
+}

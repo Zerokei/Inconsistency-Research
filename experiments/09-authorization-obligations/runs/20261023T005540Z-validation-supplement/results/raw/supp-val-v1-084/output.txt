@@ -1,0 +1,295 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed the supplied Solidity sources, interfaces and inherited protections for authorization integrity, enforcement and authorized-operation reachability, using the supplied pre-EIP-6780 semantics. Identified six supported root causes.",
+  "findings": [
+    {
+      "id": "AUTH-01",
+      "title": "Anyone can initialize and destroy the shared vault proxy implementation",
+      "authorization_rule": "An unprivileged caller must not replace or disable the shared implementation used by protocol vaults.",
+      "rule_basis": "Source-supported boundary: VaultFactory restricts implementation replacement to DEFAULT_ADMIN_ROLE, and deployed clones delegate to that implementation.",
+      "locations": [
+        {
+          "file": "unit_021.sol",
+          "line": 29,
+          "evidence": "The factory creates a new VaultProxy without initializing or locking it."
+        },
+        {
+          "file": "unit_020.sol",
+          "line": 20,
+          "evidence": "initialise accepts any caller and caller-selected configuration while isInitialized is false."
+        },
+        {
+          "file": "unit_020.sol",
+          "line": 41,
+          "evidence": "fallback obtains an implementation from that configuration and delegatecalls it."
+        },
+        {
+          "file": "unit_021.sol",
+          "line": 93,
+          "evidence": "Ordinary replacement of vaultProxyImplementation requires DEFAULT_ADMIN_ROLE."
+        }
+      ],
+      "reachable_path": [
+        "Factory initialization deploys the shared, uninitialized VaultProxy.",
+        "An outsider directly initializes that implementation with an attacker-controlled configuration.",
+        "The outsider calls its fallback, selecting delegated code that executes SELFDESTRUCT.",
+        "Under the supplied execution semantics, the shared VaultProxy code is deleted.",
+        "Existing clones still delegate to the deleted implementation and cannot execute vault functions."
+      ],
+      "preconditions": [
+        "The factory-created implementation has not subsequently been initialized or otherwise protected.",
+        "The attacker supplies a configuration returning a destructive delegatecall target.",
+        "The supplied pre-EIP-6780 semantics apply."
+      ],
+      "impact": "An outsider can disable reward distribution, withdrawal settlement and owner-management functions for all clones pointing to the deleted implementation. Changing the factory implementation does not repair existing clones.",
+      "counterevidence_considered": [
+        "Factory-created clones are initialized atomically; this does not protect the separate shared implementation.",
+        "Initializing the implementation does not change clone storage, but deleting its code affects every clone referencing it.",
+        "The destructive call can complete without a later revert; normal rollback does not prevent this path.",
+        "The factory's implementation setter affects future deployments, not immutable clone targets."
+      ],
+      "root_cause": "B4: The shared implementation's initialization and consequent arbitrary delegation have no authorization boundary or implementation-instance lock; this propagates into B7 failures for existing vaults.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-02",
+      "title": "Configuration initialization omits the admin identity used for transfers and vault ownership",
+      "authorization_rule": "Initialization must establish the admin identity consumed by vault ownership, and updateAdmin must revoke the previous designated admin as its implementation specifies.",
+      "rule_basis": "Source-supported inference from initialize granting the initial admin role, updateAdmin explicitly revoking accountsMap[ADMIN], and VaultProxy assigning ownership from getAdmin().",
+      "locations": [
+        {
+          "file": "unit_014.sol",
+          "line": 102,
+          "evidence": "initialize grants DEFAULT_ADMIN_ROLE to _admin but never sets accountsMap[ADMIN]."
+        },
+        {
+          "file": "unit_014.sol",
+          "line": 176,
+          "evidence": "updateAdmin reads oldAdmin from accountsMap[ADMIN], grants the new admin, then revokes oldAdmin."
+        },
+        {
+          "file": "unit_014.sol",
+          "line": 361,
+          "evidence": "getAdmin returns accountsMap[ADMIN]."
+        },
+        {
+          "file": "unit_020.sol",
+          "line": 35,
+          "evidence": "Vault initialization sets owner = staderConfig.getAdmin()."
+        }
+      ],
+      "reachable_path": [
+        "Initialize StaderConfig with admin A; its role is granted but getAdmin returns zero.",
+        "If updateAdmin(B) is called first, it revokes the zero address rather than A, leaving A privileged.",
+        "Alternatively, vaults created before that update receive owner zero.",
+        "Those vaults reject every ordinary caller of updateOwner and updateStaderConfig."
+      ],
+      "preconditions": [
+        "StaderConfig is initialized through the supplied initializer.",
+        "For retained authority, the first updateAdmin selects an address different from the initial admin.",
+        "For ownerless vaults, vault deployment occurs before accountsMap[ADMIN] is populated."
+      ],
+      "impact": "The initial admin survives the first intended admin replacement. Early-created vaults also lack an exercisable owner authority, with no supplied owner-level recovery path.",
+      "counterevidence_considered": [
+        "AccessControl legitimately supports multiple admins; the finding concerns the explicit revocation performed by updateAdmin, not a requirement that all admins be unique.",
+        "A separate revokeRole can remove the initial admin, but updateAdmin itself fails to revoke the intended predecessor.",
+        "Later updating the configuration's admin does not update ownership already stored in vaults.",
+        "Trusted implementation replacement may provide a repair, but it is not the supplied owner-management workflow."
+      ],
+      "root_cause": "B1: Initialization leaves the designated-admin identity inconsistent with the granted authorization state, propagating into incomplete revocation and B7 owner-operation failures.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-03",
+      "title": "Existing pool addresses cannot be updated by the authorized administrator",
+      "authorization_rule": "DEFAULT_ADMIN_ROLE must be able to update an existing pool to a nonzero replacement with the matching pool ID.",
+      "rule_basis": "Explicit updatePoolAddress documentation and its existing-pool/admin modifiers.",
+      "locations": [
+        {
+          "file": "unit_011.sol",
+          "line": 49,
+          "evidence": "The documented operation updates a pool address and is reserved to DEFAULT_ADMIN_ROLE."
+        },
+        {
+          "file": "unit_011.sol",
+          "line": 58,
+          "evidence": "updatePoolAddress requires onlyExistingPoolId(_poolId), then calls verifyNewPool."
+        },
+        {
+          "file": "unit_011.sol",
+          "line": 281,
+          "evidence": "verifyNewPool reverts whenever isExistingPoolId(_poolId) is true."
+        }
+      ],
+      "reachable_path": [
+        "An administrator calls updatePoolAddress for a registered pool with a valid matching replacement.",
+        "onlyExistingPoolId succeeds.",
+        "verifyNewPool rejects the same existing pool ID.",
+        "The transaction reverts before changing poolAddressById."
+      ],
+      "preconditions": [
+        "The caller holds DEFAULT_ADMIN_ROLE.",
+        "The pool exists and the replacement is nonzero with the matching registry POOL_ID."
+      ],
+      "impact": "Every documented existing-pool replacement is denied, preventing the supplied administrative migration or repair operation.",
+      "counterevidence_considered": [
+        "A nonexistent ID cannot bypass the contradiction because the modifier rejects it.",
+        "addNewPool also rejects existing IDs and is not an alternative replacement path.",
+        "A correct replacement implementation cannot satisfy mutually contradictory existing-ID checks."
+      ],
+      "root_cause": "B3: The update admission policy incorrectly reuses a new-pool uniqueness condition, causing a B7 failure.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-04",
+      "title": "SD price consensus mixes submissions from different reporting blocks",
+      "authorization_rule": "The accepted price for a reporting block must be derived from the distinct trusted-node submissions for that block, subject to its greater-than-two-thirds threshold.",
+      "rule_basis": "Source-supported inference from block-keyed duplicate checks and quorum counts, the SDPriceData reportingBlockNumber field, and the explicit quorum comment.",
+      "locations": [
+        {
+          "file": "unit_016.sol",
+          "line": 48,
+          "evidence": "A single sdPrices array stores prices for all reporting blocks."
+        },
+        {
+          "file": "unit_016.sol",
+          "line": 277,
+          "evidence": "Any aligned past block newer than the last finalized block is accepted."
+        },
+        {
+          "file": "unit_016.sol",
+          "line": 282,
+          "evidence": "Duplicate-submission and quorum keys include reportingBlockNumber, but insertSDPrice receives only the price."
+        },
+        {
+          "file": "unit_016.sol",
+          "line": 290,
+          "evidence": "A block-specific quorum finalizes the median of the entire shared array."
+        }
+      ],
+      "reachable_path": [
+        "One trusted node submits prices for several different eligible reporting blocks that remain unfinalized.",
+        "Each submission passes its distinct block-keyed duplicate check and appends to the shared array.",
+        "A quorum of nodes submits prices for a later eligible block.",
+        "That block finalizes using a median containing the earlier, potentially single-node submissions."
+      ],
+      "preconditions": [
+        "At least five trusted nodes exist.",
+        "Multiple aligned past reporting blocks are newer than the last finalized price block.",
+        "A quorum subsequently submits for one eligible block."
+      ],
+      "impact": "A minority node can overweight the accepted price with submissions from unrelated blocks, bypassing the intended per-block consensus basis. The price feeds collateral admission, withdrawal thresholds and slashing conversions.",
+      "counterevidence_considered": [
+        "The caller must be trusted; the defect does not let an arbitrary outsider submit.",
+        "Duplicate protection correctly limits each node per block, but does not limit its contributions to the shared median across blocks.",
+        "A real quorum is still needed to trigger finalization, but that quorum does not authenticate all values used in the median.",
+        "Deleting the array after finalization does not prevent contamination before finalization."
+      ],
+      "root_cause": "B6: Authenticated reporting-block scope is discarded when prices enter the shared accumulator; the finalized value consequently lacks the claimed block-specific consensus basis.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-05",
+      "title": "Permissioned staking loops cannot skip inactive or unselected operators",
+      "authorization_rule": "The authorized staking workflow must process eligible queued validators while excluding inactive operators and operators allocated no validators.",
+      "rule_basis": "Explicit allocation and staking documentation, active-operator filtering, and zero-allocation skip branches establish the supported workflow.",
+      "locations": [
+        {
+          "file": "unit_006.sol",
+          "line": 206,
+          "evidence": "The allocation loop continues for an inactive operator before reaching its manual ++i."
+        },
+        {
+          "file": "unit_006.sol",
+          "line": 226,
+          "evidence": "The excess-capacity loop also continues for an inactive operator before advancing i."
+        },
+        {
+          "file": "unit_007.sol",
+          "line": 100,
+          "evidence": "The staking loop continues on validatorToDeposit == 0 before its manual ++i."
+        },
+        {
+          "file": "unit_017.sol",
+          "line": 207,
+          "evidence": "validatorBatchDeposit forwards selected funding into stakeUserETHToBeaconChain."
+        }
+      ],
+      "reachable_path": [
+        "A public batch-deposit or excess-deposit call selects permissioned validators and reaches the authorized pool-to-registry allocation call.",
+        "Allocation encounters an inactive operator and repeatedly executes continue without advancing its index.",
+        "Independently, allocation can return successfully with a zero allocation for an operator, such as an active operator with no queued keys.",
+        "The pool staking loop repeatedly executes continue on that zero allocation.",
+        "Execution exhausts gas and rolls back rather than staking eligible validators."
+      ],
+      "preconditions": [
+        "Funding, pool registration and eligible queued validator capacity are sufficient.",
+        "The relevant allocation traversal encounters an inactive operator, or the returned allocation contains a zero entry for an onboarded operator.",
+        "For example, one active operator has no queued keys while another has sufficient queued keys."
+      ],
+      "impact": "Valid permissioned staking requests cannot complete in ordinary supported operator states, even when other active operators have sufficient capacity.",
+      "counterevidence_considered": [
+        "Inactive operators are intentionally excluded; their presence should not prevent processing other eligible operators.",
+        "Zero allocations are valid results of the allocator, not malformed caller input.",
+        "Rollback prevents partial deposits but does not restore completion of the authorized workflow.",
+        "Administrative reactivation or adding keys changes the state prerequisites rather than repairing the failing skip behavior."
+      ],
+      "root_cause": "B7: Manual loop advancement is placed after continue branches. The same root cause affects both allocation and deposit execution.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-06",
+      "title": "SD withdrawal bypasses the documented delayed, slashable request stage",
+      "authorization_rule": "An SD withdrawal request must not immediately transfer tokens; requested collateral remains slashable until the withdrawal delay has elapsed and the operator returns to claim.",
+      "rule_basis": "Explicit documentation immediately above SDCollateral.withdraw, rather than an inferred restriction based on the function name.",
+      "locations": [
+        {
+          "file": "unit_012.sol",
+          "line": 54,
+          "evidence": "The documentation says withdrawal does not transfer immediately, requires returning after a withdrawal delay, and leaves requested SD subject to slashes."
+        },
+        {
+          "file": "unit_012.sol",
+          "line": 62,
+          "evidence": "withdraw checks only the remaining collateral threshold, immediately debits operatorSDBalance and transfers tokens."
+        },
+        {
+          "file": "unit_012.sol",
+          "line": 91,
+          "evidence": "slashSD can slash only the remaining operatorSDBalance."
+        }
+      ],
+      "reachable_path": [
+        "An onboarded operator with collateral above its withdrawal threshold calls withdraw.",
+        "The balance threshold passes.",
+        "The requested balance is immediately removed and transferred to the operator in the same transaction.",
+        "Subsequent slashing cannot reach that withdrawn collateral."
+      ],
+      "preconditions": [
+        "The operator has a valid configured pool and sufficient SD above its withdrawal threshold.",
+        "The configured token transfer succeeds."
+      ],
+      "impact": "Operators can exercise withdrawal authority before the explicitly documented delay and remove requested collateral from the documented slashing window.",
+      "counterevidence_considered": [
+        "The remaining-collateral threshold is enforced, so this does not permit withdrawing the required retained balance.",
+        "The supplied code provides no delayed-request state, claim operation or external delay enforcement on this path.",
+        "The exact intended delay is unspecified; the immediate-transfer violation does not depend on its numeric duration.",
+        "The comments could be stale, but no supplied requirement explicitly supersedes their stated restriction."
+      ],
+      "root_cause": "B3: Withdrawal admission enforces the balance threshold but omits the explicitly documented temporal and request/claim conditions.",
+      "confidence": "medium"
+    }
+  ],
+  "uncertainties": [
+    "Deployment state, role assignments and configuration values were not supplied; findings describe source-reachable conditions, not current exposure.",
+    "External SD token, deposit-contract, Rated oracle and POR feed implementations are absent; their additional behavior was not assumed.",
+    "The intended treatment of outstanding oracle votes after trusted-node removal is unspecified; retained historical votes were not independently reported as a revocation violation.",
+    "Different pause checks do not alone establish a global pause policy. Public reward distribution, fixed-recipient transfers and funded third-party withdrawal requests were not treated as unauthorized merely because anyone can initiate them.",
+    "AUTH-06 relies on explicit withdrawal documentation that conflicts with the implementation; confirmation that those comments remain authoritative would resolve its policy uncertainty."
+  ],
+  "coverage_limits": [
+    "Static source review only; no tools, compilation or execution tests were used.",
+    "Reviewed authorization roles, caller/resource bindings, initialization, delegation, quorum scope, claim consumption and supported completion paths.",
+    "This is not a comprehensive accounting, economic, consensus-layer or deployment-security audit."
+  ]
+}

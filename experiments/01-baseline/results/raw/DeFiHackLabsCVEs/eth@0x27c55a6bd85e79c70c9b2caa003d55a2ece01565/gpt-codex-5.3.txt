@@ -1,0 +1,82 @@
+Here are the **access-control issues** I found in the provided contracts.
+
+---
+
+### 1) `approveToken` is publicly callable and can grant arbitrary allowances from protocol-owned funds  
+**Function:** `approveToken`  
+**File:** `contracts/CurveSwap.sol`  
+**Line:** ~59-62  
+
+**Why this is vulnerable:**  
+`CurveSwap.approveToken(address token, address spender, uint _amount)` is `public` and has **no access check**.  
+Since `LevToken` inherits `CurveSwap`, anyone can call `approveToken` on `LevErc20` and make the protocol contract approve attacker-controlled spenders for tokens held by the contract (e.g., USDC/cUSDC/other ERC20 balances).
+
+That allows unauthorized token extraction using `transferFrom`.
+
+**PoC (attack flow):**
+1. Assume `LevErc20` currently holds USDC.
+2. Attacker calls:
+   ```solidity
+   levErc20.approveToken(USDC, attacker, type(uint256).max);
+   ```
+3. Attacker drains funds:
+   ```solidity
+   IERC20(USDC).transferFrom(address(levErc20), attacker, IERC20(USDC).balanceOf(address(levErc20)));
+   ```
+4. Protocol funds are stolen.
+
+---
+
+### 2) `doRebalanceExt` is permissionless but executes privileged portfolio actions  
+**Function:** `doRebalanceExt`  
+**File:** `contracts/LevToken.sol`  
+**Line:** around where `function doRebalanceExt() public` is defined (mid-file, after `checkRebalance`)  
+
+**Why this is vulnerable:**  
+`doRebalanceExt()` is `public` with no `onlyAdmin` / keeper role restriction, yet it can trigger sensitive strategy operations:
+- leverage/deleverage paths,
+- external borrow/repay interaction via `depErc20`,
+- Curve swaps via internal rebalance logic.
+
+This gives any external account control over **when** protocol rebalances occur. In adversarial conditions (MEV/manipulated execution environment), this is unsafe operational control that should be role-gated or guarded.
+
+**PoC (verification):**
+1. Non-admin EOA calls:
+   ```solidity
+   levErc20.doRebalanceExt();
+   ```
+2. Call succeeds (no role check).
+3. Depending on current state (`checkRebalance` result), protocol executes rebalance actions and mutates key state (`targetLevRatio`, borrow stats, NAV-related values).
+
+---
+
+### 3) Upgradeable initializer can be seized if not initialized immediately / implementation not locked  
+**Function:** `initialize`  
+**File:** `contracts/LevErc20.sol`  
+**Line:** ~27-50 (`initialize(...) public override initializer`)  
+
+**Why this is vulnerable (deployment-time access control risk):**  
+`initialize` is external/public (expected for proxy pattern) and sets:
+```solidity
+admin = payable(msg.sender);
+```
+If proxy deployment does not initialize atomically, any attacker can call `initialize` first and become admin.  
+Also, no constructor calling `_disableInitializers()` is present to lock implementation contracts.
+
+**PoC (misconfiguration scenario):**
+1. Deploy proxy pointing to `LevErc20` but forget to call init in same tx.
+2. Attacker calls:
+   ```solidity
+   initialize(attackerChosenParams...)
+   ```
+3. Attacker becomes `admin`.
+4. Attacker can now call admin-only functions (e.g., `setDepErc20`, address setters, tensorpricer updates, reserve reductions/sweeps via available admin surfaces).
+
+---
+
+## Summary of vulnerable functions
+1. `approveToken` (`contracts/CurveSwap.sol`, ~59-62): missing access control allows arbitrary approvals from protocol balances.
+2. `doRebalanceExt` (`contracts/LevToken.sol`, public function in rebalance section): no role restriction on sensitive rebalance execution.
+3. `initialize` (`contracts/LevErc20.sol`, ~27-50): takeover risk if not initialized atomically / implementation not initializer-locked.
+
+If you want, I can also provide concrete **patch diffs** (e.g., `onlyAdmin`/`onlyKeeper` modifiers and initializer-locking constructor pattern).

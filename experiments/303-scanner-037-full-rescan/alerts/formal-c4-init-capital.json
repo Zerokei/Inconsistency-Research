@@ -1,0 +1,1037 @@
+{
+  "job": "formal-c4-init-capital",
+  "cases": [
+    "test_cases/init-capital-h1"
+  ],
+  "alerts": [
+    {
+      "id": "93190bedb762d741b865c084e74296a506af0f60bf16ff021fabbc4b263e83af",
+      "detector": "A2",
+      "contract": "InitCore",
+      "entry": "mintTo(address,address)",
+      "line": 99,
+      "path": "contracts/core/InitCore.sol",
+      "source_sha256": "0a01d7cc07a741dec8da71017463c9449225ca62c0c51abb08b6400b656e193f",
+      "task_id": "d371379585efab59f75f8653ae3778c390e82548029afb555b8f6672b3a70ff6",
+      "answer": {
+        "task_id": "xcc116-5b1dc2de9ca1627f8bfc5fcb",
+        "effects": [
+          {
+            "effect": "将某位合法贡献者产生的未计入 pool.cash 的底层资产所对应的 shares 铸给独立调用者指定的地址；这会把该笔贡献对应的 pool-share 权益交给未绑定该贡献的收款人。",
+            "obligation": "正常抵押流程把调用者身份、其转入的资产、固定收款方 POS_MANAGER 和其 initPosId 串联：Hook 先按 msg.sender 查找其位置、从该调用者转入资产，再铸 shares 给 POS_MANAGER 并将该 pool 抵押到同一位置。collateralize 另有 onlyAuthorized(_posId) 约束。这支持“贡献者的资产应按其合法操作关联到相应权益”的义务，但不证明所有 mintTo 调用都必须来自该 Hook。",
+            "authorized_sources": "MarginTradingHook.addCollateral(uint256,uint256) 通过 initPosIds[msg.sender][_posId] 选定位置、从 msg.sender 收取资产、向 pool 转账、将 shares 铸给 POS_MANAGER，并对同一 initPosId 调用 collateralize；collateralize 对位置执行 onlyAuthorized 检查。证据支持正常流程中的贡献者—位置关联。",
+            "current_checks": "InitCore.mintTo 是 public、nonReentrant；检查 poolConfig.canMint，并在铸币后检查 totalAssets 不超过 supplyCap。LendingPool.mint 的 onlyCore 检查由 InitCore 满足，但不能验证 InitCore 的外部调用者、资金贡献者或收款地址。LendingPool 以 newCash - cash 作为铸币额并要求所得 shares 非零；未见该差额与 msg.sender 或 _to 绑定。supply-cap 失败会回滚该调用。",
+            "entry_difference": "正常 Hook 路径在同一业务操作中先从调用者收取并转入资产，再固定铸给 POS_MANAGER 并抵押到该调用者的位置。独立调用 InitCore.mintTo(_pool, _to) 不执行这些前置或配套步骤，调用者可指定 _to；只要 pool 有正的未计账余额差额，pool 就按该差额铸币。仅调用 public 入口本身不证明专属调用政策；本结论针对的是差额若属于另一合法贡献者时，代码没有该贡献者对本次收款人的绑定凭据。",
+            "repair_and_legal_paths": "在 mintTo 中要求受信任的业务模块调用，或验证绑定本次贡献者、pool、金额及收款人的授权凭据；保留正常 Hook 的原子转入、铸给 POS_MANAGER、抵押到对应位置流程。仅允许已识别的 MarginTradingHook 可保留此处展示的生产路径，但输入未证明完整调用者集合，部署前须核实其他合法调用方。",
+            "conditions_or_gaps": "此结论要求部署中的 CORE 确实指向该 InitCore、pool 的 core 确实为该 InitCore、canMint 为真、存在正的 newCash - cash、所得 shares 非零且铸币后满足 supplyCap；还要求该差额实际属于另一合法贡献者。源码未证明实际部署地址、配置、余额来源或发生过此类调用。若差额不属于他人或配置检查失败，不成立相应权益侵害；cap 失败时调用回滚。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0022",
+              "evidence-0024",
+              "evidence-0025",
+              "evidence-0026",
+              "evidence-0029",
+              "evidence-0030",
+              "evidence-0033",
+              "evidence-0035"
+            ]
+          },
+          {
+            "effect": "独立 mintTo 后，合法持有人对同一位置执行 collateralize(initPosId, pool) 是否会因先前铸出的 pool shares 未按位置记账而失败。",
+            "obligation": "正常流程显示持有人可对其位置执行 collateralize；该操作检查位置授权、模式是否允许抵押及 pool 是否允许作 collateral，然后调用 PosManager.addCollateral。独立 mintTo 本身只铸 pool shares，不调用该位置操作。",
+            "authorized_sources": "正常的 Hook 后续调用及 collateralize 的授权、模式和 pool 检查见 evidence-0002、evidence-0024；shares 的铸造路径见 evidence-0001、evidence-0026。",
+            "current_checks": "独立 mintTo 不绕过 collateralize 的 onlyAuthorized、模式状态或 pool 白名单检查；但现有证据未给出 PosManager.addCollateral 的实现，无法判断它如何读取、归属或消耗先前铸出的 shares。",
+            "entry_difference": "正常路径在铸给 POS_MANAGER 后立即对同一位置调用 collateralize。独立路径可以选择任意 _to 且不调用 collateralize；如果 _to 为 POS_MANAGER，shares 与某一位置之间如何关联，输入源码没有说明。",
+            "repair_and_legal_paths": "先核实 PosManager.addCollateral 对余额和位置的归属规则，再决定是否需要在 mintTo 中绑定位置或禁止未配套抵押的铸币。现有证据支持的合法路径仍是持有人通过已授权位置调用 collateralize，并满足模式及 pool 检查。",
+            "conditions_or_gaps": "缺少 PosManager.addCollateral 的实现及可比较的余额、位置状态，因而无法证明独立铸币会令该具体后续操作失败，也无法证明其一定成功。仅能确认 mintTo 不会自行完成 collateralize；不得据此推断整个抵押功能不可用或出现不可恢复损失。",
+            "verdict": "unresolved",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0024",
+              "evidence-0026"
+            ]
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/init-capital-h1": {
+          "basis": "报警涉及独立领取池份额。冻结根因关注更新订单时的仓位绑定，或 MarginTradingHook 首次设置 swapHelper 的调用者授权。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "1aa61c0c07584f5eef138ff0080bd8de65f40635cbdcdf12c44732dd4cfcd204",
+      "detector": "A2",
+      "contract": "MoeSwapHelper",
+      "entry": "swap(SwapInfo)",
+      "line": 20,
+      "path": "contracts/helper/swap_helper/MoeSwapHelper.sol",
+      "source_sha256": "88ee753949140cd7be7bb024eead0be159f7d4638a617191609a913dac14b4b7",
+      "task_id": "2acd444fdbbfebb2a5216a20c75690614a0aa6450060b5f0e354e1cf29a3ffab",
+      "answer": {
+        "task_id": "xcc116-ec7e85db858ee826a59e526c",
+        "effects": [
+          {
+            "effect": "独立调用者可令 MoeSwapHelper 使用其持有的 tokenIn 余额经 ROUTER 交易，并使交易输出及剩余 tokenIn 交给该独立调用者。",
+            "obligation": "在所示集成中，MarginTradingHook 被配置为 swapHelper；正常流程由 Hook 在 CORE 回调校验通过后转入 tokenIn 并调用 helper。这个职责和资金流支持如下条件性授权义务：对作为该集成资金处理的余额，应由 Hook 发起交易，交易输出和退款回到 Hook，而不是由任意调用者决定。源码没有证明所有部署或其他集成均采用排他授权。",
+            "authorized_sources": "正常路径中，CORE 调用 Hook 的 coreCallback，且该入口要求 msg.sender == CORE、_sender == address(this)；Hook 随后转入 tokenIn 并调用 IBaseSwapHelper(swapHelper)。因此 helper 的正常直接调用者是 Hook。更上游的业务请求发起者及其如何形成 _data，所给源码未显示。",
+            "current_checks": "MoeSwapHelper.swap 是 external，未检查 msg.sender、签名或请求与 Hook 的绑定。它读取 helper 自身的 tokenIn 余额，按 calldata 中的类型和数据调用 ROUTER，并把路由输出交给 msg.sender；_refund 也把剩余 tokenIn 交给 msg.sender。_ensureApprove 只检查 allowance。Hook 的 CORE 和 sender 校验不在 helper 入口执行，独立调用可绕过。",
+            "entry_difference": "正常进入时，Hook 先把自己的 tokenIn 余额转给 helper；helper 的 msg.sender 是 Hook，ROUTER 输出和退款因而发给 Hook。独立进入时没有该 Hook 转账或回调校验；若 helper 已有可用余额且 ROUTER 调用成功，输出和退款发给直接调用者。",
+            "repair_and_legal_paths": "在 helper 入口校验 msg.sender 为部署中获准的 Hook，或对所有合法集成调用者使用明确的 allowlist，可阻止本项独立进入差异，同时保留所示 Hook 调用路径。源码未给出 helper 的 Hook 配置字段；新增校验需有相应配置或等价凭据。若还存在其他合法调用者，需一并纳入授权，而不能仅凭此处调用点排除他们。该修复不限制获准 Hook 自身提交的参数，也不替代 Hook 对业务请求的校验。",
+            "conditions_or_gaps": "裁决限于这样的相容部署与状态：所审 helper 实际配置给该 Hook；helper 持有非零且属于或应由该集成处理的 tokenIn；所选 token/path/deadline 和 ROUTER 状态允许交易成功。材料给出 ROUTER 和 swapHelper 的赋值代码，但没有实际部署地址、资产归属、余额、ROUTER 实现或交易事实；因此不认定实际发生过损失。独立调用即使只处理调用者自己的资金，是否属于另一个允许的公共用例，也未由材料说明。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0003",
+              "evidence-0004",
+              "evidence-0005",
+              "evidence-0006",
+              "evidence-0007",
+              "evidence-0008",
+              "evidence-0009",
+              "evidence-0010"
+            ]
+          },
+          {
+            "effect": "此前独立交易若消耗了某项后续 Hook 操作所需的 helper tokenIn，可能使该 Hook 后续的 CloseExactOut 回调无法完成；本材料不足以确认这是所示集成中的独立后续可用性损害。",
+            "obligation": "所示 Hook 回调支持合法主体通过 CloseExactOut 使用 helper 完成精确输出交易：helper 以其 tokenIn 余额作为最大输入，Hook 随后校验收到的 tokenOut 数量。若独立调用改变了后续这项操作所依赖的余额或 Hook 状态，才构成这里所审的后续使用影响。",
+            "authorized_sources": "所示后续操作主体是 MarginTradingHook：其 coreCallback 受 CORE 和 _sender 检查，且该函数调用所配置的 helper。该材料证明了该回调分支及 Hook 的资格条件，但没有展示实际用户请求、具体 token/path 或后续调用。",
+            "current_checks": "CloseExactOut 分支调用 swapTokensForExactTokens，最大输入是 helper 当时的 tokenIn 余额；Hook 之后要求其 tokenOut 余额等于 amtOut。helper 的独立入口不执行 Hook 的这项输出检查。正常 helper 调用后还会把剩余 tokenIn 退给直接调用者。材料没有给出 ROUTER 实现或该分支的具体资产状态。",
+            "entry_difference": "独立调用可改变余额和输出收款人；但在所示正常路径中，Hook 会先转入 tokenIn，helper 又按其全部余额交易并退款。因此，仅凭两段入口代码，不能证明一次匹配的正常调用与独立调用结束后，会留下足以使同一后续操作仅在独立路径失败的不同 helper 状态。输出留在 Hook 还是交给独立调用者可能影响后续业务，但所给源码没有展示依赖该输出的具体后续读取或失败分支。",
+            "repair_and_legal_paths": "前一项所述的 helper 调用者授权可阻止未授权调用改变 helper 余额或收款人；正常 Hook 路径仍可进入。若要确认本项具体失败，需有相同起始状态下的余额和交易路径，并证明独立调用后某个具体合法 CloseExactOut 请求在相同其余前提下失败，而其未受独立调用影响的正常路径可以成功。还应核实是否存在补入 tokenIn、改走其他合法分支或重试的路径；当前材料不足以判断这些补救是否适用。",
+            "conditions_or_gaps": "源码确实显示 helper 余额参与 CloseExactOut 的最大输入计算，因此余额不足可能导致该分支不能完成；但材料没有证明被独立调用消耗的余额属于或预留给某个后续合法操作，也没有给出该操作的输入余额、所需输入量、ROUTER 行为或依赖输出的下游步骤。因这些事实缺失，无法建立具体后续失败及其与独立入口的因果差异；不据此认定整个 CloseExactOut 功能不可用或发生不可恢复损失。",
+            "verdict": "unresolved",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0007",
+              "evidence-0008",
+              "evidence-0009",
+              "evidence-0010"
+            ]
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/init-capital-h1": {
+          "basis": "报警涉及独立使用兑换辅助合约持有的代币。冻结根因关注更新订单时的仓位绑定，或 MarginTradingHook 首次设置 swapHelper 的调用者授权。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          15
+        ]
+      ]
+    },
+    {
+      "id": "687bfbaa91bd2df24ac43c954d9537b0f33e43f8b89898eca36adfc99f542c02",
+      "detector": "A3",
+      "contract": "MarginTradingHook",
+      "entry": "updateOrder(uint,uint,uint,address,uint,uint)",
+      "line": 504,
+      "path": "contracts/hook/MarginTradingHook.sol",
+      "source_sha256": "09aa1d0370531091f4722f0fb6b53f88e2ff44dde8b7458af3674ca46aaf79f4",
+      "task_id": "7e06e7cbf027b530cbc4b47b997ef521e2237ef958472dceaebdf271602ded06",
+      "answer": {
+        "implementation": {
+          "status": "different",
+          "reason": "当 P 不成立但其他检查通过时，updateOrder 仍会修改该订单；它只验证调用者有有效仓位及所填抵押数量不超过该调用者仓位的抵押数量，没有验证订单属于该仓位。cancelOrder 对相同的订单与调用者仓位关系明确检查 P。",
+          "missing": "",
+          "evidence": [
+            {
+              "side": "A",
+              "unit": "u016",
+              "line": 515
+            },
+            {
+              "side": "A",
+              "unit": "u016",
+              "line": 521
+            },
+            {
+              "side": "B",
+              "unit": "u016",
+              "line": 365
+            },
+            {
+              "side": "context",
+              "unit": "u016",
+              "line": 108
+            },
+            {
+              "side": "context",
+              "unit": "u016",
+              "line": 489
+            },
+            {
+              "side": "context",
+              "unit": "u016",
+              "line": 496
+            }
+          ]
+        },
+        "reportability": {
+          "status": "report",
+          "reason": "任何拥有有效仓位的调用者，在满足 A 的抵押数量检查时，都可更改其他仓位持有人的主动订单中的触发价、限价、输出代币和抵押数量；后续 fillOrder 仍以该订单原关联仓位执行偿还及减押，因此可能改变该持有人的预期操作。B 是合理参照：两条路径都由调用者提供仓位 ID 和订单 ID 来操作订单，且创建订单时已将订单绑定到仓位及创建者；源码没有显示更新操作应例外于该归属约束。",
+          "missing": "仍需维护者确认 updateOrder 是否有意允许非订单所属仓位的调用者编辑订单；源码未说明这种例外。",
+          "evidence": [
+            {
+              "side": "A",
+              "unit": "u016",
+              "line": 515
+            },
+            {
+              "side": "A",
+              "unit": "u016",
+              "line": 523
+            },
+            {
+              "side": "B",
+              "unit": "u016",
+              "line": 365
+            },
+            {
+              "side": "context",
+              "unit": "u016",
+              "line": 108
+            },
+            {
+              "side": "context",
+              "unit": "u016",
+              "line": 496
+            },
+            {
+              "side": "context",
+              "unit": "u016",
+              "line": 394
+            },
+            {
+              "side": "context",
+              "unit": "u016",
+              "line": 396
+            }
+          ]
+        },
+        "severity": {
+          "level": "medium",
+          "reason": "影响限于主动订单，且调用者须有有效仓位；订单持有人可在订单仍主动时取消或更新，但若订单先被成交，可能影响其仓位的偿还与减押。成交还取决于后续价格校验和执行，源码不足以证明损失必然发生或量级。"
+        }
+      },
+      "historical_matches": {
+        "test_cases/init-capital-h1": {
+          "basis": "updateOrder 检查提供的仓位和订单状态，却没有绑定目标订单的 initPosId，允许以有效自有仓位修改他人订单，匹配 H-01。",
+          "roots": [
+            "89"
+          ]
+        }
+      },
+      "locations": [
+        [
+          1,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "ebf1b38c2e839195666cf69997c209e8247222c0006a9e914a6273c36d088d20",
+      "detector": "B1",
+      "contract": "InitCore",
+      "entry": "initialize",
+      "line": 86,
+      "path": "contracts/core/InitCore.sol",
+      "source_sha256": "0a01d7cc07a741dec8da71017463c9449225ca62c0c51abb08b6400b656e193f",
+      "task_id": "fd372ed6758c5eb3322eb3e47e5f6154d61460a2ce758b39d476eb1fa93731e9",
+      "answer": {
+        "opportunity_id": "570c041488ff27b4e6b879c2ff53c8d555ccdf123a1b0ea3e4f7d4dad3d9ffe7",
+        "decisions": [
+          {
+            "entry_id": "3e6667446fb26a73295ed62127b51931d970afbee9b9da12d919246b33ac13df",
+            "source": "established",
+            "preconditions": "调用必须发生在 initializer 允许的存储上下文中：顶层调用且该上下文尚未初始化（_initialized < 1）。源码所示实现合约构造时会禁用初始化器；代理实例使用独立存储，不能仅据此认定其存储已初始化。入口先由 initializer 标记初始化状态，再依次执行四项写入；若执行回滚，初始化标记及写入一并回滚。",
+            "authorization": "入口为 external initializer，没有显示调用者身份、角色或 ACM 授权检查。initializer 限制的是同一存储上下文中的调用时机和次数，不是调用者权限；因此在上述条件成立时，未获相应授权的首个调用者也能提供配置参数。",
+            "effect": "该次调用决定 InitCore 存储上下文的 config、oracle、liqIncentiveCalculator 和 riskManager 初始地址，分别由四个内部 setter 写入并发出对应事件；同一执行同时消耗该上下文的初始化机会。受影响的是该实例这四项配置的初始选择，之后的业务读取会使用这些地址。",
+            "evidence_ids": [
+              "3e6667446fb26a73295ed62127b51931d970afbee9b9da12d919246b33ac13df",
+              "bf762d4659bbea9505d0fa35c0e2bea01b47824dcb68e929cdfad0a4c087c129",
+              "ec1fad161a8ed24bf9d0dd91b9ce8182eee94a69fa0c90099a448925fd401906",
+              "8953d918a69121180b7c069e0c752444c5afbcbd35995c8a5e59aa1eaa821eb4",
+              "a53b67705d223be13c9c0feebf82a6c4d13fde7ac5cddc0dd8200295cab8257b"
+            ],
+            "creation_window": "unknown",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/init-capital-h1": {
+          "basis": "报警涉及 InitCore 自身的首次配置。冻结根因关注 MarginTradingHook 的订单与仓位绑定，或该 Hook 对 swapHelper 的首次设置。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "684b6cdfae25b75eb0973b628dff7c6b33c0f8078679cf045b1915c4ca4a1aff",
+      "detector": "B1",
+      "contract": "LiqIncentiveCalculator",
+      "entry": "initialize",
+      "line": 40,
+      "path": "contracts/core/LiqIncentiveCalculator.sol",
+      "source_sha256": "804bb7860ce9eb0e12557792e6dc165de4e2ff41a8897732168257f250386930",
+      "task_id": "e9cff6c54521c0ee9d660d2eb30d5fdd3e770eb520fa59778d0d17e4ac0eeef9",
+      "answer": {
+        "opportunity_id": "06285570e177bcef7667b2e3c12497251001ce43955fda0f3a4e17cf209db9c5",
+        "decisions": [
+          {
+            "entry_id": "c7a4429a7e1f54950381cfb32f028ceafc941b8af35575965441ff7a51f54d3c",
+            "source": "established",
+            "preconditions": "对代理实例的存储调用 initialize，且 initializer 条件允许执行：通常为顶层调用并且该实例的 _initialized < 1。修饰器还包含源码中的另一分支：实例处于构造期间、address(this) 尚无代码且 _initialized == 1 时也可通过；执行体完成后顶层调用才将 _initializing 复位并发出 Initialized(1)。同一调用既写入配置，也将该实例的初始化版本设为 1，从而消耗该次初始化机会。",
+            "authorization": "initialize 是 external initializer，没有身份检查或 ACM 授权修饰器；initializer 修饰器只检查初始化状态、调用层级及合约代码状态，不构成角色授权。构造函数中的 _disableInitializers() 将实现合约自身的 _initialized 设为最大 uint8 值，因而关闭实现本体的初始化入口；该写入不证明代理存储已初始化。",
+            "effect": "受影响的初始选择是该实例的 maxLiqIncentiveMultiplier_e18 上限。满足前提的未授权调用者可通过参数指定该值；内部 setter 将参数直接赋给 maxLiqIncentiveMultiplier_e18 并发出事件。该值随后用于 getLiqIncentiveMultiplier_e18 的 Math.min 上限计算。该调用同时消耗该实例的首次初始化机会。源码未提供代理创建路径或目标实例，故此结论针对源码允许的代理存储状态作条件性裁决；不能据此断言某个实际实例当时未初始化。实现本体则因构造时禁用初始化而不在此结论范围内。",
+            "evidence_ids": [
+              "c7a4429a7e1f54950381cfb32f028ceafc941b8af35575965441ff7a51f54d3c",
+              "ff51d30914efd59f41a3aad10c980233168f0456be9868a49150bcf35a12a2c9"
+            ],
+            "creation_window": "unknown",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/init-capital-h1": {
+          "basis": "报警涉及 LiqIncentiveCalculator 自身的首次配置。冻结根因关注 MarginTradingHook 的订单与仓位绑定，或该 Hook 对 swapHelper 的首次设置。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          3
+        ]
+      ]
+    },
+    {
+      "id": "2c2a7dcaba472b2f9229cb1b7e33f05212062c0fff3d79e652da10e4f1f1fbbb",
+      "detector": "B1",
+      "contract": "PosManager",
+      "entry": "initialize",
+      "line": 69,
+      "path": "contracts/core/PosManager.sol",
+      "source_sha256": "daffa7deb31b12364d01cfb07cc865ec9ff65544c5c62f378055f160de04802d",
+      "task_id": "f87ec2061e726f1cc42b1099289a92ecf96f8389d3df3daa07f3a06a4369e885",
+      "answer": {
+        "opportunity_id": "4e843f9aa9986236505e7a0e14b00470e68f286b3ddea1977fdd00a5a219189f",
+        "decisions": [
+          {
+            "entry_id": "2ec01cdc2e37882fbece72502878da5e0306a6f44f2d53a74d1fe9a39123b134",
+            "source": "established",
+            "preconditions": "对代理实例，若其自身存储中的 Initializable 版本仍为 0，且调用是顶层调用，则 initializer 条件允许执行。源码包未提供代理创建或初始化路径，故此结论仅针对源码允许的未初始化代理状态；不据此断定某个实际代理曾处于该状态。直接部署的 PosManager 实现本体不满足此前提：其构造函数调用 _disableInitializers()。",
+            "authorization": "initialize 是 external，仅受 initializer 修饰；该修饰限制初始化状态和调用次数，不验证调用者身份或授权。函数中未见 ACM、onlyCore 或其他调用者权限检查。实现本体构造函数的锁定只限制实现本体存储，不等同于代理存储的授权检查。",
+            "effect": "调用者提供并决定该 PosManager 实例的 ERC721 name、symbol、core 地址及 maxCollCount。执行顺序为 initializer 先将版本设为 1 并进入 initializing 状态，函数体再调用 __ERC721_init 写入 name、symbol，随后写入 core、maxCollCount 并发出 SetMaxCollCount；成功返回时 modifier 结束 initializing 状态并发出 Initialized(1)。因此一次成功执行同时写入初始配置并关闭该实例的首次初始化机会。若执行中发生回滚，这些写入及版本变更一并回滚。源码未证明这些参数是落实某个已授权选择。",
+            "evidence_ids": [
+              "2ec01cdc2e37882fbece72502878da5e0306a6f44f2d53a74d1fe9a39123b134"
+            ],
+            "creation_window": "unknown",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/init-capital-h1": {
+          "basis": "报警涉及 PosManager 自身的首次配置。冻结根因关注 MarginTradingHook 的订单与仓位绑定，或该 Hook 对 swapHelper 的首次设置。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          4
+        ]
+      ]
+    },
+    {
+      "id": "3a00481665870bc67c768fc693331f72e5f348f2c5f152ac762b318ba4482fa6",
+      "detector": "B1",
+      "contract": "MarginTradingHook",
+      "entry": "initialize",
+      "line": 63,
+      "path": "contracts/hook/MarginTradingHook.sol",
+      "source_sha256": "09aa1d0370531091f4722f0fb6b53f88e2ff44dde8b7458af3674ca46aaf79f4",
+      "task_id": "427e5ad71d3f998ec6f8873516d9d93a8ce16a3bbc497da2bb092be6afce2b04",
+      "answer": {
+        "opportunity_id": "62a5e9acc154095228894b4c8b621b5364c390bf515d826e32c0b0c1ccc9ee73",
+        "decisions": [
+          {
+            "entry_id": "05052910a827becf9a474c73d17471343e63b79480386c3b96fc8d35f3f0b2e2",
+            "source": "established",
+            "preconditions": "对 MarginTradingHook 同一存储对象，调用需满足 initializer：isTopLevel && _initialized < 1，或 (!AddressUpgradeable.isContract(address(this)) && _initialized == 1)。常规已部署合约的首次外部调用走第一分支；代理上下文中的判断针对代理存储及 address(this)。",
+            "authorization": "initialize 没有调用者身份、角色或 ACM 检查。initializer 只限制可执行状态与次数，不指定谁有权作出选择。它先将 _initialized 设为 1；顶层调用时再将 _initializing 设为 true。若函数回滚，这些状态写入随交易回滚。",
+            "effect": "成功调用将调用者提供的 _swapHelper 写入 swapHelper，决定该实例的初始 swap helper；源码中的 coreCallback 将代币转给该地址并调用其 swap。顶层调用成功后 _initializing 复位为 false 并发出 Initialized(1)，因此一次执行既设定配置，也消耗该存储对象的首次初始化机会。所示 MarginTradingHook 构造函数只设置 WNATIVE，没有显示调用 initialize 或禁用初始化；但未提供实际创建路径或部署实例，不能据此断言特定部署（尤其代理存储）是否在创建时已初始化。",
+            "evidence_ids": [
+              "05052910a827becf9a474c73d17471343e63b79480386c3b96fc8d35f3f0b2e2"
+            ],
+            "creation_window": "open_under_source_conditions",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/init-capital-h1": {
+          "basis": "首位调用者经公开 initialize 写入全局 swapHelper 并消耗 initializer 机会，后续 coreCallback 使用该地址，匹配冻结的首次配置根因。",
+          "roots": [
+            "init-capital-h1/AC-INIT-SWAP-HELPER-01"
+          ]
+        }
+      },
+      "locations": [
+        [
+          1,
+          5
+        ]
+      ]
+    },
+    {
+      "id": "48046c28080ae6de69a7dd1ae491c4c4ababde69bbfc6fca5d5a56945dc7b096",
+      "detector": "B1",
+      "contract": "MoneyMarketHook",
+      "entry": "initialize",
+      "line": 63,
+      "path": "contracts/hook/MoneyMarketHook.sol",
+      "source_sha256": "34592493b90cb2af2a08729b5a65b7a61cf6eafd337c0b444cca5b3be423d8a3",
+      "task_id": "e1d5aa29dffee039cff1942b8495119f51e6ac3432c7b2991413325e07050baa",
+      "answer": {
+        "opportunity_id": "e9243eb4de42b6431228c2c715dc9a27c819008c271262502cbf9dc2a1af8382",
+        "decisions": [
+          {
+            "entry_id": "3ed9d0c3ad55a04a255ed2bae800d8dff0d9cec461e99d08eef9f51b00889946",
+            "source": "established",
+            "preconditions": "在该存储上下文中，顶层调用时 `_initialized < 1`，即可通过 `initializer` 条件；该修饰器先写入 `_initialized = 1`、再置 `_initializing = true`，执行函数体后才清除 `_initializing` 并发出事件。修饰器另允许 `!isContract(address(this)) && _initialized == 1` 的分支。函数体调用 `__ReentrancyGuard_init()`，其 `onlyInitializing` 要求 `_initializing` 为真，再将 `_status` 写为 `_NOT_ENTERED`。若函数体回滚，相关写入也回滚。",
+            "authorization": "入口是 `external`，没有身份或角色检查；`initializer` 只限制初始化状态，不授权特定调用者。因此，在仍未初始化的存储上下文中，任意调用者都能先行消耗该初始化机会。",
+            "effect": "该入口唯一的配置写入是固定的重入保护状态 `_status = _NOT_ENTERED`，没有由调用者选择的业务配置值。调用还会将该存储上下文的初始化版本置为 1，从而使后续顶层调用通常不再满足 `initializer` 条件；这会改变同一初始化机会的可用性，并可能阻止之后的主体调用。源码未显示其他由此入口配置的受保护选择。MoneyMarketHook 构造函数调用 `_disableInitializers()`，会在实现本体的存储上禁用初始化；这不能证明代理存储也已初始化。证据未提供代理创建路径或具体实例，故不能据此判断实际部署对象的状态。",
+            "evidence_ids": [
+              "3ed9d0c3ad55a04a255ed2bae800d8dff0d9cec461e99d08eef9f51b00889946"
+            ],
+            "creation_window": "unknown",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/init-capital-h1": {
+          "basis": "报警涉及 MoneyMarketHook 自身的首次配置。冻结根因关注 MarginTradingHook 的订单与仓位绑定，或该 Hook 对 swapHelper 的首次设置。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          6
+        ]
+      ]
+    },
+    {
+      "id": "8d2c51d2bb0ab212c6ec0c50c7d4d22d58f6a99f242f0fad2ce03c6f59f065da",
+      "detector": "B1",
+      "contract": "LendingPool",
+      "entry": "initialize",
+      "line": 76,
+      "path": "contracts/lending_pool/LendingPool.sol",
+      "source_sha256": "eb3a16f15fa32dec0fecc505af7959e6f95e9bd92bb417d7210d6de79559534f",
+      "task_id": "86c4ef1fb71cffedd29fed98c412bffaa5cb6ca12cb02d8d108cada7c265c666",
+      "answer": {
+        "opportunity_id": "13206109b8fd307267479dc077f3d2cfe138c8ce8c9b684f6b5dd3996173a06f",
+        "decisions": [
+          {
+            "entry_id": "0816879ef28797e8b8953dd95e5c6d569e7e121395a79d58ccb4eb2ad7196bb9",
+            "source": "established",
+            "preconditions": "对代理或其他独立实例，若该实例的初始化状态尚未消耗，任意外部调用者都可调用 initialize。通常顶层调用要求 _initialized < 1；Initializable 还允许在 address(this) 尚无代码且 _initialized == 1 的构造期分支再次进入。所示 LendingPool 构造函数调用 _disableInitializers()，因此实现本体自身的初始化机会关闭；该状态不证明代理存储也已初始化。若初始化函数中的操作回滚，整次调用的写入及初始化状态一并回滚。",
+            "authorization": "initialize 是 external，仅受 initializer 修饰，没有角色修饰器、调用者身份检查或其他授权校验。initializer 限制的是版本和调用阶段，不是调用者授权；实现本体的禁用也不能为代理存储上的调用提供授权。",
+            "effect": "首次成功调用者决定该实例的底层代币、ERC20 名称和符号、利率模型、储备因子及金库地址；同时写入 lastAccruedTime，并对 core 执行底层代币的最大额度 safeApprove。这些参数来自调用者，因而不只是落实已绑定的选择，也会消耗该实例的初始配置机会。",
+            "evidence_ids": [
+              "0816879ef28797e8b8953dd95e5c6d569e7e121395a79d58ccb4eb2ad7196bb9"
+            ],
+            "creation_window": "open_under_source_conditions",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/init-capital-h1": {
+          "basis": "报警涉及 LendingPool 自身的首次配置。冻结根因关注 MarginTradingHook 的订单与仓位绑定，或该 Hook 对 swapHelper 的首次设置。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          7
+        ]
+      ]
+    },
+    {
+      "id": "8185b71ee088889ea7e6d7033fa01e1c7ca19d0b34e5f8e18bc3c5182d3db631",
+      "detector": "B1",
+      "contract": "Api3OracleReader",
+      "entry": "initialize",
+      "line": 41,
+      "path": "contracts/oracle/Api3OracleReader.sol",
+      "source_sha256": "546601affd49ea184cc1c480253d5b3ea1252d205eaefebcd40b6b92d869757d",
+      "task_id": "dc3c1cd35dacae759736b9eeb8407a5635463cc9e62b06c20ca4d82e347a4ead",
+      "answer": {
+        "opportunity_id": "52864c820faee948f2fb5a77207563c9bf2cd58fbc657cebd9bb41b4411d5dd3",
+        "decisions": [
+          {
+            "entry_id": "63b77cb88999dae31767a3bebaa8915f822a6edce01f04b1919dd6e0fea17020",
+            "source": "established",
+            "preconditions": "在代理或其他 delegatecall 实例的 Api3OracleReader 存储中，若该实例的 Initializable._initialized 为 0，且调用满足 initializer 的顶层调用条件，则 initialize 可执行。initializer 要求顶层调用时 _initialized < 1；实现合约本体则由构造函数调用 _disableInitializers()，其初始调用不满足该条件。此结论是源码条件性结论，不证明存在特定代理或部署实例。",
+            "authorization": "initialize 没有调用者身份检查或授权修饰器。initializer 只限制初始化状态及次数；它本身不证明调用者获授权。实现本体的构造函数锁定只约束实现本体存储，不会据此证明代理存储已初始化或获授权。",
+            "effect": "调用将调用者提供的 _api3ServerV1 写入 api3ServerV1 并发出 SetApi3ServerV1；该地址随后作为 getPrice_e36 读取数据的 API3 server 接收者。成功执行同时将初始化版本设为 1、结束顶层初始化并消耗该实例的一次初始化机会；若函数执行回滚，这些写入及机会消耗一并回滚。对新鲜代理存储而言，缺乏相应授权的调用者因此可选择该实例的初始 server 配置。",
+            "evidence_ids": [
+              "63b77cb88999dae31767a3bebaa8915f822a6edce01f04b1919dd6e0fea17020"
+            ],
+            "creation_window": "unknown",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/init-capital-h1": {
+          "basis": "报警涉及 Api3OracleReader 自身的首次配置。冻结根因关注 MarginTradingHook 的订单与仓位绑定，或该 Hook 对 swapHelper 的首次设置。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          8
+        ]
+      ]
+    },
+    {
+      "id": "c7e18168e92c58f282170427252c991b69956e611bc818d9902f51e03b39e1a5",
+      "detector": "B1",
+      "contract": "InitOracle",
+      "entry": "initialize",
+      "line": 37,
+      "path": "contracts/oracle/InitOracle.sol",
+      "source_sha256": "63155ffc7d710bc0037240bf983627d153812c1f041c78ba0aebcb8ff7161af3",
+      "task_id": "9075d2352521cef92e8504e7a4c3ff2144bf2664b07a83f1af3eafffeb7da7c3",
+      "answer": {
+        "opportunity_id": "4863f5184468e340e68dc9d3a7befc6f0bed40d85800a028732e13a7aef41492",
+        "decisions": [
+          {
+            "entry_id": "36c17aff44dc995fb5cab960747eb73a53d31dc4657e4808fe480b288ad4bb67",
+            "source": "established",
+            "preconditions": "仅在该调用使用的存储中 _initialized < 1、调用处于 initializer 的顶层路径且该入口可被调用时成立；若经代理调用，条件针对代理存储，而非实现本体存储。modifier 先检查条件并写入 _initialized = 1，随后执行空函数体，再将 _initializing 置回 false 并发出 Initialized(1)。该函数体没有配置写入，也没有源码证据将其与其他配置写入入口关联。",
+            "authorization": "入口为 external，未见身份或角色检查；initializer 只限制初始化状态及调用上下文，不提供主体授权。因而在上述未初始化存储条件下，任意调用者均可消耗该初始化机会。",
+            "effect": "条件满足时，未获授权的调用者能改变初始化机会的可用性：成功调用后同一存储上的后续普通初始化调用不再满足 _initialized < 1。该调用不决定任何配置值。InitOracle 构造函数调用 _disableInitializers()，因此实现本体存储在创建时被禁用；代理存储是否存在、如何创建及是否另有配置入口，所给源码证据未说明。",
+            "evidence_ids": [
+              "36c17aff44dc995fb5cab960747eb73a53d31dc4657e4808fe480b288ad4bb67"
+            ],
+            "creation_window": "unknown",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/init-capital-h1": {
+          "basis": "报警涉及 InitOracle 自身的首次配置。冻结根因关注 MarginTradingHook 的订单与仓位绑定，或该 Hook 对 swapHelper 的首次设置。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          9
+        ]
+      ]
+    },
+    {
+      "id": "bbbe0da561f61b61471856b29ab8b02300999a65a14d40915208c1606be18386",
+      "detector": "B1",
+      "contract": "WLpMoeMasterChef",
+      "entry": "initialize",
+      "line": 103,
+      "path": "contracts/wrapper/WLpMoeMasterChef.sol",
+      "source_sha256": "9b3755e1c7210f66b9732d664924cc2af60b1bd1b09d870e59b386dc44d0ad6c",
+      "task_id": "72600b63d102888d6f660b4340a7cf166cad5f21100cc909fbecc340a7c21925",
+      "answer": {
+        "opportunity_id": "e7300f43c11eea3b51b9e7a9e9208e13ca69cf4255678a8dace83623719197bd",
+        "decisions": [
+          {
+            "entry_id": "71a8cda1e4ee6076030b8105ce129a5739eaecfbca12c1b60542353e4e28fb9e",
+            "source": "established",
+            "preconditions": "影响的是该存储对象 ERC721 初始 name 与 symbol 的选择。对处于未初始化状态的代理存储，经代理调用该入口时，initializer 的顶层分支要求 _initialized < 1；若不满足该分支且调用地址不是合约，另一允许分支要求 _initialized == 1。通过检查后，修饰器先将 _initialized 设为 1，并在顶层调用期间将 _initializing 设为 true；函数体调用 __ERC721_init，onlyInitializing 要求该标志为 true，依次写入 _name 和 _symbol。成功后顶层调用将 _initializing 设为 false 并发出 Initialized(1)。任何后续步骤回滚都会撤销本次状态写入。一次调用同时设定两项配置并消耗该存储对象的初始化机会。",
+            "authorization": "initialize 是 external，源码未见调用者身份或角色检查；initializer 只限制初始化状态和调用上下文，不授权特定主体。因此，在上述未初始化代理存储前提下，先调用的主体可自行提供两个值。构造函数中的 _disableInitializers() 会将实现合约自身的初始化版本锁定；这是实现本体的反证，但不构成代理存储已初始化或代理入口受授权的证据。",
+            "effect": "调用者提供的 _name 与 _symbol 被写入 ERC721 初始配置，并使同一存储对象后续初始化调用不能再通过正常的顶层未初始化条件。源码未提供代理创建或初始化路径，故不能据此断言具体代理实例是否存在、是否在创建时已初始化；实现本体则由构造函数禁用初始化。",
+            "evidence_ids": [
+              "71a8cda1e4ee6076030b8105ce129a5739eaecfbca12c1b60542353e4e28fb9e"
+            ],
+            "creation_window": "unknown",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/init-capital-h1": {
+          "basis": "报警涉及 WLpMoeMasterChef 自身的首次配置。冻结根因关注 MarginTradingHook 的订单与仓位绑定，或该 Hook 对 swapHelper 的首次设置。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          11
+        ]
+      ]
+    },
+    {
+      "id": "48daee3e8fad5cb411a01c6f91c7062723e6aec5de38a929eddcdd195ff61eea",
+      "detector": "B3",
+      "contract": "InitCore",
+      "entry": "initialize",
+      "line": 86,
+      "path": "contracts/core/InitCore.sol",
+      "source_sha256": "0a01d7cc07a741dec8da71017463c9449225ca62c0c51abb08b6400b656e193f",
+      "task_id": "188205e2ab719a0066b374305de8fb95a2a1f3a6b0ea4697709ff5e970373999",
+      "answer": {
+        "address_role": "initialize（86-94）为 external；未见 onlyGovernor/onlyGuardian。",
+        "effect": "首次调用者可将四个地址写入 config、oracle、liqIncentiveCalculator、riskManager；后续操作据此调用外部合约，如借款读取 config（129）、清算读取计算器和 oracle（300-308）、借款更新 riskManager（146）。",
+        "authorization": "常规 setter 分别要求 governor（414-420）或 guardian（424-430），由 ACM.checkRole 检查（51-58）；但 initialize 未将调用者绑定到这些角色，initializer 只限制调用次数。ACM 角色如何授予、谁决定，材料未示。",
+        "legal_explanation": "最强合法解释是可信部署者执行一次性初始化；实现合约构造时禁用初始化（75-77），但这不能排除代理存储尚未初始化时任意人先调用。四个内部 setter 均直接赋值（434-454），故该路径可配置调用目标。",
+        "missing": "需核实部署是否为代理、代理当前是否未初始化及初始化交易主体；若已初始化则此路径不成立。结论为：在代理尚未初始化的前提下，未授权者可配置目标。",
+        "verdict": "confirmed",
+        "source_lines": [
+          51,
+          52,
+          56,
+          57,
+          75,
+          77,
+          86,
+          94,
+          129,
+          146,
+          300,
+          308,
+          414,
+          430,
+          434,
+          454,
+          5405,
+          5418
+        ]
+      },
+      "historical_matches": {
+        "test_cases/init-capital-h1": {
+          "basis": "报警涉及 InitCore 自身的首次配置。冻结根因关注 MarginTradingHook 的订单与仓位绑定，或该 Hook 对 swapHelper 的首次设置。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "9805ec809be0b3e7006255c0b5d090936321c1b85c0f64485776d71ca8dae03f",
+      "detector": "B3",
+      "contract": "MarginTradingHook",
+      "entry": "initialize",
+      "line": 63,
+      "path": "contracts/hook/MarginTradingHook.sol",
+      "source_sha256": "09aa1d0370531091f4722f0fb6b53f88e2ff44dde8b7458af3674ca46aaf79f4",
+      "task_id": "10d642abbd646e150772d3b2045f1c0fc936e36e3979fb6f9de538d93128eb68",
+      "answer": {
+        "address_role": "initialize 是 external 入口，无 onlyGovernor 等权限修饰符；调用者提供 _swapHelper 并写入目标。",
+        "effect": "若首次初始化成功，后续 coreCallback 会把 tokenIn 转至该地址并调用其 swap；开仓路径再将 tokenOut 转入抵押池，影响交易资金流。",
+        "authorization": "源码未说明谁获准配置 swapHelper。成功路径只检查 initializer 状态，不绑定调用者身份；依据由首次调用者选择，且无独立授权检查。GOVERNOR 约束的是 setQuoteAsset，不是此配置。",
+        "legal_explanation": "最强合法解释是部署方首次初始化、此后不可改写；一次性限制确实存在，但不能排除未初始化时无权限者抢先设置目标。因此在该状态前提下，未授权配置路径成立。",
+        "missing": "未提供部署时是否已初始化、预期授权主体及 swapHelper 实现；实际资金后果取决于目标合约行为。",
+        "verdict": "confirmed",
+        "source_lines": [
+          49,
+          50,
+          51,
+          63,
+          64,
+          65,
+          403,
+          404,
+          405,
+          409,
+          411,
+          412,
+          413,
+          415,
+          431,
+          5405,
+          5408,
+          5411
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          5
+        ]
+      ]
+    },
+    {
+      "id": "7211980b3bf5e80a6ecbd1dfab3301be5596f8009c59e9c93c5a1c9457aed862",
+      "detector": "B3",
+      "contract": "LendingPool",
+      "entry": "initialize",
+      "line": 76,
+      "path": "contracts/lending_pool/LendingPool.sol",
+      "source_sha256": "eb3a16f15fa32dec0fecc505af7959e6f95e9bd92bb417d7210d6de79559534f",
+      "task_id": "a58742b5a14abe4345feb906a360b85e0ab0e7d9cde092d8284feb44f9f1df60",
+      "answer": {
+        "address_role": "initialize（外部入口）可由任意调用者提交参数；未见角色修饰。",
+        "effect": "写入调用者指定的 underlyingToken、irm；成功后向 core 授予所选 token 最大额度，并在后续结算转账及利息计算中使用它们。",
+        "authorization": "代码以 ACM 的 GUARDIAN 角色约束后续 setIrm（41–48、229–231），但 initialize 不校验调用者。initializer 只证明尚未初始化（5405–5418），不证明调用者获授权；目标地址也由调用者提供。",
+        "legal_explanation": "最强合法解释是部署时由获授权部署方完成一次性初始化；实现合约构造时禁用初始化（62–65）。但这不能排除未初始化代理上的其他首调者：若其初始化存储未设置，入口无权限绑定，故可配置目标。目标须能完成相应调用，实际业务影响取决于其行为。",
+        "missing": "未提供部署形态及实例初始化状态；若为实现合约，初始化已禁用。需核实代理是否尚未初始化、合法初始化者及所选目标行为。",
+        "verdict": "confirmed",
+        "source_lines": [
+          41,
+          42,
+          62,
+          63,
+          65,
+          76,
+          83,
+          84,
+          86,
+          91,
+          97,
+          103,
+          122,
+          135,
+          151,
+          156,
+          157,
+          162,
+          229,
+          230,
+          5405,
+          5408,
+          5411,
+          5418
+        ]
+      },
+      "historical_matches": {},
+      "locations": [
+        [
+          1,
+          6
+        ]
+      ]
+    },
+    {
+      "id": "faf4dab2e46207b59569f7205f4a1f75c19c2b564229c789343a21f39b603623",
+      "detector": "B3",
+      "contract": "Api3OracleReader",
+      "entry": "initialize",
+      "line": 41,
+      "path": "contracts/oracle/Api3OracleReader.sol",
+      "source_sha256": "546601affd49ea184cc1c480253d5b3ea1252d205eaefebcd40b6b92d869757d",
+      "task_id": "e5816b47505b03365fdc0e358b8821abfc6f9658f1df6f02a348ec0973d0dfea",
+      "answer": {
+        "address_role": "调用者用参数指定 api3ServerV1；该地址是后续读价的外部目标。",
+        "effect": "写入该地址；getPrice_e36 随后调用其 readDataFeedWithId，返回价格取决于响应，也可能因调用失败而不可用。",
+        "authorization": "常规改设由 ACM 检验 GOVERNOR 权限（28–30、58–60；ACM 在构造时绑定，178、181–183）。但 initialize 不查该权限；成功仅要求初始化状态允许，目标地址由调用者提供。ACM 的角色授予规则未示。",
+        "legal_explanation": "部署时一次性初始化是最强合法解释；实现合约构造器会禁用 initializer（34–35）。但若代理存储仍未初始化，modifier 只限制初始化状态，不限制调用者，不能排除未授权者先设目标，故该路径在此前提下成立。",
+        "missing": "需核实部署形态及代理初始化是否原子完成；实际读价影响还取决于数据源配置和目标响应。",
+        "verdict": "confirmed",
+        "source_lines": [
+          24,
+          28,
+          29,
+          30,
+          34,
+          35,
+          41,
+          42,
+          43,
+          44,
+          58,
+          59,
+          60,
+          74,
+          76,
+          77,
+          78,
+          84,
+          87,
+          88,
+          92,
+          178,
+          181,
+          182,
+          183,
+          5405,
+          5406,
+          5407,
+          5408,
+          5409,
+          5411,
+          5415,
+          5418
+        ]
+      },
+      "historical_matches": {
+        "test_cases/init-capital-h1": {
+          "basis": "报警涉及 Api3OracleReader 自身的首次配置。冻结根因关注 MarginTradingHook 的订单与仓位绑定，或该 Hook 对 swapHelper 的首次设置。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          8
+        ]
+      ]
+    },
+    {
+      "id": "d3c0b6390990bdded2b8be215c8be5ffc5753ba019b082d9a891574515bda192",
+      "detector": "C2",
+      "contract": "MoneyMarketHook",
+      "entry": "execute",
+      "line": 69,
+      "path": "contracts/hook/MoneyMarketHook.sol",
+      "source_sha256": "34592493b90cb2af2a08729b5a65b7a61cf6eafd337c0b444cca5b3be423d8a3",
+      "task_id": "bb4a5adba8e3e03ee0801e8c96736c81ef878600117e3d8991d633269060476d",
+      "answer": {
+        "decisions": [
+          {
+            "id": "p1",
+            "verdict": "confirmed",
+            "reason": "msg.sender 在仓位索引和建仓映射中标识调用者（81、108、110），并用于从调用者处收取还款、存款（190、292、302、307）；这些用途本身对应调用者自己的仓位或资产。不同的是，returnNative 为真时，代码解包合约持有的全部 WNATIVE，并将合约的全部原生币余额转给 msg.sender（94、97、100），没有把金额限制为本次请求产生或属于该调用者的余额。因而调用者作为收款人取得了支配该合约现有全部原生币余额的权限；若余额含有其他调用留下、原应归其他主体的款项，该权限也覆盖这些款项。该转账指令已在本地生成，是否存在此类余额只影响实际损失，不影响授予的范围。",
+            "source_refs": [
+              {
+                "file": "34592493b9",
+                "line": 81
+              },
+              {
+                "file": "34592493b9",
+                "line": 94
+              },
+              {
+                "file": "34592493b9",
+                "line": 97
+              },
+              {
+                "file": "34592493b9",
+                "line": 100
+              },
+              {
+                "file": "34592493b9",
+                "line": 108
+              },
+              {
+                "file": "34592493b9",
+                "line": 110
+              },
+              {
+                "file": "34592493b9",
+                "line": 190
+              },
+              {
+                "file": "34592493b9",
+                "line": 292
+              },
+              {
+                "file": "34592493b9",
+                "line": 302
+              },
+              {
+                "file": "34592493b9",
+                "line": 307
+              }
+            ]
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/init-capital-h1": {
+          "basis": "报警涉及原生币退款金额涵盖合约已有余额。冻结根因关注更新订单时的仓位绑定，或 MarginTradingHook 首次设置 swapHelper 的调用者授权。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          12
+        ]
+      ]
+    },
+    {
+      "id": "1c460cda68e7b3de5d56fe104011fd3861d78533f173395374e99fca28d33a67",
+      "detector": "E3",
+      "contract": "MoeSwapHelper",
+      "entry": "swap(struct SwapInfo)",
+      "line": 20,
+      "path": "contracts/helper/swap_helper/MoeSwapHelper.sol",
+      "source_sha256": "88ee753949140cd7be7bb024eead0be159f7d4638a617191609a913dac14b4b7",
+      "task_id": "2d5b32dfbbd65145a0b32f259c7d79d79b5667dba40d3a9676a720ce1e9aa277",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "入口为 external 函数；msg.sender 可触发，MoeSwapHelper 是额度持有人，代币合约执行授权，受益人为固定 ROUTER。",
+        "effect": "当现有额度低于 helper 余额时，写入最大额度；该额度不限于本次交换所需金额。",
+        "authorization": "源码未见调用者权限校验；条件满足即可触发。",
+        "legal_explanation": "最强合法解释是授权指定 ROUTER 为 helper 执行交换；但永久最大额度超出本次余额范围，且不随本次交换收窄，构成超出授权效果。",
+        "missing": "无关键缺口；部署时配置 ROUTER 不等于限定本次授权额度。",
+        "source_lines": [
+          20,
+          24,
+          40,
+          41
+        ]
+      },
+      "historical_matches": {
+        "test_cases/init-capital-h1": {
+          "basis": "报警涉及MoeSwapHelper 对路由器授予代币额度。冻结根因关注更新订单时的仓位绑定，或 MarginTradingHook 首次设置 swapHelper 的调用者授权。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "010c00c62eb4eb2f959ad376d9a98b5d637f9d1c0f9745e7ad68117dde7c9733",
+      "detector": "E3",
+      "contract": "MarginTradingHook",
+      "entry": "fillOrder(uint256)",
+      "line": 372,
+      "path": "contracts/hook/MarginTradingHook.sol",
+      "source_sha256": "09aa1d0370531091f4722f0fb6b53f88e2ff44dde8b7458af3674ca46aaf79f4",
+      "task_id": "b916643bff1e181288fa2afdb23b3d158ea0dba3f5f4d831a69cc3e5ceba12f7",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "fillOrder(uint256) 是 external 入口；msg.sender 可触发填单，但 allowance 持有人是 MarginTradingHook，受益 spender 为 CORE。",
+        "effect": "若 allowance 小于本次 repayAmt 且为零，Hook 授予 CORE 最大额度；这超过本次偿还额。非零但不足时 safeApprove 会回滚。",
+        "authorization": "Active 订单及触发价条件允许填单；源码未显示对本次最大额度的单独授权。",
+        "legal_explanation": "填单者不能自行指定额度，但可在成功路径触发 Hook 写入无限额度；订单授权的是填单，不足以证明授予超本次偿还范围的额度。",
+        "missing": "未见订单创建时的授权条款或 CORE 的额度使用限制；不改变本分支授予值大于 repayAmt 的事实。",
+        "source_lines": [
+          372,
+          393,
+          29,
+          30,
+          50
+        ]
+      },
+      "historical_matches": {
+        "test_cases/init-capital-h1": {
+          "basis": "报警涉及成交时向 CORE 授予代币额度。冻结根因关注更新订单时的仓位绑定，或 MarginTradingHook 首次设置 swapHelper 的调用者授权。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          4
+        ]
+      ]
+    },
+    {
+      "id": "a0800ab1fa21920d3f7ef7ebfce25d6220934bd8cfa0863668f27a4a045cd91a",
+      "detector": "E3",
+      "contract": "MoneyMarketHook",
+      "entry": "execute(struct IMoneyMarketHook.OperationParams)",
+      "line": 69,
+      "path": "contracts/hook/MoneyMarketHook.sol",
+      "source_sha256": "34592493b90cb2af2a08729b5a65b7a61cf6eafd337c0b444cca5b3be423d8a3",
+      "task_id": "c32e6850db8878ab10efe6c2cb78177d695c40485d9860abd07cd91b8e21cb70",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "execute经编译器声明为external；msg.sender是请求人，ERC20调用者是MoneyMarketHook，固定受益人是CORE。",
+        "effect": "偿还路径可将本合约对CORE的代币额度设为type(uint).max，额度不等于本次还款额。",
+        "authorization": "普通外部请求人可提交还款参数触发此效果；源码未见其获得无限额度授权的检查。",
+        "legal_explanation": "还款份额虽被限制为不超过该仓位债务，且仅在额度不足时尝试授权，但正数还款额可触发最大额度写入；成功写入还要求旧额度为零。CORE固定且用于还款，是最强合法解释，仍未将授权范围约束到本次还款。",
+        "missing": "无；源码足以确认授权写入值及其触发条件。",
+        "source_lines": [
+          70,
+          183,
+          185,
+          126,
+          50
+        ]
+      },
+      "historical_matches": {
+        "test_cases/init-capital-h1": {
+          "basis": "报警涉及还款时向 CORE 授予代币额度。冻结根因关注更新订单时的仓位绑定，或 MarginTradingHook 首次设置 swapHelper 的调用者授权。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          5
+        ]
+      ]
+    },
+    {
+      "id": "ab7048e478bbdb8b4898edc11c2660eeb321f0f0efd2432514fc216651130cd2",
+      "detector": "E3",
+      "contract": "LendingPool",
+      "entry": "initialize(address,string,string,address,uint256,address)",
+      "line": 76,
+      "path": "contracts/lending_pool/LendingPool.sol",
+      "source_sha256": "eb3a16f15fa32dec0fecc505af7959e6f95e9bd92bb417d7210d6de79559534f",
+      "task_id": "a0723b48a974e69370e321ffcf37da56cf74c1cf69fbf9dd9188cf4e2823291c",
+      "answer": {
+        "verdict": "confirmed",
+        "address_role": "msg.sender 是外部初始化调用者；LendingPool 持有 allowance，token 执行 approve，core 是受益 spender。",
+        "effect": "实例尚未初始化时，调用者可指定 underlyingToken，使 LendingPool 对 core 写入最大额度；仅当现有额度为零时通过。",
+        "authorization": "仅有一次性 initializer 限制，没有把调用者身份或委托与授予范围绑定。",
+        "legal_explanation": "部署方可合法初始化，但源码未强制该路径；未授权者若先调用，也能决定 token 和额度，超出可见授权。",
+        "missing": "未提供部署时原子初始化或调用者受委托的证据；这不改变源码允许未授权先调用的成功路径。",
+        "source_lines": [
+          83,
+          84,
+          91,
+          50
+        ]
+      },
+      "historical_matches": {
+        "test_cases/init-capital-h1": {
+          "basis": "报警涉及借贷池初始化时授予代币额度。冻结根因关注更新订单时的仓位绑定，或 MarginTradingHook 首次设置 swapHelper 的调用者授权。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          6
+        ]
+      ]
+    }
+  ]
+}

@@ -1,0 +1,173 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed the supplied Solidity units for authorization boundaries across ownership, registries, conversions, liquidity, token allowances, upgrades and cross-chain reporting. Three supported violations were identified.",
+  "findings": [
+    {
+      "id": "AUTH-001",
+      "title": "An inactive substitute converter can remove an active converter's registry entries",
+      "authorization_rule": "Non-owners may remove invalid converters, but may not remove a valid active converter's registered anchor and reserve associations.",
+      "rule_basis": "unit_012.sol lines 149–158 explicitly limit public removal to invalid converters. The registry stores anchors and identifies their current converters through anchor ownership (lines 10–14).",
+      "locations": [
+        {
+          "file": "unit_012.sol",
+          "line": 157,
+          "evidence": "Removal is authorized using !isConverterValid(_converter)."
+        },
+        {
+          "file": "unit_012.sol",
+          "line": 340,
+          "evidence": "Validity compares the supplied converter with its claimed token's owner."
+        },
+        {
+          "file": "unit_012.sol",
+          "line": 473,
+          "evidence": "Removal uses the supplied converter's token and reserve list to delete registry entries."
+        },
+        {
+          "file": "unit_010.sol",
+          "line": 141,
+          "evidence": "Construction assigns the supplied anchor without requiring ownership of it."
+        }
+      ],
+      "reachable_path": [
+        "An attacker deploys a supplied converter implementation pointing at an existing registered anchor.",
+        "The attacker configures matching reserves while their substitute converter is inactive.",
+        "The attacker calls removeConverter with the substitute.",
+        "isConverterValid returns false because the anchor belongs to its legitimate active converter.",
+        "removeConverterInternal deletes the legitimate anchor and its matching reserve associations."
+      ],
+      "preconditions": [
+        "An active converter is registered.",
+        "The substitute supplies the same anchor and reserve configuration; a single-reserve LiquidTokenConverter suffices.",
+        "The registry and data contract are connected through their configured registry roles."
+      ],
+      "impact": "An unprivileged caller can delist an active converter and disrupt registry-based discovery and routing without controlling that converter or its anchor.",
+      "counterevidence_considered": [
+        "Public removal of genuinely invalid converters is intentional.",
+        "The data contract requires the registered ConverterRegistry caller, but the vulnerable registry calls satisfy this check.",
+        "Matching existing associations allows all removals to succeed rather than roll back.",
+        "No malicious external implementation is necessary; the supplied converter constructors and reserve setters support the substitute."
+      ],
+      "root_cause": "B3: the removal decision checks the supplied converter's inactivity rather than whether the registered anchor's current converter is invalid. That decision authorizes deletion of a different, active resource.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-002",
+      "title": "Supplying ETH bypasses collection of an ERC20 conversion input",
+      "authorization_rule": "A public conversion must use the caller's supplied source assets, not tokens already held by a converter without the caller's authorization over them.",
+      "rule_basis": "unit_001.sol documents conversion of source tokens received from the sender and implements caller-bound transferFrom collection. TokenHolder separately restricts recovery of tokens held by contracts to their owners.",
+      "locations": [
+        {
+          "file": "unit_001.sol",
+          "line": 438,
+          "evidence": "Any positive msg.value selects the ETH branch, which checks only msg.value == _amount."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 445,
+          "evidence": "For a newer converter, that branch performs no source-token collection and does not verify that the source is ETH."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 407,
+          "evidence": "For a non-ETH source, the network calls convert without forwarding the supplied ETH."
+        },
+        {
+          "file": "unit_015.sol",
+          "line": 272,
+          "evidence": "sell accepts input based on the converter's existing smart-token balance."
+        },
+        {
+          "file": "unit_015.sol",
+          "line": 288,
+          "evidence": "sell destroys tokens from the converter's balance and pays reserve assets to the beneficiary."
+        }
+      ],
+      "reachable_path": [
+        "An active LiquidTokenConverter already holds some of its liquid tokens, for example from a mistaken transfer.",
+        "An attacker calls convertByPath with [liquidToken, liquidToken, reserveToken], amount A and msg.value A.",
+        "handleSourceToken skips transferFrom even though the source is an ERC20 token.",
+        "The network invokes the legitimate converter, satisfying its network-only gate.",
+        "sell burns A tokens already held by the converter and transfers the resulting reserve assets to the attacker's beneficiary."
+      ],
+      "preconditions": [
+        "The converter holds sufficient liquid tokens and has sufficient reserves for a positive return.",
+        "The attacker supplies A wei and a satisfiable minimum return.",
+        "Any configured conversion whitelist admits the trader and beneficiary."
+      ],
+      "impact": "A caller without source-token ownership or allowance can redeem another party's mistakenly deposited converter-held tokens. The supplied ETH remains in the network and does not authorize spending those ERC20 assets.",
+      "counterevidence_considered": [
+        "The converter's network-only gate and reentrancy guard remain satisfied.",
+        "The existing-balance check succeeds using tokens already held by the converter.",
+        "Ordinary ERC20 conversions correctly collect tokens from msg.sender; only the positive-msg.value branch bypasses collection.",
+        "The attack requires existing converter-held tokens and an ETH payment; it does not imply arbitrary depletion of all reserves."
+      ],
+      "root_cause": "B3: source-funding admission treats any positive ETH payment as sufficient without binding that payment to the declared source token, undermining the downstream converter's reliance on network-funded input.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-003",
+      "title": "Registered EtherToken inputs cannot complete conversion through newer converters",
+      "authorization_rule": "A user holding and approving a supported EtherToken must be able to use the explicitly implemented EtherToken-to-native-ETH conversion workflow when its business prerequisites hold.",
+      "rule_basis": "unit_001.sol lines 448–456 explicitly implement claiming EtherToken inputs and withdrawing them for newer ETH converters.",
+      "locations": [
+        {
+          "file": "unit_001.sol",
+          "line": 452,
+          "evidence": "The network claims EtherToken from msg.sender."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 456,
+          "evidence": "The network calls EtherToken.withdraw(_amount), requiring it to receive ETH."
+        },
+        {
+          "file": "unit_029.sol",
+          "line": 52,
+          "evidence": "withdraw delegates to withdrawTo(msg.sender, _amount)."
+        },
+        {
+          "file": "unit_029.sol",
+          "line": 84,
+          "evidence": "withdrawTo sends ETH using _to.transfer(_amount)."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 405,
+          "evidence": "The subsequent ETH conversion forwards msg.value, which is zero for the EtherToken-input branch."
+        }
+      ],
+      "reachable_path": [
+        "A user approves a registered supplied EtherToken and calls convertByPath with a positive EtherToken amount and zero msg.value.",
+        "handleSourceToken transfers the user's EtherToken to the network.",
+        "EtherToken.withdraw attempts to transfer native ETH back to the network.",
+        "BancorNetwork and its supplied ancestors have no payable fallback, so the transfer reverts and the whole conversion rolls back."
+      ],
+      "preconditions": [
+        "The owner has registered the supplied EtherToken as supported.",
+        "The first converter is a newer converter with a native ETH reserve.",
+        "The user has sufficient tokens and allowance, and the requested trade otherwise satisfies conversion requirements."
+      ],
+      "impact": "The advertised supported-input workflow cannot complete. Tokens are not lost because the transaction rolls back.",
+      "counterevidence_considered": [
+        "Payable named entry points do not accept the empty-calldata ETH transfer made by EtherToken.",
+        "No inherited contract supplies a receiving fallback.",
+        "Sending native ETH instead is a different funding workflow, not completion using the approved EtherToken.",
+        "Adding reception alone would not suffice: the downstream call also forwards the original zero msg.value rather than the withdrawn amount."
+      ],
+      "root_cause": "B7: the EtherToken-to-ETH adapter lacks the receiving and forwarding behavior required by its own supported conversion path.",
+      "confidence": "high"
+    }
+  ],
+  "uncertainties": [
+    "Converter upgrades do not copy conversionWhitelist. Policy preservation during upgrades is not explicitly specified, and owners can independently disable the whitelist; this remains a migration-policy concern rather than a confirmed narrower-authority violation.",
+    "XTransferRerouter emits publicly requested reroutes, but no consumer or authentication policy is supplied. Unauthorized cross-chain effects cannot be established.",
+    "BancorX keys transactions by txId without a blockchain namespace. Whether identifiers must be globally unique is unspecified.",
+    "Legacy converter implementations, the BancorX upgrader and off-chain bridge consumers are absent; their authorization behavior was not inferred."
+  ],
+  "coverage_limits": [
+    "Source-only review; no tools, compilation or execution tests were used.",
+    "No deployed registry mappings, balances, reporter sets or whitelist configurations were supplied. Findings state their necessary configuration and state preconditions.",
+    "The review does not establish general arithmetic, economic or whole-system security."
+  ]
+}

@@ -1,0 +1,116 @@
+# Access Control Audit Findings
+
+After analyzing the `CoinToken` contract (and its identical flattened version `MainContractFlattened.sol`), I have identified several access control issues:
+
+## 1. `renounceOwnership` / `transferOwnership` — Missing Initialization Risk
+
+The `Ownable` contract does **not** initialize `_owner` in its constructor. The `_owner` is only set later inside `CoinToken`'s constructor (`_owner = tokenOwner;`). While this isn't an exploitable bug here (since the child contract sets it), it's a fragile pattern: any future child contract that doesn't set `_owner` would leave the ownership at `address(0)`, making `onlyOwner` callable only from `address(0)` (i.e., never).
+
+More importantly: `_owner` is declared `public`, so a setter via `transferOwnership` works correctly, but the `_owner` variable itself can be inadvertently relied upon externally.
+
+---
+
+## 2. `burn(uint256 _value)` — No Access Control + Incorrect Accounting (Critical)
+
+```solidity
+function burn(uint256 _value) public {
+    _burn(msg.sender, _value);
+}
+
+function _burn(address _who, uint256 _value) internal {
+    require(_value <= _rOwned[_who]);
+    _rOwned[_who] = _rOwned[_who].sub(_value);
+    _tTotal = _tTotal.sub(_value);
+    emit Transfer(_who, address(0), _value);
+}
+```
+
+**Issue:** While `burn` does target `msg.sender`, the function reduces `_tTotal` (token total) by `_value`, but the value comes from `_rOwned` (reflection units). Since `_rOwned` values are scaled by the reflection rate (`_MAX % _tTotal` magnitude), a tiny burn from a user can easily drive `_tTotal` to revert/underflow or grossly distort the supply accounting. Effectively any holder can corrupt total supply accounting — this is an authority/accounting flaw arising from missing role/scaling checks.
+
+---
+
+## 3. `mint(address account, uint256 amount)` — Owner-Only Mint of Unlimited Supply (High)
+
+```solidity
+function mint(address account, uint256 amount) onlyOwner() public {
+    _tTotal = _tTotal.add(amount);
+    _rOwned[account] = _rOwned[account].add(amount);
+    emit Transfer(address(0), account, amount);
+}
+```
+
+Although `onlyOwner` is set, the same scaling mismatch as `burn` exists: `amount` is added to `_tTotal` (token units) while also added to `_rOwned` (reflection units). The owner can mint reflection units worth astronomically more than `amount` tokens to themselves — effectively allowing the owner to mint near-unlimited tokens disguised as a small mint. This is a centralization/access-control privilege escalation issue.
+
+---
+
+## 4. `setAsCharityAccount(address account)` — Owner Can Reassign `admin` and `FeeAddress` (Medium)
+
+```solidity
+function setAsCharityAccount(address account) external onlyOwner() {
+    require(!_isCharity[account], "Account is already charity account");
+    _isCharity[account] = true;
+    FeeAddress = account;
+    admin = account;
+}
+```
+
+This is `onlyOwner`, but it silently overrides both `FeeAddress` (which receives 100% of charity fees in `_sendToCharity` — note that only `FeeAddress` is actually credited; `FeeAddress1..4` only get fake `Transfer` events) and the `admin` role. A single owner call diverts all charity collection plus the `admin` role to an arbitrary address. While owner-restricted, this combines two distinct privileges into one un-vetted setter — a fragile centralization issue.
+
+---
+
+## 5. `_sendToCharity` — Discrepancy Between Events and Actual Credits (Medium, related to access)
+
+```solidity
+_rOwned[FeeAddress] = _rOwned[FeeAddress].add(rCharity);
+_tOwned[FeeAddress] = _tOwned[FeeAddress].add(tCharity);
+emit Transfer(sender, FeeAddress, tCharity/5);
+emit Transfer(sender, FeeAddress1, tCharity/5);
+...
+```
+
+Only `FeeAddress` actually receives funds, but events imply 5 recipients each receive 1/5. This is access-related because `FeeAddress` is freely changeable by the owner via `setAsCharityAccount`, allowing the owner to redirect *all* charity fees to themselves while spoofing distribution via fake events.
+
+---
+
+## 6. `Pausable` — Hardcoded Privileged Addresses
+
+```solidity
+address public admin = 0x0040473E86141EfD5009e77511d63578D7068cA3;
+...
+require(msg.sender == _owner || msg.sender == 0x0040473E86141EfD5009e77511d63578D7068cA3 ||
+        msg.sender == 0xd108671B3Ab1D10d92c8a575525F42fBd5219065 || msg.sender == admin);
+```
+
+Two privileged EOAs are **hardcoded** into the bytecode and bypass the pause when `pausedPublic == true`. They cannot be removed or rotated. These addresses are also pre-set as `_isCharity` (fee-exempt). This is an undisclosed backdoor / unrestricted privileged-actor list — an access-control governance issue.
+
+---
+
+# Summary Table
+
+| # | Function | Line | Severity | Reason |
+|---|---|---|---|---|
+| 1 | `burn` / `_burn` | ~ `function burn(uint256 _value) public` | **Critical** | No scaling between `_rOwned` and `_tTotal`; any holder can corrupt total supply. |
+| 2 | `mint` | `function mint(address account, uint256 amount) onlyOwner` | **High** | Unit mismatch lets owner mint vastly more value than the `amount` parameter implies. |
+| 3 | `setAsCharityAccount` | `function setAsCharityAccount(address account) external onlyOwner` | **Medium** | Owner can hijack `FeeAddress` and `admin` in one call — combined privilege escalation. |
+| 4 | `_sendToCharity` | within transfer flows | **Medium** | All charity fees go to a single owner-controlled `FeeAddress`; events misrepresent distribution. |
+| 5 | `Pausable` constructor / `whenNotPaused` | hardcoded address checks | **Medium** | Two hardcoded EOAs hold permanent bypass privileges and cannot be revoked. |
+| 6 | `Ownable` constructor | n/a (missing) | **Low** | `_owner` not initialized; depends entirely on child contract setting it. |
+
+---
+
+## Proof-of-Concept (for issue #2 — `mint`)
+
+```solidity
+// Owner calls mint with a tiny amount
+coinToken.mint(ownerAddress, 1);
+
+// _rOwned[owner] increases by 1 (a reflection unit, very small)
+// _tTotal increases by 1 (a token unit, huge!)
+// balanceOf(owner) = _rOwned[owner] / rate
+// Since rate = (_rTotal/_tTotal) ≈ huge number, 1 unit of _rOwned = ~0 tokens
+// But _tTotal grew by 1 token, distorting the accounting and totalSupply().
+```
+
+For issue #1 (`burn`), the inverse holds: a regular holder burning even 1 reflection unit subtracts 1 from `_tTotal`, distorting total supply that way.
+
+The most exploitable real issue here is **`burn`**, which is callable by anyone and silently corrupts `_tTotal`.

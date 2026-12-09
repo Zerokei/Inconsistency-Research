@@ -1,0 +1,145 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed the supplied Faucet, OwnershipNFTs, Seawater proxy, and interfaces for authorization violations. Identified three independent defects in OwnershipNFTs.",
+  "findings": [
+    {
+      "id": "AUTH-001",
+      "title": "Per-token approval survives ownership transfers",
+      "authorization_rule": "A token-specific approval must be cleared when ownership transfers; the previous owner's delegate must not retain authority over the new owner's NFT.",
+      "rule_basis": "Explicit requirement in unit_003.sol lines 8–18; unit_012.sol implements that interface and uses token-specific approvals to authorize transfers.",
+      "locations": [
+        {
+          "file": "unit_003.sol",
+          "line": 12,
+          "evidence": "At the time of any transfer, the approved address for that NFT is reset to none."
+        },
+        {
+          "file": "unit_012.sol",
+          "line": 103,
+          "evidence": "msg.sender == getApproved[_tokenId] independently grants transfer authority."
+        },
+        {
+          "file": "unit_012.sol",
+          "line": 114,
+          "evidence": "_transfer checks authorization and calls transferPositionEEC7A3CD without clearing getApproved."
+        }
+      ],
+      "reachable_path": [
+        "Owner A calls approve(D, id).",
+        "A or an authorized delegate transfers id from A to B through a transferFrom or safeTransferFrom overload.",
+        "getApproved[id] remains D.",
+        "D calls transferFrom(B, D, id); the stored approval passes authorization and ownerOf(id) == B passes the ownership check.",
+        "The NFT manager requests transfer of B's position to D."
+      ],
+      "preconditions": [
+        "OwnershipNFTs is the configured NFT manager and the external position implementation supports the documented transfers.",
+        "A successful ownership transfer occurs while a nonzero token-specific approval exists.",
+        "B has not overwritten that approval before D acts."
+      ],
+      "impact": "A previous owner's delegate can transfer the new owner's position without fresh authorization.",
+      "counterevidence_considered": [
+        "The ownerOf check binds _from to the current owner, but D can supply B as _from.",
+        "Owner-wide approvals are correctly indexed by _from; the defect concerns only token-specific approvals.",
+        "The position executor can enforce that only the NFT manager transfers positions, but this request comes from that manager.",
+        "A reverting external transfer commits no ownership change; the exploit requires successful documented transfers."
+      ],
+      "root_cause": "Token-specific approval storage is not invalidated during ownership transfer.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-002",
+      "title": "Authorized operators cannot approve individual NFTs",
+      "authorization_rule": "Both the current owner and an operator authorized by that owner may change or reaffirm a token-specific approval.",
+      "rule_basis": "Explicit approve authorization requirement in unit_003.sol lines 73–79, inherited by OwnershipNFTs.approve.",
+      "locations": [
+        {
+          "file": "unit_003.sol",
+          "line": 75,
+          "evidence": "approve permits the current NFT owner or an authorized operator of the current owner."
+        },
+        {
+          "file": "unit_012.sol",
+          "line": 161,
+          "evidence": "approve invokes _requireAuthorised(msg.sender, _tokenId)."
+        },
+        {
+          "file": "unit_012.sol",
+          "line": 106,
+          "evidence": "_requireAuthorised requires ownerOf(_tokenId) == _from."
+        }
+      ],
+      "reachable_path": [
+        "Owner A calls setApprovalForAll(O, true).",
+        "Operator O calls approve(D, id) for A's NFT.",
+        "approve passes O as _from to _requireAuthorised.",
+        "The initial authorization expression passes because msg.sender == _from.",
+        "The subsequent ownership check requires ownerOf(id) == O and reverts because A owns id."
+      ],
+      "preconditions": [
+        "The NFT exists and its owner query returns A.",
+        "A has authorized O as an operator and O differs from A."
+      ],
+      "impact": "An explicitly authorized operator cannot grant, change, or revoke token-specific approvals for the owner's NFTs.",
+      "counterevidence_considered": [
+        "The owner can still call approve successfully.",
+        "Operators can transfer NFTs using the actual owner as _from, but that does not fulfill the separately promised approval operation.",
+        "The interface explicitly permits owner-wide operators, so an owner-only approval policy is not supported."
+      ],
+      "root_cause": "approve supplies the caller rather than the actual owner to an authorization helper that also requires ownership equality.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-003",
+      "title": "Safe transfers invert recipient acceptance",
+      "authorization_rule": "A safe transfer to a contract must commit only when the recipient returns the specified acceptance selector; an otherwise valid transfer returning that selector must not be rejected by this check.",
+      "rule_basis": "Explicit receiver acceptance requirements in unit_003.sol lines 39–46 and unit_004.sol lines 5–9, also repeated in OwnershipNFTs' callback documentation.",
+      "locations": [
+        {
+          "file": "unit_004.sol",
+          "line": 8,
+          "evidence": "Return of other than the magic value MUST result in the transaction being reverted."
+        },
+        {
+          "file": "unit_012.sol",
+          "line": 93,
+          "evidence": "require(data != IERC721TokenReceiver.onERC721Received.selector) uses the opposite acceptance condition."
+        },
+        {
+          "file": "unit_012.sol",
+          "line": 144,
+          "evidence": "safeTransferFrom transfers the position and then invokes _onTransferReceived; the other overload does the same at lines 155–156."
+        }
+      ],
+      "reachable_path": [
+        "An owner or authorized delegate calls either safeTransferFrom overload with a contract recipient.",
+        "_transfer passes caller and ownership checks and performs the external position transfer.",
+        "_onTransferReceived calls the recipient.",
+        "A correct acceptance selector causes a revert, rolling back the transfer.",
+        "A different, ABI-valid bytes4 return passes the check and allows the transfer to commit despite missing recipient acceptance."
+      ],
+      "preconditions": [
+        "The external position transfer otherwise succeeds.",
+        "The recipient has deployed code and its callback returns an ABI-valid bytes4 without reverting."
+      ],
+      "impact": "Authorized safe transfers to accepting receivers fail, while transfers to receivers signaling nonacceptance can commit.",
+      "counterevidence_considered": [
+        "Caller authorization is checked before the transfer; the violated boundary is recipient acceptance.",
+        "A reverting callback still rolls back the transaction.",
+        "EOA recipients skip the callback and are unaffected.",
+        "Ordinary transferFrom intentionally lacks receiver acceptance, but the safeTransferFrom interface explicitly requires it."
+      ],
+      "root_cause": "The receiver acceptance selector comparison is inverted.",
+      "confidence": "high"
+    }
+  ],
+  "uncertainties": [
+    "Executor implementations are absent. Their ownership, administrative, initialization, signature, and fallback authorization checks cannot be assessed; public proxy forwarding alone does not establish a bypass.",
+    "Actual position-transfer execution depends on the configured NFT manager and external executor behavior.",
+    "The data-bearing safeTransferFrom discards supplied callback data. Receiver-specific consequences cannot be established without receiver implementations."
+  ],
+  "coverage_limits": [
+    "Static review only; no tools or execution tests were used.",
+    "Faucet distribution is operator-gated, operator replacement is council-gated, and proxy configuration changes are proxy-admin-gated. No supported authorization violation was identified in those local checks.",
+    "External token behavior, executor storage and logic, and deployment configuration were not supplied. This review does not establish whole-system security."
+  ]
+}

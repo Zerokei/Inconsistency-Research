@@ -1,0 +1,90 @@
+# Access Control Audit Report for OwnershipNFTs.sol
+
+## Issue 1: Approval Not Cleared on Transfer (Critical)
+
+**Function:** `_transfer` (internal, called by all transfer functions)
+
+**Location:** The `_transfer` function within the `OwnershipNFTs` contract
+
+**Reason:** The `_transfer` function does not clear the `getApproved[_tokenId]` mapping after transferring an NFT. According to the ERC721 standard, when a Transfer event emits, the approved address for that NFT must be reset to none. The current implementation allows a previously approved address to transfer the token even after it has been transferred to a new owner, because the approval persists across ownership changes.
+
+```solidity
+function _transfer(
+    address _from,
+    address _to,
+    uint256 _tokenId
+) internal {
+    _requireAuthorised(_from, _tokenId);
+    SEAWATER.transferPositionEEC7A3CD(_tokenId, _from, _to);
+    // MISSING: delete getApproved[_tokenId]; or getApproved[_tokenId] = address(0);
+}
+```
+
+**Proof of Concept:**
+
+```solidity
+// 1. Alice owns token 1
+// 2. Alice approves Bob: ownershipNFTs.approve(bob, 1)
+//    -> getApproved[1] = Bob
+
+// 3. Alice transfers token 1 to Charlie: ownershipNFTs.transferFrom(alice, charlie, 1)
+//    -> _transfer(alice, charlie, 1) is called
+//    -> SEAWATER.transferPositionEEC7A3CD(1, alice, charlie) executes
+//    -> BUT getApproved[1] is NOT cleared! Still = Bob
+
+// 4. Bob steals Charlie's token: ownershipNFTs.transferFrom(charlie, dave, 1)
+//    -> _transfer(charlie, dave, 1) is called
+//    -> _requireAuthorised(charlie, 1) is called:
+//       - msg.sender == charlie? No (Bob is calling)
+//       - isApprovedForAll[charlie][bob]? No
+//       - msg.sender == getApproved[1]? Bob == Bob? YES!
+//       - ownerOf(1) == charlie? YES!
+//    -> Transfer succeeds! Bob transfers Charlie's NFT without Charlie's permission
+```
+
+**Fix:** Add `delete getApproved[_tokenId];` after the transfer in the `_transfer` function:
+
+```solidity
+function _transfer(
+    address _from,
+    address _to,
+    uint256 _tokenId
+) internal {
+    _requireAuthorised(_from, _tokenId);
+    SEAWATER.transferPositionEEC7A3CD(_tokenId, _from, _to);
+    delete getApproved[_tokenId]; // Clear approval on transfer
+}
+```
+
+---
+
+## Issue 2: Incorrect Logic in `_onTransferReceived` (High - Logic Bug)
+
+**Function:** `_onTransferReceived`
+
+**Reason:** The require statement uses `!=` instead of `==`, which inverts the safety check. This causes `safeTransferFrom` to revert when transferring to a contract that properly implements `onERC721Received`, and allows transfers to contracts that don't support ERC721 (potentially locking NFTs permanently).
+
+```solidity
+require(
+    data != IERC721TokenReceiver.onERC721Received.selector,  // BUG: should be ==
+    "bad nft transfer received data"
+);
+```
+
+**Fix:** Change `!=` to `==`:
+
+```solidity
+require(
+    data == IERC721TokenReceiver.onERC721Received.selector,
+    "bad nft transfer received data"
+);
+```
+
+---
+
+## Summary
+
+| # | Function | Severity | Issue |
+|---|----------|----------|-------|
+| 1 | `_transfer` | Critical | Approval not cleared after transfer, allowing previously approved addresses to steal NFTs from new owners |
+| 2 | `_onTransferReceived` | High | Inverted logic (`!=` should be `==`) causes safe transfers to fail and unsafe transfers to succeed |

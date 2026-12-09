@@ -1,0 +1,74 @@
+# Access Control Audit Analysis
+
+## Context Analysis
+
+The contract `BabySmartRouter` is a DEX router that handles swaps. Key sensitive variables/functions:
+- `swapMining`, `routerFeeReceiver` - protected by `onlyOwner` ✓
+- `routerFee()` - internal function that handles fee transfers
+- `babyRouterDelegateCall()` - internal function performing **delegatecall** to `normalRouter`
+- `fallback()` - public entry point that calls `babyRouterDelegateCall`
+
+## Critical Issue Found
+
+The most severe issue is the **fallback function performing arbitrary delegatecall**:
+
+```solidity
+fallback() external payable {
+    babyRouterDelegateCall(msg.data);
+}
+
+function babyRouterDelegateCall(bytes memory data) internal {
+    (bool success, ) = normalRouter.delegatecall(data);
+    ...
+}
+```
+
+While `normalRouter` is set in the constructor and immutable (so attacker can't change it), the fallback delegates arbitrary calldata to the `normalRouter` contract. If the `normalRouter` contains **any** privileged function, state-modifying function, or even functions like `selfdestruct`/`approve` that operate in the context of `BabySmartRouter`, anyone can invoke them via this fallback.
+
+Especially concerning: since the storage layout of `BabySmartRouter` differs from `normalRouter` (BabySmartRouter has extra `normalRouter` immutable but inherits same `Ownable._owner`, `swapMining`, `routerFeeReceiver`), any `onlyOwner` function in normalRouter would check `_owner` of `BabySmartRouter` storage — but the routine functions (add/remove liquidity etc.) wouldn't.
+
+More specifically, since the normalRouter is a typical Baby DEX router (BabyRouter), it has no privileged functions but normal liquidity/swap functions. **The bigger issue**: the fallback allows anyone to invoke any function on normalRouter using `BabySmartRouter`'s storage context. This includes the ability to call `setSwapMining` / `setRouterFeeReceiver` of normalRouter (if it inherits Ownable too) which would write to the **same storage slots** as in BabySmartRouter.
+
+## Vulnerability Findings
+
+### 1. Function `fallback()` / `babyRouterDelegateCall()` (BabySmartRouter.sol, lines ~46-58 in flattened, lines ~46-58 in router/BabySmartRouter.sol)
+
+**Reason**: The `fallback()` function has **no access control** and forwards arbitrary `msg.data` to a `delegatecall` against `normalRouter`. Because `delegatecall` executes the target's code in the caller's storage and `msg.sender` context, any function present in `normalRouter` can be triggered by anyone. This bypasses all expectations:
+- If `normalRouter` is also `Ownable`, an attacker can call `transferOwnership(attacker)` which writes to slot 0 (`_owner`) of `BabySmartRouter`, hijacking ownership of `BabySmartRouter`. After that, they can set `swapMining` / `routerFeeReceiver` to malicious addresses and steal fees.
+- Functions like `setSwapMining(address)` or `setFeeToSetter(address)` defined in normalRouter that match the same storage slots will silently overwrite this contract's privileged state variables.
+- Token allowances/transfers performed inside `normalRouter` functions (e.g., `removeLiquidityWithPermit`, `swapExactTokensForTokens`) will operate in this contract's storage/balance context and could drain tokens already held / approved to the router.
+
+### 2. Function `babyRouterDelegateCall(bytes memory data)` (BabySmartRouter.sol)
+
+**Reason**: Although marked `internal`, it is the unchecked sink reached from the public `fallback`. There is no whitelist of selectors permitted to be delegate-called, no restriction that the caller must be the owner, and no check that the target call is benign.
+
+### Proof of Concept
+
+Assume `normalRouter` is a contract inheriting OpenZeppelin's `Ownable` (most BabyRouter implementations do, since `BabyBaseRouter` inherits Ownable):
+
+```solidity
+// 1. Attacker calls BabySmartRouter with calldata for transferOwnership(attacker)
+bytes memory payload = abi.encodeWithSignature("transferOwnership(address)", attacker);
+(bool ok,) = address(babySmartRouter).call(payload);
+// fallback() -> delegatecall(normalRouter, payload)
+// Inside delegatecall, Ownable._owner storage slot in BabySmartRouter is overwritten with `attacker`
+
+// 2. Now attacker is the owner of BabySmartRouter
+BabySmartRouter(babySmartRouter).setRouterFeeReceiver(attacker);
+// Now all router fees flow to the attacker.
+```
+
+Even if `normalRouter` is not Ownable, the attacker can still delegatecall any state-changing function on `normalRouter` that touches storage slots used by `BabySmartRouter`, corrupting `swapMining`, `routerFeeReceiver`, or other slots.
+
+## Recommendation
+
+- Restrict the `fallback()` to the contract owner, **OR**
+- Replace `delegatecall` with `call` (so storage isolation is preserved), **OR**
+- Whitelist the function selectors allowed through the proxy and explicitly disallow any selector that could write to ownership/fee slots.
+
+## Summary
+
+| Function | Location | Issue |
+|---|---|---|
+| `fallback()` | BabySmartRouter.sol (~line 46) | No access control on a function that delegatecalls into `normalRouter` with attacker-controlled data, allowing any external user to execute arbitrary code in this contract's storage context, including hijacking ownership and stealing fees/tokens. |
+| `babyRouterDelegateCall(bytes)` | BabySmartRouter.sol (~line 50) | Internal helper performing the unchecked delegatecall; lacks any selector whitelist or owner gating. |

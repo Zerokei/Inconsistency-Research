@@ -1,0 +1,212 @@
+{
+  "caseId": "dc-eth-0x27c55a6bd85e79c70c9b2caa003d55a2ece01565-01-report",
+  "status": "classified",
+  "patternIds": [
+    "inconsistent-authorization-state-updates"
+  ],
+  "summary": "approveToken() 未限制调用者，可由任意人指定 token、spender 和额度，以协议合约身份为其持有的资金建立恶意 allowance；攻击者随后通过正常的 transferFrom() 消费该额度并转走资产。",
+  "reason": "用户确认归入 Inconsistent Authorization State Updates（授权相关状态更新的一致性约束错误）。approveToken() 属于建立 spender 权限的授权状态写入操作，即使该 allowance 实际保存在外部 ERC20 合约中，也是在协议持有者身份下创建的。正常 changeUSDT2USDC()/changeUSDC2USDT() 将 token 绑定为协议配置的交易代币、spender 绑定为 QueryAddressProvider(2) 返回的 Registry、额度绑定为本次兑换金额；公开 approveToken(token, spender, _amount) 却不校验调用者及这些业务关联，允许任意人为自选 spender 建立协议资金授权。攻击者由此写入 allowance[协议代理][攻击者]，随后标准 transferFrom() 按这笔恶意建立的授权正常放行。根因是授权建立时未维护权限主体、资产与额度应受的约束，并非 transferFrom() 遗漏 allowance 检查，也不涉及定价或经济计算输入被操纵。本条仅采用该标签，保留事件原编号、评级和来源。",
+  "record": {
+    "title": "任意调用者可为协议资金建立恶意 spender 授权",
+    "snippets": [
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "LevErc20 / Exchange",
+        "start": 2669,
+        "end": 2686,
+        "notes": [
+          {
+            "from": 2671,
+            "contains": "approveToken(USDT_ADDRESS, Registry",
+            "title": "正常授权绑定业务用途",
+            "text": "内部兑换使用协议配置的代币、从 AddressProvider 取得的 Registry，以及本次兑换金额；不是外部任意选择 spender。"
+          },
+          {
+            "from": 2678,
+            "contains": "approveToken(USDC_ADDRESS, Registry",
+            "title": "USDC 兑换路径的授权范围",
+            "text": "给 Registry 授予 _amount，随后用相同代币和金额调用其 exchange()；授权服务于这一业务操作。"
+          },
+          {
+            "from": 2683,
+            "contains": "function approveToken",
+            "title": "任意调用者可指定授权主体和额度",
+            "text": "public 入口没有角色或业务范围检查，token、spender 和 _amount 均可由外部指定，可脱离内部兑换路径建立授权。"
+          },
+          {
+            "from": 2684,
+            "contains": "safeApprove(spender, _amount)",
+            "title": "修改协议持有者的 allowance",
+            "text": "对代币的 approve 调用以协议合约／代理身份发出，因此写入的是 allowance[协议代理][spender]，不是外部调用者自己的授权。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "SafeERC20 · 授权状态写入",
+        "start": 2443,
+        "end": 2456,
+        "notes": [
+          {
+            "from": 2452,
+            "contains": "token.allowance(address(this), spender) == 0",
+            "title": "零额度检查不鉴别授权主体",
+            "text": "这里只限制已有额度的非零到非零变更。为初始额度为零的攻击者 spender 建立授权仍会通过，不能证明调用者有权管理协议资金。"
+          },
+          {
+            "from": 2455,
+            "contains": "token.approve.selector, spender, value",
+            "title": "将外部参数传入代币 approve",
+            "text": "safeApprove 将 spender 和 value 编码后调用目标代币，实际建立可由 spender 消费的协议资金授权。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "CurveSwap · 正常 spender 的配置来源",
+        "start": 2653,
+        "end": 2655,
+        "notes": [
+          {
+            "from": 2654,
+            "contains": "IAddressProvider(ADDRESSPROVIDER).get_address(id)",
+            "title": "正常授权来自协议配置",
+            "text": "兑换路径通过 QueryAddressProvider(2) 取得 Registry。公开 approveToken() 不要求 spender 等于该地址，也不要求存在对应兑换。"
+          }
+        ]
+      }
+    ],
+    "detail": {
+      "background": [
+        "LevErc20 通过继承的 CurveSwap 组件执行代币兑换。正常路径从协议的 AddressProvider 取得 Registry，再以本次兑换金额授权对应代币，随后调用 Registry.exchange()。授权是兑换流程中的受控操作。",
+        "ERC20 allowance 记录的是代币持有人对 spender 的授权。协议合约／代理持有 USDC，并以自身身份调用 USDC.approve() 时，改变的是协议资金的授权状态；管理这笔额度同样属于敏感权限。"
+      ],
+      "roles": [
+        {
+          "actor": "LevErc20／协议代理",
+          "role": "持有协议资产，并在正常兑换中为协议选定的 Registry 建立对应额度。"
+        },
+        {
+          "actor": "协议配置的 Registry",
+          "role": "作为正常兑换路径选定的 spender，按业务流程消费本次兑换授权。"
+        },
+        {
+          "actor": "USDC 等 ERC20 代币合约",
+          "role": "保存并检查 allowance；允许已获授权的 spender 在额度内执行 transferFrom()。"
+        },
+        {
+          "actor": "外部攻击者／自选 spender",
+          "role": "原本无权管理协议余额的授权，却可调用公开 approveToken()，让自己或其控制的地址取得 spender 权限。"
+        }
+      ],
+      "description": [
+        "approveToken(address token, address spender, uint _amount) 是 public，没有调用者身份限制，也没有校验 token、spender 和金额是否来自一次有效兑换。任意外部账户都可以直接选择目标代币、攻击者控制的 spender 和授权额度，调用 IERC20(token).safeApprove(spender, _amount)。",
+        "safeApprove() 是内部库操作，随后由协议合约／代理向目标 ERC20 发起 approve 调用。代币看到的授权持有人是协议地址，因此写入 allowance[协议代理][spender]。攻击者不是花费自己的 allowance，而是在未经许可的情况下，为协议持有的资产建立一笔新的第三方支取权限。",
+        "正常 changeUSDT2USDC()/changeUSDC2USDT() 提供了授权范围的源码依据：token 取自协议配置，spender 为 QueryAddressProvider(2) 返回的 Registry，授权额等于紧接着 exchange() 使用的 _amount。公开辅助入口没有维持这些关联，允许把本应服务于协议兑换的授权写入任意 spender，且不必发生对应兑换。",
+        "SafeERC20.safeApprove() 的 require 仅允许把额度设为零，或从当前零额度设置新额度。它不鉴别谁有权创建授权，也不校验 spender 的业务身份。攻击者选择尚未获授权的新 spender 时，即可通过这一检查并取得足够额度。",
+        "公开复现中的 LEVUSDC 分支先对持有 USDC 的协议代理调用 approveToken(USDC, attacker, type(uint256).max)，再由该 spender 调用 USDC.transferFrom(proxy, attacker, USDC.balanceOf(proxy))。后一步正常验证和消费 allowance；真正被破坏的是前一步建立授权的权限边界，恶意授权使标准代扣接口也会放行资产转出。",
+        "**归类为 Inconsistent Authorization State Updates（授权相关状态更新的一致性约束错误）。** 授权状态的 set 操作没有维护调用者资格、spender 身份、资产和额度与业务用途之间的约束，从而创建本不应存在的资金支取权限。该状态存储在外部代币中，不改变它是协议授权状态更新缺陷的性质。资产转出是后续结果，本案不依赖价格或结算输入操纵。"
+      ],
+      "steps": [
+        "攻击者选择持有 USDC 的协议代理，并选择当前对该代理的 USDC allowance 为零的攻击者地址作为 spender。",
+        "任意调用者直接执行 approveToken(USDC, spender, 足够大的额度)，不经过正常兑换；代理以自身身份向 USDC 发出 approve 调用。",
+        "USDC 保存 allowance[协议代理][spender]，为攻击者建立协议资金的支取权限；safeApprove 的零额度检查不会拒绝这次新授权。",
+        "由该 spender 调用标准 USDC.transferFrom(协议代理, 攻击者, 代理余额)，通过正常的额度检查后转走资产。"
+      ],
+      "fix": [
+        "若 approveToken() 仅为内部兑换服务，应将其改为 internal/private，并由受控兑换流程确定 token、可信 Registry 和所需额度，禁止外部任意调用来建立或覆盖协议资金授权。",
+        "若协议确需外部管理授权，应提供受权限保护的管理入口，并校验允许的 token、spender、额度及业务用途。仅限制非零额度覆盖，或依赖下游 transferFrom() 检查 allowance，无法阻止恶意初始授权。",
+        "修复时还应排查并撤销已向非预期 spender 建立的额度；仅关闭入口不会自动清除外部 ERC20 中现存的 allowance。以上为依据源码提出的修复建议，本轮未核验项目方最终补丁，也未重新执行 fork／EVM 攻击复现。"
+      ],
+      "operationComparison": {
+        "title": "正常兑换授权与公开授权入口对照",
+        "context": "两条路径最终都会以协议持有者身份写入 ERC20 allowance，区别在于授权主体、资产和额度是否由受控业务决定。",
+        "columns": [
+          "路径",
+          "spender 与额度来源",
+          "执行的约束与后果",
+          "源码依据"
+        ],
+        "rows": [
+          {
+            "values": [
+              "changeUSDC2USDT() 等内部兑换",
+              "协议配置的代币；Registry 来自 AddressProvider；额度为本次 _amount。",
+              "先为指定 Registry 建立兑换额度，再用同一代币与金额执行 exchange()。"
+            ],
+            "evidence": [
+              {
+                "snippet": 0,
+                "line": 2677,
+                "label": "选定 Registry"
+              },
+              {
+                "snippet": 0,
+                "line": 2678,
+                "label": "绑定授权范围"
+              },
+              {
+                "snippet": 0,
+                "line": 2679,
+                "label": "执行对应兑换"
+              },
+              {
+                "snippet": 2,
+                "line": 2654,
+                "label": "协议配置来源"
+              }
+            ]
+          },
+          {
+            "values": [
+              "公开 approveToken(token, spender, _amount)",
+              "token、spender 和额度均由任意外部调用者指定。",
+              "没有调用者或业务范围校验，直接以协议身份调用代币 approve，为任意 spender 建立协议资金权限。"
+            ],
+            "evidence": [
+              {
+                "snippet": 0,
+                "line": 2683,
+                "label": "公开入口及参数"
+              },
+              {
+                "snippet": 0,
+                "line": 2684,
+                "label": "发出协议授权"
+              }
+            ]
+          },
+          {
+            "values": [
+              "SafeERC20.safeApprove()",
+              "接收上层传入的 token、spender 和 value。",
+              "只检查额度的零／非零转换并调用 token.approve；新 spender 的零额度满足条件，不能防止恶意授权。"
+            ],
+            "evidence": [
+              {
+                "snippet": 1,
+                "line": 2452,
+                "label": "仅检查额度状态"
+              },
+              {
+                "snippet": 1,
+                "line": 2455,
+                "label": "执行代币 approve"
+              }
+            ]
+          }
+        ]
+      },
+      "primarySources": [
+        {
+          "label": "DeFiHackLabs · 原始复现源码",
+          "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2023-06/DEPUSDT_LEVUSDC_exp.sol",
+          "detail": "已核对 LEVUSDC 分支：对持有 USDC 的代理 0x2a2b195558cF89AA617979ce28880BbF7e17bc45 调用 approveToken(USDC, address(this), type(uint256).max)，再用标准 USDC.transferFrom() 转走代理余额。该代理地址与本条源码索引地址不同；本轮未重新核验历史代理映射或执行 fork／EVM 测试。"
+        }
+      ]
+    }
+  },
+  "evidence": {
+    "verification": "2026-10-21 用户确认 Inconsistent Authorization State Updates。静态核对 CurveSwap 的正常 Registry 授权、公开 approveToken 参数与 safeApprove 的零额度条件，并依据既有公开 PoC 核对恶意授权后通过标准 USDC.transferFrom() 转出代理资产的路径。未重新执行 fork／EVM 测试，未重新核验历史代理映射或项目方最终补丁。"
+  }
+}

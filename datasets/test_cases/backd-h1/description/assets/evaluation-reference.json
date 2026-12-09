@@ -1,0 +1,130 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "findings": [
+    {
+      "id": "H-01",
+      "description": "startInflation() 以 onlyGovernance 限定启动主体并要求 lastEvent 为零；公开的 executeInflationRateUpdate() 路径却可进入内部累计逻辑，使用当前时间减 lastEvent 更新额度并写回 lastEvent。若治理尚未启动、时间戳仍为零且下游 checkpoint 可正常执行，任意调用者可先改变发行阶段和可铸额度，令之后治理启动因 lastEvent 非零而回滚。mint() 仍单独校验 InflationManager 身份，不能据此认定调用者可直接铸币。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "启动通胀应由治理决定，是由 onlyGovernance 启动入口和初始化状态推断；公开更新是否可在部署生命周期早期调用取决于 Controller/InflationManager 配置及 checkpoint 可用性。",
+          "affects": "exploitability",
+          "evidence_ids": [
+            "E-code-1"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/Minter.sol",
+          "contract": "Minter",
+          "function": "startInflation()",
+          "start_line": 2106,
+          "end_line": 2110,
+          "role": "context"
+        },
+        {
+          "path": "buggy/Minter.sol",
+          "contract": "Minter",
+          "function": "_executeInflationRateUpdate()",
+          "start_line": 2189,
+          "end_line": 2217,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/Minter.sol",
+          "contract": "Minter",
+          "function": "mint(address,uint256)",
+          "start_line": 2128,
+          "end_line": 2136,
+          "role": "affected_operation"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/Minter.sol",
+            "sha256": "cfc4a08d8aa6636b23aa0695a666c46fb658b71858343b486293d80fce4d925b"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/Minter.sol",
+          "sha256": "cfc4a08d8aa6636b23aa0695a666c46fb658b71858343b486293d80fce4d925b",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2106,
+          "end_line": 2110,
+          "quote": "    function startInflation() external override onlyGovernance {\n        require(lastEvent == 0, \"Inflation has already started.\");\n        lastEvent = block.timestamp;\n        lastInflationDecay = block.timestamp;\n    }",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/Minter.sol",
+          "sha256": "cfc4a08d8aa6636b23aa0695a666c46fb658b71858343b486293d80fce4d925b",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2189,
+          "end_line": 2217,
+          "quote": "    function _executeInflationRateUpdate() internal returns (bool) {\n        totalAvailableToNow += (currentTotalInflation * (block.timestamp - lastEvent));\n        lastEvent = block.timestamp;\n        if (block.timestamp >= lastInflationDecay + _INFLATION_DECAY_PERIOD) {\n            currentInflationAmountLp = currentInflationAmountLp.scaledMul(annualInflationDecayLp);\n            if (initialPeriodEnded) {\n                currentInflationAmountKeeper = currentInflationAmountKeeper.scaledMul(\n                    annualInflationDecayKeeper\n                );\n                currentInflationAmountAmm = currentInflationAmountAmm.scaledMul(\n                    annualInflationDecayAmm\n                );\n            } else {\n                currentInflationAmountKeeper =\n                    initialAnnualInflationRateKeeper /\n                    _INFLATION_DECAY_PERIOD;\n\n                currentInflationAmountAmm = initialAnnualInflationRateAmm / _INFLATION_DECAY_PERIOD;\n                initialPeriodEnded = true;\n            }\n            currentTotalInflation =\n                currentInflationAmountLp +\n                currentInflationAmountKeeper +\n                currentInflationAmountAmm;\n            controller.inflationManager().checkpointAllGauges();\n            lastInflationDecay = block.timestamp;\n        }\n        return true;\n    }",
+          "supports": [
+            "root_cause",
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/Minter.sol",
+          "sha256": "cfc4a08d8aa6636b23aa0695a666c46fb658b71858343b486293d80fce4d925b",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 2128,
+          "end_line": 2136,
+          "quote": "    function mint(address beneficiary, uint256 amount)\n        external\n        override\n        nonReentrant\n        returns (bool)\n    {\n        require(msg.sender == address(controller.inflationManager()), Error.UNAUTHORIZED_ACCESS);\n        if (lastEvent == 0) return false;\n        return _mint(beneficiary, amount);",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "5f8c53f11ff877e62b90cc4e8bfb00f28b6d0296cb92c30ae3eb760ea571d522",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "executeInflationRateUpdate() 无调用者限制，也没有验证 lastEvent 和 lastInflationDecay 已经初始化。在治理启动前，只要 Controller／InflationManager 及其 checkpoint 调用链已经可以正常工作，任意地址就能让它执行内部更新。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_1",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "e43ccd0df9775d65afdcc8b6841e8d64aceda4dafa6cc9cae85ef4aead914612",
+        "note": "检查治理启动入口、公开更新到内部更新的状态写入及 mint 的独立调用者检查；部署配置和下游调用可达性未由该源码片段单独证明。"
+      }
+    }
+  ]
+}

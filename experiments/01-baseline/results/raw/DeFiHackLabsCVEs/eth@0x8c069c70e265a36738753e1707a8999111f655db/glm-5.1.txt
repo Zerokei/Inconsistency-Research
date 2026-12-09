@@ -1,0 +1,19 @@
+Based on the analysis of the provided smart contracts, there are two significant access control issues:
+
+1. **Function `DrugDealer` (line 17-19 in EtherCartel.sol, line 19-21 in MainContractFlattened.sol)**
+   **Reason:** In Solidity versions prior to 0.5.0, a constructor must be named exactly the same as the contract. Since the contract is named `EtherCartel` and the function is named `DrugDealer`, it is not a constructor but rather a regular public function. As a result, any external address can call this function at any time to set themselves as the `ceoAddress`. By taking over the `ceoAddress`, an attacker can steal all future dev fees generated from the `sellDrugs` and `buyDrugs` functions, which transfer a percentage of the funds to `ceoAddress`.
+
+   **Proof of Concept:**
+   - Deployer deploys the `EtherCartel` contract. The `ceoAddress` remains `address(0)` because the actual constructor was never executed.
+   - Attacker calls `DrugDealer()`, which sets `ceoAddress` to the attacker's address.
+   - Any user calls `buyDrugs()` or `sellDrugs()`. The dev fee calculated by `devFee()` is transferred directly to the attacker's address via `ceoAddress.transfer(fee)`.
+
+2. **Function `seedMarket` (line 61-65 in EtherCartel.sol, line 63-67 in MainContractFlattened.sol)**
+   **Reason:** The `seedMarket` function lacks access control restrictions, meaning any user can call it to initialize the market, not just the contract owner/deployer. Although the `require(marketDrugs==0)` ensures it can only be called once, an attacker can front-run the deployer's transaction to call `seedMarket` first. This allows the attacker to set the initial `marketDrugs` to an arbitrary value, potentially manipulating the initial exchange rate and breaking the intended game economy from the start.
+
+   **Proof of Concept:**
+   - Deployer deploys the `EtherCartel` contract.
+   - Deployer sends a transaction to call `seedMarket(1000)`.
+   - Attacker observes this pending transaction in the mempool and front-runs it by calling `seedMarket(1)` with a higher gas price.
+   - The attacker's transaction executes first, setting `marketDrugs = 1` and `initialized = true`.
+   - The deployer's transaction reverts because `marketDrugs` is no longer 0. The contract is now initialized with the attacker's manipulated initial state.

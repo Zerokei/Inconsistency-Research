@@ -1,0 +1,80 @@
+SOLC_SELECT_DIR /opt/actaint-env/.venv/.solc-select
+ARTIFACTS_DIR /opt/actaint-env/.venv/.solc-select/artifacts
+import argparse
+import hashlib
+import json
+from zipfile import ZipFile
+import os
+import shutil
+import re
+import sys
+import urllib.request
+from pathlib import Path
+from packaging.version import Version
+from Crypto.Hash import keccak
+from .constants import (
+    LINUX_AMD64,
+    MACOSX_AMD64,
+    WINDOWS_AMD64,
+    EARLIEST_RELEASE,
+    SOLC_SELECT_DIR,
+    ARTIFACTS_DIR,
+    CRYTIC_SOLC_ARTIFACTS,
+    CRYTIC_SOLC_JSON,
+)
+from .utils import mac_can_run_intel_binaries
+
+Path.mkdir(ARTIFACTS_DIR, parents=True, exist_ok=True)
+
+
+def halt_old_architecture(path: Path) -> None:
+    if not Path.is_file(path):
+        raise argparse.ArgumentTypeError(
+            "solc-select is out of date. Please run `solc-select upgrade`"
+        )
+
+
+def halt_incompatible_system() -> None:
+    if soliditylang_platform() == MACOSX_AMD64 and not mac_can_run_intel_binaries():
+        raise argparse.ArgumentTypeError(
+            "solc binaries for macOS are Intel-only. Please install Rosetta on your Mac to continue. Refer to the solc-select README for instructions."
+        )
+    # TODO: check for Linux aarch64 (e.g. RPi), presence of QEMU+binfmt
+
+
+def upgrade_architecture() -> None:
+    currently_installed = installed_versions()
+    if len(currently_installed) > 0:
+        if Path.is_file(ARTIFACTS_DIR.joinpath(f"solc-{currently_installed[0]}")):
+            shutil.rmtree(ARTIFACTS_DIR)
+            Path.mkdir(ARTIFACTS_DIR, exist_ok=True)
+            install_artifacts(currently_installed)
+            print("solc-select is now up to date! 🎉")
+        else:
+            print("solc-select is already up to date")
+    else:
+        raise argparse.ArgumentTypeError("Run `solc-select install --help` for more information")
+
+
+def current_version() -> (str, str):
+    source = "SOLC_VERSION"
+    version = os.environ.get(source)
+    if not version:
+        source_path = SOLC_SELECT_DIR.joinpath("global-version")
+        source = source_path.as_posix()
+        if Path.is_file(source_path):
+            with open(source_path, encoding="utf-8") as f:
+                version = f.read()
+        else:
+            raise argparse.ArgumentTypeError(
+                "No solc version set. Run `solc-select use VERSION` or set SOLC_VERSION environment variable."
+            )
+    versions = installed_versions()
+    if version not in versions:
+        raise argparse.ArgumentTypeError(
+            f"\nVersion '{version}' not installed (set by {source})."
+            f"\nRun `solc-select install {version}`."
+            f"\nOr use one of the following versions: {versions}"
+        )
+    return version, source
+

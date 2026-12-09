@@ -1,0 +1,39 @@
+Analyzing the contracts for access control issues:
+
+The contract uses Solidity 0.4.25 with the old-style constructor pattern (function name matches contract name). Let me examine the `NewIntelTechMedia` contract's constructor.
+
+The contract is named `NewIntelTechMedia`, and there's a function:
+```solidity
+function NewIntelTechMedia(address _owner) public { ... }
+```
+
+In Solidity 0.4.22+, a function with the same name as the contract is treated as a constructor — **but only if it's defined in the same contract scope and the case matches exactly**. Here the names match, so it will function as a constructor. This is fine.
+
+However, looking more carefully at the rest of the contract — all the standard ERC20/Pausable functions use proper modifiers. The constructor itself is only run once at deployment.
+
+Let me look at one significant issue:
+
+## Vulnerability Found
+
+**Function: `transfer` (BasicToken, line ~143) and `transferFrom` (StandardToken, line ~189)**
+
+These ERC20 functions do not return a `bool` (the function signatures are `function transfer(...) public` without a return value). While this is a non-standard ERC20 implementation issue, it is not strictly an access control issue.
+
+## Real Access Control Issue
+
+Looking at the `Ownable` contract carefully, it uses old-style constructor:
+```solidity
+function Ownable() public {
+    owner = msg.sender;
+}
+```
+
+This is the constructor for `Ownable`. When `NewIntelTechMedia` is deployed, the `Ownable` constructor runs first, setting `owner = msg.sender` (the deployer). Then the `NewIntelTechMedia` constructor overrides it with `_owner`. This is fine.
+
+After thorough analysis of the provided contracts, I do not find a clear-cut access control vulnerability in the typical sense (unprotected mint, unprotected ownership transfer, unprotected withdraw, etc.). All sensitive functions (`pause`, `unpause`, `transferOwnership`) are properly protected with `onlyOwner`. The transfer/approve functions correctly use `msg.sender` as authority. There is no `mint`, `burn`, or `withdraw` function exposed.
+
+**Conclusion: No access control vulnerabilities found.**
+
+All privileged operations (`pause`, `unpause`, `transferOwnership`) are properly guarded by the `onlyOwner` modifier. Token transfer functions correctly enforce balance/allowance checks against `msg.sender`. The constructor (`NewIntelTechMedia`) is properly recognized as a constructor under Solidity 0.4.25 (since the function name exactly matches the contract name), so it cannot be re-invoked by external callers to reset ownership or re-mint the supply.
+
+No vulnerable functions identified with respect to access control.

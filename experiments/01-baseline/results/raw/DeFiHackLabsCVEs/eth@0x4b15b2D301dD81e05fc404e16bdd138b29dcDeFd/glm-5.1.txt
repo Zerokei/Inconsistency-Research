@@ -1,0 +1,16 @@
+1. Function `transferFrom` (line 68-90 in MainContractFlattened.sol / Virgo_ZodiacToken.sol) has an access control issue. 
+**Reason:** The access control checks for sufficient funds and allowance are inverted (`fromBalance <= _value` and `allowance <= _value` instead of `>=`). This allows an attacker to transfer tokens from any account without having the required allowance, completely bypassing the ERC20 approval access control mechanism. Furthermore, because of the integer underflow in Solidity 0.4.x, an attacker can exploit this to mint a massive amount of tokens to their address.
+**Proof of Concept:**
+1. Attacker (A1) calls `transferFrom(Victim, A2, 1)` where Victim has 0 balance and A1 has 0 allowance.
+2. The condition `fromBalance <= _value` (0 <= 1) evaluates to true, and `allowance <= _value` (0 <= 1) evaluates to true.
+3. The transfer executes, underflowing `balances[Victim]` to `2^256 - 1` and `allowed[Victim][A1]` to `2^256 - 1`. A2 receives 1 token.
+4. A1 calls `transferFrom(Victim, A2, 2^256 - 1)`.
+5. The condition `fromBalance <= _value` (`2^256 - 1 <= 2^256 - 1`) evaluates to true.
+6. The transfer executes, setting `balances[Victim]` to 0, and A2 receives `2^256 - 1` tokens.
+7. A2 can now transfer tokens freely, effectively stealing all tokens or manipulating the supply.
+
+2. Function `withdraw` (line 147-150 in MainContractFlattened.sol / line 143-146 in Virgo_ZodiacToken.sol) has an access control issue.
+**Reason:** The function is intended to allow the owner to withdraw the contract's Ether balance, but it lacks the `require(msg.sender == owner)` check. Any external address can call this function to force the contract to send its balance to the owner. While funds are not stolen, it is an unauthorized invocation of a privileged operation.
+**Proof of Concept:**
+1. Any user calls `withdraw()`.
+2. The contract's entire Ether balance is transferred to the `owner` without the caller being authorized.

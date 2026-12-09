@@ -1,0 +1,79 @@
+After reviewing the provided contracts with an **access-control-focused lens**, I found issues in **EntropyGenerator** and no direct missing-access-check issue in **NukeFund** itself.
+
+## Access control issues found
+
+### 1) `writeEntropyBatch1` — unrestricted critical state initialization  
+- **Function:** `writeEntropyBatch1()`  
+- **Location:** `contracts/EntropyGenerator/EntropyGenerator.sol` (around lines **51-68** in the contract block)  
+- **Why vulnerable:**  
+  This function writes to `entropySlots` and advances `lastInitializedIndex`, which are critical to the randomness stream used by minting/forging.  
+  It is `public` with **no `onlyOwner` / role check**, so any external account can initialize the first batch and permanently influence randomness source state.
+
+---
+
+### 2) `writeEntropyBatch2` — unrestricted continuation of entropy initialization  
+- **Function:** `writeEntropyBatch2()`  
+- **Location:** `contracts/EntropyGenerator/EntropyGenerator.sol` (around lines **71-90**)  
+- **Why vulnerable:**  
+  Same issue as above. Any address can continue initialization and lock in entropy values from attacker-chosen block timing. This is a privileged operation in this protocol context and should be access-restricted.
+
+---
+
+### 3) `writeEntropyBatch3` — unrestricted finalization of entropy initialization  
+- **Function:** `writeEntropyBatch3()`  
+- **Location:** `contracts/EntropyGenerator/EntropyGenerator.sol` (around lines **93-109**)  
+- **Why vulnerable:**  
+  Final batch completes initialization (`lastInitializedIndex = maxSlotIndex`) and fixes remaining entropy slots.  
+  Because it is unrestricted, any account can finalize entropy setup before governance/owner intends, removing control over a core protocol parameterization process.
+
+---
+
+## Proof of Concept (PoC)
+
+### Goal
+Show a non-owner can initialize all entropy batches.
+
+```solidity
+// Pseudocode / Foundry-style
+function test_nonOwner_can_initialize_entropy_batches() public {
+    address owner = address(0xABCD);
+    address attacker = address(0xBEEF);
+
+    vm.prank(owner);
+    EntropyGenerator eg = new EntropyGenerator(address(0x1234)); // allowedCaller
+
+    // attacker is NOT owner
+    vm.startPrank(attacker);
+
+    eg.writeEntropyBatch1(); // should not be allowed, but succeeds
+    assertEq(eg.getLastInitializedIndex(), 256);
+
+    eg.writeEntropyBatch2(); // succeeds
+    assertEq(eg.getLastInitializedIndex(), 512);
+
+    eg.writeEntropyBatch3(); // succeeds
+    assertEq(eg.getLastInitializedIndex(), 770);
+
+    vm.stopPrank();
+}
+```
+
+**Impact:** unauthorized users can control *when* entropy is committed (block-timing influence), and because values are deterministic from block context + index, this can be exploited to bias downstream mint/forge outcomes.
+
+---
+
+## NukeFund.sol note
+I did **not** find a direct missing access-control check in `NukeFund`’s privileged setters (they are `onlyOwner`). The main access-control findings in the provided files are the three unrestricted entropy batch writers above.
+
+---
+
+### Recommended fix
+Add strict authorization to batch writers, e.g.:
+
+```solidity
+function writeEntropyBatch1() external onlyOwner { ... }
+function writeEntropyBatch2() external onlyOwner { ... }
+function writeEntropyBatch3() external onlyOwner { ... }
+```
+
+(Or use a dedicated initializer role / one-time initialization flow.)

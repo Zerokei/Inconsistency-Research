@@ -1,0 +1,451 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed the supplied Solidity sources and import resolution for authorization, delegation, governance limits, token-owner bindings, and promised withdrawal and proposal workflows. Findings are source-based; no tools or execution tests were used.",
+  "findings": [
+    {
+      "id": "AUTH-01",
+      "title": "Delegated PyroToken redemption debits an unauthorized account",
+      "authorization_rule": "A delegated redemption must debit the owner whose allowance authorized it, and send proceeds to the requested recipient.",
+      "rule_basis": "Source-supported by redeemFrom's owner-specific allowance check and by _redeem's distinct recipient and owner parameters.",
+      "locations": [
+        {
+          "file": "unit_045.sol",
+          "line": 504,
+          "evidence": "The allowance checked and consumed is _allowances[owner][_msgSender()]."
+        },
+        {
+          "file": "unit_045.sol",
+          "line": 506,
+          "evidence": "redeemFrom forwards _redeem(owner, recipient, amount)."
+        },
+        {
+          "file": "unit_045.sol",
+          "line": 513,
+          "evidence": "_redeem expects (recipient, owner, amount), debits _balances[owner], and transfers base tokens to recipient."
+        }
+      ],
+      "reachable_path": [
+        "An attacker approves their own address to spend their PyroTokens.",
+        "The attacker calls redeemFrom(attacker, victim, amount).",
+        "The attacker's self-allowance passes and is consumed.",
+        "The reversed arguments cause the victim's PyroTokens to be debited and base tokens to be transferred to the attacker."
+      ],
+      "preconditions": [
+        "The victim has sufficient PyroTokens.",
+        "The token is initialized and reserve updating and the base-token transfer succeed.",
+        "The attacker establishes sufficient self-allowance; an attacker token balance is not checked by this path."
+      ],
+      "impact": "An attacker can redeem another holder's tokens without that holder's approval. Normal delegated redemptions also debit and pay the wrong accounts.",
+      "counterevidence_considered": [
+        "Allowance subtraction is checked, but it authenticates a different account from the account actually debited.",
+        "Direct redeem uses the correct argument order.",
+        "Insufficient victim balance or failed reserve transfer reverts the transaction, but neither protects funded victims."
+      ],
+      "root_cause": "B6: authenticated owner and recipient identities are reversed during the internal handoff.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-02",
+      "title": "Lazy governor initialization occurs after the gate that needs it",
+      "authorization_rule": "Configured contracts must support documented flash-governance operations for callers satisfying collateral and timing requirements.",
+      "rule_basis": "Governable explicitly promises flash governance and describes flashGoverner as a lazy dependency resolver; it does not require a pre-configuration warm-up call.",
+      "locations": [
+        {
+          "file": "unit_002.sol",
+          "line": 46,
+          "evidence": "_governanceApproved calls governer.setEnforcement and governer.assertGovernanceApproved directly."
+        },
+        {
+          "file": "unit_002.sol",
+          "line": 70,
+          "evidence": "Only flashGoverner initializes a zero governer from DAO.getFlashGoverner()."
+        },
+        {
+          "file": "unit_002.sol",
+          "line": 79,
+          "evidence": "setDAO deletes the cached governer."
+        },
+        {
+          "file": "unit_021.sol",
+          "line": 344,
+          "evidence": "disableProtocol is a documented emergency operation guarded by governanceApproved."
+        },
+        {
+          "file": "unit_018.sol",
+          "line": 27,
+          "evidence": "incrementBurnOnTransferFee reaches flashGoverner only inside the body, after governanceApproved."
+        }
+      ],
+      "reachable_path": [
+        "Initialize ordinary configuration and endConfiguration without previously executing a body that calls flashGoverner.",
+        "An otherwise eligible caller invokes a flash-governance operation.",
+        "The modifier calls the zero-address governer before reaching its lazy initializer.",
+        "The high-level external call reverts; the operation cannot initialize its own dependency."
+      ],
+      "preconditions": [
+        "The target is configured and its cached governer is zero.",
+        "The DAO and its configured flash arbiter are otherwise valid."
+      ],
+      "impact": "Flash-governance operations, including emergency disabling, are unavailable. Legitimate DAO replacement also clears a previously initialized cache and recreates the problem.",
+      "counterevidence_considered": [
+        "Some pre-configuration calls can initialize the cache, so this does not affect every deployment state.",
+        "Successful proposals using governanceApproved also call the uninitialized governer.",
+        "The supplied affected contracts expose no independent post-configuration cache-initialization function.",
+        "Reversion prevents any unauthorized committed state change; this finding concerns required operation availability."
+      ],
+      "root_cause": "B7: dependency initialization is reachable only after an authorization gate that already requires that dependency.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-03",
+      "title": "DAO forwarding loses successful-proposal authority",
+      "authorization_rule": "A successful proposal must be able to perform the DAO's documented asset-approval and minting-permission operations through their supplied forwarding paths.",
+      "rule_basis": "The DAO exposes proposal-only forwarding functions, and SetAssetApprovalProposal explicitly uses the asset-approval workflow.",
+      "locations": [
+        {
+          "file": "unit_003.sol",
+          "line": 147,
+          "evidence": "successfulProposal recognizes only the current approved proposal address."
+        },
+        {
+          "file": "unit_003.sol",
+          "line": 510,
+          "evidence": "_setApprovedAsset calls the selected oracle's RegisterPair from the DAO."
+        },
+        {
+          "file": "unit_047.sol",
+          "line": 55,
+          "evidence": "RegisterPair is guarded by onlySuccessfulProposal."
+        },
+        {
+          "file": "unit_003.sol",
+          "line": 419,
+          "evidence": "approveFlanMintingPower forwards to Flan.increaseMintAllowance."
+        },
+        {
+          "file": "unit_018.sol",
+          "line": 53,
+          "evidence": "increaseMintAllowance is guarded by onlySuccessfulProposal."
+        },
+        {
+          "file": "unit_007.sol",
+          "line": 34,
+          "evidence": "The supplied asset-approval proposal calls DAO.setApprovedAsset."
+        }
+      ],
+      "reachable_path": [
+        "A whitelisted SetAssetApprovalProposal receives a positive vote and reaches execution.",
+        "DAO.setApprovedAsset authenticates the proposal.",
+        "The DAO forwards RegisterPair to a configured LimboOracle.",
+        "The oracle checks the immediate sender, the DAO, rather than the approved proposal and rejects it.",
+        "The analogous proposal-to-DAO-to-Flan mint-permission path fails at Flan's proposal gate."
+      ],
+      "preconditions": [
+        "The oracle or Flan is configured and governed by the same supplied LimboDAO.",
+        "The initiating proposal is approved and ordinary operation parameters are valid."
+      ],
+      "impact": "These documented governance workflows cannot complete. A positive, expired asset-approval proposal can also block subsequent proposals because execution reverts before nextProposal and its parameters remain locked.",
+      "counterevidence_considered": [
+        "Unconfigured targets bypass their proposal checks, but that is explicitly a setup-only mode.",
+        "Flan ownership does not bypass increaseMintAllowance's modifier.",
+        "A different proposal could call an oracle directly, but this does not make the supplied DAO-forwarded workflow executable.",
+        "All partial updates roll back."
+      ],
+      "root_cause": "B6, propagating to B7: forwarding changes the authenticated proposal identity to the DAO without a supported delegation mechanism at the destination.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-04",
+      "title": "Flash governance can reverse a signed bonus while passing change limits",
+      "authorization_rule": "Flash governance may change numeric parameters only within the configured percentage tolerance; unrestricted changes require a formal proposal.",
+      "rule_basis": "Explicitly documented in FlashGovernanceArbiter's changeTolerance field and Limbo's flash-governance description. Positive and negative bonus deltas have explicitly different incentive effects.",
+      "locations": [
+        {
+          "file": "unit_001.sol",
+          "line": 46,
+          "evidence": "changeTolerance is the maximum percentage any numeric variable can change through flash governance."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 193,
+          "evidence": "enforceToleranceInt converts both signed values to absolute magnitudes before comparing them."
+        },
+        {
+          "file": "unit_021.sol",
+          "line": 371,
+          "evidence": "adjustSoul separately compares absolute magnitudes of the old and new crossingBonusDelta."
+        },
+        {
+          "file": "unit_021.sol",
+          "line": 192,
+          "evidence": "CrossingLib.set uses enforceToleranceInt before storing crossingBonusDelta."
+        }
+      ],
+      "reachable_path": [
+        "A collateral-backed flash caller invokes adjustSoul or configureCrossingParameters.",
+        "The caller replaces a nonzero bonus delta d with -d while leaving other checked values unchanged.",
+        "The tolerance check compares equal positive magnitudes and passes.",
+        "The opposite-signed delta is committed."
+      ],
+      "preconditions": [
+        "Flash governance is operational and the caller meets its collateral and timing checks.",
+        "The existing delta is nonzero and safely negatable.",
+        "The configured tolerance is positive and below 100."
+      ],
+      "impact": "A flash caller can make a 200% signed change and reverse crossing incentives without formal proposal approval.",
+      "counterevidence_considered": [
+        "Collateral remains slashable, but slashing does not replace the separately required numeric limit.",
+        "Negative deltas are legitimate; the flaw is treating sign reversal as no change.",
+        "Formal proposals intentionally bypass tolerance and are not implicated."
+      ],
+      "root_cause": "B3: the authorization predicate compares magnitudes rather than the actual signed parameter change.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-05",
+      "title": "Unstaking is incorrectly conditional on having unclaimed rewards",
+      "authorization_rule": "A holder with sufficient stake in an allowed withdrawal state must be able to withdraw principal; having unclaimed Flan is not a documented withdrawal prerequisite.",
+      "rule_basis": "Limbo documents staking-phase unstaking and exposes holder-bound withdrawal checks independently of reward claims.",
+      "locations": [
+        {
+          "file": "unit_021.sol",
+          "line": 464,
+          "evidence": "unstake is the user-facing withdrawal function for both soul types."
+        },
+        {
+          "file": "unit_021.sol",
+          "line": 491,
+          "evidence": "_unstake admits calibration or staking states and checks the holder's stakedAmount."
+        },
+        {
+          "file": "unit_021.sol",
+          "line": 497,
+          "evidence": "Principal subtraction and token transfer occur only if pending > 0 && amount > 0."
+        }
+      ],
+      "reachable_path": [
+        "A holder stakes in an enabled staking soul whose Flan rate is zero.",
+        "The holder requests a positive withdrawal within their recorded balance.",
+        "State, ownership and balance checks pass, but pending is zero.",
+        "The function returns without transferring principal; repeated calls cannot change this while rewards remain zero."
+      ],
+      "preconditions": [
+        "The holder has positive stake and the contract has sufficient tokens.",
+        "The soul is in an admitted withdrawal state.",
+        "Pending rewards are zero, for example because the validly configured reward rate is zero."
+      ],
+      "impact": "Authorized holders cannot withdraw principal without a reward-generating governance change. Delegated attempts can additionally consume unstake allowance without withdrawing anything.",
+      "counterevidence_considered": [
+        "With a positive ongoing reward rate, waiting may make withdrawal possible.",
+        "Both unstake and unstakeFor share the defective branch.",
+        "claimReward cannot create pending rewards in a zero-rate soul.",
+        "No alternate principal-withdrawal path is supplied."
+      ],
+      "root_cause": "B3, propagating to B7: the withdrawal decision includes an unsupported positive-reward condition.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-06",
+      "title": "Secondary-reward sweeping can dispose of recorded user stakes",
+      "authorization_rule": "The public secondary-reward workflow may dispose of unaccounted reward or accidentally received tokens, not principal still recorded as users' stakes.",
+      "rule_basis": "claimSecondaryRewards explicitly describes unhandled tokens. Limbo preserves user stake records when a soul falls back to calibration and admits withdrawals from that state.",
+      "locations": [
+        {
+          "file": "unit_021.sol",
+          "line": 397,
+          "evidence": "configureSoul supports falling back to calibration without clearing user stakes."
+        },
+        {
+          "file": "unit_021.sol",
+          "line": 491,
+          "evidence": "_unstake permits calibration-state withdrawal of recorded stakes."
+        },
+        {
+          "file": "unit_021.sol",
+          "line": 550,
+          "evidence": "The secondary-reward notice limits its purpose to mistaken or unhandled tokens."
+        },
+        {
+          "file": "unit_021.sol",
+          "line": 557,
+          "evidence": "Calibration alone permits transferring the entire token balance to the AMM helper."
+        },
+        {
+          "file": "unit_024.sol",
+          "line": 234,
+          "evidence": "The helper sells the input tokens, rewards the selected recipient, and burns the remaining purchased Flan."
+        }
+      ],
+      "reachable_path": [
+        "Users stake a token.",
+        "An authorized configuration moves the soul back to calibration.",
+        "Any caller invokes claimSecondaryRewards for that token.",
+        "The calibration check passes and the entire balance, including recorded stakes, is sold."
+      ],
+      "preconditions": [
+        "A calibration-state soul retains user principal.",
+        "The configured helper and a sufficiently liquid token/Flan pair permit the sale.",
+        "Token transfers and the helper operation succeed."
+      ],
+      "impact": "An arbitrary caller can dispose of users' principal and receive the sweep incentive, leaving stake records without backing.",
+      "counterevidence_considered": [
+        "The state check blocks staking and waitingToCross souls.",
+        "Calibration is not proof of an unaccounted balance: the supplied fallback path explicitly retains stakes.",
+        "The governance action placing a soul in calibration does not itself authorize a caller to confiscate its users' balances.",
+        "A failed swap rolls back the sweep."
+      ],
+      "root_cause": "B3: the sweep predicate treats calibration state as sufficient evidence that all held tokens are disposable.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-07",
+      "title": "LP stakers cannot completely withdraw their DAO stake",
+      "authorization_rule": "An approved-asset staker must be able to reduce their own stake to zero and receive the corresponding deposited tokens.",
+      "rule_basis": "setEYEBasedAssetStake accepts a requested final balance, tracks the caller's prior balance, and explicitly uses a negative net transfer to return stake.",
+      "locations": [
+        {
+          "file": "unit_003.sol",
+          "line": 350,
+          "evidence": "The supplied square root must match finalEYEBalance."
+        },
+        {
+          "file": "unit_003.sol",
+          "line": 370,
+          "evidence": "LP EYE equivalence is computed using finalAssetBalance."
+        },
+        {
+          "file": "unit_003.sol",
+          "line": 373,
+          "evidence": "The deviation check divides by finalEYEBalance and requires a deviation of at most 10%."
+        },
+        {
+          "file": "unit_003.sol",
+          "line": 384,
+          "evidence": "The final balance difference is intended to drive deposit or withdrawal through ERC20NetTransfer."
+        }
+      ],
+      "reachable_path": [
+        "An existing LP staker requests finalAssetBalance = 0.",
+        "The oracle-based EYE equivalent becomes zero.",
+        "If finalEYEBalance is zero, the deviation calculation divides by zero.",
+        "If finalEYEBalance is positive, deviation from the zero equivalent is 100% and fails.",
+        "The principal-return branch is therefore unreachable for complete LP withdrawal."
+      ],
+      "preconditions": [
+        "The DAO is live and the LP remains approved with indirectTwoRootEye strategy.",
+        "Oracle operations succeed and the DAO holds the user's deposited tokens."
+      ],
+      "impact": "LP stakers cannot fully exit through the supplied staking interface, even with valid ownership and sufficient backing.",
+      "counterevidence_considered": [
+        "Partial reductions may succeed but cannot eliminate the remaining stake.",
+        "Direct EYE staking uses a different branch and is not affected.",
+        "The supplied DAO has no separate LP unstaking or rescue function for these deposits."
+      ],
+      "root_cause": "B3, propagating to B7: a relative-price admission check has no valid zero-balance exit case.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-08",
+      "title": "The approved errant-token withdrawal proposal has no executable target",
+      "authorization_rule": "The documented proposal workflow must allow governance-approved withdrawal of errant tokens to its chosen destination.",
+      "rule_basis": "WithdrawERC20Proposal explicitly promises this operation and executes it through LimboLike.withdrawERC20.",
+      "locations": [
+        {
+          "file": "unit_014.sol",
+          "line": 9,
+          "evidence": "The proposal is documented to permit orderly withdrawal of tokens not eligible for staking."
+        },
+        {
+          "file": "unit_014.sol",
+          "line": 35,
+          "evidence": "execute calls limbo.withdrawERC20(params.token, params.destination)."
+        },
+        {
+          "file": "unit_033.sol",
+          "line": 55,
+          "evidence": "LimboLike declares withdrawERC20(address,address)."
+        },
+        {
+          "file": "unit_021.sol",
+          "line": 234,
+          "evidence": "The supplied Limbo implementation and its Governable base contain neither withdrawERC20 nor a fallback handling that selector."
+        }
+      ],
+      "reachable_path": [
+        "The withdrawal proposal is legitimately whitelisted, parameterized and approved.",
+        "The DAO calls its orchestrateExecute function.",
+        "The proposal calls the absent withdrawERC20 selector on the supplied Limbo.",
+        "Execution reverts, including the DAO's transition to the next proposal."
+      ],
+      "preconditions": [
+        "The DAO domain uses the supplied Limbo implementation.",
+        "The withdrawal proposal has been whitelisted and receives an approving vote.",
+        "The selected tokens are genuinely errant rather than recorded stakes."
+      ],
+      "impact": "The promised governance withdrawal cannot execute and an approved proposal can block the proposal queue.",
+      "counterevidence_considered": [
+        "claimSecondaryRewards is not equivalent: it sells and burns tokens rather than sending them to the approved destination.",
+        "Neither inherited Governable functions nor supplied libraries implement the missing selector.",
+        "The finding is conditional on legitimate whitelisting, not an assumption that this proposal is initially whitelisted."
+      ],
+      "root_cause": "B7: the supplied authorized workflow forwards to an operation absent from its implementation.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-09",
+      "title": "Anyone can replace or disable BehodlerLite's token-admission authority",
+      "authorization_rule": "When token admission is enabled, token validity must be controlled through the designated Lachesis authority rather than an arbitrary caller.",
+      "rule_basis": "setValidToken explicitly restricts writes to lachesis, and onlyValidToken enforces the resulting whitelist when lachesis is nonzero.",
+      "locations": [
+        {
+          "file": "unit_041.sol",
+          "line": 344,
+          "evidence": "setLachesis publicly assigns lachesis without authorization."
+        },
+        {
+          "file": "unit_041.sol",
+          "line": 353,
+          "evidence": "setValidToken requires msg.sender == lachesis."
+        },
+        {
+          "file": "unit_041.sol",
+          "line": 360,
+          "evidence": "onlyValidToken accepts every token when lachesis == address(0)."
+        }
+      ],
+      "reachable_path": [
+        "An arbitrary caller invokes setLachesis with their own address.",
+        "They invoke setValidToken to approve a previously disallowed token.",
+        "Alternatively, they set lachesis to zero and disable admission checks entirely.",
+        "The changed admission state persists and is used by swap, addLiquidity and withdrawLiquidity."
+      ],
+      "preconditions": [
+        "The supplied BehodlerLite implementation is used.",
+        "A nonzero Lachesis authority and a restrictive token policy have been established."
+      ],
+      "impact": "An unprivileged caller can take over or remove token-admission authority. Subsequent economic operations still need to satisfy their separate balance and liquidity checks.",
+      "counterevidence_considered": [
+        "The zero-address mode may legitimately support initial setup; the setter also permits returning to that mode after restrictions are established.",
+        "The guarded setValidToken function does not protect the authority address on which its guard relies.",
+        "No deployment use of this Lite implementation is assumed."
+      ],
+      "root_cause": "B4: replacement of the authorization authority lacks an authorization basis, undermining the downstream B3 admission decision.",
+      "confidence": "high"
+    }
+  ],
+  "uncertainties": [
+    "unstakeFor omits the protocol-enabled check and permits holder == msg.sender. This bypasses the direct unstake pause, but its documented upgrade purpose leaves uncertainty about whether withdrawals during a pause are an intentional exception.",
+    "The DAO's approveFlanMintingPower(false) adds zero rather than clearing mint allowance. Configured Flan already rejects the forwarded DAO caller as reported above; no reachable configured revocation execution was established.",
+    "Flash collateral replacement overwrites expired, unwithdrawn deposits, and partial slashing deletes the entire deposit record. The intended forfeiture and residual-withdrawal policies are not sufficiently explicit to confirm separate authorization findings.",
+    "PyroWeth10Proxy expects mint(uint256) and redeem(uint256), unlike the supplied PyroToken interface. No deployment wiring establishes whether these versions are intended to operate together.",
+    "Several unrestricted Lite-contract configuration and minting functions lack a sufficiently explicit narrower authority policy to classify every public setter or mint function as an authorization flaw.",
+    "External token behavior, actual contract wiring, configuration state, whitelisted proposals and chain selection were not supplied."
+  ],
+  "coverage_limits": [
+    "Static review of supplied source only; compilation, deployment and execution behavior were not tested.",
+    "Reviewed governance and proposal gates, flash-governance limits, delegated token operations, staking exits, token sweeping, authority replacement, permit bindings and inherited protections.",
+    "Intentionally public setup modes, collateral-backed governance, owner administration and structurally authorized public workflows were not treated as vulnerabilities merely because they are public.",
+    "Pure accounting, pricing and liquidity arithmetic defects were not automatically classified as authorization defects.",
+    "Findings describe conditional source-reachable behavior, not confirmed exploitation or deployment exposure."
+  ]
+}

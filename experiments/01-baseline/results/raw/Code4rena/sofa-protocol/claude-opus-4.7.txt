@@ -1,0 +1,41 @@
+Looking at the Automator contract, I'll analyze each function for access control issues.
+
+**Functions to evaluate:**
+
+1. **`initialize`** - Protected by `initializer` modifier ✓
+2. **`deposit`** - Open to all (intended) ✓
+3. **`withdraw`** - User-specific, uses `_msgSender()` ✓
+4. **`claimRedemptions`** - User-specific, uses `_msgSender()` ✓
+5. **`mintProducts`** - Anyone can call. It validates vaults and requires a maker signature from authorized makers. Has logic checks ✓
+6. **`burnProducts`** - Anyone can call. **Let me analyze this carefully.**
+7. **`harvest`** - Anyone can call, but funds go to `feeCollector` (intended) ✓
+8. **Owner functions** - Properly protected with `onlyOwner` ✓
+
+**Critical analysis of `burnProducts`:**
+
+The `burnProducts` function has no access control. It calls `IVault(products[i].vault).burnBatch(...)` on an arbitrary user-supplied `vault` address. There's no check that `vaults[products[i].vault]` is true (unlike `mintProducts` which does verify). 
+
+A malicious user can supply an attacker-controlled contract as `vault`. The flow:
+1. Attacker creates a malicious contract implementing `burnBatch` that does nothing (or transfers some tokens in to inflate `earned`).
+2. Calls `burnProducts` with the malicious vault and arbitrary products.
+3. The function reads `_positions[id]` for the computed id. If the attacker can pick a `vault` + `expiry` + `anchorPrices` combination such that `_positions[id] = 0`, then any `earned` becomes pure profit and `delete _positions[id]` is harmless.
+4. With `earned > 0` (e.g., attacker pre-sends collateral to inflate `balanceAfter`), `totalCollateral` increases and a `fee` is taken, but more importantly the share-price math gets manipulated.
+
+Even worse: even when `_positions[id]` has a real value (legitimate position), an attacker can call `burnProducts` with a **malicious vault** whose address differs from the real one. Since `id = keccak256(vault, expiry, anchorPrices)`, the malicious vault produces a different `id` with `_positions[id] = 0`. The malicious `burnBatch` could be a no-op so `earned = 0`, and then `delete _positions[id]` deletes nothing — but no harm.
+
+However, the inverse attack is critical: an attacker can call the **real vault's** `burnBatch` (if it's permissionless) for products owned by this Automator at any time. This isn't an access-control bug in the vault necessarily, but in `burnProducts`, the lack of `require(vaults[products[i].vault], ...)` allows referencing arbitrary contracts to manipulate accounting.
+
+Most importantly: an attacker can send collateral to the contract directly, then call `burnProducts` with a fake vault (that does nothing), where `_positions[id]==0`, making the entire received `earned` count as profit added to `totalCollateral`, distorting share price (or paying fee on attacker's own donation).
+
+### Output
+
+1. **Function `burnProducts` (lines ~burnProducts) has access control issues.**  
+   Reason: Unlike `mintProducts`, which checks `require(vaults[products[i].vault], "Automator: invalid vault")`, the `burnProducts` function does NOT validate that the supplied `vault` is in the `vaults` mapping. Any external caller can pass an arbitrary attacker-controlled contract as the `vault`. The malicious contract's `burnBatch` can be a no-op or manipulate token balances (e.g., by pre-sending collateral to the Automator before the call). The function then computes `id = keccak256(vault, expiry, anchorPrices)` from the attacker-controlled vault, looks up `_positions[id]` (which will be 0 for a fake vault), credits the entire balance delta as `earned`, mutates `totalCollateral`, levies fees, and deletes a stale slot. This breaks the accounting invariants (price-per-share, totalCollateral, totalFee) and can be abused to grief depositors or manipulate share price. A `require(vaults[products[i].vault], "...")` check (matching `mintProducts`) is missing.
+
+2. **Function `harvest` (no access modifier) — minor concern**  
+   Reason: `harvest` is callable by anyone, but it only forwards `totalFee` to the fixed `feeCollector` address, so funds cannot be diverted. This is acceptable, though restricting to `feeCollector` or `onlyOwner` would be safer to prevent griefing (forcing fee transfer at adversarial timing).
+
+3. **Function `mintProducts` — informational**  
+   Reason: Anyone can call it, but it validates vaults and requires a valid maker EIP-191 signature. However, the signature is over an XOR of inner maker signatures, not over the products array, so an unauthorized caller can replay/aggregate previously seen maker signatures across vaults to force unwanted product mints. While not a strict access-control bypass on a state variable (positions are tracked), this is a related signature-based authorization weakness worth noting.
+
+The main access-control vulnerability is **`burnProducts` missing the `vaults[...]` whitelist check**.

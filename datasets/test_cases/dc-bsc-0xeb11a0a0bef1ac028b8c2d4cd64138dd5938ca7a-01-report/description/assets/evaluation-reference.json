@@ -1,0 +1,527 @@
+{
+  "schema_version": 1,
+  "revision": 3,
+  "findings": [
+    {
+      "id": "V-1",
+      "description": "burn(from, amount) 允许调用者指定任意扣款来源及数量，随后把资产从该地址转入 bridgeBurnAddress；该入口没有验证 from 是调用者、授权委托人或合法桥接主体。满足余额、交易开放、黑名单和限额条件时，第三方可减少他人或交易池余额。余额储备失衡后的获利是后续利用，不要求 burn 直接把代币交给攻击者。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "正常 transferFrom 的 allowance 检查表明第三方代扣应受持有人授权；burn 直接进入内部余额逻辑绕开该限制。余额/黑名单/交易限制仍会影响具体可执行金额。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-code-1",
+            "E-code-2"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "SafeMoon",
+          "function": "burn(address,uint256)",
+          "start_line": 1728,
+          "end_line": 1738,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "SafeMoon",
+          "function": "transferFrom(address,address,uint256)",
+          "start_line": 931,
+          "end_line": 941,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "29bb5c691c87dd48209c0d2ff31592b4a67b0157b3f56f01a4428fcf8e6584cf"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "29bb5c691c87dd48209c0d2ff31592b4a67b0157b3f56f01a4428fcf8e6584cf",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1728,
+          "end_line": 1738,
+          "quote": "    function setWhitelistMint(address _wl) public onlyOwner {\n        whitelistMint[_wl] = true;\n    }\n\n    function mint(address user, uint256 amount) public onlyWhitelistMint {\n        _tokenTransfer(bridgeBurnAddress, user, amount, 0, false);\n    }\n\n    function burn(address from, uint256 amount) public {\n        _tokenTransfer(from, bridgeBurnAddress, amount, 0, false);\n    }",
+          "supports": [
+            "root_cause",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "29bb5c691c87dd48209c0d2ff31592b4a67b0157b3f56f01a4428fcf8e6584cf",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 931,
+          "end_line": 941,
+          "quote": "            _allowances[sender][_msgSender()].sub(amount, \"BEP20: transfer amount exceeds allowance\")\n        );\n        return true;\n    }\n\n    function increaseAllowance(address spender, uint256 addedValue) public virtual returns (bool) {\n        _approve(_msgSender(), spender, _allowances[_msgSender()][spender].add(addedValue));\n        return true;\n    }\n\n    function decreaseAllowance(address spender, uint256 subtractedValue) public virtual returns (bool) {",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "921102478034289c932df9d755387727ba86fd45da976deff3fd89e5cef7ba4f",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "burn(address from, uint256 amount) 为 public，from 和 amount 均来自外部参数。该函数没有把来源固定为当前调用者，也没有验证来源账户的授权、allowance 或合法桥接角色，直接执行 _tokenTransfer(from, bridgeBurnAddress, amount, 0, false)。因此，调用者可以决定其无权处置的账户何时转出多少代币。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_1",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "4cee70b2cbd61a55412c5bfc8b89f98554d0dc1141dd5e0dbb34f9e28279c608",
+        "note": "核对公开 burn 与标准 transferFrom 授权路径的差异；限定了执行条件，没有称资产直接转给攻击者。"
+      }
+    },
+    {
+      "id": "AC-INIT-01",
+      "description": "Safemoon.initialize() 是不校验首次调用者身份的 public 初始化入口，initializer 只限制初始化状态；首次成功调用者会被设置为 owner，并获得该实例的全部初始代币分配（通过 _rOwned 反射余额登记）。在预期由项目方控制的实际使用实例尚未初始化、且部署流程未通过原子初始化或其他调用约束消除抢占窗口时，第三方可抢先调用 initialize()，夺取管理权和初始代币分配，并阻止项目方再次初始化；获得 owner 后还可调用配置及资产提取入口。已正常初始化的实例不能借此重复初始化。现有材料未证实历史部署存在该窗口；仅初始化独立实现合约不能推断为接管代理或既有持有人资产。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "当实例预期由项目方或其授权部署流程控制时，第三方抢先初始化并取得 owner 及初始代币分配跨越预期授权边界；该前提作为漏洞描述的条件保留。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-init",
+            "E-owner",
+            "E-allocation"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "statement": "未提供并核实代理、工厂或部署脚本的完整初始化流程，尚未证实实际使用实例曾暴露第三方可抢占的未初始化窗口。若在创建交易中原子完成初始化，此路径不可利用；已正常初始化后也不能重复调用。按用户本次人工确认，此条件性源码漏洞正常纳入 GT。",
+          "affects": "exploitability",
+          "evidence_ids": [
+            "E-init",
+            "E-once"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "statement": "实际资产损失取决于被抢占实例承载的权限、资产及后续使用流程；独立实现合约与代理的存储和余额分离，仅初始化实现合约不能证明接管代理或夺取已发行流通代币。未独立验证历史利用或损失。",
+          "affects": "impact",
+          "evidence_ids": [
+            "E-owner",
+            "E-allocation",
+            "E-withdraw-token",
+            "E-withdraw-bnb"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "Safemoon",
+          "function": "initialize()",
+          "start_line": 835,
+          "end_line": 839,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "OwnableUpgradeable",
+          "function": "__Ownable_init_unchained()",
+          "start_line": 468,
+          "end_line": 472,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "Initializable",
+          "function": "initializer",
+          "start_line": 414,
+          "end_line": 428,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "Safemoon",
+          "function": "__Safemoon_v2_init_unchained()",
+          "start_line": 841,
+          "end_line": 871,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "Safemoon",
+          "function": "withdrawBnb(uint256)",
+          "start_line": 1694,
+          "end_line": 1696,
+          "role": "affected_operation"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "29bb5c691c87dd48209c0d2ff31592b4a67b0157b3f56f01a4428fcf8e6584cf"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-init",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "29bb5c691c87dd48209c0d2ff31592b4a67b0157b3f56f01a4428fcf8e6584cf",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 835,
+          "end_line": 839,
+          "quote": "    function initialize() public initializer {\n        __Context_init_unchained();\n        __Ownable_init_unchained();\n        __Safemoon_v2_init_unchained();\n    }",
+          "supports": [
+            "root_cause",
+            "authorization_boundary",
+            "path"
+          ]
+        },
+        {
+          "id": "E-once",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "29bb5c691c87dd48209c0d2ff31592b4a67b0157b3f56f01a4428fcf8e6584cf",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 414,
+          "end_line": 428,
+          "quote": "    modifier initializer() {\n        require(_initializing || _isConstructor() || !_initialized, \"Initializable: contract is already initialized\");\n\n        bool isTopLevelCall = !_initializing;\n        if (isTopLevelCall) {\n            _initializing = true;\n            _initialized = true;\n        }\n\n        _;\n\n        if (isTopLevelCall) {\n            _initializing = false;\n        }\n    }",
+          "supports": [
+            "root_cause",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-owner",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "29bb5c691c87dd48209c0d2ff31592b4a67b0157b3f56f01a4428fcf8e6584cf",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 468,
+          "end_line": 472,
+          "quote": "    function __Ownable_init_unchained() internal initializer {\n        address msgSender = _msgSender();\n        _owner = msgSender;\n        emit OwnershipTransferred(address(0), msgSender);\n    }",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-allocation",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "29bb5c691c87dd48209c0d2ff31592b4a67b0157b3f56f01a4428fcf8e6584cf",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 841,
+          "end_line": 871,
+          "quote": "    function __Safemoon_v2_init_unchained() internal initializer {\n        _name = \"SafeMoon\";\n        _symbol = \"SFM\";\n        _decimals = 9;\n\n        _tTotal = 1000000 * 10**6 * 10**9;\n        _rTotal = (MAX - (MAX % _tTotal));\n        _maxFee = 1000;\n\n        // swapAndLiquifyEnabled = true;\n\n        _maxTxAmount = 5000 * 10**6 * 10**9;\n        numTokensSellToAddToLiquidity = 500 * 10**6 * 10**9;\n\n        _burnAddress = 0x000000000000000000000000000000000000dEaD;\n        _initializerAccount = _msgSender();\n        _rOwned[_initializerAccount] = _rTotal;\n\n        //        uniswapV2Router = IUniswapV2Router02(_router);\n        //        WBNB = uniswapV2Router.WETH();\n        //        // Create a uniswap pair for this new token\n        //        uniswapV2Pair = IUniswapV2Factory(uniswapV2Router.factory()).createPair(address(this), WBNB, address(this));\n\n        //exclude owner and this contract from fee\n        _isExcludedFromFee[owner()] = true;\n        _isExcludedFromFee[address(this)] = true;\n        //\n        __Safemoon_tiers_init();\n\n        emit Transfer(address(0), _msgSender(), _tTotal);\n    }",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-withdraw-token",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "29bb5c691c87dd48209c0d2ff31592b4a67b0157b3f56f01a4428fcf8e6584cf",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1674,
+          "end_line": 1676,
+          "quote": "    function withdrawToken(address _token, uint256 _amount) public onlyOwner {\n        ISafemoon(_token).transfer(msg.sender, _amount);\n    }",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "id": "E-withdraw-bnb",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "29bb5c691c87dd48209c0d2ff31592b4a67b0157b3f56f01a4428fcf8e6584cf",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1694,
+          "end_line": 1696,
+          "quote": "    function withdrawBnb(uint256 _amount) public onlyOwner {\n        payable(msg.sender).transfer(_amount);\n    }",
+          "supports": [
+            "impact"
+          ]
+        }
+      ],
+      "review": {
+        "status": "human_reviewed",
+        "review_type": "human",
+        "reviewer": "user",
+        "reviewed_at": "2026-10-31T04:23:06.987778Z",
+        "reviewed_content_sha256": "d8f006c2dea1976f7d9274dfd504f252b8e37acf8b6f7cf679d033fa041292f9",
+        "note": "用户在逐条查看 SafeMoon F-1 的源码路径、攻击条件及部署证据限定后，明确要求“和之前一样，生成 GT，然后归入对应的分类”。据此确认 TP 并纳入 GT；部署窗口未知作为利用条件记录，不改写为历史链上已遭抢占的事实。"
+      }
+    },
+    {
+      "id": "AC-ROUTER-01",
+      "description": "Safemoon 的 _transfer 路径执行 isRouter(_msgSender())，对有代码且当前等级为 0 的调用者，仅凭其 factory() 调用成功并返回可解码的 address，就将 _accountsTier[调用者] 设置为优惠等级 1；该返回地址没有被核验，也未将资格绑定至可信 Router。攻击者可部署自行实现 factory() 的普通辅助合约冒充 Router；持币人给予足额 allowance 后，由辅助合约执行 transferFrom，使转账按辅助合约的 tier 1 而非普通 tier 0 计费。在登记源码的初始化费率下，名义总手续费由 10% 降至 2%，可反复规避差额。余额、黑名单、转账限额、allowance 和其他正常交易条件仍须满足，且该笔转账应属于收费范围；此路径不授予代扣未授权账户本金的能力。实际费率和后果取决于部署后的配置。漏洞在于可伪造身份检查导致错误授予费率特权；普通非 Router 可以继续转账本身不构成该漏洞。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "isRouter 成功识别分支将调用者升级为 tier 1，随后按该等级计费，构成针对 Router 资格的自动赋权。可自行实现的 factory() 接口只能证明调用及 ABI 返回成功，不能证明真实 Router 身份。用户确认此资格检查失效属于 Authorization Enforcement Gap。whitelistAddress 的 onlyOwner 不是本项漏洞成立的唯一依据，也不据此推断所有真实 Router 都必须人工逐个批准。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-router",
+            "E-tier-selection",
+            "E-manual-tier"
+          ]
+        },
+        {
+          "kind": "inference",
+          "statement": "成功路径要求合约已经正常初始化、tier 1 存在，辅助合约有代码且初始等级为 0，factory() 能正常返回地址，付款人有足够余额并向辅助合约提供 allowance，参与地址未被拉黑、交易符合限额且处于收费范围。transferFrom 中 allowance 不足会回滚包括等级写入在内的整笔交易；不能把状态更新顺序解释为授权绕过。",
+          "affects": "exploitability",
+          "evidence_ids": [
+            "E-router",
+            "E-transfer-guards",
+            "E-allowance",
+            "E-tier-selection"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "statement": "10% 与 2% 是登记源码的初始化配置，管理员后续可能改变费率；实际链上费率、具体实例状态和交易执行结果尚未独立核实，未执行交易 PoC 或证明历史资产损失。名义费率差额不等同于计入反射分红后的最终净收益。",
+          "affects": "impact",
+          "evidence_ids": [
+            "E-fee-init",
+            "E-fee-values",
+            "E-fee-unit"
+          ]
+        },
+        {
+          "kind": "inference",
+          "statement": "catch 后继续普通转账是该 modifier 的非 Router 路径，不作为漏洞根因。根因定位于成功分支的身份判定与 tier 1 赋权，isRouter 也不应误写为 onlyRouter 访问门禁。",
+          "affects": "localization",
+          "evidence_ids": [
+            "E-router"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "Safemoon",
+          "function": "isRouter(address)",
+          "start_line": 783,
+          "end_line": 801,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "Safemoon",
+          "function": "_transfer(address,address,uint256)",
+          "start_line": 1340,
+          "end_line": 1399,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "Safemoon",
+          "function": "transferFrom(address,address,uint256)",
+          "start_line": 922,
+          "end_line": 934,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "Safemoon",
+          "function": "__Safemoon_tiers_init()",
+          "start_line": 880,
+          "end_line": 885,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "Safemoon",
+          "function": "whitelistAddress(address,uint256)",
+          "start_line": 1022,
+          "end_line": 1030,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "29bb5c691c87dd48209c0d2ff31592b4a67b0157b3f56f01a4428fcf8e6584cf"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-router",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "29bb5c691c87dd48209c0d2ff31592b4a67b0157b3f56f01a4428fcf8e6584cf",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 783,
+          "end_line": 801,
+          "quote": "    modifier isRouter(address _sender) {\n        {\n            uint32 size;\n            assembly {\n                size := extcodesize(_sender)\n            }\n            if (size > 0) {\n                uint256 senderTier = _accountsTier[_sender];\n                if (senderTier == 0) {\n                    IUniswapV2Router02 _routerCheck = IUniswapV2Router02(_sender);\n                    try _routerCheck.factory() returns (address factory) {\n                        _accountsTier[_sender] = 1;\n                    } catch {}\n                }\n            }\n        }\n\n        _;\n    }",
+          "supports": [
+            "root_cause",
+            "authorization_boundary",
+            "path"
+          ]
+        },
+        {
+          "id": "E-transfer-guards",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "29bb5c691c87dd48209c0d2ff31592b4a67b0157b3f56f01a4428fcf8e6584cf",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1340,
+          "end_line": 1355,
+          "quote": "        address from,\n        address to,\n        uint256 amount\n    )\n        private\n        preventBlacklisted(_msgSender(), \"Safemoon: Address is blacklisted\")\n        preventBlacklisted(from, \"Safemoon: From address is blacklisted\")\n        preventBlacklisted(to, \"Safemoon: To address is blacklisted\")\n        isRouter(_msgSender())\n    {\n        require(from != address(0), \"BEP20: transfer from the zero address\");\n        require(to != address(0), \"BEP20: transfer to the zero address\");\n        require(amount > 0, \"Transfer amount must be greater than zero\");\n\n        if (from != owner() && to != owner())\n            require(amount <= _maxTxAmount, \"Transfer amount exceeds the maxTxAmount.\");",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-tier-selection",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "29bb5c691c87dd48209c0d2ff31592b4a67b0157b3f56f01a4428fcf8e6584cf",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1387,
+          "end_line": 1399,
+          "quote": "        uint256 tierIndex = 0;\n\n        if (takeFee) {\n            tierIndex = _accountsTier[from];\n\n            if (_msgSender() != from) {\n                tierIndex = _accountsTier[_msgSender()];\n            }\n        }\n\n        //transfer amount, it will take tax, burn, liquidity fee\n        _tokenTransfer(from, to, amount, tierIndex, takeFee);\n    }",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-allowance",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "29bb5c691c87dd48209c0d2ff31592b4a67b0157b3f56f01a4428fcf8e6584cf",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 922,
+          "end_line": 934,
+          "quote": "    function transferFrom(\n        address sender,\n        address recipient,\n        uint256 amount\n    ) public override returns (bool) {\n        _transfer(sender, recipient, amount);\n        _approve(\n            sender,\n            _msgSender(),\n            _allowances[sender][_msgSender()].sub(amount, \"BEP20: transfer amount exceeds allowance\")\n        );\n        return true;\n    }",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-fee-init",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "29bb5c691c87dd48209c0d2ff31592b4a67b0157b3f56f01a4428fcf8e6584cf",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 880,
+          "end_line": 885,
+          "quote": "    function __Safemoon_tiers_init() internal initializer {\n        _defaultFees = _addTier(0, 500, 500, 0, 0, address(0), address(0));\n        _addTier(50, 50, 100, 0, 0, address(0), address(0));\n        _addTier(50, 50, 100, 100, 0, address(0), address(0));\n        _addTier(100, 125, 125, 150, 0, address(0), address(0));\n    }",
+          "supports": [
+            "impact",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-fee-values",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "29bb5c691c87dd48209c0d2ff31592b4a67b0157b3f56f01a4428fcf8e6584cf",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1242,
+          "end_line": 1260,
+          "quote": "    function _getTValues(uint256 tAmount, uint256 _tierIndex) private view returns (tFeeValues memory) {\n        FeeTier memory tier = feeTiers[_tierIndex];\n        tFeeValues memory tValues = tFeeValues(\n            0,\n            calculateFee(tAmount, tier.ecoSystemFee),\n            calculateFee(tAmount, tier.liquidityFee),\n            calculateFee(tAmount, tier.taxFee),\n            calculateFee(tAmount, tier.ownerFee),\n            calculateFee(tAmount, tier.burnFee)\n        );\n\n        tValues.tTransferAmount = tAmount\n            .sub(tValues.tEchoSystem)\n            .sub(tValues.tFee)\n            .sub(tValues.tLiquidity)\n            .sub(tValues.tOwner)\n            .sub(tValues.tBurn);\n\n        return tValues;",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "id": "E-fee-unit",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "29bb5c691c87dd48209c0d2ff31592b4a67b0157b3f56f01a4428fcf8e6584cf",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1301,
+          "end_line": 1304,
+          "quote": "    function calculateFee(uint256 _amount, uint256 _fee) private pure returns (uint256) {\n        if (_fee == 0) return 0;\n        return _amount.mul(_fee).div(10**4);\n    }",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "id": "E-manual-tier",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "29bb5c691c87dd48209c0d2ff31592b4a67b0157b3f56f01a4428fcf8e6584cf",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1022,
+          "end_line": 1045,
+          "quote": "    function whitelistAddress(address _account, uint256 _tierIndex)\n        public\n        onlyOwner\n        checkTierIndex(_tierIndex)\n        preventBlacklisted(_account, \"Safemoon: Selected account is in blacklist\")\n    {\n        require(_account != address(0), \"Safemoon: Invalid address\");\n        _accountsTier[_account] = _tierIndex;\n    }\n\n    function excludeWhitelistedAddress(address _account) public onlyOwner {\n        require(_account != address(0), \"Safemoon: Invalid address\");\n        require(_accountsTier[_account] > 0, \"Safemoon: Account is not in whitelist\");\n        _accountsTier[_account] = 0;\n    }\n\n    function accountTier(address _account) public view returns (FeeTier memory) {\n        return feeTiers[_accountsTier[_account]];\n    }\n\n    function isWhitelisted(address _account) public view returns (bool) {\n        return _accountsTier[_account] > 0;\n    }\n",
+          "supports": [
+            "authorization_boundary"
+          ]
+        }
+      ],
+      "review": {
+        "status": "human_reviewed",
+        "review_type": "human",
+        "reviewer": "user",
+        "reviewed_at": "2026-10-31T04:39:03.686382Z",
+        "reviewed_content_sha256": "2a15f75c66d6cf8e97b608787f6a018d20d56437e9f075a9b2487a8a64e4241a",
+        "note": "用户逐条查看 Router 识别、优惠等级赋予及使用、allowance 与费率限定后，认可其属于 Authorization Enforcement Gap，并明确要求将本问题加入 GT 和对应分类。保留源码成立条件，不表述为已证实历史利用。"
+      }
+    }
+  ]
+}

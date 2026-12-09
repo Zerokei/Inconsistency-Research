@@ -1,0 +1,107 @@
+# Access Control Analysis - Lybra Configurator
+
+After analyzing the Configurator contract, I've identified several critical access control issues stemming from the misuse of the `onlyRole` and `checkRole` modifiers.
+
+## Critical Issue: Modifiers Don't Enforce Access Control
+
+```solidity
+modifier onlyRole(bytes32 role) {
+    GovernanceTimelock.checkOnlyRole(role, msg.sender);
+    _;
+}
+
+modifier checkRole(bytes32 role) {
+    GovernanceTimelock.checkRole(role, msg.sender);
+    _;
+}
+```
+
+Both modifiers call `checkOnlyRole` / `checkRole` which return a `bool`, but **the return value is never checked**. The functions only return `true`/`false` (per the interface definition) — they don't `revert` on failure. As a result, the modifier passes regardless of whether the caller has the required role.
+
+```solidity
+interface IGovernanceTimelock {
+   function checkRole(bytes32 role, address sender) external view returns(bool);
+   function checkOnlyRole(bytes32 role, address sender) external view returns(bool);
+}
+```
+
+There's no `require(...)` wrapping the call. Every privileged function in the contract is therefore callable by **anyone**.
+
+## Proof of Concept
+
+```solidity
+// Attacker (any EOA) calls:
+configurator.setMintVaultMaxSupply(victimPool, type(uint256).max); 
+// Modifier calls GovernanceTimelock.checkOnlyRole(DAO, attacker) → returns false
+// But return value is discarded; execution continues
+// Attacker successfully sets max supply, allowing unlimited eUSD mint
+
+configurator.setBorrowApy(victimPool, 0); 
+// Sets APY to zero – no borrow fee
+
+configurator.setRedemptionFee(0); 
+// Eliminate redemption fee
+
+configurator.setTokenMiner([attacker], [true]); 
+// Authorize attacker as a miner contract
+```
+
+## Vulnerable Functions
+
+All of the following functions are effectively unprotected:
+
+1. **`onlyRole` modifier (lines ~117-120)** and **`checkRole` modifier (lines ~122-125)** — Root cause. The return value of `checkOnlyRole`/`checkRole` is discarded; should be `require(GovernanceTimelock.checkOnlyRole(role, msg.sender), "AccessDenied");`.
+
+2. **`initToken` (line ~131)** — Anyone can call before initialization to set EUSD/peUSD to a malicious token.
+
+3. **`setMintVault` (line ~140)** — Anyone can register/deregister vaults.
+
+4. **`setMintVaultMaxSupply` (line ~149)** — Anyone can raise mint cap to allow unlimited minting.
+
+5. **`setBadCollateralRatio` (line ~155)** — Anyone can change liquidation threshold.
+
+6. **`setProtocolRewardsPool` (line ~165)** — Anyone can redirect protocol rewards to attacker-controlled contract (combined with `distributeRewards()` enables theft).
+
+7. **`setEUSDMiningIncentives` (line ~175)** — Anyone can set a malicious mining incentives contract; combined with `becomeRedemptionProvider`/`refreshMintReward` could be exploited.
+
+8. **`setvaultBurnPaused` (line ~184)** — Anyone can pause/unpause repayments.
+
+9. **`setPremiumTradingEnabled` (line ~192)** — Anyone can toggle premium trading.
+
+10. **`setvaultMintPaused` (line ~201)** — Anyone can pause minting (DoS).
+
+11. **`setRedemptionFee` (line ~209)** — Anyone can change redemption fee (within 5% cap).
+
+12. **`setSafeCollateralRatio` (line ~219)** — Anyone can change safe collateral ratio.
+
+13. **`setBorrowApy` (line ~232)** — Anyone can set borrow APY (within 2% cap), e.g., to 0.
+
+14. **`setKeeperRatio` (line ~242)** — Anyone can change liquidation keeper ratio.
+
+15. **`setTokenMiner` (line ~252)** — Anyone can authorize arbitrary contracts as token miners (potentially enables minting LBR/esLBR rewards).
+
+16. **`setMaxStableRatio` (line ~263)** — Anyone can change cross-chain peUSD max ratio.
+
+17. **`setFlashloanFee` (line ~270)** — Anyone can change flashloan fee, e.g., to zero.
+
+18. **`setProtocolRewardsToken` (line ~278)** — Anyone can set the stable token to a malicious address; combined with `distributeRewards()` allows hijacking the trading flow / draining rewards.
+
+## Reason
+
+The contract relies on `GovernanceTimelock.checkOnlyRole` / `checkRole` to enforce access control, but these functions return a `bool` instead of reverting. Because the modifiers do not wrap the call in a `require(...)`, the role check is effectively a no-op. Every "privileged" setter in the Configurator can be invoked by any address, completely undermining the role-based governance design (DAO / TIMELOCK / ADMIN).
+
+## Fix
+
+```solidity
+modifier onlyRole(bytes32 role) {
+    require(GovernanceTimelock.checkOnlyRole(role, msg.sender), "Access denied");
+    _;
+}
+
+modifier checkRole(bytes32 role) {
+    require(GovernanceTimelock.checkRole(role, msg.sender), "Access denied");
+    _;
+}
+```
+
+(Alternatively, the GovernanceTimelock implementation could be made to revert internally — but the interface declares a `bool` return, which is the documented contract.)

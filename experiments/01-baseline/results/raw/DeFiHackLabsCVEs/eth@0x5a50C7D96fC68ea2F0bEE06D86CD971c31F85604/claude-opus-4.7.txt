@@ -1,0 +1,89 @@
+# Access Control Analysis
+
+After reviewing the contracts, I've identified several access control issues:
+
+## 1. `TokenSale.addMeByRC()` (line ~660 in flattened file)
+
+```solidity
+function addMeByRC() public {
+    require(tx.origin == owner);
+    
+    rc[ msg.sender ]  = true;
+    
+    emit NewRC(msg.sender);
+}
+```
+
+**Issue:** This function uses `tx.origin == owner` instead of `msg.sender == owner`. This is a critical access control flaw because:
+
+- **Phishing attack vector**: Any contract can call `addMeByRC()` and become an authorized RC if the original transaction is initiated by the owner. If the owner is tricked into calling any function on a malicious contract, that contract can call `addMeByRC()` on `TokenSale` in the same transaction context, gaining authorized RC privileges.
+- Once a malicious contract is registered as an RC, it can call `claim(address _buyer, uint256 _amount)` (which has `onlyRC`) to transfer arbitrary token amounts from the TokenSale contract to anyone, draining all tokens.
+
+**PoC:**
+```solidity
+contract Malicious {
+    TokenSale ts;
+    constructor(address _ts) { ts = TokenSale(_ts); }
+    
+    // Victim (owner) calls this thinking it's harmless
+    function freeAirdrop() public {
+        ts.addMeByRC();          // tx.origin == owner passes
+    }
+    
+    function drain(address attacker, uint256 amount) public {
+        ts.claim(attacker, amount); // now I'm an RC, drain tokens
+    }
+}
+```
+The owner only needs to be lured into invoking ANY function on the malicious contract, even something that seems unrelated, and the attacker becomes an RC.
+
+**Fix:** Replace `require(tx.origin == owner)` with `require(msg.sender == owner)` (i.e. apply the `onlyOwner` modifier).
+
+---
+
+## 2. `TokenSale.claim(address _buyer, uint256 _amount)` (line ~720)
+
+```solidity
+function claim(address _buyer, uint256 _amount) onlyRC public returns(bool) {
+    return tokenContract.transfer(_buyer, _amount);
+}
+```
+
+**Issue:** While this function has `onlyRC` modifier, the access control is too weak because of the issue in `addMeByRC()` above. Any address registered via `addMeByRC()` (or hijacked via `tx.origin`) can transfer arbitrary token amounts to arbitrary addresses with no bookkeeping check. In the `RC` contract, the transferred amount equals `pendingTokenUser[buyer]`, but `TokenSale.claim` itself trusts the caller fully.
+
+This means a compromised/malicious RC contract can drain ALL tokens held by `TokenSale` to any address, bypassing all sale logic, KYC, and remaining-token limits.
+
+**Fix:** Track per-RC token allocations within `TokenSale` and reject claims that exceed each RC's allocated quota, instead of giving each RC unrestricted control over the full token balance.
+
+---
+
+## 3. Public fallback functions in `RC` and `RCpro` bypass KYC
+
+```solidity
+function () public payable{
+    require( now > startTime );
+    if(now < endTime) {
+        takeEther(msg.sender);
+    } else {
+        claimTokenBonus(msg.sender);
+    }
+}
+```
+
+**Issue:** The `KYCBase` contract is designed so that `releaseTokensTo` can only be triggered after a valid KYC signature is verified in `buyImplementation`. However, the fallback function in both `RC` (line ~245) and `RCpro` (line ~395) calls `takeEther` (and `claimTokenBonus`) directly without any KYC check.
+
+This bypasses the entire KYC enforcement that the contract is built around — any user can buy tokens by simply sending ETH to the contract, defeating the security/regulatory model. While `claimTokenBonus` is designed to give users their accrued bonus, calling it through the fallback is acceptable (since `tokenUser` was earlier accumulated through real claims). The real issue is `takeEther` being callable without KYC.
+
+**Fix:** Remove the `takeEther(msg.sender)` branch from the fallback, or revert when `now < endTime` so users must use the KYC-gated `buyTokens`/`buyTokensFor` entry points.
+
+---
+
+## Summary
+
+| # | Function | Location | Issue |
+|---|----------|----------|-------|
+| 1 | `TokenSale.addMeByRC` | `TokenSale` | Uses `tx.origin == owner` enabling phishing; any contract can register itself as RC |
+| 2 | `TokenSale.claim` | `TokenSale` | Although `onlyRC`, an RC can drain unlimited tokens since no quota tracking exists; combined with #1 this is critical |
+| 3 | `RC.fallback` / `RCpro.fallback` | `RC`, `RCpro` | Allows buying tokens via `takeEther` without KYC signature verification, bypassing the KYCBase guarantees |
+
+The most severe is **#1 (`addMeByRC`)** which, combined with **#2 (`claim`)**, allows total drain of all sale tokens via a phishing-style attack on the owner.

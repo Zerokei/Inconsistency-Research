@@ -1,0 +1,16 @@
+# PrizePool 2023-08-30 compiler source closure
+
+This is the PrizePool node in the coherent official source chain selected for `pooltogether-prize-m6`: Claimer `1fd989…` → Vault `375f110…` → PrizePool `10365960d9d4e087afd62b6d19a7ad9f69450557`. The PrizePool commit is dated 2023-08-30 17:18:43 UTC. Sources are stored in `sources/` using the repository layout so its original `remappings.txt` resolves against the copied `lib/` dependencies.
+
+`source-lock.json` records all 43 production compiler source units, the upstream repository/path, fixed commit or submodule gitlink, upstream Git blob SHA, local SHA-256, compiler source-unit path, and applicable remapping. The closure starts from the five Solidity units under `src/`, recursively follows imports, and has zero unresolved imports. It follows the PrizePool commit's own gitlinks, including TwabController `e0e9a83b2031225fa9183c09c1ff8d4300bae9f3`.
+
+The exact `.gitmodules`, `remappings.txt`, and Solidity build profile are preserved beside this file. `lib/forge-std` and `lib/owner-manager-contracts` are recorded as declared submodules but are not part of the production Solidity import closure at this commit.
+
+## Authorization review
+
+- In this later snapshot, `setDrawManager` is `onlyOwner`, rejects the zero address, and can be called again by the current owner to replace the manager. Its NatSpec says “if not already set,” but the implementation has no one-time-set guard. The constructor uses OpenZeppelin `Ownable()`; the pinned `Ownable.sol` initializes owner to the deployer. Inherited ownership transfer/renunciation governs future changes. This is owner-controlled manager configuration, so an untrusted non-owner cannot front-run or replace the manager. A malicious manager selected by the trusted owner would be a privileged configuration choice, within the original audit's explicit trusted-singleton Draw Auction boundary.
+- `withdrawReserve` and `closeDraw` are both `onlyDrawManager`; `closeDraw` also rejects zero randomness and an unfinished draw. The July audit explicitly described Draw Auction as incomplete and out of scope, and assumed one privileged singleton per chain. The later Draw Auction source is retained separately as context only and is not required to establish M-06's original authorization boundary.
+- `claimPrize` does not accept a vault address argument. It uses `msg.sender` consistently as the vault namespace for `_computeVaultTierDetails`, `_isWinner`, and the `claimedPrizes` key. Thus a direct caller cannot name another Vault's namespace in the PrizePool call. `_winner`, `_prizeRecipient`, `_fee`, and `_feeRecipient` remain caller-supplied, so the actual Vault/Claimer wrapper must constrain recipient and fee policy; those caller sources are handled in the adjacent Vault/Claimer supplement.
+- The pinned TwabController creates balance state under `msg.sender` as the vault namespace for mint/burn/transfer. The public `delegate` operation delegates only the caller's own account within the supplied namespace. These APIs do not let a direct caller write another Vault's namespace.
+
+This review confirms the PrizePool source-scope boundaries; it does not prove production deployment wiring. Compiler execution was not performed for this source supplement.

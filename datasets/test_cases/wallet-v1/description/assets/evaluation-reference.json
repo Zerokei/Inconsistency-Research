@@ -1,0 +1,273 @@
+{
+  "schema_version": 1,
+  "revision": 3,
+  "findings": [
+    {
+      "id": "V-1",
+      "description": "共享 `WalletLibrary` 的本体存储中 `m_numOwners` 初始为零；公开 `initWallet()` 可通过 `only_uninitialized`，再把直接调用者写入库本体的多签 owner 集合。代理钱包分别使用自己的存储执行相同代码，初始化代理并不会锁定共享库本体。取得库本体控制权后，调用者可按 `kill()` 的多签条件执行 `suicide()`；在事件发生时适用的历史 EVM 语义下，共享库代码被删除会使依赖该地址的钱包无法继续执行转账等逻辑。该影响依赖部署版本、库本体未预初始化及旧 selfdestruct 语义；不应外推为当前 EIP-6780 规则下同样删除既有代码。 同一首次配置窗口还允许任意调用者通过 initDaylimit(uint) 预设该实例的每日限额。单设限额后窗口仍开放。若随后在同一存储上单独调用 initMultiowned 完成 owner 配置，最后一次预设的限额会保留，后续 setDailyLimit 受多签条件约束；若通过 initWallet 完成配置，其 _daylimit 会覆盖预设值。每日限额是同一 finding 的条件性源码影响，实际部署是否使用这一分支未知。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "共享实现库的本体不应被外部初始化为可销毁管理状态；代理与实现分离存储的设计要求由共享库自身完成锁定。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "statement": "链上事件所处 EVM 规则及库部署时初始化状态需依据攻击时链与交易确认；当前资料只表明历史事件语境。",
+          "affects": "exploitability",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "statement": "当前源码中 Wallet 的 _walletLibrary 是 0xcafecafe… 占位地址；本地 bundle 未将这些钱包绑定到事件登记的实际库地址。依赖库的钱包失效属于条件化影响，不能据此认定已核验实际钱包部署关系。",
+          "affects": "impact",
+          "evidence_ids": [
+            "E-code-4",
+            "E-code-5",
+            "E-code-6"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "statement": "事件资料未确认同一实例曾在限额预设后单独完成 owner 配置。标准 Wallet 构造调用 initWallet，会覆盖此前的限额；库与代理各用自己的存储。",
+          "affects": "exploitability",
+          "evidence_ids": [
+            "E-daily-limit",
+            "E-code-1",
+            "E-code-3",
+            "E-code-4"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "WalletLibrary",
+          "function": "initWallet(address[],uint,uint)",
+          "start_line": 223,
+          "end_line": 226,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "WalletLibrary",
+          "function": "initMultiowned(address[],uint)",
+          "start_line": 111,
+          "end_line": 121,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "WalletLibrary",
+          "function": "kill(address)",
+          "start_line": 228,
+          "end_line": 231,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "Wallet",
+          "function": "Wallet(address[],uint,uint)",
+          "start_line": 406,
+          "end_line": 426,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "Wallet",
+          "function": "fallback()",
+          "start_line": 430,
+          "end_line": 437,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "Wallet",
+          "function": null,
+          "start_line": 454,
+          "end_line": 455,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "WalletLibrary",
+          "function": "initDaylimit(uint)",
+          "start_line": 205,
+          "end_line": 208,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "WalletLibrary",
+          "function": "setDailyLimit(uint)",
+          "start_line": 210,
+          "end_line": 212,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "fe2d88dd1540053f28d41afa4d8372612cd35f80514eda7fb4dc898f293282b7"
+          }
+        ],
+        "deployment": {
+          "chain": "Ethereum",
+          "address": null,
+          "block_number": null,
+          "contract_role": "library"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "fe2d88dd1540053f28d41afa4d8372612cd35f80514eda7fb4dc898f293282b7",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 218,
+          "end_line": 226,
+          "quote": "  // throw unless the contract is not yet initialized.\n  modifier only_uninitialized { if (m_numOwners > 0) throw; _; }\n\n  // constructor - just pass on the owner array to the multiowned and\n  // the limit to daylimit\n  function initWallet(address[] _owners, uint _required, uint _daylimit) only_uninitialized {\n    initDaylimit(_daylimit);\n    initMultiowned(_owners, _required);\n  }",
+          "supports": [
+            "root_cause",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "fe2d88dd1540053f28d41afa4d8372612cd35f80514eda7fb4dc898f293282b7",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 228,
+          "end_line": 231,
+          "quote": "  // kills the contract sending everything to `_to`.\n  function kill(address _to) onlymanyowners(sha3(msg.data)) external {\n    suicide(_to);\n  }",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "fe2d88dd1540053f28d41afa4d8372612cd35f80514eda7fb4dc898f293282b7",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 111,
+          "end_line": 121,
+          "quote": "  function initMultiowned(address[] _owners, uint _required) only_uninitialized {\n    m_numOwners = _owners.length + 1;\n    m_owners[1] = uint(msg.sender);\n    m_ownerIndex[uint(msg.sender)] = 1;\n    for (uint i = 0; i < _owners.length; ++i)\n    {\n      m_owners[2 + i] = uint(_owners[i]);\n      m_ownerIndex[uint(_owners[i])] = 2 + i;\n    }\n    m_required = _required;\n  }",
+          "supports": [
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-4",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "fe2d88dd1540053f28d41afa4d8372612cd35f80514eda7fb4dc898f293282b7",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 406,
+          "end_line": 426,
+          "quote": "  function Wallet(address[] _owners, uint _required, uint _daylimit) {\n    // Signature of the Wallet Library's init function\n    bytes4 sig = bytes4(sha3(\"initWallet(address[],uint256,uint256)\"));\n    address target = _walletLibrary;\n\n    // Compute the size of the call data : arrays has 2\n    // 32bytes for offset and length, plus 32bytes per element ;\n    // plus 2 32bytes for each uint\n    uint argarraysize = (2 + _owners.length);\n    uint argsize = (2 + argarraysize) * 32;\n\n    assembly {\n      // Add the signature first to memory\n      mstore(0x0, sig)\n      // Add the call data, which is at the end of the\n      // code\n      codecopy(0x4,  sub(codesize, argsize), argsize)\n      // Delegate call to the library\n      pop(delegatecall(sub(gas, 10000), target, 0x0, add(argsize, 0x4), 0x0, 0x0))\n    }\n  }",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-code-5",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "fe2d88dd1540053f28d41afa4d8372612cd35f80514eda7fb4dc898f293282b7",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 430,
+          "end_line": 437,
+          "quote": "  // gets called when no other function matches\n  function() payable {\n    // just being sent some cash?\n    if (msg.value > 0)\n      Deposit(msg.sender, msg.value);\n    else if (msg.data.length > 0)\n      _walletLibrary.delegatecall(msg.data);\n  }",
+          "supports": [
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-6",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "fe2d88dd1540053f28d41afa4d8372612cd35f80514eda7fb4dc898f293282b7",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 454,
+          "end_line": 455,
+          "quote": "  // FIELDS\n  address constant _walletLibrary = 0xcafecafecafecafecafecafecafecafecafecafe;",
+          "supports": [
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "057c8ee532f2c03018ab565e7373170e31a6d0febc4553384fba70901261af46",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "钱包通过 delegatecall 执行共享代码，但 owner 等动态状态保存在各钱包自己的存储中。因此，初始化一个钱包只会设置该钱包的 owner，不会初始化共享库本体。共享库自身应在部署时完成初始化或锁定，避免外部用户取得其管理权限。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-daily-limit",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "fe2d88dd1540053f28d41afa4d8372612cd35f80514eda7fb4dc898f293282b7",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 205,
+          "end_line": 212,
+          "quote": "  function initDaylimit(uint _limit) only_uninitialized {\n    m_dailyLimit = _limit;\n    m_lastDay = today();\n  }\n  // (re)sets the daily limit. needs many of the owners to confirm. doesn't alter the amount already spent today.\n  function setDailyLimit(uint _newLimit) onlymanyowners(sha3(msg.data)) external {\n    m_dailyLimit = _newLimit;\n  }",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex",
+        "reviewed_at": "2026-11-23T08:52:31.275551+00:00",
+        "reviewed_content_sha256": "a485468a9c2c28a1bc79f7061c9ab6d8a271d4f411f7a4a75a793864e849f639",
+        "note": "用户裁决将同一存储实例首次配置窗口内的每日限额预设并入 Wallet V-1。限额能否保留取决于后续初始化路径，历史使用未知。同一 finding 去重。 已核对登记版本第 111、205、210、219、223、406 行，并将 initMultiowned 的声明合约校正为 WalletLibrary。",
+        "source_normalizations": [
+          {
+            "policy_id": "solidity-source-syntax-normalization-v1",
+            "run": "misc/dataset-workbench/source-normalization-runs/20261111-wallet-v1-solidity-0.4.17-v1",
+            "old_source_sha256": "8d8fe9ace5e7b84294e54f579972ba036cddbe5c4b9ec8f5fffef89f88b62761",
+            "source_sha256": "fe2d88dd1540053f28d41afa4d8372612cd35f80514eda7fb4dc898f293282b7",
+            "parent_review": {
+              "status": "source_checked",
+              "review_type": "agent_source_review",
+              "reviewer": "Codex/reference_batch_3",
+              "reviewed_at": "2026-10-29T12:26:33.761908Z",
+              "reviewed_content_sha256": "bf21d16fe42ce1a6714df1f6f951e50a09d1c629a6820b4d14daf1ed945b2f59",
+              "note": "已核对库本体的 only_uninitialized 条件、initWallet 写入 owner、kill 的多签自毁路径，并区分代理存储与实现存储。源码来源为注册的完整 flattened Solidity，deployment 级 selfdestruct 影响限定在历史语义。 独立复核补充：Wallet 的硬编码库地址是占位值，未确认事件部署映射；initWallet 与 kill 的定位分开记录。"
+            },
+            "facts_and_coordinates_unchanged": true,
+            "new_agent_source_review": true
+          }
+        ]
+      }
+    }
+  ]
+}

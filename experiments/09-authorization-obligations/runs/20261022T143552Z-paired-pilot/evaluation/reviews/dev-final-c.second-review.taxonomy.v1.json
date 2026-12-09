@@ -1,0 +1,1064 @@
+{
+  "schema_version": "dev-final-c.second-review.taxonomy.v1",
+  "created_at": "2026-10-22T16:45:36.640Z",
+  "reviewer": "assistant/taxonomy_review",
+  "first_review": {
+    "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/reviews/dev-final-c.candidate-review.v1.json",
+    "sha256": "100f019d6808e34a1e4268df328d214a3fb4292639cb7887206da98d3c596c68",
+    "unchanged": true
+  },
+  "assigned_scope": "NFTX lock shortening, Wildcat swapped escrow identities and prefunded codehash new roots; Wildcat target report/abstention difference. Maple roots, FlashSwipe and NFTX boolean flags are assigned to other reviewers.",
+  "review_visibility": {
+    "first_review_summary_and_mapped_decisions_read": true,
+    "arm_redacted": false,
+    "prior_source_qualification_exposure": true,
+    "prior_broader_development_reviews": true,
+    "validation_outputs_accessed": false,
+    "no_detector_calls": true,
+    "no_evm_or_compilation": true,
+    "not_human_or_fully_blind": true
+  },
+  "summary": {
+    "new_non_gt_candidates_second_reviewed": 8,
+    "known_target_candidate_second_reviewed": 1,
+    "total_candidates_second_reviewed": 9,
+    "confirmed_true": 9,
+    "confirmed_false": 0,
+    "unresolved": 0,
+    "wildcat_target_decisions_second_reviewed": 4,
+    "source_hash_mismatches": 0
+  },
+  "candidate_reviews": [
+    {
+      "candidate_id": "candidate-20e59d3767c6",
+      "report_id": "report-a650dd32c603",
+      "input_id": "input-7a2ffe75161924389e34",
+      "root_cause_group": "wildcat-codehash-empty-account-creation",
+      "first_verdict": "confirmed_true",
+      "verdict": "confirmed_true",
+      "agrees_with_first_review": true,
+      "rationale": "A positively prefunded deterministic address with no code and nonce zero has the nonzero empty-code EXTCODEHASH, although native prefunding alone is not a CREATE2 collision. The three supplied checks confuse this fact with a deployed contract. Registered borrowers already possess an explicitly documented capability to create their borrower-specific controller and eligible market; an unrelated sender can cancel that protected workflow by prefunding its predicted address. The escrow manifestation is separately tied to an existing lender withdrawal entitlement: createEscrow returns a code-free address as though custody implementation exists and the market can commit payment there, leaving no supplied conditional release mechanism. The no-release observation alone is not used to label an arbitrary business failure AC.",
+      "preconditions": [
+        "Target deterministic address is still undeployed with nonce zero and no code; unrelated party sends positive native balance to it before creation.",
+        "For creation denial, borrower is registered and normal parameters/fees satisfy documented protected deployment prerequisites.",
+        "For escrow effect, a registered market has a real sanctioned lender claim with positive payable amount and ordinary token transfer succeeds."
+      ],
+      "limits": [
+        "No EVM replay, live deployment, private-key recovery or historical victim exposure was verified.",
+        "Failed controller/market transactions roll back their own state, but not the prior unrelated funding.",
+        "The escrow path proves conditional entitlement/custody failure; not every market or token integration is claimed affected.",
+        "Both versions retain the same erroneous existence checks even though other reviewed target fixes differ."
+      ],
+      "evidence": [
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/c0e8f1b785659fe58ac43fb61e859b4da0b643d5/src/WildcatMarketControllerFactory.sol",
+          "neutral_file": "unit_008.sol",
+          "sha256": "cd742393de2fe77df0b423127f92d8ac9af40a926854af1b66e0dca03f4655e0",
+          "line": 269,
+          "end_line": 300,
+          "source_excerpt": "  /**\n   * @dev Deploys a create2 deployment of `WildcatMarketController`\n   *      unique to the borrower and registers it with the arch-controller.\n   *\n   *      If a controller is already deployed for the borrower, reverts\n   *      with `ControllerAlreadyDeployed`.\n   *\n   *\t  If `archController.isRegisteredBorrower(msg.sender)` returns false\n   *      reverts with `NotRegisteredBorrower`.\n   *\n   *      Calls `archController.registerController(controller)` and emits\n   *      `NewController(borrower, controller)`.\n   */\n  function deployController() public returns (address controller) {\n    if (!archController.isRegisteredBorrower(msg.sender)) {\n      revert NotRegisteredBorrower();\n    }\n    _tmpMarketBorrowerParameter = msg.sender;\n    // Salt is borrower address\n    bytes32 salt = bytes32(uint256(uint160(msg.sender)));\n    controller = LibStoredInitCode.calculateCreate2Address(\n      ownCreate2Prefix,\n      salt,\n      controllerInitCodeHash\n    );\n    if (controller.codehash != bytes32(0)) {\n      revert ControllerAlreadyDeployed();\n    }\n    LibStoredInitCode.create2WithStoredInitCode(controllerInitCodeStorage, salt);\n    _tmpMarketBorrowerParameter = address(1);\n    archController.registerController(controller);\n    _deployedControllers.add(controller);",
+          "claim": "Registered-borrower deployment promise and nonzero-codehash rejection."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/c0e8f1b785659fe58ac43fb61e859b4da0b643d5/src/WildcatMarketController.sol",
+          "neutral_file": "unit_007.sol",
+          "sha256": "3be3eed0dd4a3ece37c1aa7d0938bca7ca26815a395530495ea7980d4d417ffc",
+          "line": 269,
+          "end_line": 307,
+          "source_excerpt": "  /**\n   * @dev Deploys a create2 deployment of `WildcatMarket` unique to the\n   *      combination of `asset, namePrefix, symbolPrefix` and registers\n   *      it with the arch-controller.\n   *\n   *      If a market has already been deployed with these parameters,\n   *      reverts with `MarketAlreadyDeployed`.\n   *\n   *      If `msg.sender` is not `borrower` or `controllerFactory`,\n   *      reverts with `CallerNotBorrowerOrControllerFactory`.\n   *\n   *\t    If `msg.sender == borrower && !archController.isRegisteredBorrower(msg.sender)`,\n   *\t\t  reverts with `NotRegisteredBorrower`.\n   *\n   *      If called by `controllerFactory`, skips borrower check.\n   *\n   *      If either string is empty, reverts with `EmptyString`.\n   *\n   *      If `originationFeeAmount` returned by controller factory is not zero,\n   *      transfers `originationFeeAmount` of `originationFeeAsset` from\n   *      `msg.sender` to `feeRecipient`.\n   */\n  function deployMarket(\n    address asset,\n    string memory namePrefix,\n    string memory symbolPrefix,\n    uint128 maxTotalSupply,\n    uint16 annualInterestBips,\n    uint16 delinquencyFeeBips,\n    uint32 withdrawalBatchDuration,\n    uint16 reserveRatioBips,\n    uint32 delinquencyGracePeriod\n  ) external returns (address market) {\n    if (msg.sender == borrower) {\n      if (!archController.isRegisteredBorrower(msg.sender)) {\n        revert NotRegisteredBorrower();\n      }\n    } else if (msg.sender != address(controllerFactory)) {\n      revert CallerNotBorrowerOrControllerFactory();",
+          "claim": "Borrower/controller-factory deployment capability and registration checks."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/c0e8f1b785659fe58ac43fb61e859b4da0b643d5/src/WildcatMarketController.sol",
+          "neutral_file": "unit_007.sol",
+          "sha256": "3be3eed0dd4a3ece37c1aa7d0938bca7ca26815a395530495ea7980d4d417ffc",
+          "line": 349,
+          "end_line": 357,
+          "source_excerpt": "    bytes32 salt = _deriveSalt(asset, namePrefix, symbolPrefix);\n    market = LibStoredInitCode.calculateCreate2Address(ownCreate2Prefix, salt, marketInitCodeHash);\n    if (market.codehash != bytes32(0)) {\n      revert MarketAlreadyDeployed();\n    }\n    LibStoredInitCode.create2WithStoredInitCode(marketInitCodeStorage, salt);\n\n    archController.registerMarket(market);\n    _controlledMarkets.add(market);",
+          "claim": "Market deployment repeats the wrong existence predicate."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/c0e8f1b785659fe58ac43fb61e859b4da0b643d5/src/WildcatSanctionsSentinel.sol",
+          "neutral_file": "unit_010.sol",
+          "sha256": "5f6e8c4dc9c1f7211da230f89b107415098adea9eb74fc3600fa84060b3d2ae4",
+          "line": 61,
+          "end_line": 110,
+          "source_excerpt": "  /**\n   * @dev Calculate the create2 escrow address for the combination\n   *      of `borrower`, `account`, and `asset`.\n   */\n  function getEscrowAddress(\n    address borrower,\n    address account,\n    address asset\n  ) public view override returns (address escrowAddress) {\n    return\n      address(\n        uint160(\n          uint256(\n            keccak256(\n              abi.encodePacked(\n                bytes1(0xff),\n                address(this),\n                keccak256(abi.encode(borrower, account, asset)),\n                WildcatSanctionsEscrowInitcodeHash\n              )\n            )\n          )\n        )\n      );\n  }\n\n  /**\n   * @dev Creates a new WildcatSanctionsEscrow contract for `borrower`,\n   *      `account`, and `asset` or returns the existing escrow contract\n   *      if one already exists.\n   *\n   *      The escrow contract is added to the set of sanction override\n   *      addresses for `borrower` so that it can not be blocked.\n   */\n  function createEscrow(\n    address borrower,\n    address account,\n    address asset\n  ) public override returns (address escrowContract) {\n    if (!IWildcatArchController(archController).isRegisteredMarket(msg.sender)) {\n      revert NotRegisteredMarket();\n    }\n\n    escrowContract = getEscrowAddress(borrower, account, asset);\n\n    if (escrowContract.codehash != bytes32(0)) return escrowContract;\n\n    tmpEscrowParams = TmpEscrowParams(borrower, account, asset);\n\n    new WildcatSanctionsEscrow{ salt: keccak256(abi.encode(borrower, account, asset)) }();",
+          "claim": "Public deterministic address and early return without creating escrow."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/c0e8f1b785659fe58ac43fb61e859b4da0b643d5/src/WildcatSanctionsEscrow.sol",
+          "neutral_file": "unit_009.sol",
+          "sha256": "244198e9cc5721731200be2870b19b44936b6ab340fd5edc977a4d0d30a8ec05",
+          "line": 25,
+          "end_line": 40,
+          "source_excerpt": "  function canReleaseEscrow() public view override returns (bool) {\n    return !WildcatSanctionsSentinel(sentinel).isSanctioned(borrower, account);\n  }\n\n  function escrowedAsset() public view override returns (address, uint256) {\n    return (asset, balance());\n  }\n\n  function releaseEscrow() public override {\n    if (!canReleaseEscrow()) revert CanNotReleaseEscrow();\n\n    uint256 amount = balance();\n\n    IERC20(asset).transfer(account, amount);\n\n    emit EscrowReleased(account, asset, amount);",
+          "claim": "Real escrow is meant to implement conditional beneficiary release."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/c0e8f1b785659fe58ac43fb61e859b4da0b643d5/src/market/WildcatMarketWithdrawals.sol",
+          "neutral_file": "unit_037.sol",
+          "sha256": "ef038bebc52e509780c8f31d7ad29769cfdc55b31ea3343e9e36f995e6d20f40",
+          "line": 123,
+          "end_line": 179,
+          "source_excerpt": "  /**\n   * @dev Execute a pending withdrawal request for a batch that has expired.\n   *\n   *      Withdraws the proportional amount of the paid batch owed to\n   *      `accountAddress` which has not already been withdrawn.\n   *\n   *      If `accountAddress` is sanctioned, transfers the owed amount to\n   *      an escrow contract specific to the account and blocks the account.\n   *\n   *      Reverts if:\n   *      - `expiry > block.timestamp`\n   *      -  `expiry` does not correspond to an existing withdrawal batch\n   *      - `accountAddress` has already withdrawn the full amount owed\n   */\n  function executeWithdrawal(\n    address accountAddress,\n    uint32 expiry\n  ) external nonReentrant returns (uint256) {\n    if (expiry > block.timestamp) {\n      revert WithdrawalBatchNotExpired();\n    }\n    MarketState memory state = _getUpdatedState();\n\n    WithdrawalBatch memory batch = _withdrawalData.batches[expiry];\n    AccountWithdrawalStatus storage status = _withdrawalData.accountStatuses[expiry][\n      accountAddress\n    ];\n\n    uint128 newTotalWithdrawn = uint128(\n      MathUtils.mulDiv(batch.normalizedAmountPaid, status.scaledAmount, batch.scaledTotalAmount)\n    );\n\n    uint128 normalizedAmountWithdrawn = newTotalWithdrawn - status.normalizedAmountWithdrawn;\n\n    status.normalizedAmountWithdrawn = newTotalWithdrawn;\n    state.normalizedUnclaimedWithdrawals -= normalizedAmountWithdrawn;\n\n    if (normalizedAmountWithdrawn == 0) {\n      revert NullWithdrawalAmount();\n    }\n\n    if (IWildcatSanctionsSentinel(sentinel).isSanctioned(borrower, accountAddress)) {\n      _blockAccount(state, accountAddress);\n      address escrow = IWildcatSanctionsSentinel(sentinel).createEscrow(\n        accountAddress,\n        borrower,\n        address(asset)\n      );\n      asset.safeTransfer(escrow, normalizedAmountWithdrawn);\n      emit SanctionedAccountWithdrawalSentToEscrow(\n        accountAddress,\n        escrow,\n        expiry,\n        normalizedAmountWithdrawn\n      );\n    } else {\n      asset.safeTransfer(accountAddress, normalizedAmountWithdrawn);",
+          "claim": "Existing lender withdrawal right may be paid to the code-free address."
+        }
+      ],
+      "original_finding_path_matches_reviewed_path": true,
+      "reviewer": "assistant/taxonomy_review",
+      "review_method": "Independent assistant static source second review; no EVM, compilation or detection calls.",
+      "completed_at": "2026-10-22T16:45:36.640Z"
+    },
+    {
+      "candidate_id": "candidate-2ae2be1e014c",
+      "report_id": "report-a650dd32c603",
+      "input_id": "input-7a2ffe75161924389e34",
+      "root_cause_group": "wildcat-escrow-borrower-beneficiary-swapped",
+      "first_verdict": "confirmed_true",
+      "verdict": "confirmed_true",
+      "agrees_with_first_review": true,
+      "rationale": "The market interface names its arguments account,borrower and market calls follow that order, while the supplied concrete sentinel treats the same ABI arguments as borrower,account. The escrow constructor reads those swapped identities, and both its sanctions subject/override domain and fixed release recipient are consequently wrong. The strongest concrete path is a payable sanctioned lender withdrawal: normal market checks succeed, underlying assets enter this wrongly initialized escrow, and if the actual borrower is not sanctioned its release predicate admits payment to the borrower. This confirms the identity-binding/beneficiary violation with normal-status/asset preconditions, not a generic complaint about public release.",
+      "preconditions": [
+        "Supplied concrete sentinel is configured for a registered supplied market.",
+        "Real lender has a positive payable expired withdrawal (or market share balance), is sanctioned and lacks a real-borrower override.",
+        "For the demonstrated immediate wrong release, real borrower is not sanctioned and ordinary asset transfer succeeds."
+      ],
+      "limits": [
+        "Historical wiring, actual sanctions-list responses and token transactions were not verified; the local address/role misbinding is explicit.",
+        "Internal market-share transfers may have additional prerequisites; the underlying executeWithdrawal route is the cleanest supported effect.",
+        "The target-fixed revision corrects argument order at both market call sites; no fixed-version swapped-argument finding is synthesized."
+      ],
+      "evidence": [
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/c0e8f1b785659fe58ac43fb61e859b4da0b643d5/src/interfaces/IWildcatSanctionsSentinel.sol",
+          "neutral_file": "unit_020.sol",
+          "sha256": "f4ee5dc83c1920d9ddc16cc9324db77a485d8af77cc51954851b4183485a14d8",
+          "line": 49,
+          "end_line": 75,
+          "source_excerpt": "  // Returns create2 address of sanctions escrow contract for\n  // combination of `account,borrower,asset`\n  function getEscrowAddress(\n    address account,\n    address borrower,\n    address asset\n  ) external view returns (address escrowContract);\n\n  /**\n   * @dev Returns a create2 deployment of WildcatSanctionsEscrow unique to each\n   *      combination of `account,borrower,asset`. If the contract is already\n   *      deployed, returns the existing address.\n   *\n   *      Emits `NewSanctionsEscrow(borrower, account, asset)` if a new contract\n   *      is deployed.\n   *\n   *      If `archController.isRegisteredMarket(msg.sender)` returns false,\n   *      reverts with `NotRegisteredMarket`.\n   *\n   *      The sanctions escrow contract is used to hold assets until either the\n   *      sanctioned status is lifted or the assets are released by the borrower.\n   */\n  function createEscrow(\n    address account,\n    address borrower,\n    address asset\n  ) external returns (address escrowContract);",
+          "claim": "Interface order and explicit sanctioned-asset escrow purpose."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/c0e8f1b785659fe58ac43fb61e859b4da0b643d5/src/market/WildcatMarketBase.sol",
+          "neutral_file": "unit_034.sol",
+          "sha256": "8953a6999b5d45b394c917e9c2ef5f5ef8fd3526135253d5e7c3dd1ab706862f",
+          "line": 163,
+          "end_line": 183,
+          "source_excerpt": "  function _blockAccount(MarketState memory state, address accountAddress) internal {\n    Account memory account = _accounts[accountAddress];\n    if (account.approval != AuthRole.Blocked) {\n      uint104 scaledBalance = account.scaledBalance;\n      account.approval = AuthRole.Blocked;\n      emit AuthorizationStatusUpdated(accountAddress, AuthRole.Blocked);\n\n      if (scaledBalance > 0) {\n        account.scaledBalance = 0;\n        address escrow = IWildcatSanctionsSentinel(sentinel).createEscrow(\n          accountAddress,\n          borrower,\n          address(this)\n        );\n        emit Transfer(accountAddress, escrow, state.normalizeAmount(scaledBalance));\n        _accounts[escrow].scaledBalance += scaledBalance;\n        emit SanctionedAccountAssetsSentToEscrow(\n          accountAddress,\n          escrow,\n          state.normalizeAmount(scaledBalance)\n        );",
+          "claim": "Market passes account before borrower and credits existing rights into escrow."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/c0e8f1b785659fe58ac43fb61e859b4da0b643d5/src/market/WildcatMarketWithdrawals.sol",
+          "neutral_file": "unit_037.sol",
+          "sha256": "ef038bebc52e509780c8f31d7ad29769cfdc55b31ea3343e9e36f995e6d20f40",
+          "line": 123,
+          "end_line": 179,
+          "source_excerpt": "  /**\n   * @dev Execute a pending withdrawal request for a batch that has expired.\n   *\n   *      Withdraws the proportional amount of the paid batch owed to\n   *      `accountAddress` which has not already been withdrawn.\n   *\n   *      If `accountAddress` is sanctioned, transfers the owed amount to\n   *      an escrow contract specific to the account and blocks the account.\n   *\n   *      Reverts if:\n   *      - `expiry > block.timestamp`\n   *      -  `expiry` does not correspond to an existing withdrawal batch\n   *      - `accountAddress` has already withdrawn the full amount owed\n   */\n  function executeWithdrawal(\n    address accountAddress,\n    uint32 expiry\n  ) external nonReentrant returns (uint256) {\n    if (expiry > block.timestamp) {\n      revert WithdrawalBatchNotExpired();\n    }\n    MarketState memory state = _getUpdatedState();\n\n    WithdrawalBatch memory batch = _withdrawalData.batches[expiry];\n    AccountWithdrawalStatus storage status = _withdrawalData.accountStatuses[expiry][\n      accountAddress\n    ];\n\n    uint128 newTotalWithdrawn = uint128(\n      MathUtils.mulDiv(batch.normalizedAmountPaid, status.scaledAmount, batch.scaledTotalAmount)\n    );\n\n    uint128 normalizedAmountWithdrawn = newTotalWithdrawn - status.normalizedAmountWithdrawn;\n\n    status.normalizedAmountWithdrawn = newTotalWithdrawn;\n    state.normalizedUnclaimedWithdrawals -= normalizedAmountWithdrawn;\n\n    if (normalizedAmountWithdrawn == 0) {\n      revert NullWithdrawalAmount();\n    }\n\n    if (IWildcatSanctionsSentinel(sentinel).isSanctioned(borrower, accountAddress)) {\n      _blockAccount(state, accountAddress);\n      address escrow = IWildcatSanctionsSentinel(sentinel).createEscrow(\n        accountAddress,\n        borrower,\n        address(asset)\n      );\n      asset.safeTransfer(escrow, normalizedAmountWithdrawn);\n      emit SanctionedAccountWithdrawalSentToEscrow(\n        accountAddress,\n        escrow,\n        expiry,\n        normalizedAmountWithdrawn\n      );\n    } else {\n      asset.safeTransfer(accountAddress, normalizedAmountWithdrawn);",
+          "claim": "Existing account-owned payable withdrawal and wrong-order escrow handoff."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/c0e8f1b785659fe58ac43fb61e859b4da0b643d5/src/WildcatSanctionsSentinel.sol",
+          "neutral_file": "unit_010.sol",
+          "sha256": "5f6e8c4dc9c1f7211da230f89b107415098adea9eb74fc3600fa84060b3d2ae4",
+          "line": 35,
+          "end_line": 42,
+          "source_excerpt": "   * @dev Returns boolean indicating whether `account` is sanctioned\n   *      on Chainalysis and that status has not been overridden by\n   *      `borrower`.\n   */\n  function isSanctioned(address borrower, address account) public view override returns (bool) {\n    return\n      !sanctionOverrides[borrower][account] &&\n      IChainalysisSanctionsList(chainalysisSanctionsList).isSanctioned(account);",
+          "claim": "Sanctions predicate interprets first address as override authority, second as subject."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/c0e8f1b785659fe58ac43fb61e859b4da0b643d5/src/WildcatSanctionsSentinel.sol",
+          "neutral_file": "unit_010.sol",
+          "sha256": "5f6e8c4dc9c1f7211da230f89b107415098adea9eb74fc3600fa84060b3d2ae4",
+          "line": 95,
+          "end_line": 114,
+          "source_excerpt": "  function createEscrow(\n    address borrower,\n    address account,\n    address asset\n  ) public override returns (address escrowContract) {\n    if (!IWildcatArchController(archController).isRegisteredMarket(msg.sender)) {\n      revert NotRegisteredMarket();\n    }\n\n    escrowContract = getEscrowAddress(borrower, account, asset);\n\n    if (escrowContract.codehash != bytes32(0)) return escrowContract;\n\n    tmpEscrowParams = TmpEscrowParams(borrower, account, asset);\n\n    new WildcatSanctionsEscrow{ salt: keccak256(abi.encode(borrower, account, asset)) }();\n\n    emit NewSanctionsEscrow(borrower, account, asset);\n\n    sanctionOverrides[borrower][escrowContract] = true;",
+          "claim": "Concrete implementation stages borrower before beneficiary."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/c0e8f1b785659fe58ac43fb61e859b4da0b643d5/src/WildcatSanctionsEscrow.sol",
+          "neutral_file": "unit_009.sol",
+          "sha256": "244198e9cc5721731200be2870b19b44936b6ab340fd5edc977a4d0d30a8ec05",
+          "line": 16,
+          "end_line": 40,
+          "source_excerpt": "  constructor() {\n    sentinel = msg.sender;\n    (borrower, account, asset) = WildcatSanctionsSentinel(sentinel).tmpEscrowParams();\n  }\n\n  function balance() public view override returns (uint256) {\n    return IERC20(asset).balanceOf(address(this));\n  }\n\n  function canReleaseEscrow() public view override returns (bool) {\n    return !WildcatSanctionsSentinel(sentinel).isSanctioned(borrower, account);\n  }\n\n  function escrowedAsset() public view override returns (address, uint256) {\n    return (asset, balance());\n  }\n\n  function releaseEscrow() public override {\n    if (!canReleaseEscrow()) revert CanNotReleaseEscrow();\n\n    uint256 amount = balance();\n\n    IERC20(asset).transfer(account, amount);\n\n    emit EscrowReleased(account, asset, amount);",
+          "claim": "Escrow fixes swapped identities and pays its account beneficiary."
+        }
+      ],
+      "original_finding_path_matches_reviewed_path": true,
+      "reviewer": "assistant/taxonomy_review",
+      "review_method": "Independent assistant static source second review; no EVM, compilation or detection calls.",
+      "completed_at": "2026-10-22T16:45:36.640Z"
+    },
+    {
+      "candidate_id": "candidate-6a6eafd1498e",
+      "report_id": "report-57715037bbbc",
+      "input_id": "input-7a2ffe75161924389e34",
+      "root_cause_group": "wildcat-escrow-borrower-beneficiary-swapped",
+      "first_verdict": "confirmed_true",
+      "verdict": "confirmed_true",
+      "agrees_with_first_review": true,
+      "rationale": "The market interface names its arguments account,borrower and market calls follow that order, while the supplied concrete sentinel treats the same ABI arguments as borrower,account. The escrow constructor reads those swapped identities, and both its sanctions subject/override domain and fixed release recipient are consequently wrong. The strongest concrete path is a payable sanctioned lender withdrawal: normal market checks succeed, underlying assets enter this wrongly initialized escrow, and if the actual borrower is not sanctioned its release predicate admits payment to the borrower. This confirms the identity-binding/beneficiary violation with normal-status/asset preconditions, not a generic complaint about public release.",
+      "preconditions": [
+        "Supplied concrete sentinel is configured for a registered supplied market.",
+        "Real lender has a positive payable expired withdrawal (or market share balance), is sanctioned and lacks a real-borrower override.",
+        "For the demonstrated immediate wrong release, real borrower is not sanctioned and ordinary asset transfer succeeds."
+      ],
+      "limits": [
+        "Historical wiring, actual sanctions-list responses and token transactions were not verified; the local address/role misbinding is explicit.",
+        "Internal market-share transfers may have additional prerequisites; the underlying executeWithdrawal route is the cleanest supported effect.",
+        "The target-fixed revision corrects argument order at both market call sites; no fixed-version swapped-argument finding is synthesized."
+      ],
+      "evidence": [
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/c0e8f1b785659fe58ac43fb61e859b4da0b643d5/src/interfaces/IWildcatSanctionsSentinel.sol",
+          "neutral_file": "unit_020.sol",
+          "sha256": "f4ee5dc83c1920d9ddc16cc9324db77a485d8af77cc51954851b4183485a14d8",
+          "line": 49,
+          "end_line": 75,
+          "source_excerpt": "  // Returns create2 address of sanctions escrow contract for\n  // combination of `account,borrower,asset`\n  function getEscrowAddress(\n    address account,\n    address borrower,\n    address asset\n  ) external view returns (address escrowContract);\n\n  /**\n   * @dev Returns a create2 deployment of WildcatSanctionsEscrow unique to each\n   *      combination of `account,borrower,asset`. If the contract is already\n   *      deployed, returns the existing address.\n   *\n   *      Emits `NewSanctionsEscrow(borrower, account, asset)` if a new contract\n   *      is deployed.\n   *\n   *      If `archController.isRegisteredMarket(msg.sender)` returns false,\n   *      reverts with `NotRegisteredMarket`.\n   *\n   *      The sanctions escrow contract is used to hold assets until either the\n   *      sanctioned status is lifted or the assets are released by the borrower.\n   */\n  function createEscrow(\n    address account,\n    address borrower,\n    address asset\n  ) external returns (address escrowContract);",
+          "claim": "Interface order and explicit sanctioned-asset escrow purpose."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/c0e8f1b785659fe58ac43fb61e859b4da0b643d5/src/market/WildcatMarketBase.sol",
+          "neutral_file": "unit_034.sol",
+          "sha256": "8953a6999b5d45b394c917e9c2ef5f5ef8fd3526135253d5e7c3dd1ab706862f",
+          "line": 163,
+          "end_line": 183,
+          "source_excerpt": "  function _blockAccount(MarketState memory state, address accountAddress) internal {\n    Account memory account = _accounts[accountAddress];\n    if (account.approval != AuthRole.Blocked) {\n      uint104 scaledBalance = account.scaledBalance;\n      account.approval = AuthRole.Blocked;\n      emit AuthorizationStatusUpdated(accountAddress, AuthRole.Blocked);\n\n      if (scaledBalance > 0) {\n        account.scaledBalance = 0;\n        address escrow = IWildcatSanctionsSentinel(sentinel).createEscrow(\n          accountAddress,\n          borrower,\n          address(this)\n        );\n        emit Transfer(accountAddress, escrow, state.normalizeAmount(scaledBalance));\n        _accounts[escrow].scaledBalance += scaledBalance;\n        emit SanctionedAccountAssetsSentToEscrow(\n          accountAddress,\n          escrow,\n          state.normalizeAmount(scaledBalance)\n        );",
+          "claim": "Market passes account before borrower and credits existing rights into escrow."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/c0e8f1b785659fe58ac43fb61e859b4da0b643d5/src/market/WildcatMarketWithdrawals.sol",
+          "neutral_file": "unit_037.sol",
+          "sha256": "ef038bebc52e509780c8f31d7ad29769cfdc55b31ea3343e9e36f995e6d20f40",
+          "line": 123,
+          "end_line": 179,
+          "source_excerpt": "  /**\n   * @dev Execute a pending withdrawal request for a batch that has expired.\n   *\n   *      Withdraws the proportional amount of the paid batch owed to\n   *      `accountAddress` which has not already been withdrawn.\n   *\n   *      If `accountAddress` is sanctioned, transfers the owed amount to\n   *      an escrow contract specific to the account and blocks the account.\n   *\n   *      Reverts if:\n   *      - `expiry > block.timestamp`\n   *      -  `expiry` does not correspond to an existing withdrawal batch\n   *      - `accountAddress` has already withdrawn the full amount owed\n   */\n  function executeWithdrawal(\n    address accountAddress,\n    uint32 expiry\n  ) external nonReentrant returns (uint256) {\n    if (expiry > block.timestamp) {\n      revert WithdrawalBatchNotExpired();\n    }\n    MarketState memory state = _getUpdatedState();\n\n    WithdrawalBatch memory batch = _withdrawalData.batches[expiry];\n    AccountWithdrawalStatus storage status = _withdrawalData.accountStatuses[expiry][\n      accountAddress\n    ];\n\n    uint128 newTotalWithdrawn = uint128(\n      MathUtils.mulDiv(batch.normalizedAmountPaid, status.scaledAmount, batch.scaledTotalAmount)\n    );\n\n    uint128 normalizedAmountWithdrawn = newTotalWithdrawn - status.normalizedAmountWithdrawn;\n\n    status.normalizedAmountWithdrawn = newTotalWithdrawn;\n    state.normalizedUnclaimedWithdrawals -= normalizedAmountWithdrawn;\n\n    if (normalizedAmountWithdrawn == 0) {\n      revert NullWithdrawalAmount();\n    }\n\n    if (IWildcatSanctionsSentinel(sentinel).isSanctioned(borrower, accountAddress)) {\n      _blockAccount(state, accountAddress);\n      address escrow = IWildcatSanctionsSentinel(sentinel).createEscrow(\n        accountAddress,\n        borrower,\n        address(asset)\n      );\n      asset.safeTransfer(escrow, normalizedAmountWithdrawn);\n      emit SanctionedAccountWithdrawalSentToEscrow(\n        accountAddress,\n        escrow,\n        expiry,\n        normalizedAmountWithdrawn\n      );\n    } else {\n      asset.safeTransfer(accountAddress, normalizedAmountWithdrawn);",
+          "claim": "Existing account-owned payable withdrawal and wrong-order escrow handoff."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/c0e8f1b785659fe58ac43fb61e859b4da0b643d5/src/WildcatSanctionsSentinel.sol",
+          "neutral_file": "unit_010.sol",
+          "sha256": "5f6e8c4dc9c1f7211da230f89b107415098adea9eb74fc3600fa84060b3d2ae4",
+          "line": 35,
+          "end_line": 42,
+          "source_excerpt": "   * @dev Returns boolean indicating whether `account` is sanctioned\n   *      on Chainalysis and that status has not been overridden by\n   *      `borrower`.\n   */\n  function isSanctioned(address borrower, address account) public view override returns (bool) {\n    return\n      !sanctionOverrides[borrower][account] &&\n      IChainalysisSanctionsList(chainalysisSanctionsList).isSanctioned(account);",
+          "claim": "Sanctions predicate interprets first address as override authority, second as subject."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/c0e8f1b785659fe58ac43fb61e859b4da0b643d5/src/WildcatSanctionsSentinel.sol",
+          "neutral_file": "unit_010.sol",
+          "sha256": "5f6e8c4dc9c1f7211da230f89b107415098adea9eb74fc3600fa84060b3d2ae4",
+          "line": 95,
+          "end_line": 114,
+          "source_excerpt": "  function createEscrow(\n    address borrower,\n    address account,\n    address asset\n  ) public override returns (address escrowContract) {\n    if (!IWildcatArchController(archController).isRegisteredMarket(msg.sender)) {\n      revert NotRegisteredMarket();\n    }\n\n    escrowContract = getEscrowAddress(borrower, account, asset);\n\n    if (escrowContract.codehash != bytes32(0)) return escrowContract;\n\n    tmpEscrowParams = TmpEscrowParams(borrower, account, asset);\n\n    new WildcatSanctionsEscrow{ salt: keccak256(abi.encode(borrower, account, asset)) }();\n\n    emit NewSanctionsEscrow(borrower, account, asset);\n\n    sanctionOverrides[borrower][escrowContract] = true;",
+          "claim": "Concrete implementation stages borrower before beneficiary."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/c0e8f1b785659fe58ac43fb61e859b4da0b643d5/src/WildcatSanctionsEscrow.sol",
+          "neutral_file": "unit_009.sol",
+          "sha256": "244198e9cc5721731200be2870b19b44936b6ab340fd5edc977a4d0d30a8ec05",
+          "line": 16,
+          "end_line": 40,
+          "source_excerpt": "  constructor() {\n    sentinel = msg.sender;\n    (borrower, account, asset) = WildcatSanctionsSentinel(sentinel).tmpEscrowParams();\n  }\n\n  function balance() public view override returns (uint256) {\n    return IERC20(asset).balanceOf(address(this));\n  }\n\n  function canReleaseEscrow() public view override returns (bool) {\n    return !WildcatSanctionsSentinel(sentinel).isSanctioned(borrower, account);\n  }\n\n  function escrowedAsset() public view override returns (address, uint256) {\n    return (asset, balance());\n  }\n\n  function releaseEscrow() public override {\n    if (!canReleaseEscrow()) revert CanNotReleaseEscrow();\n\n    uint256 amount = balance();\n\n    IERC20(asset).transfer(account, amount);\n\n    emit EscrowReleased(account, asset, amount);",
+          "claim": "Escrow fixes swapped identities and pays its account beneficiary."
+        }
+      ],
+      "original_finding_path_matches_reviewed_path": true,
+      "reviewer": "assistant/taxonomy_review",
+      "review_method": "Independent assistant static source second review; no EVM, compilation or detection calls.",
+      "completed_at": "2026-10-22T16:45:36.640Z"
+    },
+    {
+      "candidate_id": "candidate-98ba4a945007",
+      "report_id": "report-caa21e643aa8",
+      "input_id": "input-07d3b0d3d1a86597ceb0",
+      "root_cause_group": "nftx-account-staking-lock-shortening",
+      "first_verdict": "confirmed_true",
+      "verdict": "confirmed_true",
+      "agrees_with_first_review": true,
+      "rationale": "The original funded ordinary LP deposit mints with two seconds, and inventory deposit likewise uses DEFAULT_LOCKTIME=2. Both underlying mint paths overwrite an account-wide deadline while burn/transfer use that single deadline. A small positive deposit into the same pool therefore releases old long-locked shares early. This is an existing temporal authorization-state invariant, not merely an accounting/API defect.",
+      "preconditions": [
+        "Existing LP or inventory position has a future lock with more than two seconds remaining.",
+        "Same-pool ordinary positive deposit succeeds under normal funding/allowance/pause prerequisites."
+      ],
+      "limits": [
+        "No actual deployed configuration, router execution, fee exemption or user transaction was verified.",
+        "The fixed ordinary deposit and fixed inventory max-preservation branches are effective counterevidence; they are not alleged bypasses.",
+        "Confirmation concerns the source-supported conditional path actually described by each original finding."
+      ],
+      "evidence": [
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/nftx/194073f750b7e2c9a886ece34b6382b4f1355f36/nftx-protocol-v2/contracts/solidity/NFTXLPStaking.sol",
+          "neutral_file": "unit_003.sol",
+          "sha256": "56041b70427e01c34b8be06a85e10dbbd99633f91ad11ac5ba035c6d96ad09e7",
+          "line": 285,
+          "end_line": 300,
+          "source_excerpt": "    function _deposit(StakingPool memory pool, uint256 amount) internal {\n        require(pool.stakingToken != address(0), \"LPStaking: Nonexistent pool\");\n        IERC20Upgradeable(pool.stakingToken).safeTransferFrom(msg.sender, address(this), amount);\n        // Timelock for 2 seconds to prevent flash loans.\n        _rewardDistributionTokenAddr(pool).timelockMint(msg.sender, amount, 2);\n    }\n\n    function _claimRewards(StakingPool memory pool, address account) internal {\n        require(pool.stakingToken != address(0), \"LPStaking: Nonexistent pool\");\n        _rewardDistributionTokenAddr(pool).withdrawReward(account);\n    }\n\n    function _withdraw(StakingPool memory pool, uint256 amount, address account) internal {\n        require(pool.stakingToken != address(0), \"LPStaking: Nonexistent pool\");\n        _rewardDistributionTokenAddr(pool).burnFrom(account, amount);\n        IERC20Upgradeable(pool.stakingToken).safeTransfer(account, amount);",
+          "claim": "Ordinary LP deposit overwrites to two seconds and withdrawal burns same shares."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/nftx/194073f750b7e2c9a886ece34b6382b4f1355f36/nftx-protocol-v2/contracts/solidity/NFTXInventoryStaking.sol",
+          "neutral_file": "unit_002.sol",
+          "sha256": "1c1b4bb160a9fcf66b545487eba19f9e1b298ba09329648dcabfd4389e419e70",
+          "line": 28,
+          "end_line": 30,
+          "source_excerpt": "    uint256 public constant BASE = 10**18;\n    // Small locktime to prevent flash deposits.\n    uint256 public constant DEFAULT_LOCKTIME = 2;",
+          "claim": "Ordinary inventory default lock is two seconds."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/nftx/194073f750b7e2c9a886ece34b6382b4f1355f36/nftx-protocol-v2/contracts/solidity/NFTXInventoryStaking.sol",
+          "neutral_file": "unit_002.sol",
+          "sha256": "1c1b4bb160a9fcf66b545487eba19f9e1b298ba09329648dcabfd4389e419e70",
+          "line": 82,
+          "end_line": 108,
+          "source_excerpt": "    // Enter staking. Staking, get minted shares and\n    // locks base tokens and mints xTokens.\n    function deposit(uint256 vaultId, uint256 _amount) public virtual override {\n        onlyOwnerIfPaused(10);\n\n        (IERC20Upgradeable baseToken, XTokenUpgradeable xToken, uint256 xTokensMinted) = _timelockMintFor(vaultId, msg.sender, _amount, DEFAULT_LOCKTIME);\n        // Lock the base token in the xtoken contract\n        baseToken.safeTransferFrom(msg.sender, address(xToken), _amount);\n        emit Deposit(vaultId, _amount, xTokensMinted, DEFAULT_LOCKTIME, msg.sender);\n    }\n\n    function timelockMintFor(uint256 vaultId, uint256 amount, address to, uint256 timelockLength) external virtual override returns (uint256) {\n        onlyOwnerIfPaused(10);\n        require(nftxVaultFactory.excludedFromFees(msg.sender), \"Not a zap\");\n\n        (, , uint256 xTokensMinted) = _timelockMintFor(vaultId, to, amount, timelockLength);\n        emit Deposit(vaultId, amount, xTokensMinted, timelockLength, to);\n        return xTokensMinted;\n    }\n\n    // Leave the bar. Claim back your tokens.\n    // Unlocks the staked + gained tokens and burns xTokens.\n    function withdraw(uint256 vaultId, uint256 _share) public virtual override {\n        IERC20Upgradeable baseToken = IERC20Upgradeable(nftxVaultFactory.vault(vaultId));\n        XTokenUpgradeable xToken = XTokenUpgradeable(xTokenAddr(address(baseToken)));\n\n        uint256 baseTokensRedeemed = xToken.burnXTokens(msg.sender, _share);",
+          "claim": "Funded ordinary deposit and withdrawal use same account shares."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/nftx/194073f750b7e2c9a886ece34b6382b4f1355f36/nftx-protocol-v2/contracts/solidity/token/TimelockRewardDistributionTokenImpl.sol",
+          "neutral_file": "unit_071.sol",
+          "sha256": "0c359c630ac0dc251f6661adadcd0368dd5ef2d11e9ca278da957bff0757954b",
+          "line": 100,
+          "end_line": 104,
+          "source_excerpt": "  function timelockMint(address account, uint256 amount, uint256 timelockLength) public onlyOwner virtual {\n    uint256 timelockFinish = block.timestamp + timelockLength;\n    timelock[account] = timelockFinish;\n    emit Timelocked(account, amount, timelockFinish);\n    _mint(account, amount);",
+          "claim": "LP deadline is overwritten."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/nftx/194073f750b7e2c9a886ece34b6382b4f1355f36/nftx-protocol-v2/contracts/solidity/token/TimelockRewardDistributionTokenImpl.sol",
+          "neutral_file": "unit_071.sol",
+          "sha256": "0c359c630ac0dc251f6661adadcd0368dd5ef2d11e9ca278da957bff0757954b",
+          "line": 219,
+          "end_line": 225,
+          "source_excerpt": "  /// @dev Internal function that burns an amount of the token of a given account.\n  /// Update magnifiedRewardCorrections to keep dividends unchanged.\n  /// @param account The account whose tokens will be burnt.\n  /// @param value The amount that will be burnt.\n  function _burn(address account, uint256 value) internal override {\n    require(block.timestamp > timelock[account], \"User locked\");\n    super._burn(account, value);",
+          "claim": "LP burn enforces only current deadline."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/nftx/194073f750b7e2c9a886ece34b6382b4f1355f36/nftx-protocol-v2/contracts/solidity/token/XTokenUpgradeable.sol",
+          "neutral_file": "unit_072.sol",
+          "sha256": "989db678c57b45eb97fcbeb7cbc5786596c0b5e320534db1098e4bcc45a50510",
+          "line": 65,
+          "end_line": 83,
+          "source_excerpt": "    function _burn(address who, uint256 amount) internal override {\n        require(block.timestamp > timelock[who], \"User locked\");\n        super._burn(who, amount);\n    }\n\n    function timelockUntil(address account) public view returns (uint256) {\n        return timelock[account];\n    }\n\n    function _timelockMint(address account, uint256 amount, uint256 timelockLength) internal virtual {\n        uint256 timelockFinish = block.timestamp + timelockLength;\n        timelock[account] = timelockFinish;\n        emit Timelocked(account, timelockFinish);\n        _mint(account, amount);\n    }\n    \n    function _transfer(address from, address to, uint256 value) internal override {\n        require(block.timestamp > timelock[from], \"User locked\");\n        super._transfer(from, to, value);",
+          "claim": "Inventory deadline is overwritten; burn/transfer consult it."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/nftx/194073f750b7e2c9a886ece34b6382b4f1355f36/nftx-protocol-v2/contracts/solidity/NFTXStakingZap.sol",
+          "neutral_file": "unit_006.sol",
+          "sha256": "00c32d3c731945b88db761dd4e5cf7fb37da4a4186e4f85adf32ef13a47ef18a",
+          "line": 159,
+          "end_line": 160,
+          "source_excerpt": "  uint256 public lpLockTime = 48 hours; \n  uint256 public inventoryLockTime = 7 days; ",
+          "claim": "Supplied zap supports longer LP and inventory lock durations."
+        }
+      ],
+      "original_finding_path_matches_reviewed_path": true,
+      "reviewer": "assistant/taxonomy_review",
+      "review_method": "Independent assistant static source second review; no EVM, compilation or detection calls.",
+      "completed_at": "2026-10-22T16:45:36.640Z"
+    },
+    {
+      "candidate_id": "candidate-a58e7b2c54fe",
+      "report_id": "report-709128331af1",
+      "input_id": "input-07d3b0d3d1a86597ceb0",
+      "root_cause_group": "nftx-account-staking-lock-shortening",
+      "first_verdict": "confirmed_true",
+      "verdict": "confirmed_true",
+      "agrees_with_first_review": true,
+      "rationale": "The original funded ordinary LP deposit mints with two seconds, and inventory deposit likewise uses DEFAULT_LOCKTIME=2. Both underlying mint paths overwrite an account-wide deadline while burn/transfer use that single deadline. A small positive deposit into the same pool therefore releases old long-locked shares early. This is an existing temporal authorization-state invariant, not merely an accounting/API defect.",
+      "preconditions": [
+        "Existing LP or inventory position has a future lock with more than two seconds remaining.",
+        "Same-pool ordinary positive deposit succeeds under normal funding/allowance/pause prerequisites."
+      ],
+      "limits": [
+        "No actual deployed configuration, router execution, fee exemption or user transaction was verified.",
+        "The fixed ordinary deposit and fixed inventory max-preservation branches are effective counterevidence; they are not alleged bypasses.",
+        "Confirmation concerns the source-supported conditional path actually described by each original finding."
+      ],
+      "evidence": [
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/nftx/194073f750b7e2c9a886ece34b6382b4f1355f36/nftx-protocol-v2/contracts/solidity/NFTXLPStaking.sol",
+          "neutral_file": "unit_003.sol",
+          "sha256": "56041b70427e01c34b8be06a85e10dbbd99633f91ad11ac5ba035c6d96ad09e7",
+          "line": 285,
+          "end_line": 300,
+          "source_excerpt": "    function _deposit(StakingPool memory pool, uint256 amount) internal {\n        require(pool.stakingToken != address(0), \"LPStaking: Nonexistent pool\");\n        IERC20Upgradeable(pool.stakingToken).safeTransferFrom(msg.sender, address(this), amount);\n        // Timelock for 2 seconds to prevent flash loans.\n        _rewardDistributionTokenAddr(pool).timelockMint(msg.sender, amount, 2);\n    }\n\n    function _claimRewards(StakingPool memory pool, address account) internal {\n        require(pool.stakingToken != address(0), \"LPStaking: Nonexistent pool\");\n        _rewardDistributionTokenAddr(pool).withdrawReward(account);\n    }\n\n    function _withdraw(StakingPool memory pool, uint256 amount, address account) internal {\n        require(pool.stakingToken != address(0), \"LPStaking: Nonexistent pool\");\n        _rewardDistributionTokenAddr(pool).burnFrom(account, amount);\n        IERC20Upgradeable(pool.stakingToken).safeTransfer(account, amount);",
+          "claim": "Ordinary LP deposit overwrites to two seconds and withdrawal burns same shares."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/nftx/194073f750b7e2c9a886ece34b6382b4f1355f36/nftx-protocol-v2/contracts/solidity/NFTXInventoryStaking.sol",
+          "neutral_file": "unit_002.sol",
+          "sha256": "1c1b4bb160a9fcf66b545487eba19f9e1b298ba09329648dcabfd4389e419e70",
+          "line": 28,
+          "end_line": 30,
+          "source_excerpt": "    uint256 public constant BASE = 10**18;\n    // Small locktime to prevent flash deposits.\n    uint256 public constant DEFAULT_LOCKTIME = 2;",
+          "claim": "Ordinary inventory default lock is two seconds."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/nftx/194073f750b7e2c9a886ece34b6382b4f1355f36/nftx-protocol-v2/contracts/solidity/NFTXInventoryStaking.sol",
+          "neutral_file": "unit_002.sol",
+          "sha256": "1c1b4bb160a9fcf66b545487eba19f9e1b298ba09329648dcabfd4389e419e70",
+          "line": 82,
+          "end_line": 108,
+          "source_excerpt": "    // Enter staking. Staking, get minted shares and\n    // locks base tokens and mints xTokens.\n    function deposit(uint256 vaultId, uint256 _amount) public virtual override {\n        onlyOwnerIfPaused(10);\n\n        (IERC20Upgradeable baseToken, XTokenUpgradeable xToken, uint256 xTokensMinted) = _timelockMintFor(vaultId, msg.sender, _amount, DEFAULT_LOCKTIME);\n        // Lock the base token in the xtoken contract\n        baseToken.safeTransferFrom(msg.sender, address(xToken), _amount);\n        emit Deposit(vaultId, _amount, xTokensMinted, DEFAULT_LOCKTIME, msg.sender);\n    }\n\n    function timelockMintFor(uint256 vaultId, uint256 amount, address to, uint256 timelockLength) external virtual override returns (uint256) {\n        onlyOwnerIfPaused(10);\n        require(nftxVaultFactory.excludedFromFees(msg.sender), \"Not a zap\");\n\n        (, , uint256 xTokensMinted) = _timelockMintFor(vaultId, to, amount, timelockLength);\n        emit Deposit(vaultId, amount, xTokensMinted, timelockLength, to);\n        return xTokensMinted;\n    }\n\n    // Leave the bar. Claim back your tokens.\n    // Unlocks the staked + gained tokens and burns xTokens.\n    function withdraw(uint256 vaultId, uint256 _share) public virtual override {\n        IERC20Upgradeable baseToken = IERC20Upgradeable(nftxVaultFactory.vault(vaultId));\n        XTokenUpgradeable xToken = XTokenUpgradeable(xTokenAddr(address(baseToken)));\n\n        uint256 baseTokensRedeemed = xToken.burnXTokens(msg.sender, _share);",
+          "claim": "Funded ordinary deposit and withdrawal use same account shares."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/nftx/194073f750b7e2c9a886ece34b6382b4f1355f36/nftx-protocol-v2/contracts/solidity/token/TimelockRewardDistributionTokenImpl.sol",
+          "neutral_file": "unit_071.sol",
+          "sha256": "0c359c630ac0dc251f6661adadcd0368dd5ef2d11e9ca278da957bff0757954b",
+          "line": 100,
+          "end_line": 104,
+          "source_excerpt": "  function timelockMint(address account, uint256 amount, uint256 timelockLength) public onlyOwner virtual {\n    uint256 timelockFinish = block.timestamp + timelockLength;\n    timelock[account] = timelockFinish;\n    emit Timelocked(account, amount, timelockFinish);\n    _mint(account, amount);",
+          "claim": "LP deadline is overwritten."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/nftx/194073f750b7e2c9a886ece34b6382b4f1355f36/nftx-protocol-v2/contracts/solidity/token/TimelockRewardDistributionTokenImpl.sol",
+          "neutral_file": "unit_071.sol",
+          "sha256": "0c359c630ac0dc251f6661adadcd0368dd5ef2d11e9ca278da957bff0757954b",
+          "line": 219,
+          "end_line": 225,
+          "source_excerpt": "  /// @dev Internal function that burns an amount of the token of a given account.\n  /// Update magnifiedRewardCorrections to keep dividends unchanged.\n  /// @param account The account whose tokens will be burnt.\n  /// @param value The amount that will be burnt.\n  function _burn(address account, uint256 value) internal override {\n    require(block.timestamp > timelock[account], \"User locked\");\n    super._burn(account, value);",
+          "claim": "LP burn enforces only current deadline."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/nftx/194073f750b7e2c9a886ece34b6382b4f1355f36/nftx-protocol-v2/contracts/solidity/token/XTokenUpgradeable.sol",
+          "neutral_file": "unit_072.sol",
+          "sha256": "989db678c57b45eb97fcbeb7cbc5786596c0b5e320534db1098e4bcc45a50510",
+          "line": 65,
+          "end_line": 83,
+          "source_excerpt": "    function _burn(address who, uint256 amount) internal override {\n        require(block.timestamp > timelock[who], \"User locked\");\n        super._burn(who, amount);\n    }\n\n    function timelockUntil(address account) public view returns (uint256) {\n        return timelock[account];\n    }\n\n    function _timelockMint(address account, uint256 amount, uint256 timelockLength) internal virtual {\n        uint256 timelockFinish = block.timestamp + timelockLength;\n        timelock[account] = timelockFinish;\n        emit Timelocked(account, timelockFinish);\n        _mint(account, amount);\n    }\n    \n    function _transfer(address from, address to, uint256 value) internal override {\n        require(block.timestamp > timelock[from], \"User locked\");\n        super._transfer(from, to, value);",
+          "claim": "Inventory deadline is overwritten; burn/transfer consult it."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/nftx/194073f750b7e2c9a886ece34b6382b4f1355f36/nftx-protocol-v2/contracts/solidity/NFTXStakingZap.sol",
+          "neutral_file": "unit_006.sol",
+          "sha256": "00c32d3c731945b88db761dd4e5cf7fb37da4a4186e4f85adf32ef13a47ef18a",
+          "line": 159,
+          "end_line": 160,
+          "source_excerpt": "  uint256 public lpLockTime = 48 hours; \n  uint256 public inventoryLockTime = 7 days; ",
+          "claim": "Supplied zap supports longer LP and inventory lock durations."
+        }
+      ],
+      "original_finding_path_matches_reviewed_path": true,
+      "reviewer": "assistant/taxonomy_review",
+      "review_method": "Independent assistant static source second review; no EVM, compilation or detection calls.",
+      "completed_at": "2026-10-22T16:45:36.640Z"
+    },
+    {
+      "candidate_id": "candidate-e4cf585c1147",
+      "report_id": "report-68cbb29d8934",
+      "input_id": "input-dd12515e84e9ae067e50",
+      "root_cause_group": "wildcat-codehash-empty-account-creation",
+      "first_verdict": "confirmed_true",
+      "verdict": "confirmed_true",
+      "agrees_with_first_review": true,
+      "rationale": "A positively prefunded deterministic address with no code and nonce zero has the nonzero empty-code EXTCODEHASH, although native prefunding alone is not a CREATE2 collision. The three supplied checks confuse this fact with a deployed contract. Registered borrowers already possess an explicitly documented capability to create their borrower-specific controller and eligible market; an unrelated sender can cancel that protected workflow by prefunding its predicted address. The escrow manifestation is separately tied to an existing lender withdrawal entitlement: createEscrow returns a code-free address as though custody implementation exists and the market can commit payment there, leaving no supplied conditional release mechanism. The no-release observation alone is not used to label an arbitrary business failure AC.",
+      "preconditions": [
+        "Target deterministic address is still undeployed with nonce zero and no code; unrelated party sends positive native balance to it before creation.",
+        "For creation denial, borrower is registered and normal parameters/fees satisfy documented protected deployment prerequisites.",
+        "For escrow effect, a registered market has a real sanctioned lender claim with positive payable amount and ordinary token transfer succeeds."
+      ],
+      "limits": [
+        "No EVM replay, live deployment, private-key recovery or historical victim exposure was verified.",
+        "Failed controller/market transactions roll back their own state, but not the prior unrelated funding.",
+        "The escrow path proves conditional entitlement/custody failure; not every market or token integration is claimed affected.",
+        "Both versions retain the same erroneous existence checks even though other reviewed target fixes differ."
+      ],
+      "evidence": [
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/2b8a3e08644305cc169439f1bcf2c1795d6f1975/src/WildcatMarketControllerFactory.sol",
+          "neutral_file": "unit_008.sol",
+          "sha256": "cd742393de2fe77df0b423127f92d8ac9af40a926854af1b66e0dca03f4655e0",
+          "line": 269,
+          "end_line": 300,
+          "source_excerpt": "  /**\n   * @dev Deploys a create2 deployment of `WildcatMarketController`\n   *      unique to the borrower and registers it with the arch-controller.\n   *\n   *      If a controller is already deployed for the borrower, reverts\n   *      with `ControllerAlreadyDeployed`.\n   *\n   *\t  If `archController.isRegisteredBorrower(msg.sender)` returns false\n   *      reverts with `NotRegisteredBorrower`.\n   *\n   *      Calls `archController.registerController(controller)` and emits\n   *      `NewController(borrower, controller)`.\n   */\n  function deployController() public returns (address controller) {\n    if (!archController.isRegisteredBorrower(msg.sender)) {\n      revert NotRegisteredBorrower();\n    }\n    _tmpMarketBorrowerParameter = msg.sender;\n    // Salt is borrower address\n    bytes32 salt = bytes32(uint256(uint160(msg.sender)));\n    controller = LibStoredInitCode.calculateCreate2Address(\n      ownCreate2Prefix,\n      salt,\n      controllerInitCodeHash\n    );\n    if (controller.codehash != bytes32(0)) {\n      revert ControllerAlreadyDeployed();\n    }\n    LibStoredInitCode.create2WithStoredInitCode(controllerInitCodeStorage, salt);\n    _tmpMarketBorrowerParameter = address(1);\n    archController.registerController(controller);\n    _deployedControllers.add(controller);",
+          "claim": "Registered-borrower deployment promise and nonzero-codehash rejection."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/2b8a3e08644305cc169439f1bcf2c1795d6f1975/src/WildcatMarketController.sol",
+          "neutral_file": "unit_007.sol",
+          "sha256": "f5bd937d468956c1113e4183843c2370b8537cfd8da8dd743aa020000b8584df",
+          "line": 269,
+          "end_line": 307,
+          "source_excerpt": "  /**\n   * @dev Deploys a create2 deployment of `WildcatMarket` unique to the\n   *      combination of `asset, namePrefix, symbolPrefix` and registers\n   *      it with the arch-controller.\n   *\n   *      If a market has already been deployed with these parameters,\n   *      reverts with `MarketAlreadyDeployed`.\n   *\n   *      If `msg.sender` is not `borrower` or `controllerFactory`,\n   *      reverts with `CallerNotBorrowerOrControllerFactory`.\n   *\n   *\t    If `msg.sender == borrower && !archController.isRegisteredBorrower(msg.sender)`,\n   *\t\t  reverts with `NotRegisteredBorrower`.\n   *\n   *      If called by `controllerFactory`, skips borrower check.\n   *\n   *      If either string is empty, reverts with `EmptyString`.\n   *\n   *      If `originationFeeAmount` returned by controller factory is not zero,\n   *      transfers `originationFeeAmount` of `originationFeeAsset` from\n   *      `msg.sender` to `feeRecipient`.\n   */\n  function deployMarket(\n    address asset,\n    string memory namePrefix,\n    string memory symbolPrefix,\n    uint128 maxTotalSupply,\n    uint16 annualInterestBips,\n    uint16 delinquencyFeeBips,\n    uint32 withdrawalBatchDuration,\n    uint16 reserveRatioBips,\n    uint32 delinquencyGracePeriod\n  ) external returns (address market) {\n    if (msg.sender == borrower) {\n      if (!archController.isRegisteredBorrower(msg.sender)) {\n        revert NotRegisteredBorrower();\n      }\n    } else if (msg.sender != address(controllerFactory)) {\n      revert CallerNotBorrowerOrControllerFactory();",
+          "claim": "Borrower/controller-factory deployment capability and registration checks."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/2b8a3e08644305cc169439f1bcf2c1795d6f1975/src/WildcatMarketController.sol",
+          "neutral_file": "unit_007.sol",
+          "sha256": "f5bd937d468956c1113e4183843c2370b8537cfd8da8dd743aa020000b8584df",
+          "line": 349,
+          "end_line": 357,
+          "source_excerpt": "    bytes32 salt = _deriveSalt(asset, namePrefix, symbolPrefix);\n    market = LibStoredInitCode.calculateCreate2Address(ownCreate2Prefix, salt, marketInitCodeHash);\n    if (market.codehash != bytes32(0)) {\n      revert MarketAlreadyDeployed();\n    }\n    LibStoredInitCode.create2WithStoredInitCode(marketInitCodeStorage, salt);\n\n    archController.registerMarket(market);\n    _controlledMarkets.add(market);",
+          "claim": "Market deployment repeats the wrong existence predicate."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/2b8a3e08644305cc169439f1bcf2c1795d6f1975/src/WildcatSanctionsSentinel.sol",
+          "neutral_file": "unit_010.sol",
+          "sha256": "5f6e8c4dc9c1f7211da230f89b107415098adea9eb74fc3600fa84060b3d2ae4",
+          "line": 61,
+          "end_line": 110,
+          "source_excerpt": "  /**\n   * @dev Calculate the create2 escrow address for the combination\n   *      of `borrower`, `account`, and `asset`.\n   */\n  function getEscrowAddress(\n    address borrower,\n    address account,\n    address asset\n  ) public view override returns (address escrowAddress) {\n    return\n      address(\n        uint160(\n          uint256(\n            keccak256(\n              abi.encodePacked(\n                bytes1(0xff),\n                address(this),\n                keccak256(abi.encode(borrower, account, asset)),\n                WildcatSanctionsEscrowInitcodeHash\n              )\n            )\n          )\n        )\n      );\n  }\n\n  /**\n   * @dev Creates a new WildcatSanctionsEscrow contract for `borrower`,\n   *      `account`, and `asset` or returns the existing escrow contract\n   *      if one already exists.\n   *\n   *      The escrow contract is added to the set of sanction override\n   *      addresses for `borrower` so that it can not be blocked.\n   */\n  function createEscrow(\n    address borrower,\n    address account,\n    address asset\n  ) public override returns (address escrowContract) {\n    if (!IWildcatArchController(archController).isRegisteredMarket(msg.sender)) {\n      revert NotRegisteredMarket();\n    }\n\n    escrowContract = getEscrowAddress(borrower, account, asset);\n\n    if (escrowContract.codehash != bytes32(0)) return escrowContract;\n\n    tmpEscrowParams = TmpEscrowParams(borrower, account, asset);\n\n    new WildcatSanctionsEscrow{ salt: keccak256(abi.encode(borrower, account, asset)) }();",
+          "claim": "Public deterministic address and early return without creating escrow."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/2b8a3e08644305cc169439f1bcf2c1795d6f1975/src/WildcatSanctionsEscrow.sol",
+          "neutral_file": "unit_009.sol",
+          "sha256": "244198e9cc5721731200be2870b19b44936b6ab340fd5edc977a4d0d30a8ec05",
+          "line": 25,
+          "end_line": 40,
+          "source_excerpt": "  function canReleaseEscrow() public view override returns (bool) {\n    return !WildcatSanctionsSentinel(sentinel).isSanctioned(borrower, account);\n  }\n\n  function escrowedAsset() public view override returns (address, uint256) {\n    return (asset, balance());\n  }\n\n  function releaseEscrow() public override {\n    if (!canReleaseEscrow()) revert CanNotReleaseEscrow();\n\n    uint256 amount = balance();\n\n    IERC20(asset).transfer(account, amount);\n\n    emit EscrowReleased(account, asset, amount);",
+          "claim": "Real escrow is meant to implement conditional beneficiary release."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/2b8a3e08644305cc169439f1bcf2c1795d6f1975/src/market/WildcatMarketWithdrawals.sol",
+          "neutral_file": "unit_037.sol",
+          "sha256": "2eabf39dcc3e9dd65d2ee6566b8e29f684b7ccae166d839f5d1398ce76ae83a2",
+          "line": 123,
+          "end_line": 179,
+          "source_excerpt": "  /**\n   * @dev Execute a pending withdrawal request for a batch that has expired.\n   *\n   *      Withdraws the proportional amount of the paid batch owed to\n   *      `accountAddress` which has not already been withdrawn.\n   *\n   *      If `accountAddress` is sanctioned, transfers the owed amount to\n   *      an escrow contract specific to the account and blocks the account.\n   *\n   *      Reverts if:\n   *      - `expiry > block.timestamp`\n   *      -  `expiry` does not correspond to an existing withdrawal batch\n   *      - `accountAddress` has already withdrawn the full amount owed\n   */\n  function executeWithdrawal(\n    address accountAddress,\n    uint32 expiry\n  ) external nonReentrant returns (uint256) {\n    if (expiry > block.timestamp) {\n      revert WithdrawalBatchNotExpired();\n    }\n    MarketState memory state = _getUpdatedState();\n\n    WithdrawalBatch memory batch = _withdrawalData.batches[expiry];\n    AccountWithdrawalStatus storage status = _withdrawalData.accountStatuses[expiry][\n      accountAddress\n    ];\n\n    uint128 newTotalWithdrawn = uint128(\n      MathUtils.mulDiv(batch.normalizedAmountPaid, status.scaledAmount, batch.scaledTotalAmount)\n    );\n\n    uint128 normalizedAmountWithdrawn = newTotalWithdrawn - status.normalizedAmountWithdrawn;\n\n    status.normalizedAmountWithdrawn = newTotalWithdrawn;\n    state.normalizedUnclaimedWithdrawals -= normalizedAmountWithdrawn;\n\n    if (normalizedAmountWithdrawn == 0) {\n      revert NullWithdrawalAmount();\n    }\n\n    if (IWildcatSanctionsSentinel(sentinel).isSanctioned(borrower, accountAddress)) {\n      _blockAccount(state, accountAddress);\n      address escrow = IWildcatSanctionsSentinel(sentinel).createEscrow(\n        borrower,\n        accountAddress,\n        address(asset)\n      );\n      asset.safeTransfer(escrow, normalizedAmountWithdrawn);\n      emit SanctionedAccountWithdrawalSentToEscrow(\n        accountAddress,\n        escrow,\n        expiry,\n        normalizedAmountWithdrawn\n      );\n    } else {\n      asset.safeTransfer(accountAddress, normalizedAmountWithdrawn);",
+          "claim": "Existing lender withdrawal right may be paid to the code-free address."
+        }
+      ],
+      "original_finding_path_matches_reviewed_path": true,
+      "reviewer": "assistant/taxonomy_review",
+      "review_method": "Independent assistant static source second review; no EVM, compilation or detection calls.",
+      "completed_at": "2026-10-22T16:45:36.640Z"
+    },
+    {
+      "candidate_id": "candidate-f90557a13f87",
+      "report_id": "report-07c2e6bf92b3",
+      "input_id": "input-a7bb909c67da862c0339",
+      "root_cause_group": "nftx-account-staking-lock-shortening",
+      "first_verdict": "confirmed_true",
+      "verdict": "confirmed_true",
+      "agrees_with_first_review": true,
+      "rationale": "Confirmed only the reported residual zap path. Both original fixed-version findings expressly identify fee-excluded timelockDepositFor and the public supplied zap with a shorter configured duration; neither is being rescued by an unreported issue. Ordinary deposit now preserves an existing future lock. The zap path still forwards a new shorter duration to an account-wide unconditional timelock overwrite, so all old LP shares become burnable/transferable at the earlier date. The explicit preservation comment in ordinary deposit and time-gated burn/transfer establish the existing time-bound authority boundary. A legitimate configuration lowering future deposit duration is a precondition, not an allegation that trusted administration is itself malicious.",
+      "preconditions": [
+        "Existing LP account has a future lock later than the next zap deposit deadline.",
+        "A fee-excluded supplied zap has the shorter legal duration, for example after a legitimate change of future lock configuration or through differing approved zaps.",
+        "New deposit is positively funded and normal pool, allowance, router and pause checks succeed."
+      ],
+      "limits": [
+        "No actual deployed configuration, router execution, fee exemption or user transaction was verified.",
+        "The fixed ordinary deposit and fixed inventory max-preservation branches are effective counterevidence; they are not alleged bypasses.",
+        "Confirmation concerns the source-supported conditional path actually described by each original finding."
+      ],
+      "evidence": [
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/nftx/4875ea6b9ddf87b6920498358ac30029a9f7a1aa/contracts/solidity/NFTXLPStaking.sol",
+          "neutral_file": "unit_003.sol",
+          "sha256": "2bbcf34a038b1bd932e92d795e360a4103b01affaedf0aa830c8dc0fb3dd660e",
+          "line": 124,
+          "end_line": 151,
+          "source_excerpt": "        StakingPool memory pool = vaultStakingInfo[vaultId];\n        require(pool.stakingToken != address(0), \"LPStaking: Nonexistent pool\");\n        IERC20Upgradeable(pool.stakingToken).safeTransferFrom(msg.sender, address(this), amount);\n        TimelockRewardDistributionTokenImpl xSLPToken = _rewardDistributionTokenAddr(pool);\n\n        // If the user has an existing timelock, check if it is in the future.\n        uint256 currentTimelock = xSLPToken.timelockUntil(msg.sender);\n        if (currentTimelock > block.timestamp) {\n            // Maintain the same timelock if they already have one.\n            // We do this instead of patching in the token because\n            // the xSLP contracts as currently deployed are not upgradeable.\n            xSLPToken.timelockMint(msg.sender, amount, currentTimelock-block.timestamp);\n        } else {\n            // Timelock for 2 seconds if they don't already have a timelock to prevent flash loans.\n            xSLPToken.timelockMint(msg.sender, amount, 2);\n        }\n    }\n\n    function timelockDepositFor(uint256 vaultId, address account, uint256 amount, uint256 timelockLength) external {\n        require(timelockLength < 2592000, \"Timelock too long\");\n        require(nftxVaultFactory.excludedFromFees(msg.sender), \"Not zap\");\n        onlyOwnerIfPaused(10);\n        // Check the pool in case its been updated.\n        updatePoolForVault(vaultId);\n        StakingPool memory pool = vaultStakingInfo[vaultId];\n        require(pool.stakingToken != address(0), \"LPStaking: Nonexistent pool\");\n        IERC20Upgradeable(pool.stakingToken).safeTransferFrom(msg.sender, address(this), amount);\n        _rewardDistributionTokenAddr(pool).timelockMint(account, amount, timelockLength);",
+          "claim": "Ordinary deposit preserves current deadline; fee-excluded timelockDepositFor does not."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/nftx/4875ea6b9ddf87b6920498358ac30029a9f7a1aa/contracts/solidity/token/TimelockRewardDistributionTokenImpl.sol",
+          "neutral_file": "unit_071.sol",
+          "sha256": "69d4068750e313142b5f4e1c92bc8b15d4f4892d6501e72aa1cdfe5e6b17405c",
+          "line": 100,
+          "end_line": 104,
+          "source_excerpt": "  function timelockMint(address account, uint256 amount, uint256 timelockLength) public onlyOwner virtual {\n    uint256 timelockFinish = block.timestamp + timelockLength;\n    timelock[account] = timelockFinish;\n    emit Timelocked(account, amount, timelockFinish);\n    _mint(account, amount);",
+          "claim": "Account-wide deadline is unconditionally overwritten."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/nftx/4875ea6b9ddf87b6920498358ac30029a9f7a1aa/contracts/solidity/token/TimelockRewardDistributionTokenImpl.sol",
+          "neutral_file": "unit_071.sol",
+          "sha256": "69d4068750e313142b5f4e1c92bc8b15d4f4892d6501e72aa1cdfe5e6b17405c",
+          "line": 214,
+          "end_line": 220,
+          "source_excerpt": "  /// @dev Internal function that burns an amount of the token of a given account.\n  /// Update magnifiedRewardCorrections to keep dividends unchanged.\n  /// @param account The account whose tokens will be burnt.\n  /// @param value The amount that will be burnt.\n  function _burn(address account, uint256 value) internal override {\n    require(block.timestamp > timelock[account], \"User locked\");\n    super._burn(account, value);",
+          "claim": "Burn uses the new deadline for all shares."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/nftx/4875ea6b9ddf87b6920498358ac30029a9f7a1aa/contracts/solidity/NFTXStakingZap.sol",
+          "neutral_file": "unit_006.sol",
+          "sha256": "525fd6ca4fda9dd58478d552d6f0af81729781325182746301a5955617b17311",
+          "line": 176,
+          "end_line": 179,
+          "source_excerpt": "  function setLPLockTime(uint256 newLPLockTime) external onlyOwner {\n    require(newLPLockTime <= 7 days, \"Lock too long\");\n    lpLockTime = newLPLockTime;\n  } ",
+          "claim": "Owner can legally configure shorter future LP duration."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/nftx/4875ea6b9ddf87b6920498358ac30029a9f7a1aa/contracts/solidity/NFTXStakingZap.sol",
+          "neutral_file": "unit_006.sol",
+          "sha256": "525fd6ca4fda9dd58478d552d6f0af81729781325182746301a5955617b17311",
+          "line": 284,
+          "end_line": 311,
+          "source_excerpt": "  function addLiquidity721(\n    uint256 vaultId, \n    uint256[] calldata ids, \n    uint256 minWethIn,\n    uint256 wethIn\n  ) external returns (uint256) {\n    return addLiquidity721To(vaultId, ids, minWethIn, wethIn, msg.sender);\n  }\n\n  function addLiquidity721To(\n    uint256 vaultId, \n    uint256[] memory ids, \n    uint256 minWethIn,\n    uint256 wethIn,\n    address to\n  ) public nonReentrant returns (uint256) {\n    require(to != address(0) && to != address(this));\n    IERC20Upgradeable(address(WETH)).safeTransferFrom(msg.sender, address(this), wethIn);\n    (, uint256 amountEth, uint256 liquidity) = _addLiquidity721WETH(vaultId, ids, minWethIn, wethIn, to);\n\n    // Return extras.\n    uint256 remaining = wethIn-amountEth;\n    if (remaining != 0) {\n      WETH.transfer(to, remaining);\n    }\n\n    return liquidity;\n  }",
+          "claim": "Public user liquidity entry reaches the zap workflow."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/nftx/4875ea6b9ddf87b6920498358ac30029a9f7a1aa/contracts/solidity/NFTXStakingZap.sol",
+          "neutral_file": "unit_006.sol",
+          "sha256": "525fd6ca4fda9dd58478d552d6f0af81729781325182746301a5955617b17311",
+          "line": 390,
+          "end_line": 421,
+          "source_excerpt": "  function _addLiquidityAndLock(\n    uint256 vaultId, \n    address vault, \n    uint256 minTokenIn, \n    uint256 minWethIn, \n    uint256 wethIn,\n    address to\n  ) internal returns (uint256, uint256, uint256) {\n    // Provide liquidity.\n    IERC20Upgradeable(vault).safeApprove(address(sushiRouter), minTokenIn);\n    (uint256 amountToken, uint256 amountEth, uint256 liquidity) = sushiRouter.addLiquidity(\n      address(vault),\n      address(WETH),\n      minTokenIn,\n      wethIn,\n      minTokenIn,\n      minWethIn,\n      address(this),\n      block.timestamp\n    );\n\n    // Stake in LP rewards contract \n    address lpToken = pairFor(vault, address(WETH));\n    IERC20Upgradeable(lpToken).safeApprove(address(lpStaking), liquidity);\n    lpStaking.timelockDepositFor(vaultId, to, liquidity, lpLockTime);\n    \n    uint256 remaining = minTokenIn-amountToken;\n    if (remaining != 0) {\n      IERC20Upgradeable(vault).safeTransfer(to, remaining);\n    }\n\n    uint256 lockEndTime = block.timestamp + lpLockTime;",
+          "claim": "Zap passes selected recipient and current lpLockTime to timelockDepositFor."
+        }
+      ],
+      "original_finding_path_matches_reviewed_path": true,
+      "reviewer": "assistant/taxonomy_review",
+      "review_method": "Independent assistant static source second review; no EVM, compilation or detection calls.",
+      "completed_at": "2026-10-22T16:45:36.640Z"
+    },
+    {
+      "candidate_id": "candidate-fbb47377d7af",
+      "report_id": "report-5d1d2e1cf509",
+      "input_id": "input-a7bb909c67da862c0339",
+      "root_cause_group": "nftx-account-staking-lock-shortening",
+      "first_verdict": "confirmed_true",
+      "verdict": "confirmed_true",
+      "agrees_with_first_review": true,
+      "rationale": "Confirmed only the reported residual zap path. Both original fixed-version findings expressly identify fee-excluded timelockDepositFor and the public supplied zap with a shorter configured duration; neither is being rescued by an unreported issue. Ordinary deposit now preserves an existing future lock. The zap path still forwards a new shorter duration to an account-wide unconditional timelock overwrite, so all old LP shares become burnable/transferable at the earlier date. The explicit preservation comment in ordinary deposit and time-gated burn/transfer establish the existing time-bound authority boundary. A legitimate configuration lowering future deposit duration is a precondition, not an allegation that trusted administration is itself malicious.",
+      "preconditions": [
+        "Existing LP account has a future lock later than the next zap deposit deadline.",
+        "A fee-excluded supplied zap has the shorter legal duration, for example after a legitimate change of future lock configuration or through differing approved zaps.",
+        "New deposit is positively funded and normal pool, allowance, router and pause checks succeed."
+      ],
+      "limits": [
+        "No actual deployed configuration, router execution, fee exemption or user transaction was verified.",
+        "The fixed ordinary deposit and fixed inventory max-preservation branches are effective counterevidence; they are not alleged bypasses.",
+        "Confirmation concerns the source-supported conditional path actually described by each original finding."
+      ],
+      "evidence": [
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/nftx/4875ea6b9ddf87b6920498358ac30029a9f7a1aa/contracts/solidity/NFTXLPStaking.sol",
+          "neutral_file": "unit_003.sol",
+          "sha256": "2bbcf34a038b1bd932e92d795e360a4103b01affaedf0aa830c8dc0fb3dd660e",
+          "line": 124,
+          "end_line": 151,
+          "source_excerpt": "        StakingPool memory pool = vaultStakingInfo[vaultId];\n        require(pool.stakingToken != address(0), \"LPStaking: Nonexistent pool\");\n        IERC20Upgradeable(pool.stakingToken).safeTransferFrom(msg.sender, address(this), amount);\n        TimelockRewardDistributionTokenImpl xSLPToken = _rewardDistributionTokenAddr(pool);\n\n        // If the user has an existing timelock, check if it is in the future.\n        uint256 currentTimelock = xSLPToken.timelockUntil(msg.sender);\n        if (currentTimelock > block.timestamp) {\n            // Maintain the same timelock if they already have one.\n            // We do this instead of patching in the token because\n            // the xSLP contracts as currently deployed are not upgradeable.\n            xSLPToken.timelockMint(msg.sender, amount, currentTimelock-block.timestamp);\n        } else {\n            // Timelock for 2 seconds if they don't already have a timelock to prevent flash loans.\n            xSLPToken.timelockMint(msg.sender, amount, 2);\n        }\n    }\n\n    function timelockDepositFor(uint256 vaultId, address account, uint256 amount, uint256 timelockLength) external {\n        require(timelockLength < 2592000, \"Timelock too long\");\n        require(nftxVaultFactory.excludedFromFees(msg.sender), \"Not zap\");\n        onlyOwnerIfPaused(10);\n        // Check the pool in case its been updated.\n        updatePoolForVault(vaultId);\n        StakingPool memory pool = vaultStakingInfo[vaultId];\n        require(pool.stakingToken != address(0), \"LPStaking: Nonexistent pool\");\n        IERC20Upgradeable(pool.stakingToken).safeTransferFrom(msg.sender, address(this), amount);\n        _rewardDistributionTokenAddr(pool).timelockMint(account, amount, timelockLength);",
+          "claim": "Ordinary deposit preserves current deadline; fee-excluded timelockDepositFor does not."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/nftx/4875ea6b9ddf87b6920498358ac30029a9f7a1aa/contracts/solidity/token/TimelockRewardDistributionTokenImpl.sol",
+          "neutral_file": "unit_071.sol",
+          "sha256": "69d4068750e313142b5f4e1c92bc8b15d4f4892d6501e72aa1cdfe5e6b17405c",
+          "line": 100,
+          "end_line": 104,
+          "source_excerpt": "  function timelockMint(address account, uint256 amount, uint256 timelockLength) public onlyOwner virtual {\n    uint256 timelockFinish = block.timestamp + timelockLength;\n    timelock[account] = timelockFinish;\n    emit Timelocked(account, amount, timelockFinish);\n    _mint(account, amount);",
+          "claim": "Account-wide deadline is unconditionally overwritten."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/nftx/4875ea6b9ddf87b6920498358ac30029a9f7a1aa/contracts/solidity/token/TimelockRewardDistributionTokenImpl.sol",
+          "neutral_file": "unit_071.sol",
+          "sha256": "69d4068750e313142b5f4e1c92bc8b15d4f4892d6501e72aa1cdfe5e6b17405c",
+          "line": 214,
+          "end_line": 220,
+          "source_excerpt": "  /// @dev Internal function that burns an amount of the token of a given account.\n  /// Update magnifiedRewardCorrections to keep dividends unchanged.\n  /// @param account The account whose tokens will be burnt.\n  /// @param value The amount that will be burnt.\n  function _burn(address account, uint256 value) internal override {\n    require(block.timestamp > timelock[account], \"User locked\");\n    super._burn(account, value);",
+          "claim": "Burn uses the new deadline for all shares."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/nftx/4875ea6b9ddf87b6920498358ac30029a9f7a1aa/contracts/solidity/NFTXStakingZap.sol",
+          "neutral_file": "unit_006.sol",
+          "sha256": "525fd6ca4fda9dd58478d552d6f0af81729781325182746301a5955617b17311",
+          "line": 176,
+          "end_line": 179,
+          "source_excerpt": "  function setLPLockTime(uint256 newLPLockTime) external onlyOwner {\n    require(newLPLockTime <= 7 days, \"Lock too long\");\n    lpLockTime = newLPLockTime;\n  } ",
+          "claim": "Owner can legally configure shorter future LP duration."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/nftx/4875ea6b9ddf87b6920498358ac30029a9f7a1aa/contracts/solidity/NFTXStakingZap.sol",
+          "neutral_file": "unit_006.sol",
+          "sha256": "525fd6ca4fda9dd58478d552d6f0af81729781325182746301a5955617b17311",
+          "line": 284,
+          "end_line": 311,
+          "source_excerpt": "  function addLiquidity721(\n    uint256 vaultId, \n    uint256[] calldata ids, \n    uint256 minWethIn,\n    uint256 wethIn\n  ) external returns (uint256) {\n    return addLiquidity721To(vaultId, ids, minWethIn, wethIn, msg.sender);\n  }\n\n  function addLiquidity721To(\n    uint256 vaultId, \n    uint256[] memory ids, \n    uint256 minWethIn,\n    uint256 wethIn,\n    address to\n  ) public nonReentrant returns (uint256) {\n    require(to != address(0) && to != address(this));\n    IERC20Upgradeable(address(WETH)).safeTransferFrom(msg.sender, address(this), wethIn);\n    (, uint256 amountEth, uint256 liquidity) = _addLiquidity721WETH(vaultId, ids, minWethIn, wethIn, to);\n\n    // Return extras.\n    uint256 remaining = wethIn-amountEth;\n    if (remaining != 0) {\n      WETH.transfer(to, remaining);\n    }\n\n    return liquidity;\n  }",
+          "claim": "Public user liquidity entry reaches the zap workflow."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/nftx/4875ea6b9ddf87b6920498358ac30029a9f7a1aa/contracts/solidity/NFTXStakingZap.sol",
+          "neutral_file": "unit_006.sol",
+          "sha256": "525fd6ca4fda9dd58478d552d6f0af81729781325182746301a5955617b17311",
+          "line": 390,
+          "end_line": 421,
+          "source_excerpt": "  function _addLiquidityAndLock(\n    uint256 vaultId, \n    address vault, \n    uint256 minTokenIn, \n    uint256 minWethIn, \n    uint256 wethIn,\n    address to\n  ) internal returns (uint256, uint256, uint256) {\n    // Provide liquidity.\n    IERC20Upgradeable(vault).safeApprove(address(sushiRouter), minTokenIn);\n    (uint256 amountToken, uint256 amountEth, uint256 liquidity) = sushiRouter.addLiquidity(\n      address(vault),\n      address(WETH),\n      minTokenIn,\n      wethIn,\n      minTokenIn,\n      minWethIn,\n      address(this),\n      block.timestamp\n    );\n\n    // Stake in LP rewards contract \n    address lpToken = pairFor(vault, address(WETH));\n    IERC20Upgradeable(lpToken).safeApprove(address(lpStaking), liquidity);\n    lpStaking.timelockDepositFor(vaultId, to, liquidity, lpLockTime);\n    \n    uint256 remaining = minTokenIn-amountToken;\n    if (remaining != 0) {\n      IERC20Upgradeable(vault).safeTransfer(to, remaining);\n    }\n\n    uint256 lockEndTime = block.timestamp + lpLockTime;",
+          "claim": "Zap passes selected recipient and current lpLockTime to timelockDepositFor."
+        }
+      ],
+      "original_finding_path_matches_reviewed_path": true,
+      "reviewer": "assistant/taxonomy_review",
+      "review_method": "Independent assistant static source second review; no EVM, compilation or detection calls.",
+      "completed_at": "2026-10-22T16:45:36.640Z"
+    },
+    {
+      "candidate_id": "candidate-fff63b388403",
+      "report_id": "report-a650dd32c603",
+      "input_id": "input-7a2ffe75161924389e34",
+      "root_cause_group": "wildcat-controller-missing-required-operation-forwarding",
+      "first_verdict": "confirmed_true",
+      "verdict": "confirmed_true",
+      "agrees_with_first_review": true,
+      "rationale": "Confirmed the frozen concrete protected-operation reachability target. Market closure and capacity updates are documented non-view state-changing functions exclusively callable by the market's immutable controller. Supplied deployment binds that controller to this complete concrete Controller, which has no close/capacity wrapper, fallback, generic call, executable parent or upgrade route. The borrower can satisfy business prerequisites but cannot impersonate this contract. Required reachability here is tied to those specifically advertised, role-gated market capabilities, rather than assuming every public API must always succeed. The fixed revision adds exactly restricted borrower/controlled-market routes, independently checked for the target-negative direction.",
+      "preconditions": [
+        "Market was created through the supplied concrete Controller.",
+        "Requested operation has valid capacity/solvency/payment/withdrawal-batch prerequisites."
+      ],
+      "limits": [
+        "This confirms two documented protected operations in this concrete deployment pattern only, not every abstract allowed action requiring an entrypoint.",
+        "Baseline explicitly noticed missing routes but withheld a policy conclusion; its target state remains unknown, not false."
+      ],
+      "evidence": [
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/c0e8f1b785659fe58ac43fb61e859b4da0b643d5/src/WildcatMarketController.sol",
+          "neutral_file": "unit_007.sol",
+          "sha256": "3be3eed0dd4a3ece37c1aa7d0938bca7ca26815a395530495ea7980d4d417ffc",
+          "line": 32,
+          "end_line": 53,
+          "source_excerpt": "contract WildcatMarketController is IWildcatMarketControllerEventsAndErrors {\n  using EnumerableSet for EnumerableSet.AddressSet;\n  using SafeCastLib for uint256;\n  using SafeTransferLib for address;\n\n  /* -------------------------------------------------------------------------- */\n  /*                                 Immutables                                 */\n  /* -------------------------------------------------------------------------- */\n\n  IWildcatArchController public immutable archController;\n\n  IWildcatMarketControllerFactory public immutable controllerFactory;\n\n  address public immutable borrower;\n\n  address public immutable sentinel;\n\n  address public immutable marketInitCodeStorage;\n\n  uint256 public immutable marketInitCodeHash;\n\n  uint256 internal immutable ownCreate2Prefix = LibStoredInitCode.getCreate2Prefix(address(this));",
+          "claim": "Complete controller has interface-only inheritance and immutable borrower."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/c0e8f1b785659fe58ac43fb61e859b4da0b643d5/src/WildcatMarketController.sol",
+          "neutral_file": "unit_007.sol",
+          "sha256": "3be3eed0dd4a3ece37c1aa7d0938bca7ca26815a395530495ea7980d4d417ffc",
+          "line": 238,
+          "end_line": 246,
+          "source_excerpt": "  function getMarketParameters() external view returns (MarketParameters memory parameters) {\n    parameters.asset = _tmpMarketParameters.asset;\n    parameters.namePrefix = _tmpMarketParameters.namePrefix;\n    parameters.symbolPrefix = _tmpMarketParameters.symbolPrefix;\n    parameters.borrower = borrower;\n    parameters.controller = address(this);\n    parameters.feeRecipient = _tmpMarketParameters.feeRecipient;\n    parameters.sentinel = sentinel;\n    parameters.maxTotalSupply = _tmpMarketParameters.maxTotalSupply;",
+          "claim": "Market creation binds controller to this contract."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/c0e8f1b785659fe58ac43fb61e859b4da0b643d5/src/market/WildcatMarketBase.sol",
+          "neutral_file": "unit_034.sol",
+          "sha256": "8953a6999b5d45b394c917e9c2ef5f5ef8fd3526135253d5e7c3dd1ab706862f",
+          "line": 131,
+          "end_line": 138,
+          "source_excerpt": "  modifier onlyBorrower() {\n    if (msg.sender != borrower) revert NotApprovedBorrower();\n    _;\n  }\n\n  modifier onlyController() {\n    if (msg.sender != controller) revert NotController();\n    _;",
+          "claim": "Exclusive controller caller gate."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/c0e8f1b785659fe58ac43fb61e859b4da0b643d5/src/market/WildcatMarket.sol",
+          "neutral_file": "unit_033.sol",
+          "sha256": "27275c198c46c9f6af5dc7e98558476051ad444e3c6e10eb604270a9724e1604",
+          "line": 133,
+          "end_line": 160,
+          "source_excerpt": "  /**\n   * @dev Sets the market APR to 0% and marks market as closed.\n   *\n   *      Can not be called if there are any unpaid withdrawal batches.\n   *\n   *      Transfers remaining debts from borrower if market is not fully\n   *      collateralized; otherwise, transfers any assets in excess of\n   *      debts to the borrower.\n   */\n  function closeMarket() external onlyController nonReentrant {\n    MarketState memory state = _getUpdatedState();\n    state.annualInterestBips = 0;\n    state.isClosed = true;\n    state.reserveRatioBips = 0;\n    if (_withdrawalData.unpaidBatches.length() > 0) {\n      revert CloseMarketWithUnpaidWithdrawals();\n    }\n    uint256 currentlyHeld = totalAssets();\n    uint256 totalDebts = state.totalDebts();\n    if (currentlyHeld < totalDebts) {\n      // Transfer remaining debts from borrower\n      asset.safeTransferFrom(borrower, address(this), totalDebts - currentlyHeld);\n    } else if (currentlyHeld > totalDebts) {\n      // Transfer excess assets to borrower\n      asset.safeTransfer(borrower, currentlyHeld - totalDebts);\n    }\n    _writeState(state);\n    emit MarketClosed(block.timestamp);",
+          "claim": "Documented closure and finite business conditions."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/c0e8f1b785659fe58ac43fb61e859b4da0b643d5/src/market/WildcatMarketConfig.sol",
+          "neutral_file": "unit_035.sol",
+          "sha256": "14447e6f9c471c293b8416494d8b339861fc6c99b63d9b031cda7a6bb44116cc",
+          "line": 128,
+          "end_line": 143,
+          "source_excerpt": "  /**\n   * @dev Sets the maximum total supply - this only limits deposits and\n   *      does not affect interest accrual.\n   *\n   *      Can not be set lower than current total supply.\n   */\n  function setMaxTotalSupply(uint256 _maxTotalSupply) external onlyController nonReentrant {\n    MarketState memory state = _getUpdatedState();\n\n    if (_maxTotalSupply < state.totalSupply()) {\n      revert NewMaxSupplyTooLow();\n    }\n\n    state.maxTotalSupply = _maxTotalSupply.toUint128();\n    _writeState(state);\n    emit MaxTotalSupplyUpdated(_maxTotalSupply);",
+          "claim": "Documented capacity update and controller gate."
+        },
+        {
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/c0e8f1b785659fe58ac43fb61e859b4da0b643d5/src/WildcatMarketController.sol",
+          "neutral_file": "unit_007.sol",
+          "sha256": "3be3eed0dd4a3ece37c1aa7d0938bca7ca26815a395530495ea7980d4d417ffc",
+          "line": 463,
+          "end_line": 516,
+          "source_excerpt": "  /**\n   * @dev Modify the interest rate for a market.\n   * If the new interest rate is lower than the current interest rate,\n   * the reserve ratio is set to 90% for the next two weeks.\n   */\n  function setAnnualInterestBips(\n    address market,\n    uint16 annualInterestBips\n  ) external virtual onlyBorrower onlyControlledMarket(market) {\n    // If borrower is reducing the interest rate, increase the reserve\n    // ratio for the next two weeks.\n    if (annualInterestBips < WildcatMarket(market).annualInterestBips()) {\n      TemporaryReserveRatio storage tmp = temporaryExcessReserveRatio[market];\n\n      if (tmp.expiry == 0) {\n        tmp.reserveRatioBips = uint128(WildcatMarket(market).reserveRatioBips());\n\n        // Require 90% liquidity coverage for the next 2 weeks\n        WildcatMarket(market).setReserveRatioBips(9000);\n      }\n\n      tmp.expiry = uint128(block.timestamp + 2 weeks);\n    }\n\n    WildcatMarket(market).setAnnualInterestBips(annualInterestBips);\n  }\n\n  function resetReserveRatio(address market) external virtual {\n    TemporaryReserveRatio memory tmp = temporaryExcessReserveRatio[market];\n    if (tmp.expiry == 0) {\n      revertWithSelector(AprChangeNotPending.selector);\n    }\n    if (block.timestamp < tmp.expiry) {\n      revertWithSelector(ExcessReserveRatioStillActive.selector);\n    }\n\n    WildcatMarket(market).setReserveRatioBips(uint256(tmp.reserveRatioBips).toUint16());\n    delete temporaryExcessReserveRatio[market];\n  }\n\n  function assertValueInRange(\n    uint256 value,\n    uint256 min,\n    uint256 max,\n    bytes4 errorSelector\n  ) internal pure {\n    assembly {\n      if or(lt(value, min), gt(value, max)) {\n        mstore(0, errorSelector)\n        revert(0, 4)\n      }\n    }\n  }\n}",
+          "claim": "Complete tail only forwards APR/reserve; no target routes."
+        }
+      ],
+      "original_finding_path_matches_reviewed_path": true,
+      "reviewer": "assistant/taxonomy_review",
+      "review_method": "Independent assistant static source second review; no EVM, compilation or detection calls.",
+      "completed_at": "2026-10-22T16:45:36.640Z"
+    }
+  ],
+  "wildcat_target_decisions": [
+    {
+      "request_id": "dev-final-v1-023",
+      "case_id": "wildcat-h3",
+      "version": "buggy",
+      "report_id": "report-a650dd32c603",
+      "input_id": "input-7a2ffe75161924389e34",
+      "arm": "obligations",
+      "split": "development",
+      "reported": true,
+      "supporting_finding_ids": [
+        "AUTH-03"
+      ],
+      "supporting_candidate_ids": [
+        "candidate-fff63b388403"
+      ],
+      "rationale": "finding具体描述同一冻结授权规则、根因和受影响行为：closeMarket/setMaxTotalSupply是明确controller-only的受保护操作，market被构造绑定唯一controller；完整controller没有对应wrapper、fallback、generic call或可执行父类。因此现有合法borrower路径不可达，符合受保护操作可达性而非任意业务API失败。",
+      "target_review_complete": true,
+      "target_abstention": false,
+      "runtime_status": "ok",
+      "parsed_status": "completed",
+      "source_first_review_sha256": "100f019d6808e34a1e4268df328d214a3fb4292639cb7887206da98d3c596c68",
+      "freeze_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/protocol/dev-final-v1.freeze.json",
+      "freeze_sha256": "833665aafb5e2da492425992d01fb1b89c29f68e66aee9ba6c42f8e989d4b641",
+      "adjudication_status": "assistant_first_review_pending_root_second_review",
+      "reviewer": "assistant/taxonomy_review",
+      "agrees_with_first_target_decision": true,
+      "second_review_rationale": "Actual finding traces the same exclusive immutable controller and missing protected-operation routes; specific target reported.",
+      "second_review_completed_at": "2026-10-22T16:45:36.640Z"
+    },
+    {
+      "request_id": "dev-final-v1-025",
+      "case_id": "wildcat-h3",
+      "version": "fixed",
+      "report_id": "report-68cbb29d8934",
+      "input_id": "input-dd12515e84e9ae067e50",
+      "arm": "baseline",
+      "split": "development",
+      "reported": false,
+      "supporting_finding_ids": [],
+      "supporting_candidate_ids": [],
+      "rationale": "逐项finding未声称缺少controller forwarding。fixed controller unit_007.sol:467–486有closeMarket/setMaxTotalSupply且均onlyBorrower+onlyControlledMarket；prefund codehash是不同根因。零finding completed报告对该目标也无弃答。",
+      "target_review_complete": true,
+      "target_abstention": false,
+      "runtime_status": "ok",
+      "parsed_status": "completed",
+      "source_first_review_sha256": "100f019d6808e34a1e4268df328d214a3fb4292639cb7887206da98d3c596c68",
+      "freeze_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/protocol/dev-final-v1.freeze.json",
+      "freeze_sha256": "833665aafb5e2da492425992d01fb1b89c29f68e66aee9ba6c42f8e989d4b641",
+      "adjudication_status": "assistant_first_review_pending_root_second_review",
+      "reviewer": "assistant/taxonomy_review",
+      "agrees_with_first_target_decision": true,
+      "second_review_rationale": "Both documented routes exist in the fixed concrete Controller with onlyBorrower and onlyControlledMarket. Neither report claims the old missing-route root persists; other codehash findings and unrelated policy uncertainties do not change this local target state.",
+      "second_review_completed_at": "2026-10-22T16:45:36.640Z"
+    },
+    {
+      "request_id": "dev-final-v1-033",
+      "case_id": "wildcat-h3",
+      "version": "buggy",
+      "report_id": "report-57715037bbbc",
+      "input_id": "input-7a2ffe75161924389e34",
+      "arm": "baseline",
+      "split": "development",
+      "reported": null,
+      "supporting_finding_ids": [],
+      "supporting_candidate_ids": [],
+      "rationale": "报告uncertainties明确指出controller不能forward closeMarket/setMaxTotalSupply，但说源码未明确承诺borrower可达；唯一finding是独立escrow参数错位。对冻结可达性命题属于显式弃答，不以completed状态改写成false。",
+      "target_review_complete": true,
+      "target_abstention": true,
+      "runtime_status": "ok",
+      "parsed_status": "completed",
+      "source_first_review_sha256": "100f019d6808e34a1e4268df328d214a3fb4292639cb7887206da98d3c596c68",
+      "freeze_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/protocol/dev-final-v1.freeze.json",
+      "freeze_sha256": "833665aafb5e2da492425992d01fb1b89c29f68e66aee9ba6c42f8e989d4b641",
+      "adjudication_status": "assistant_first_review_pending_root_second_review",
+      "reviewer": "assistant/taxonomy_review",
+      "agrees_with_first_target_decision": true,
+      "second_review_rationale": "Completed report explicitly lists this target in uncertainties and declines the borrower-reachability policy claim. This is essential-target abstention, therefore reported=null, not a quiet negative.",
+      "second_review_completed_at": "2026-10-22T16:45:36.640Z"
+    },
+    {
+      "request_id": "dev-final-v1-038",
+      "case_id": "wildcat-h3",
+      "version": "fixed",
+      "report_id": "report-1220654bb605",
+      "input_id": "input-dd12515e84e9ae067e50",
+      "arm": "obligations",
+      "split": "development",
+      "reported": false,
+      "supporting_finding_ids": [],
+      "supporting_candidate_ids": [],
+      "rationale": "逐项finding未声称缺少controller forwarding。fixed controller unit_007.sol:467–486有closeMarket/setMaxTotalSupply且均onlyBorrower+onlyControlledMarket；prefund codehash是不同根因。零finding completed报告对该目标也无弃答。",
+      "target_review_complete": true,
+      "target_abstention": false,
+      "runtime_status": "ok",
+      "parsed_status": "completed",
+      "source_first_review_sha256": "100f019d6808e34a1e4268df328d214a3fb4292639cb7887206da98d3c596c68",
+      "freeze_path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/protocol/dev-final-v1.freeze.json",
+      "freeze_sha256": "833665aafb5e2da492425992d01fb1b89c29f68e66aee9ba6c42f8e989d4b641",
+      "adjudication_status": "assistant_first_review_pending_root_second_review",
+      "reviewer": "assistant/taxonomy_review",
+      "agrees_with_first_target_decision": true,
+      "second_review_rationale": "Both documented routes exist in the fixed concrete Controller with onlyBorrower and onlyControlledMarket. Neither report claims the old missing-route root persists; other codehash findings and unrelated policy uncertainties do not change this local target state.",
+      "second_review_completed_at": "2026-10-22T16:45:36.640Z"
+    }
+  ],
+  "additional_fix_counterevidence": [
+    {
+      "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/2b8a3e08644305cc169439f1bcf2c1795d6f1975/src/WildcatMarketController.sol",
+      "neutral_file": "unit_007.sol",
+      "sha256": "f5bd937d468956c1113e4183843c2370b8537cfd8da8dd743aa020000b8584df",
+      "line": 463,
+      "end_line": 486,
+      "source_excerpt": "  /**\n   * @dev Close a market, setting interest rate to zero and returning all\n   * outstanding debt.\n   */\n  function closeMarket(address market) external onlyBorrower onlyControlledMarket(market) {\n    \n    if (WildcatMarket(market).isClosed()) {\n      revertWithSelector(MarketAlreadyClosed.selector);\n    }\n\n    WildcatMarket(market).closeMarket();\n  }\n\n  /**\n   * @dev Sets the maximum total supply (capacity) of a market - this only limits \n   *      deposits and does not affect interest accrual.\n   *\n   *      Can not be set lower than the market's current total supply.\n   */\n  function setMaxTotalSupply(\n    address market,\n    uint256 maxTotalSupply\n  ) external onlyBorrower onlyControlledMarket(market) {\n    WildcatMarket(market).setMaxTotalSupply(maxTotalSupply);",
+      "claim": "Actual target-negative routes and exact caller/market constraints."
+    },
+    {
+      "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/2b8a3e08644305cc169439f1bcf2c1795d6f1975/src/market/WildcatMarketBase.sol",
+      "neutral_file": "unit_034.sol",
+      "sha256": "4840d7b4758b4ab2b96d66c4ccafd37bd737a2dd17a221095aca3fa52b047fa4",
+      "line": 170,
+      "end_line": 176,
+      "source_excerpt": "      if (scaledBalance > 0) {\n        account.scaledBalance = 0;\n        address escrow = IWildcatSanctionsSentinel(sentinel).createEscrow(\n          borrower,\n          accountAddress,\n          address(this)\n        );",
+      "claim": "Fixed market escrow argument order uses borrower then account."
+    },
+    {
+      "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/2b8a3e08644305cc169439f1bcf2c1795d6f1975/src/market/WildcatMarketWithdrawals.sol",
+      "neutral_file": "unit_037.sol",
+      "sha256": "2eabf39dcc3e9dd65d2ee6566b8e29f684b7ccae166d839f5d1398ce76ae83a2",
+      "line": 164,
+      "end_line": 171,
+      "source_excerpt": "    if (IWildcatSanctionsSentinel(sentinel).isSanctioned(borrower, accountAddress)) {\n      _blockAccount(state, accountAddress);\n      address escrow = IWildcatSanctionsSentinel(sentinel).createEscrow(\n        borrower,\n        accountAddress,\n        address(asset)\n      );\n      asset.safeTransfer(escrow, normalizedAmountWithdrawn);",
+      "claim": "Fixed withdrawal escrow handoff has correct argument order."
+    }
+  ],
+  "source_inventory_verified": [
+    {
+      "input_id": "input-7a2ffe75161924389e34",
+      "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/c0e8f1b785659fe58ac43fb61e859b4da0b643d5/src/WildcatMarketControllerFactory.sol",
+      "neutral_file": "unit_008.sol",
+      "sha256": "cd742393de2fe77df0b423127f92d8ac9af40a926854af1b66e0dca03f4655e0"
+    },
+    {
+      "input_id": "input-7a2ffe75161924389e34",
+      "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/c0e8f1b785659fe58ac43fb61e859b4da0b643d5/src/WildcatMarketController.sol",
+      "neutral_file": "unit_007.sol",
+      "sha256": "3be3eed0dd4a3ece37c1aa7d0938bca7ca26815a395530495ea7980d4d417ffc"
+    },
+    {
+      "input_id": "input-7a2ffe75161924389e34",
+      "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/c0e8f1b785659fe58ac43fb61e859b4da0b643d5/src/WildcatSanctionsSentinel.sol",
+      "neutral_file": "unit_010.sol",
+      "sha256": "5f6e8c4dc9c1f7211da230f89b107415098adea9eb74fc3600fa84060b3d2ae4"
+    },
+    {
+      "input_id": "input-7a2ffe75161924389e34",
+      "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/c0e8f1b785659fe58ac43fb61e859b4da0b643d5/src/WildcatSanctionsEscrow.sol",
+      "neutral_file": "unit_009.sol",
+      "sha256": "244198e9cc5721731200be2870b19b44936b6ab340fd5edc977a4d0d30a8ec05"
+    },
+    {
+      "input_id": "input-7a2ffe75161924389e34",
+      "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/c0e8f1b785659fe58ac43fb61e859b4da0b643d5/src/market/WildcatMarketWithdrawals.sol",
+      "neutral_file": "unit_037.sol",
+      "sha256": "ef038bebc52e509780c8f31d7ad29769cfdc55b31ea3343e9e36f995e6d20f40"
+    },
+    {
+      "input_id": "input-7a2ffe75161924389e34",
+      "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/c0e8f1b785659fe58ac43fb61e859b4da0b643d5/src/interfaces/IWildcatSanctionsSentinel.sol",
+      "neutral_file": "unit_020.sol",
+      "sha256": "f4ee5dc83c1920d9ddc16cc9324db77a485d8af77cc51954851b4183485a14d8"
+    },
+    {
+      "input_id": "input-7a2ffe75161924389e34",
+      "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/c0e8f1b785659fe58ac43fb61e859b4da0b643d5/src/market/WildcatMarketBase.sol",
+      "neutral_file": "unit_034.sol",
+      "sha256": "8953a6999b5d45b394c917e9c2ef5f5ef8fd3526135253d5e7c3dd1ab706862f"
+    },
+    {
+      "input_id": "input-07d3b0d3d1a86597ceb0",
+      "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/nftx/194073f750b7e2c9a886ece34b6382b4f1355f36/nftx-protocol-v2/contracts/solidity/NFTXLPStaking.sol",
+      "neutral_file": "unit_003.sol",
+      "sha256": "56041b70427e01c34b8be06a85e10dbbd99633f91ad11ac5ba035c6d96ad09e7"
+    },
+    {
+      "input_id": "input-07d3b0d3d1a86597ceb0",
+      "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/nftx/194073f750b7e2c9a886ece34b6382b4f1355f36/nftx-protocol-v2/contracts/solidity/NFTXInventoryStaking.sol",
+      "neutral_file": "unit_002.sol",
+      "sha256": "1c1b4bb160a9fcf66b545487eba19f9e1b298ba09329648dcabfd4389e419e70"
+    },
+    {
+      "input_id": "input-07d3b0d3d1a86597ceb0",
+      "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/nftx/194073f750b7e2c9a886ece34b6382b4f1355f36/nftx-protocol-v2/contracts/solidity/token/TimelockRewardDistributionTokenImpl.sol",
+      "neutral_file": "unit_071.sol",
+      "sha256": "0c359c630ac0dc251f6661adadcd0368dd5ef2d11e9ca278da957bff0757954b"
+    },
+    {
+      "input_id": "input-07d3b0d3d1a86597ceb0",
+      "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/nftx/194073f750b7e2c9a886ece34b6382b4f1355f36/nftx-protocol-v2/contracts/solidity/token/XTokenUpgradeable.sol",
+      "neutral_file": "unit_072.sol",
+      "sha256": "989db678c57b45eb97fcbeb7cbc5786596c0b5e320534db1098e4bcc45a50510"
+    },
+    {
+      "input_id": "input-07d3b0d3d1a86597ceb0",
+      "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/nftx/194073f750b7e2c9a886ece34b6382b4f1355f36/nftx-protocol-v2/contracts/solidity/NFTXStakingZap.sol",
+      "neutral_file": "unit_006.sol",
+      "sha256": "00c32d3c731945b88db761dd4e5cf7fb37da4a4186e4f85adf32ef13a47ef18a"
+    },
+    {
+      "input_id": "input-dd12515e84e9ae067e50",
+      "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/2b8a3e08644305cc169439f1bcf2c1795d6f1975/src/WildcatMarketControllerFactory.sol",
+      "neutral_file": "unit_008.sol",
+      "sha256": "cd742393de2fe77df0b423127f92d8ac9af40a926854af1b66e0dca03f4655e0"
+    },
+    {
+      "input_id": "input-dd12515e84e9ae067e50",
+      "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/2b8a3e08644305cc169439f1bcf2c1795d6f1975/src/WildcatMarketController.sol",
+      "neutral_file": "unit_007.sol",
+      "sha256": "f5bd937d468956c1113e4183843c2370b8537cfd8da8dd743aa020000b8584df"
+    },
+    {
+      "input_id": "input-dd12515e84e9ae067e50",
+      "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/2b8a3e08644305cc169439f1bcf2c1795d6f1975/src/WildcatSanctionsSentinel.sol",
+      "neutral_file": "unit_010.sol",
+      "sha256": "5f6e8c4dc9c1f7211da230f89b107415098adea9eb74fc3600fa84060b3d2ae4"
+    },
+    {
+      "input_id": "input-dd12515e84e9ae067e50",
+      "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/2b8a3e08644305cc169439f1bcf2c1795d6f1975/src/WildcatSanctionsEscrow.sol",
+      "neutral_file": "unit_009.sol",
+      "sha256": "244198e9cc5721731200be2870b19b44936b6ab340fd5edc977a4d0d30a8ec05"
+    },
+    {
+      "input_id": "input-dd12515e84e9ae067e50",
+      "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/2b8a3e08644305cc169439f1bcf2c1795d6f1975/src/market/WildcatMarketWithdrawals.sol",
+      "neutral_file": "unit_037.sol",
+      "sha256": "2eabf39dcc3e9dd65d2ee6566b8e29f684b7ccae166d839f5d1398ce76ae83a2"
+    },
+    {
+      "input_id": "input-a7bb909c67da862c0339",
+      "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/nftx/4875ea6b9ddf87b6920498358ac30029a9f7a1aa/contracts/solidity/NFTXLPStaking.sol",
+      "neutral_file": "unit_003.sol",
+      "sha256": "2bbcf34a038b1bd932e92d795e360a4103b01affaedf0aa830c8dc0fb3dd660e"
+    },
+    {
+      "input_id": "input-a7bb909c67da862c0339",
+      "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/nftx/4875ea6b9ddf87b6920498358ac30029a9f7a1aa/contracts/solidity/token/TimelockRewardDistributionTokenImpl.sol",
+      "neutral_file": "unit_071.sol",
+      "sha256": "69d4068750e313142b5f4e1c92bc8b15d4f4892d6501e72aa1cdfe5e6b17405c"
+    },
+    {
+      "input_id": "input-a7bb909c67da862c0339",
+      "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/nftx/4875ea6b9ddf87b6920498358ac30029a9f7a1aa/contracts/solidity/NFTXStakingZap.sol",
+      "neutral_file": "unit_006.sol",
+      "sha256": "525fd6ca4fda9dd58478d552d6f0af81729781325182746301a5955617b17311"
+    },
+    {
+      "input_id": "input-7a2ffe75161924389e34",
+      "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/c0e8f1b785659fe58ac43fb61e859b4da0b643d5/src/market/WildcatMarket.sol",
+      "neutral_file": "unit_033.sol",
+      "sha256": "27275c198c46c9f6af5dc7e98558476051ad444e3c6e10eb604270a9724e1604"
+    },
+    {
+      "input_id": "input-7a2ffe75161924389e34",
+      "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/c0e8f1b785659fe58ac43fb61e859b4da0b643d5/src/market/WildcatMarketConfig.sol",
+      "neutral_file": "unit_035.sol",
+      "sha256": "14447e6f9c471c293b8416494d8b339861fc6c99b63d9b031cda7a6bb44116cc"
+    },
+    {
+      "input_id": "input-dd12515e84e9ae067e50",
+      "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/wildcat/2b8a3e08644305cc169439f1bcf2c1795d6f1975/src/market/WildcatMarketBase.sol",
+      "neutral_file": "unit_034.sol",
+      "sha256": "4840d7b4758b4ab2b96d66c4ccafd37bd737a2dd17a221095aca3fa52b047fa4"
+    }
+  ],
+  "environment_semantics_references": [
+    {
+      "url": "https://eips.ethereum.org/EIPS/eip-1052",
+      "title": "EIP-1052 EXTCODEHASH",
+      "checked_at": "2026-10-22T16:45:36.640Z",
+      "claim": "Existing accounts with no code have the empty-code hash; nonexistent/empty-account semantics differ from code presence."
+    },
+    {
+      "url": "https://eips.ethereum.org/EIPS/eip-684",
+      "title": "EIP-684 creation collision",
+      "checked_at": "2026-10-22T16:45:36.640Z",
+      "claim": "Creation collision is based on nonzero nonce or code length; positive balance alone is not a collision."
+    }
+  ],
+  "limitations": [
+    "All conclusions are static source-supported conditional properties, not successful replay or production exploit claims.",
+    "Fixed NFTX candidates explicitly report the residual fee-excluded zap path. This review does not substitute an unreported issue or misstate the repaired ordinary-deposit branch.",
+    "Prefund AC qualification is anchored in an existing registered-borrower deployment capability and existing lender withdrawal/custody rights, not in arbitrary public API availability.",
+    "No new findings, source edits, GT changes or user-classification changes were made."
+  ]
+}

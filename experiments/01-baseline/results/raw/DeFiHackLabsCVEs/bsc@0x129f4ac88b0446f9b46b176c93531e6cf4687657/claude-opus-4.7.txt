@@ -1,0 +1,50 @@
+Analyzing the contracts for access control issues...
+
+**Critical Finding: `receiveUpPool` function**
+
+Looking at `LaunchpadLockableStaking.receiveUpPool(address account, uint256 amount)`:
+
+```solidity
+function receiveUpPool(address account, uint256 amount) external {
+    require(account != address(0), 'Must specify valid account');
+    require(amount > 0, 'Must specify non-zero amount');
+
+    UserInfo storage user = userInfo[account];
+    ...
+    // Transfer deposit
+    liquidityMining.stakingToken.safeTransferFrom(msg.sender, address(this), amount);
+    ...
+}
+```
+
+This function has no access control. It's intended to be called only by another `LaunchpadLockableStaking` pool via the `upPool` function (which calls `LaunchpadLockableStaking(targetPool).receiveUpPool(account, user.amount)` after approving tokens). However, anyone can call `receiveUpPool` directly.
+
+**Exploitation scenario:**
+1. Attacker calls `receiveUpPool(victim, amount)` directly.
+2. The function calls `LaunchpadLockableStaking(msg.sender).isLocked(account)` and `.depositLockStart(account)` — since the attacker is `msg.sender`, this would revert if the attacker is an EOA. **However**, an attacker can deploy a malicious contract that implements `isLocked(address)` and `depositLockStart(address)` AND has approved the staking token to this pool (or has tokens to be transferred via `safeTransferFrom`).
+3. The attacker contract approves arbitrary tokens to the staking pool, then calls `receiveUpPool(victim, amount)`. The pool pulls tokens from the attacker contract and credits them to `victim`'s `user.amount`.
+4. Even more critically: The attacker can credit themselves with deposits while controlling `newLockStartTime`. By making `isLocked` return false and `depositLockStart` return any past timestamp (or future), the attacker can manipulate `depositLockStart[account]` for any victim account through `updateDepositLockStart`.
+
+The most damaging consequence: **An attacker can manipulate the `depositLockStart[account]` of any victim account** by calling `receiveUpPool(victim, 1)` from a malicious contract with controlled `isLocked`/`depositLockStart` returns. This would:
+- Reset/extend the lock for any user (locking their tokens longer if `allowEarlyWithdrawal` is false), OR
+- Potentially affect their reward calculations
+
+Additionally the attacker increases `user.amount` for the victim (who didn't deposit), but the attacker provides those tokens, so this is more of a "gift" attack — but combined with lock manipulation, can grief victims (locking them longer / changing reward state).
+
+**Output:**
+
+1. Function `receiveUpPool` (LaunchpadLockableStaking.sol, around the function `function receiveUpPool(address account, uint256 amount) external`) has an access control issue.
+
+   **Reason:** This function is only intended to be invoked by another `LaunchpadLockableStaking` pool through its `upPool` function (which approves and calls `receiveUpPool`). However, it's declared `external` with no access restriction (no `onlyXXX` modifier and no check that `msg.sender` is one of the trusted pool contracts, e.g., a registered `higherPools` or a known sister pool). 
+
+   Consequences:
+   - An attacker (deploying a malicious contract that implements the queried `isLocked(address)` and `depositLockStart(address)` view functions and has token approval to this pool) can call `receiveUpPool(victimAccount, amount)` to:
+     - Force-deposit tokens into any victim account, increasing their `user.amount` and resetting `lastStakedAt` / `lastClaimedAt` / `depositLockStart` — manipulating the victim's lock period and reward accrual baseline (a griefing attack that re-locks victim tokens or alters their reward debt).
+     - Bypass the `notMigrated` check that exists on `deposit`/`withdraw`/`claim`/`upPool`/`migrateTokens`/`stakePendingRewards` — `receiveUpPool` does not enforce `notMigrated`, so even migrated accounts can be tampered with.
+     - Set `depositLockStart[victim]` to attacker-controlled values via the controlled return of `LaunchpadLockableStaking(msg.sender).depositLockStart(account)`.
+
+   **Fix:** Restrict `receiveUpPool` so that only an allowed pool can call it, e.g., by checking `msg.sender` against a whitelist of approved sister pools maintained by the admin (mirroring the `higherPools` configuration on the sending side), or require `msg.sender == account` for self-driven moves. 
+
+2. Function `setPoolInfo` (LaunchpadLockableStaking.sol) — minor note: it is `onlyOwner` but only allows being set once because of the `address(rewardToken) == address(0)` guard. After initialization this becomes inert. Not an access-control bug per se, but worth noting that initialization doesn't set `rewardToken`/`stakingToken`, so until `setPoolInfo` is called, `deposit`/`withdraw` would revert — not a vulnerability.
+
+The principal access-control vulnerability is **`receiveUpPool` lacking caller authorization**.

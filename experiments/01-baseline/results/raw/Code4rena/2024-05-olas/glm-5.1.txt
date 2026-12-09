@@ -1,0 +1,111 @@
+# Access Control Audit Report for GnosisTargetDispenserL2
+
+## Analysis Summary
+
+After analyzing the `GnosisTargetDispenserL2` and its parent `DefaultTargetDispenserL2` contract, I identified the following access control issue:
+
+---
+
+## Vulnerability Found
+
+### 1. Function `syncWithheldTokens` - Missing Owner Access Control
+
+**Location:** `DefaultTargetDispenserL2.sol`, function `syncWithheldTokens` (approximately lines 280-306)
+
+**Issue:** The `syncWithheldTokens` function lacks an owner check, allowing any external address to trigger the syncing of withheld tokens to L1. This is inconsistent with other privileged operations in the contract (`processDataMaintenance`, `pause`, `unpause`, `drain`, `migrate`) which all properly verify `msg.sender == owner`.
+
+**Code:**
+```solidity
+function syncWithheldTokens(bytes memory bridgePayload) external payable {
+    // Reentrancy guard
+    if (_locked > 1) {
+        revert ReentrancyGuard();
+    }
+    _locked = 2;
+
+    // Pause check
+    if (paused == 2) {
+        revert Paused();
+    }
+
+    // Check the withheld amount to be greater than zero
+    uint256 amount = withheldAmount;
+    if (amount == 0) {
+        revert ZeroValue();
+    }
+
+    // Zero the withheld amount
+    withheldAmount = 0;  // <-- Zeroed before message delivery confirmation!
+
+    // Send a message to sync the withheld amount
+    _sendMessage(amount, bridgePayload);
+
+    emit WithheldAmountSynced(msg.sender, amount);
+
+    _locked = 1;
+}
+```
+
+**Reasons this is a vulnerability:**
+
+1. **Unauthorized cross-chain operation:** Anyone can trigger the syncing of withheld tokens to L1 without the owner's consent. This involves cross-chain communication that the DAO/owner should control.
+
+2. **Premature state zeroing:** The `withheldAmount` is set to zero **before** the bridge message is confirmed delivered. If the message fails on L1, the withheld amount is permanently lost. Only the owner should bear this risk.
+
+3. **Inconsistent access control pattern:** All other privileged functions (`processDataMaintenance`, `pause`, `unpause`, `drain`, `migrate`) enforce `onlyOwner` checks. This function breaks the pattern.
+
+4. **Payable function risk:** The function is `payable`, but the Gnosis `_sendMessage` implementation doesn't use `msg.value`. Users might send ETH expecting it to cover bridge fees, but it would be stuck in the contract.
+
+---
+
+## Proof of Concept
+
+```solidity
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.25;
+
+import {GnosisTargetDispenserL2} from "./GnosisTargetDispenserL2.sol";
+
+contract SyncWithheldTokensPoC {
+    GnosisTargetDispenserL2 public dispenser;
+    address public owner = address(0x1);
+    address public attacker = address(0x2);
+    
+    function test_AnyoneCanSyncWithheldTokens() public {
+        // Setup: dispenser has withheldAmount > 0 (from processing invalid targets)
+        // Assume withheldAmount = 1000e18
+        
+        uint256 initialWithheld = dispenser.withheldAmount();
+        assert(initialWithheld > 0);
+        
+        // Attacker (non-owner) calls syncWithheldTokens
+        vm.prank(attacker);
+        dispenser.syncWithheldTokens(abi.encode(uint256(300000)));
+        
+        // Function succeeds - withheld amount is now zero
+        // Cross-chain message sent without owner authorization
+        uint256 finalWithheld = dispenser.withheldAmount();
+        assert(finalWithheld == 0);
+        
+        // If the bridge message fails on L1, the 1000 OLAS is permanently lost
+        // The owner had no control over this critical operation
+    }
+}
+```
+
+---
+
+## Recommendation
+
+Add an owner check to `syncWithheldTokens`, consistent with other privileged functions:
+
+```solidity
+function syncWithheldTokens(bytes memory bridgePayload) external payable {
+    // Check for the contract ownership
+    if (msg.sender != owner) {
+        revert OwnerOnly(msg.sender, owner);
+    }
+    
+    // ... rest of the function
+}
+```

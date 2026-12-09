@@ -1,0 +1,112 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed the supplied implementations for proxy ownership, delegated execution, permission management, vault configuration, administrative controls and callback authorization. Found two default-zero authorization defects.",
+  "findings": [
+    {
+      "id": "AUTH-001",
+      "title": "Zero-address proxy passes the factory's owner check",
+      "authorization_rule": "Only an existing proxy's current owner may initiate its ownership transfer; proxy registration must represent deployed proxies.",
+      "rule_basis": "Explicit ownership restriction in transferOwnership and the documented meaning of isProxy.",
+      "locations": [
+        {
+          "file": "unit_062.sol",
+          "line": 28,
+          "evidence": "onlyOwner checks only whether _currentProxies[msg.sender] equals the supplied proxy."
+        },
+        {
+          "file": "unit_062.sol",
+          "line": 71,
+          "evidence": "transferOwnership rejects a zero newOwner but does not reject a zero proxy."
+        },
+        {
+          "file": "unit_062.sol",
+          "line": 102,
+          "evidence": "claimOwnership writes _proxyStates[proxy].owner without verifying that proxy was deployed."
+        },
+        {
+          "file": "unit_062.sol",
+          "line": 137,
+          "evidence": "isProxy returns true whenever _proxyStates[proxy].owner is nonzero."
+        }
+      ],
+      "reachable_path": [
+        "An account without a current proxy calls transferOwnership(address(0), itsOwnAddress).",
+        "The owner check accepts the equality between two zero addresses and records the pending owner.",
+        "The account calls claimOwnership(address(0), false); both pending-owner and no-current-proxy checks pass.",
+        "The factory records a nonzero owner for address(0), and isProxy(address(0)) returns true."
+      ],
+      "preconditions": [
+        "The caller has no current proxy.",
+        "claimOwnership uses clear=false."
+      ],
+      "impact": "An account that owns no proxy can commit an ownership transition and create a phantom proxy registration. This demonstrates authorization-state corruption, not takeover of an existing user's proxy.",
+      "counterevidence_considered": [
+        "The pending-owner check is satisfied by the unauthorized nomination itself.",
+        "clear=true would revert because guard initialization rejects a zero proxy, but clear=false avoids that call.",
+        "Nonzero deployed proxies remain protected by their owner-to-proxy mapping."
+      ],
+      "root_cause": "B3: default-zero equality is accepted as proof of ownership without checking resource existence. This propagates into B1 registration corruption and an incorrect isProxy result.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-002",
+      "title": "Management can be configured for an uninitialized vault without ownership",
+      "authorization_rule": "Vault management parameters may be set only by the vault owner or the owner of its MIMOProxy.",
+      "rule_basis": "Explicit restriction in setManagement's documentation and its owner/proxy comparison. The parallel setAutomation implementation explicitly treats a zero vault owner as uninitialized.",
+      "locations": [
+        {
+          "file": "unit_021.sol",
+          "line": 30,
+          "evidence": "setManagement is documented as callable only by the vault owner."
+        },
+        {
+          "file": "unit_021.sol",
+          "line": 35,
+          "evidence": "The check accepts mimoProxy == vaultOwner, including when both are zero."
+        },
+        {
+          "file": "unit_021.sol",
+          "line": 45,
+          "evidence": "The supplied management parameters are persisted under vaultId."
+        },
+        {
+          "file": "unit_009.sol",
+          "line": 34,
+          "evidence": "setAutomation rejects a zero vault owner with VAULT_NOT_INITIALIZED."
+        }
+      ],
+      "reachable_path": [
+        "An account with no current proxy selects a vaultId for which vaultOwner returns address(0).",
+        "It calls setManagement with an already whitelisted manager.",
+        "Both the caller's current proxy and the reported vault owner are zero, so the ownership check passes.",
+        "The contract commits attacker-selected management parameters for that vaultId."
+      ],
+      "preconditions": [
+        "The data provider returns address(0) for the selected uninitialized vaultId.",
+        "The caller has no current proxy.",
+        "The submitted manager is already whitelisted."
+      ],
+      "impact": "A non-owner can persist management authorization, including isManaged and fee parameters, for an uninitialized vault ID. If that ID is subsequently assigned, the configuration remains unless overwritten; actual rebalancing additionally requires proxy permission and all operational checks.",
+      "counterevidence_considered": [
+        "Manager whitelisting limits the nominated manager but does not authenticate the configuring caller.",
+        "An initialized vault with a nonzero owner does not pass this zero-equality path.",
+        "The eventual owner can overwrite the configuration.",
+        "Future ID allocation and successful downstream rebalancing are not established by the supplied data-provider interface."
+      ],
+      "root_cause": "B3: the ownership decision treats two absent identities as a valid owner/proxy binding, allowing an unauthorized management grant.",
+      "confidence": "medium"
+    }
+  ],
+  "uncertainties": [
+    "The vault data-provider implementation is absent; AUTH-002 depends on its returning zero for an uninitialized ID, a convention evidenced by setAutomation.",
+    "Exact flash-loan imports are explicitly unresolved. The spelling candidates were not assumed to be compiler-resolved dependencies.",
+    "Core, pool, token and aggregator implementations are absent; their internal authorization and full transaction outcomes cannot be established.",
+    "The documented prohibition on ownership changes during delegatecall lacks a postcondition check, but independent pending-owner approval prevents concluding that such a change is an unauthorized takeover."
+  ],
+  "coverage_limits": [
+    "Source-only review; no tools, compilation or execution tests were used.",
+    "No deployment addresses, live permissions or operational configuration were assumed.",
+    "Public action helpers were considered together with proxy guards, valid delegation, callback checks and transaction rollback rather than treated as inherently unauthorized.",
+    "This review does not establish security of omitted implementations or unresolved integration paths."
+  ]
+}

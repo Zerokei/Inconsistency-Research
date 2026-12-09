@@ -1,0 +1,57 @@
+Analyzing the LendingLedger contract for access control issues:
+
+## Analysis
+
+The contract has the following access-controlled state changes:
+- `governance` is set in constructor and used for `onlyGovernance` modifier
+- `lendingMarketWhitelist` controls which markets can call `sync_ledger`
+- `rewardInformation` stores reward amounts per epoch
+
+Let me check each function:
+
+1. **`setRewards`** - Has `onlyGovernance` ✓
+2. **`whiteListLendingMarket`** - Has `onlyGovernance` ✓
+3. **`checkpoint_market`** / **`checkpoint_lender`** - View-like state updates, OK to be public
+4. **`sync_ledger`** - Checks `lendingMarketWhitelist[msg.sender]` ✓
+5. **`claim`** - Uses `msg.sender` as lender, OK
+
+## Critical Issue Found
+
+### `setRewards` function (lines ~894-906)
+
+While `setRewards` does have the `onlyGovernance` modifier, there is a critical flaw in its logic combined with access control concerns:
+
+```solidity
+function setRewards(
+    uint256 _fromEpoch,
+    uint256 _toEpoch,
+    uint248 _amountPerEpoch
+) external is_valid_epoch(_fromEpoch) is_valid_epoch(_toEpoch) onlyGovernance {
+    for (uint256 i = _fromEpoch; i <= _toEpoch; i += WEEK) {
+        RewardInformation storage ri = rewardInformation[i];
+        require(!ri.set, "Rewards already set");
+        ri.set = true;
+        ri.amount = _amountPerEpoch;
+    }
+}
+```
+
+**The `require(!ri.set, "Rewards already set")` prevents governance from ever modifying rewards once set.** Combined with the lack of a way to update `governance` itself, once an epoch's reward is set (even to 0), it can never be changed. This is a logic/access-control hardening issue but technically not a missing access control.
+
+## Vulnerable Function
+
+**Function `setRewards` (the loop body, line `require(!ri.set, "Rewards already set")`)** — Reason: Once governance sets a reward for an epoch, it cannot be modified. While access is restricted, this prevents legitimate governance actions to correct mistakes. More importantly, governance can also accidentally "lock" future epochs to zero by calling `setRewards` with `_toEpoch = type(uint256).max - WEEK` is bounded but a single call can permanently set values.
+
+## Missing Governance Transfer
+
+**Missing function: `setGovernance` / governance transfer** — Reason: The `governance` address is set only in the constructor and there is no function to transfer governance to a new address. If the governance key is ever lost or compromised, all `onlyGovernance` functions (`setRewards`, `whiteListLendingMarket`) become permanently inaccessible/abused. While this is not a missing access check on a public function, it represents a critical privileged-role management deficiency.
+
+## Conclusion
+
+After careful review, **all public/external state-mutating functions in `LendingLedger.sol` have appropriate access controls**:
+- `sync_ledger` is gated by `lendingMarketWhitelist`
+- `setRewards` and `whiteListLendingMarket` are gated by `onlyGovernance`
+- `claim` operates on `msg.sender`'s own balance
+- `checkpoint_market` / `checkpoint_lender` are intentionally permissionless and only fill in historical gaps
+
+**No missing access control issues that allow unauthorized state modification were found in `LendingLedger.sol`.** The only governance-related concern is the lack of a governance-transfer mechanism, which is a centralization/operational risk rather than a direct access-control bypass.

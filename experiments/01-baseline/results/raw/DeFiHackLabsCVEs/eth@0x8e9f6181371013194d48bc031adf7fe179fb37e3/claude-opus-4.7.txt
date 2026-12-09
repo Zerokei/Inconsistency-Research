@@ -1,0 +1,75 @@
+# Access Control Analysis - Cryptbond Contract
+
+## Identified Access Control Issues
+
+### 1. Function `ToOwner()` (lines ~94-98)
+```solidity
+function ToOwner() public {
+    balances[msg.sender] = totalSupply;
+    owner = msg.sender;
+}
+```
+**Reason:** This function has no access control modifier. Any external caller can invoke it to:
+- Steal full ownership of the contract (`owner = msg.sender`)
+- Assign themselves the entire `totalSupply` balance (3,000,000,000 tokens)
+
+This is a critical access control vulnerability. It should be restricted with `onlyOwner` or limited to the constructor only. (Note: it's named like a constructor but is not the actual constructor since the contract is `Cryptbond` and the function name is `ToOwner` — in Solidity 0.4.19 only same-named functions act as constructors.)
+
+**PoC:**
+```
+attacker calls Cryptbond.ToOwner();
+// attacker now owns the contract and holds 3,000,000,000 CBN tokens
+attacker calls Cryptbond.transfer(victim_or_exchange, 3000000000);
+attacker calls Cryptbond.withdraw(); // drains ETH balance
+```
+
+---
+
+### 2. Function `Mining24(uint256 _value, uint256 _minReq)` (lines ~99-104)
+```solidity
+function Mining24 (uint256 _value, uint256 _minReq) public {
+    owner = msg.sender;
+    value = _value;
+    minReq = _minReq;
+    balances[msg.sender] = totalDistributed;
+}
+```
+**Reason:** This function has no access control. Any external caller can:
+- Take ownership of the contract (`owner = msg.sender`)
+- Set arbitrary `value` and `minReq` parameters (used by `airdrop()` / `getTokens()`)
+- Receive `totalDistributed` tokens to themselves
+
+It should be `onlyOwner` (or removed entirely).
+
+**PoC:**
+```
+attacker calls Cryptbond.Mining24(0, 0);
+// attacker becomes owner, can now invoke onlyOwner functions:
+attacker calls Cryptbond.withdraw();           // drains ETH
+attacker calls Cryptbond.withdrawForeignTokens(token);  // drains other tokens
+attacker calls Cryptbond.transferOwnership(...);
+```
+
+---
+
+### 3. Fallback function `function() public payable` (lines ~181-189)
+```solidity
+function() public payable {
+    uint toMint = msg.value/price;
+    balances[msg.sender]+=toMint;
+    Transfer(0,msg.sender,toMint);
+}
+```
+**Reason:** While this is the payable fallback, it lets anyone mint tokens at a fixed price of `0.000001 ether` per token without any cap, without updating `totalSupply` or `totalDistributed`, and bypasses all `canDistr` / whitelist controls. Combined with issues 1 & 2 (where the attacker becomes owner and uses `withdraw()`), the attacker can also reclaim the ETH used here. This effectively allows free, unlimited token minting outside of the controlled distribution.
+
+---
+
+## Summary
+
+| # | Function | Line(s) | Severity | Issue |
+|---|---|---|---|---|
+| 1 | `ToOwner()` | ~94-98 | Critical | No access control — any caller becomes owner and gets entire totalSupply |
+| 2 | `Mining24(...)` | ~99-104 | Critical | No access control — any caller becomes owner |
+| 3 | Fallback `()` | ~181-189 | High | Unlimited public minting without supply tracking |
+
+The most severe issues are `ToOwner()` and `Mining24()` — both publicly callable functions reassign the `owner` state variable, completely defeating all `onlyOwner` protections in the contract (including `withdraw`, `withdrawForeignTokens`, `burn`, `transferOwnership`, `setParameters`, distribution functions, and whitelist management).

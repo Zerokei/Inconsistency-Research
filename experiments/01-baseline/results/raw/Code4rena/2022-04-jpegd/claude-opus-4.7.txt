@@ -1,0 +1,58 @@
+Analyzing the YVault contract for access control issues:
+
+**Key functions and their access control:**
+
+1. `setContractWhitelisted` - onlyOwner ✓
+2. `setAvailableTokensRate` - onlyOwner ✓
+3. `setController` - onlyOwner ✓
+4. `setFarmingPool` - onlyOwner ✓
+5. `earn()` - **No access control** - anyone can call
+6. `deposit/withdraw` - noContract modifier (intentional)
+7. `withdrawJPEG()` - **No access control** - anyone can call
+
+**Analysis:**
+
+### Issue 1: `earn()` function (line ~ "function earn() external")
+
+The `earn()` function has no access control. It transfers `available()` tokens from the vault to the controller and calls `controller.earn()`. While this might be intentional (anyone can trigger autocompounding), it could be problematic if it can be called repeatedly or right before user withdrawals to manipulate state. However, this is generally considered acceptable in vault patterns.
+
+### Issue 2: `withdrawJPEG()` function
+
+```solidity
+function withdrawJPEG() external {
+    require(farm != address(0), "NO_FARM");
+    controller.withdrawJPEG(address(token), farm);
+}
+```
+
+No access control, but it sends JPEG to the trusted `farm` address only, so this is safe.
+
+### Issue 3: **`setController` called in constructor**
+
+```solidity
+constructor(...) {
+    setController(_controller);
+    setAvailableTokensRate(_availableTokensRate);
+    ...
+}
+```
+
+`setController` and `setAvailableTokensRate` are `public onlyOwner`. In the constructor, calling them works because `_setOwner(_msgSender())` is invoked in Ownable's constructor first. This is fine.
+
+### Main Issue: **`setController` access control concern**
+
+The owner can change the controller address at any time via `setController`. While this is `onlyOwner`, switching controllers could orphan funds in the old controller. Not strictly an access control bug.
+
+### Real Issue: `earn()` is unrestricted
+
+Looking more carefully — `earn()` lets anyone push funds to the controller. If a malicious actor sets up a situation where the controller is changed but old funds aren't migrated, this could be an issue. But this requires owner cooperation.
+
+**Output:**
+
+After careful review, the contract's access control is generally well-designed:
+
+1. **Function `earn()` (no line restriction)**: Has no access control. Reason: Any user can call `earn()` to push `available()` tokens from the vault into the controller. While this is a common pattern in vault contracts (allowing keepers to trigger autocompounding), there is no `onlyOwner` or keeper-role restriction. In the worst case, an attacker could grief by calling `earn()` repeatedly to force frequent strategy interactions, potentially incurring fees or affecting strategy accounting. However, since funds only move to the trusted controller set by the owner, the impact is limited.
+
+2. **Function `withdrawJPEG()` (no line restriction)**: Has no access control. Reason: Anyone can trigger withdrawing JPEG rewards to the `farm` address. Since `farm` is set by the owner and the destination is fixed, this is intentional and safe — but worth noting that no authorization is enforced on the caller.
+
+**Conclusion:** No critical access control vulnerabilities were identified. All sensitive owner-only configuration functions (`setController`, `setAvailableTokensRate`, `setFarmingPool`, `setContractWhitelisted`) properly use the `onlyOwner` modifier. The `earn()` and `withdrawJPEG()` functions are intentionally permissionless because their effects are constrained to owner-controlled destinations (controller and farm), so they do not constitute exploitable access control flaws.

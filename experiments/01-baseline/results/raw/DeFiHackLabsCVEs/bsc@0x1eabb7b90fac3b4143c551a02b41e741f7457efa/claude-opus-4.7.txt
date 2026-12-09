@@ -1,0 +1,109 @@
+Analyzing the contracts for access control issues:
+
+**Key findings:**
+
+## 1. `BasePortfolioV2._swap` — Critical Access Control Issue
+
+```solidity
+function _swap(
+    IERC20 tokenForSwap,
+    bytes memory aggregatorData
+) public returns (uint256) {
+    SafeERC20.forceApprove(
+        tokenForSwap,
+        oneInchAggregatorAddress,
+        tokenForSwap.balanceOf(address(this))
+    );
+    (bool succ, bytes memory data) = address(oneInchAggregatorAddress).call(
+        aggregatorData
+    );
+    ...
+}
+```
+
+Although the function is named `_swap` (suggesting internal usage), it is declared `public`. This means **anyone** can call it directly. It:
+1. Approves the 1inch aggregator to spend the **entire balance** of any token held by the portfolio contract.
+2. Performs an arbitrary low-level call with attacker-controlled `aggregatorData` to the aggregator.
+
+An attacker can craft `aggregatorData` to call `transferFrom(portfolio, attacker, balance)` via the aggregator (since the portfolio just approved the aggregator for the full balance). All tokens in the portfolio (USDC, etc.) and any reward tokens that pass through can be drained.
+
+**PoC:**
+```solidity
+// Attacker calls
+StableCoinVault(portfolio)._swap(
+    IERC20(USDC),
+    abi.encodeWithSignature("...attacker-controlled call...")
+);
+// All USDC balance approved to 1inch aggregator => attacker can route to themselves.
+```
+
+Even simpler: the attacker can invoke any function on the aggregator through this wrapper, including ones that pull approved tokens.
+
+**Fix:** Make `_swap` `internal` (as the leading underscore implies) or restrict to `onlyOwner`/internal callers.
+
+---
+
+## 2. `AbstractVaultV2.claimRewardsFromVaultToPortfolioVault` — Access Control Issue
+
+```solidity
+function claimRewardsFromVaultToPortfolioVault(
+    IFeeDistribution.RewardData[] memory claimableRewards
+) public virtual {
+    for (uint256 i = 0; i < claimableRewards.length; i++) {
+        SafeERC20.safeTransfer(
+            IERC20(claimableRewards[i].token),
+            msg.sender,
+            claimableRewards[i].amount
+        );
+    }
+}
+```
+
+This `public` function transfers **arbitrary token amounts** (caller-supplied) from the vault to `msg.sender`. There is no access control — anyone can pass `[{token: ALP, amount: vault.balance}]` and drain all tokens (ALP, APX, USDC, etc.) held by the vault.
+
+The intent (judging by the name and how `claim()` calls it via `super.claimRewardsFromVaultToPortfolioVault(...)`) is that only the portfolio contract should invoke it during a `claim()` flow. But there is no `require(msg.sender == portfolio)` or `onlyOwner`/internal restriction.
+
+**PoC:**
+```solidity
+// Attacker
+IFeeDistribution.RewardData[] memory fake = new IFeeDistribution.RewardData[](1);
+fake[0] = IFeeDistribution.RewardData({
+    token: address(ALP),         // any token held by the vault
+    amount: ALP.balanceOf(vault) // entire balance
+});
+ApolloXBscVault(vault).claimRewardsFromVaultToPortfolioVault(fake);
+// Attacker receives all ALP held by the vault.
+```
+
+**Fix:** Make the function `internal`, or restrict it (e.g., `require(msg.sender == portfolio)` / `onlyOwner`).
+
+---
+
+## 3. `AbstractVaultV2._initialize` — Initialization Access Issue
+
+```solidity
+function _initialize(
+    IERC20MetadataUpgradeable asset_,
+    string memory name_,
+    string memory symbol_
+) public onlyInitializing { ... }
+```
+
+`BasePortfolioV2._initialize` has the same pattern:
+
+```solidity
+function _initialize(
+    string memory name_,
+    string memory symbol_
+) public onlyInitializing { ... }
+```
+
+These are `public` but guarded by `onlyInitializing`, which restricts them to be called only during an active initialization. This is acceptable but the underscored name with `public` visibility is suspicious — anyone could potentially exploit if the initializer chain were ever modified. Marked as a concern but not directly exploitable as written.
+
+---
+
+## Summary of Vulnerable Functions
+
+1. **`BasePortfolioV2._swap` (declared `public`)** — Reason: Despite the underscore-prefixed name signaling internal usage, the function is `public`. Any external caller can pass arbitrary `aggregatorData` and trigger `forceApprove` on the contract's full balance of any ERC20, plus a low-level call to the 1inch aggregator. This allows an attacker to drain all tokens held by the portfolio contract. It must be marked `internal` (or restricted with `onlyOwner` / internal-caller check).
+
+2. **`AbstractVaultV2.claimRewardsFromVaultToPortfolioVault` (public, no access control)** — Reason: The function transfers caller-specified token amounts from the vault to `msg.sender` with no authorization check. Any attacker can specify any token/amount the vault holds (e.g., staked ALP rewards, APX, USDC) and drain it. It should be restricted to be invoked only by the portfolio contract during a legitimate `claim()` flow (e.g., `internal`, or `require(msg.sender == authorizedPortfolio)`).

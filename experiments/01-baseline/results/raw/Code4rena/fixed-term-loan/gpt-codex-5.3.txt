@@ -1,0 +1,54 @@
+After reviewing `MapleLoan.sol` in context (fixed-term loan with borrower/lender role separation), I found the following **access control weaknesses**.
+
+---
+
+### 1) `fundLoan(address lender_, uint256 amount_)` — **missing caller authorization on lender assignment**
+**Location:** `MapleLoan.sol`, function `fundLoan` (around lines 1210–1235 in the flattened file)
+
+**Why this is an access control issue:**
+- The function is externally callable by anyone and does **not** require `msg.sender == lender_` (or any trusted role/factory).
+- On first funding, it sets privileged role `_lender = lender_` via `_fundLoan(lender_)`.
+- If funds are already present in the loan (pre-sent), an attacker can front-run and set `_lender` to an attacker-controlled ILenderLike contract.
+- That attacker-controlled lender then gains lender-only powers (`claimFunds`, `repossess`, `setPendingLender`, accept refi terms, etc.).
+
+**PoC (high-level):**
+1. Victim (or integration) transfers `principalRequested` funds to loan address first (or intended locker flow preloads funds).
+2. Attacker calls `fundLoan(attackerLenderContract, 0)`.
+3. `_fundLoan` succeeds because unaccounted funds already satisfy required funding.
+4. `loan.lender()` becomes attacker contract.
+5. Attacker now controls lender-only actions and can extract repayments/collateral on default path.
+
+---
+
+### 2) `makePayment(uint256 amount_)` — **unauthorized loan-state mutation by arbitrary callers**
+**Location:** `MapleLoan.sol`, function `makePayment` (around lines 1080–1090)
+
+**Why this is a potential access control issue:**
+- No borrower/lender restriction; any address can call.
+- Internal accounting (`_makePayment`) can consume existing internal loan funds (`_drawableFunds`) even when caller provides `amount_ = 0`.
+- This lets arbitrary third parties force installment progression (`_paymentsRemaining--`, due date changes, principal changes), i.e., mutate critical loan lifecycle state without role authorization.
+
+**PoC (high-level):**
+1. Loan is funded; borrower has not drawn all funds.
+2. Attacker calls `makePayment(0)`.
+3. Payment is applied using contract-accounted funds path; state advances.
+4. Borrower’s expected drawdown flexibility is altered by an unauthorized actor.
+
+---
+
+### 3) `closeLoan(uint256 amount_)` — **unauthorized early closure trigger**
+**Location:** `MapleLoan.sol`, function `closeLoan` (around lines 1055–1067)
+
+**Why this is a potential access control issue:**
+- No borrower/lender restriction; any address can trigger early-close logic.
+- `_closeLoan()` clears core loan accounting and closes loan lifecycle.
+- As with `makePayment`, caller can force sensitive state transition not gated by role ownership (subject to accounting sufficiency).
+
+**PoC (high-level):**
+1. Loan is active and current (not late).
+2. Attacker calls `closeLoan(0)` (or small top-up if needed).
+3. Loan accounting is cleared (`_clearLoanAccounting`), forcing closure without borrower authorization.
+
+---
+
+If you want, I can also provide a compact Foundry test skeleton for each PoC.

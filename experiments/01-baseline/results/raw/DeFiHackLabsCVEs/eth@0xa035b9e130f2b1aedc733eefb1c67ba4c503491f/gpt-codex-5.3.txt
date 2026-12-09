@@ -1,0 +1,39 @@
+I found **1 access control issue** in the provided contracts.
+
+---
+
+1. **Function:** `sweepToken`  
+   **File:** `contracts/CErc20.sol`  
+   **Line:** ~115–119 (same logic also appears in `MainContractFlattened.sol`)  
+
+   **Issue:** Missing admin-only access control.
+
+   **Why this is vulnerable:**  
+   `sweepToken` performs a privileged maintenance action (moving arbitrary non-underlying ERC20 tokens held by the cToken contract to `admin`) but does **not** check `msg.sender == admin`.  
+   So **any external address** can trigger this privileged asset movement.
+
+   ```solidity
+   function sweepToken(EIP20NonStandardInterface token) external {
+       require(address(token) != underlying, "CErc20::sweepToken: can not sweep underlying token");
+       uint256 balance = token.balanceOf(address(this));
+       token.transfer(admin, balance);
+   }
+   ```
+
+   The intended pattern in this codebase is explicit admin-gating for privileged state/asset management (e.g. `_setComptroller`, `_reduceReserves`, `_delegateCompLikeTo`). `sweepToken` deviates from that pattern.
+
+   **Proof of Concept (PoC):**
+   1. Deploy market with `admin = A`.
+   2. Send some arbitrary ERC20 token `T` (not `underlying`) to the CErc20 contract by mistake.
+   3. Attacker `B` (non-admin) calls:
+      `cErc20.sweepToken(T)`.
+   4. Call succeeds; all `T` in CErc20 is transferred to `admin` address.
+   
+   This proves unauthorized callers can execute a privileged token sweep action.
+
+   **Recommended fix:**
+   Add admin check:
+   ```solidity
+   require(msg.sender == admin, "only admin can sweep token");
+   ```
+   at the start of `sweepToken`.

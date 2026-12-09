@@ -1,0 +1,65 @@
+I analyzed both files; `MainContractFlattened.sol` contains the same `ExchangeV4` logic, so findings are identical and not duplicated.
+
+## Access control findings
+
+### 1) `fillSellOrder` — missing buyer authorization  
+**Function:** `fillSellOrder(...)`  
+**Location:** `ExchangeV4.sol` (Public Functions section, around lines **~740–790** in the flattened file)
+
+**Why this is an access control issue:**  
+For ERC20-settled sales, the function uses a user-supplied `buyer` address and only checks:
+- `balanceOf(buyer) >= price`
+- `allowance(buyer, exchange) >= price`
+
+But it **does not require**:
+- `msg.sender == buyer`, or
+- a valid buyer signature/permit proving buyer consent for this specific order.
+
+So any caller can execute a seller-signed order and charge an arbitrary approved `buyer` address. This is authorization bypass on spending approved ERC20 balances.
+
+**Impact:**  
+A third party can force purchases against users who gave token allowance to the exchange (common UX pattern: infinite approvals).
+
+**PoC (conceptual):**
+1. Victim `V` has approved Exchange for USDC (high allowance).
+2. Seller `S` signs a valid sell order (NFT #1, price 100 USDC).
+3. Attacker `A` calls:
+   - `fillSellOrder(..., paymentERC20=USDC, signature=sellerSig, buyer=V)`
+4. Contract passes checks and executes:
+   - NFT transferred `S -> V`
+   - USDC transferred `V -> royalty/maker/S`
+5. `V` paid 100 USDC **without initiating or signing** this buy.
+
+---
+
+### 2) `fillDutchAuctionOrder` — missing buyer authorization  
+**Function:** `fillDutchAuctionOrder(DutchAuctionOrder memory dutchAuctionOrder, bytes memory signature, address payable buyer)`  
+**Location:** `ExchangeV4.sol` (Public Functions section, around lines **~835–885** in the flattened file)
+
+**Why this is an access control issue:**  
+Same pattern as above for ERC20 dutch auctions:
+- Caller supplies arbitrary `buyer`
+- Contract checks buyer balance/allowance only
+- No `msg.sender == buyer` and no buyer signature authorization
+
+So a third party can force an approved user to pay current auction price.
+
+**Impact:**  
+Unauthorized ERC20 spending from users who approved the exchange.
+
+**PoC (conceptual):**
+1. Victim `V` approved Exchange for WETH/USDC.
+2. Seller `S` signs valid dutch auction order.
+3. Attacker `A` calls `fillDutchAuctionOrder(order, sellerSig, buyer=V)`.
+4. Contract computes current price and charges `V` via `safeTransferFrom`.
+5. NFT is sent to `V`; funds leave `V` without `V` authorization for this specific fill.
+
+---
+
+## Recommended fix (both functions)
+Add explicit buyer authorization, e.g. one of:
+- `require(msg.sender == buyer, "Only buyer can fill");`
+- OR require a buyer EIP-712 signature over fill intent/order hash (better for relayers/meta-tx),
+- OR implement permit-like one-time authorization tied to order hash and nonce.
+
+Without this, ERC20 allowance acts as broad spend permission for anyone calling these fill functions.

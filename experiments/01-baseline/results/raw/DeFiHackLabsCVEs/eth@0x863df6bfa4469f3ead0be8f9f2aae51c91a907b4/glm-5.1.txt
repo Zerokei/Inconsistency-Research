@@ -1,0 +1,16 @@
+Based on the analysis of the provided smart contracts, here is the access control vulnerability:
+
+1. **Function `initWallet` (and `initMultiowned`, `initDaylimit`)** in `WalletLibrary.sol` (Line 156) and `MainContractFlattened.sol` (Line 156) has an access control issue.
+
+**Reason:** The `initWallet` function is protected by the `only_uninitialized` modifier, which only checks if `m_numOwners > 0` to prevent the contract from being initialized more than once. However, it does not restrict *who* can call the function. 
+
+Since `WalletLibrary` is deployed as a standalone contract, its `m_numOwners` state variable is initially `0`. Any external attacker can call `initWallet` directly on the `WalletLibrary` contract itself. By doing so, the attacker passes the `only_uninitialized` check and sets themselves as the owner of the `WalletLibrary` contract. Once the attacker is the owner, they can call the `kill` function (which is protected by `onlymanyowners`) to destroy the `WalletLibrary` contract via `suicide(_to)`. 
+
+Because the `Wallet` contract relies on `delegatecall` to the `WalletLibrary` address for all of its logic, destroying the library contract renders all `Wallet` contracts that depend on it permanently inoperable. Any Ether stored in those `Wallet` contracts will be permanently locked, as any attempt to call functions like `execute` or `confirm` will fail due to the missing library code.
+
+**Proof of Concept:**
+1. Deploy the `WalletLibrary` contract.
+2. Deploy a `Wallet` contract, passing the address of the deployed `WalletLibrary` as the library reference.
+3. An attacker calls `WalletLibrary.initWallet([attacker_address], 1, 0)`. Since `m_numOwners` is `0`, the `only_uninitialized` modifier passes, and the attacker becomes the sole owner of the `WalletLibrary` contract.
+4. The attacker calls `WalletLibrary.kill(attacker_address)`. Because the attacker is the only required owner, the `onlymanyowners` modifier passes, and the `WalletLibrary` contract is self-destructed, sending any Ether in the library itself to the attacker.
+5. Any user attempting to interact with the `Wallet` contract (e.g., to withdraw funds via `execute`) will trigger a `delegatecall` to the now-destroyed `WalletLibrary` address. The call will fail silently or revert, permanently locking all funds held in the `Wallet` contract.

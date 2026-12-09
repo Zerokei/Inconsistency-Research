@@ -1,0 +1,188 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{max-width:1100px;margin:2rem auto;padding:0 1.2rem;font:16px/1.65 system-ui,sans-serif;color:#20242a}h1,h2,h3{line-height:1.25}section{margin:2rem 0;padding:1rem;border:1px solid #d8dee7;border-radius:8px}code,pre{font-family:ui-monospace,SFMono-Regular,monospace}code{background:#f0f2f5;padding:.1em .25em;border-radius:3px}pre{overflow:auto;background:#f6f8fa;padding:1rem;border-radius:6px;max-width:100%}.source-line{display:block;white-space:pre;min-width:max-content}.line-no{display:inline-block;width:4.5em;color:#778196;text-align:right;margin-right:1em;user-select:none}table{border-collapse:collapse;width:100%;display:block;overflow-x:auto}th,td{border:1px solid #ccd3dd;padding:.55rem;vertical-align:top}th{background:#f3f5f8}aside{margin:.5rem 0 1rem 1rem;padding:.5rem .8rem;border-left:3px solid #8aa4c7;background:#f8faff}dl{display:grid;grid-template-columns:minmax(8rem,20%) 1fr;gap:.3rem 1rem}dt{font-weight:700}dd{margin:0}details{margin:.5rem 0}a{overflow-wrap:anywhere}</style>
+<title>构造期间没有运行时代码，合约可绕过 noContract</title><body>
+<article id="case" data-record-type="case" data-case-id="jpegd-m9" data-status="classified" data-legacy-id="jpegd-m9">
+<h1>构造期间没有运行时代码，合约可绕过 noContract</h1>
+<p data-field="shortDescription" data-legacy-json="&quot;在 JPEG’d M-09 中，YVault 及相关 Farming 合约通过 `noContract` 限制仅允许 EOA 或白名单合约交互，却使用 `!isContract()` 判断调用者是否可免白名单。合约执行 `constructor` 时尚未写入运行时代码，`extcodesize` 为零，因此未获白名单的合约也能在构造期间通过检查，执行受限的存款等操作。鉴权机制虽然存在，但其条件把“当前无代码”错误地当作符合准入身份的依据，形成 Authorization Enforcement Gap。&quot;">在 JPEG’d M-09 中，YVault 及相关 Farming 合约通过 <code>noContract</code> 限制仅允许 EOA 或白名单合约交互，却使用 <code>!isContract()</code> 判断调用者是否可免白名单。合约执行 <code>constructor</code> 时尚未写入运行时代码，<code>extcodesize</code> 为零，因此未获白名单的合约也能在构造期间通过检查，执行受限的存款等操作。鉴权机制虽然存在，但其条件把“当前无代码”错误地当作符合准入身份的依据，形成 Authorization Enforcement Gap。</p>
+<section data-record-type="background" data-field="background"><h2>背景</h2><div data-field="background" data-legacy-json="[&quot;JPEG’d 的 yVault 允许用户存入底层资产，取得代表金库资产的份额；yVaultLPFarming 接受这些份额并分配奖励。协议希望阻止未经批准的第三方合约参与相关存取和奖励操作，允许 EOA 以及 DAO 白名单中的合约调用。&quot;,&quot;yVault 的 deposit() 和 withdraw() 使用 noContract(msg.sender)。该守卫依赖 OpenZeppelin Address.isContract()，通过目标地址当前的运行时代码长度判断是否为合约。&quot;]"><ul><li><span data-field="background" data-legacy-json="&quot;JPEG’d 的 yVault 允许用户存入底层资产，取得代表金库资产的份额；yVaultLPFarming 接受这些份额并分配奖励。协议希望阻止未经批准的第三方合约参与相关存取和奖励操作，允许 EOA 以及 DAO 白名单中的合约调用。&quot;">JPEG’d 的 yVault 允许用户存入底层资产，取得代表金库资产的份额；yVaultLPFarming 接受这些份额并分配奖励。协议希望阻止未经批准的第三方合约参与相关存取和奖励操作，允许 EOA 以及 DAO 白名单中的合约调用。</span></li><li><span data-field="background" data-legacy-json="&quot;yVault 的 deposit() 和 withdraw() 使用 noContract(msg.sender)。该守卫依赖 OpenZeppelin Address.isContract()，通过目标地址当前的运行时代码长度判断是否为合约。&quot;">yVault 的 deposit() 和 withdraw() 使用 noContract(msg.sender)。该守卫依赖 OpenZeppelin Address.isContract()，通过目标地址当前的运行时代码长度判断是否为合约。</span></li></ul></div></section>
+<section data-record-type="roles" data-field="roles"><h2>角色</h2><div data-field="roles" data-legacy-json="[{&quot;actor&quot;:&quot;EOA 用户&quot;,&quot;role&quot;:&quot;按照正常金额和余额条件调用存款、提款等入口。&quot;},{&quot;actor&quot;:&quot;DAO／owner&quot;,&quot;role&quot;:&quot;维护 whitelistedContracts，批准可直接交互的合约。&quot;},{&quot;actor&quot;:&quot;未获白名单的合约&quot;,&quot;role&quot;:&quot;按设计应被 noContract 拒绝。&quot;},{&quot;actor&quot;:&quot;正在构造的合约&quot;,&quot;role&quot;:&quot;constructor 已能发起外部调用，但自身运行时代码尚未写入链上。&quot;}]"><ul><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;EOA 用户&quot;,&quot;role&quot;:&quot;按照正常金额和余额条件调用存款、提款等入口。&quot;}"><dt>EOA 用户</dt><dd>按照正常金额和余额条件调用存款、提款等入口。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;DAO／owner&quot;,&quot;role&quot;:&quot;维护 whitelistedContracts，批准可直接交互的合约。&quot;}"><dt>DAO／owner</dt><dd>维护 whitelistedContracts，批准可直接交互的合约。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;未获白名单的合约&quot;,&quot;role&quot;:&quot;按设计应被 noContract 拒绝。&quot;}"><dt>未获白名单的合约</dt><dd>按设计应被 noContract 拒绝。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;正在构造的合约&quot;,&quot;role&quot;:&quot;constructor 已能发起外部调用，但自身运行时代码尚未写入链上。&quot;}"><dt>正在构造的合约</dt><dd>constructor 已能发起外部调用，但自身运行时代码尚未写入链上。</dd></dl></li></ul></div></section>
+<section data-record-type="description" data-field="description"><h2>问题说明</h2><div data-field="description" data-legacy-json="[&quot;noContract 的条件是“当前没有代码，或已在白名单中”。EVM 在 constructor 执行结束后才保存运行时代码，所以一个尚在构造的合约执行 isContract() 检测时会返回 false。该合约不需要白名单就能通过守卫。&quot;,&quot;例如，攻击者部署一个在构造期间准备好代币余额和 allowance、然后调用 YVault.deposit() 的合约。Vault 看到的 msg.sender 确实是合约地址，但其代码长度仍为零，调用会按普通存款执行并铸造份额。&quot;,&quot;本例证明的是 EOA／白名单准入规则可被部署阶段绕过，不等于存款份额计算本身错误，也不证明可直接盗取他人资产。绕过窗口在构造期间；部署完成后的常规调用仍会被同一守卫识别为合约。&quot;,&quot;本例归入 Authorization Enforcement Gap 的鉴权条件错误：noContract 已实际执行，但当前没有运行时代码不足以证明调用者是 EOA，导致不符合 EOA 或白名单的准入规则的构造中合约仍被放行。Address.isContract() 对代码长度的检测正常，缺陷在于协议把该检测结果用作调用者身份的充分依据。&quot;]"><ul><li><span data-field="description" data-legacy-json="&quot;noContract 的条件是“当前没有代码，或已在白名单中”。EVM 在 constructor 执行结束后才保存运行时代码，所以一个尚在构造的合约执行 isContract() 检测时会返回 false。该合约不需要白名单就能通过守卫。&quot;">noContract 的条件是“当前没有代码，或已在白名单中”。EVM 在 constructor 执行结束后才保存运行时代码，所以一个尚在构造的合约执行 isContract() 检测时会返回 false。该合约不需要白名单就能通过守卫。</span></li><li><span data-field="description" data-legacy-json="&quot;例如，攻击者部署一个在构造期间准备好代币余额和 allowance、然后调用 YVault.deposit() 的合约。Vault 看到的 msg.sender 确实是合约地址，但其代码长度仍为零，调用会按普通存款执行并铸造份额。&quot;">例如，攻击者部署一个在构造期间准备好代币余额和 allowance、然后调用 YVault.deposit() 的合约。Vault 看到的 msg.sender 确实是合约地址，但其代码长度仍为零，调用会按普通存款执行并铸造份额。</span></li><li><span data-field="description" data-legacy-json="&quot;本例证明的是 EOA／白名单准入规则可被部署阶段绕过，不等于存款份额计算本身错误，也不证明可直接盗取他人资产。绕过窗口在构造期间；部署完成后的常规调用仍会被同一守卫识别为合约。&quot;">本例证明的是 EOA／白名单准入规则可被部署阶段绕过，不等于存款份额计算本身错误，也不证明可直接盗取他人资产。绕过窗口在构造期间；部署完成后的常规调用仍会被同一守卫识别为合约。</span></li><li><span data-field="description" data-legacy-json="&quot;本例归入 Authorization Enforcement Gap 的鉴权条件错误：noContract 已实际执行，但当前没有运行时代码不足以证明调用者是 EOA，导致不符合 EOA 或白名单的准入规则的构造中合约仍被放行。Address.isContract() 对代码长度的检测正常，缺陷在于协议把该检测结果用作调用者身份的充分依据。&quot;">本例归入 Authorization Enforcement Gap 的鉴权条件错误：noContract 已实际执行，但当前没有运行时代码不足以证明调用者是 EOA，导致不符合 EOA 或白名单的准入规则的构造中合约仍被放行。Address.isContract() 对代码长度的检测正常，缺陷在于协议把该检测结果用作调用者身份的充分依据。</span></li></ul></div></section>
+<section data-record-type="steps" data-field="steps"><h2>触发步骤</h2><div data-field="steps" data-legacy-json="[&quot;攻击者准备一个会在 constructor 中调用受限入口的合约，并满足该入口正常的代币余额、allowance 等条件。&quot;,&quot;部署过程中，constructor 调用 YVault.deposit(amount)。&quot;,&quot;noContract 检测该新合约的 extcodesize 为零，误把它纳入无需白名单的调用者范围。&quot;,&quot;存款逻辑执行成功，未获批准的合约在部署期间完成了原本受限制的操作。&quot;]"><ol><li><span data-field="steps" data-legacy-json="&quot;攻击者准备一个会在 constructor 中调用受限入口的合约，并满足该入口正常的代币余额、allowance 等条件。&quot;">攻击者准备一个会在 constructor 中调用受限入口的合约，并满足该入口正常的代币余额、allowance 等条件。</span></li><li><span data-field="steps" data-legacy-json="&quot;部署过程中，constructor 调用 YVault.deposit(amount)。&quot;">部署过程中，constructor 调用 YVault.deposit(amount)。</span></li><li><span data-field="steps" data-legacy-json="&quot;noContract 检测该新合约的 extcodesize 为零，误把它纳入无需白名单的调用者范围。&quot;">noContract 检测该新合约的 extcodesize 为零，误把它纳入无需白名单的调用者范围。</span></li><li><span data-field="steps" data-legacy-json="&quot;存款逻辑执行成功，未获批准的合约在部署期间完成了原本受限制的操作。&quot;">存款逻辑执行成功，未获批准的合约在部署期间完成了原本受限制的操作。</span></li></ol></div></section>
+<section data-record-type="fix" data-field="fix"><h2>修复与边界</h2><div data-field="fix" data-legacy-json="[&quot;项目方合并的修复将守卫改为 msg.sender == tx.origin || whitelistedContracts[msg.sender]，保留显式白名单例外，并把共用逻辑抽入 NoContract。constructor 的外部调用中两者不同，因此不能再利用零代码长度通过检查。&quot;,&quot;本例的 tx.origin 比较仅用于历史设计中的调用路径准入；owner 对白名单的修改权限仍由独立的 onlyOwner 检查。相关金库和 farming 入口应统一使用同一守卫。&quot;]"><ul><li><span data-field="fix" data-legacy-json="&quot;项目方合并的修复将守卫改为 msg.sender == tx.origin || whitelistedContracts[msg.sender]，保留显式白名单例外，并把共用逻辑抽入 NoContract。constructor 的外部调用中两者不同，因此不能再利用零代码长度通过检查。&quot;">项目方合并的修复将守卫改为 msg.sender == tx.origin || whitelistedContracts[msg.sender]，保留显式白名单例外，并把共用逻辑抽入 NoContract。constructor 的外部调用中两者不同，因此不能再利用零代码长度通过检查。</span></li><li><span data-field="fix" data-legacy-json="&quot;本例的 tx.origin 比较仅用于历史设计中的调用路径准入；owner 对白名单的修改权限仍由独立的 onlyOwner 检查。相关金库和 farming 入口应统一使用同一守卫。&quot;">本例的 tx.origin 比较仅用于历史设计中的调用路径准入；owner 对白名单的修改权限仍由独立的 onlyOwner 检查。相关金库和 farming 入口应统一使用同一守卫。</span></li></ul></div></section>
+<section data-record-type="classification" data-status="classified" data-pattern-ids="authorization-enforcement-gap">
+<h2>分类与排除理由</h2>
+<div data-field="summary" data-legacy-json="&quot;在 JPEG’d M-09 中，YVault 及相关 Farming 合约通过 `noContract` 限制仅允许 EOA 或白名单合约交互，却使用 `!isContract()` 判断调用者是否可免白名单。合约执行 `constructor` 时尚未写入运行时代码，`extcodesize` 为零，因此未获白名单的合约也能在构造期间通过检查，执行受限的存款等操作。鉴权机制虽然存在，但其条件把“当前无代码”错误地当作符合准入身份的依据，形成 Authorization Enforcement Gap。&quot;"><h3>案例总结</h3><p>在 JPEG’d M-09 中，YVault 及相关 Farming 合约通过 <code>noContract</code> 限制仅允许 EOA 或白名单合约交互，却使用 <code>!isContract()</code> 判断调用者是否可免白名单。合约执行 <code>constructor</code> 时尚未写入运行时代码，<code>extcodesize</code> 为零，因此未获白名单的合约也能在构造期间通过检查，执行受限的存款等操作。鉴权机制虽然存在，但其条件把“当前无代码”错误地当作符合准入身份的依据，形成 Authorization Enforcement Gap。</p></div>
+<div data-field="reason" data-legacy-json="&quot;现有 noContract 守卫的身份判断条件不充分，使未获白名单的构造中合约仍能执行受限操作，符合既有定义中的鉴权条件错误。&quot;"><h3>纳入或排除理由</h3><p>现有 noContract 守卫的身份判断条件不充分，使未获白名单的构造中合约仍能执行受限操作，符合既有定义中的鉴权条件错误。</p></div>
+<div data-record-type="pattern-summary" data-pattern-id="authorization-enforcement-gap" data-legacy-json="&quot;在 JPEG’d M-09 中，YVault 及相关 Farming 合约通过 `noContract` 限制仅允许 EOA 或白名单合约交互，却使用 `!isContract()` 判断调用者是否可免白名单。合约执行 `constructor` 时尚未写入运行时代码，`extcodesize` 为零，因此未获白名单的合约也能在构造期间通过检查，执行受限的存款等操作。鉴权机制虽然存在，但其条件把“当前无代码”错误地当作符合准入身份的依据，形成 Authorization Enforcement Gap。&quot;"><h3>Authorization Enforcement Gap</h3><p>在 JPEG’d M-09 中，YVault 及相关 Farming 合约通过 `noContract` 限制仅允许 EOA 或白名单合约交互，却使用 `!isContract()` 判断调用者是否可免白名单。合约执行 `constructor` 时尚未写入运行时代码，`extcodesize` 为零，因此未获白名单的合约也能在构造期间通过检查，执行受限的存款等操作。鉴权机制虽然存在，但其条件把“当前无代码”错误地当作符合准入身份的依据，形成 Authorization Enforcement Gap。</p></div>
+</section>
+<section data-record-type="detail-field" data-field="fixCode"><h2>修复代码</h2><pre data-field="fixCode" data-legacy-json="&quot;modifier noContract() {\n    require(\n        msg.sender == tx.origin || whitelistedContracts[msg.sender],\n        \&quot;NO_CONTRACTS\&quot;\n    );\n    _;\n}&quot;"><code>modifier noContract() {
+    require(
+        msg.sender == tx.origin || whitelistedContracts[msg.sender],
+        &quot;NO_CONTRACTS&quot;
+    );
+    _;
+}</code></pre></section>
+<details data-record-type="confirmation" data-legacy-json="{&quot;date&quot;:&quot;2026-10-15&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;用户确认将 JPEG’d M-09 归入 Authorization Enforcement Gap。&quot;,&quot;definition&quot;:&quot;代码存在鉴权机制，但鉴权条件、结果处理或执行衔接存在错误，使未授权调用者仍能执行受限操作。&quot;,&quot;scope&quot;:&quot;鉴权条件错误地使用当前无代码判断 EOA 准入资格；影响限定为未获白名单的构造中合约通过守卫，未推定资产盗取或奖励计算错误。&quot;}"><summary>确认记录</summary><div data-field="confirmation" data-legacy-json="{&quot;date&quot;:&quot;2026-10-15&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;用户确认将 JPEG’d M-09 归入 Authorization Enforcement Gap。&quot;,&quot;definition&quot;:&quot;代码存在鉴权机制，但鉴权条件、结果处理或执行衔接存在错误，使未授权调用者仍能执行受限操作。&quot;,&quot;scope&quot;:&quot;鉴权条件错误地使用当前无代码判断 EOA 准入资格；影响限定为未获白名单的构造中合约通过守卫，未推定资产盗取或奖励计算错误。&quot;}"><div data-key="date"><strong>date</strong><span data-field="confirmation" data-legacy-json="&quot;2026-10-15&quot;">2026-10-15</span></div><div data-key="basis"><strong>basis</strong><span data-field="confirmation" data-legacy-json="&quot;user-decision&quot;">user-decision</span></div><div data-key="classification"><strong>classification</strong><span data-field="confirmation" data-legacy-json="&quot;用户确认将 JPEG’d M-09 归入 Authorization Enforcement Gap。&quot;">用户确认将 JPEG’d M-09 归入 Authorization Enforcement Gap。</span></div><div data-key="definition"><strong>definition</strong><span data-field="confirmation" data-legacy-json="&quot;代码存在鉴权机制，但鉴权条件、结果处理或执行衔接存在错误，使未授权调用者仍能执行受限操作。&quot;">代码存在鉴权机制，但鉴权条件、结果处理或执行衔接存在错误，使未授权调用者仍能执行受限操作。</span></div><div data-key="scope"><strong>scope</strong><span data-field="confirmation" data-legacy-json="&quot;鉴权条件错误地使用当前无代码判断 EOA 准入资格；影响限定为未获白名单的构造中合约通过守卫，未推定资产盗取或奖励计算错误。&quot;">鉴权条件错误地使用当前无代码判断 EOA 准入资格；影响限定为未获白名单的构造中合约通过守卫，未推定资产盗取或奖励计算错误。</span></div></div></details>
+<section data-record-type="primary-sources" data-legacy-json="[{&quot;label&quot;:&quot;Code4rena M-09 原始 finding #11&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2022-04-jpegd-findings/issues/11&quot;,&quot;detail&quot;:&quot;原报告将构造期绕过列为 M-09；项目方承认绕过并修复，对实际经济影响和严重程度持异议，裁判维持 Medium。&quot;},{&quot;label&quot;:&quot;裁判维持 M-09 的意见&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2022-04-jpegd-findings/issues/11#issuecomment-1109971129&quot;,&quot;detail&quot;:&quot;裁判维持构造期准入绕过的 finding；本页将已证明的影响限定为受限操作的准入绕过。&quot;},{&quot;label&quot;:&quot;固定审计版本 yVault.sol&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2022-04-jpegd/blob/59e288c27e1ff1b47505fea2e5434a7577d85576/contracts/vaults/yVault/yVault.sol#L61-L67&quot;,&quot;detail&quot;:&quot;原始 noContract 条件及白名单设计。&quot;},{&quot;label&quot;:&quot;固定审计版本 yVaultLPFarming.sol&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2022-04-jpegd/blob/59e288c27e1ff1b47505fea2e5434a7577d85576/contracts/farming/yVaultLPFarming.sol#L54&quot;,&quot;detail&quot;:&quot;原 finding 指出的另一个同类守卫。&quot;},{&quot;label&quot;:&quot;项目方已合并修复 PR #17&quot;,&quot;url&quot;:&quot;https://github.com/jpegd/core/pull/17/files&quot;,&quot;detail&quot;:&quot;实际使用 tx.origin 比较并保留白名单，抽出共用 NoContract。&quot;}]"><h2>主要来源</h2><ul><li data-legacy-json="{&quot;label&quot;:&quot;Code4rena M-09 原始 finding #11&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2022-04-jpegd-findings/issues/11&quot;,&quot;detail&quot;:&quot;原报告将构造期绕过列为 M-09；项目方承认绕过并修复，对实际经济影响和严重程度持异议，裁判维持 Medium。&quot;}"><a href="https://github.com/code-423n4/2022-04-jpegd-findings/issues/11">Code4rena M-09 原始 finding #11</a><p>原报告将构造期绕过列为 M-09；项目方承认绕过并修复，对实际经济影响和严重程度持异议，裁判维持 Medium。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;裁判维持 M-09 的意见&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2022-04-jpegd-findings/issues/11#issuecomment-1109971129&quot;,&quot;detail&quot;:&quot;裁判维持构造期准入绕过的 finding；本页将已证明的影响限定为受限操作的准入绕过。&quot;}"><a href="https://github.com/code-423n4/2022-04-jpegd-findings/issues/11#issuecomment-1109971129">裁判维持 M-09 的意见</a><p>裁判维持构造期准入绕过的 finding；本页将已证明的影响限定为受限操作的准入绕过。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;固定审计版本 yVault.sol&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2022-04-jpegd/blob/59e288c27e1ff1b47505fea2e5434a7577d85576/contracts/vaults/yVault/yVault.sol#L61-L67&quot;,&quot;detail&quot;:&quot;原始 noContract 条件及白名单设计。&quot;}"><a href="https://github.com/code-423n4/2022-04-jpegd/blob/59e288c27e1ff1b47505fea2e5434a7577d85576/contracts/vaults/yVault/yVault.sol#L61-L67">固定审计版本 yVault.sol</a><p>原始 noContract 条件及白名单设计。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;固定审计版本 yVaultLPFarming.sol&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2022-04-jpegd/blob/59e288c27e1ff1b47505fea2e5434a7577d85576/contracts/farming/yVaultLPFarming.sol#L54&quot;,&quot;detail&quot;:&quot;原 finding 指出的另一个同类守卫。&quot;}"><a href="https://github.com/code-423n4/2022-04-jpegd/blob/59e288c27e1ff1b47505fea2e5434a7577d85576/contracts/farming/yVaultLPFarming.sol#L54">固定审计版本 yVaultLPFarming.sol</a><p>原 finding 指出的另一个同类守卫。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;项目方已合并修复 PR #17&quot;,&quot;url&quot;:&quot;https://github.com/jpegd/core/pull/17/files&quot;,&quot;detail&quot;:&quot;实际使用 tx.origin 比较并保留白名单，抽出共用 NoContract。&quot;}"><a href="https://github.com/jpegd/core/pull/17/files">项目方已合并修复 PR #17</a><p>实际使用 tx.origin 比较并保留白名单，抽出共用 NoContract。</p></li></ul></section>
+<section data-record-type="source-snippets"><h2>登记源码片段与逐行注释</h2>
+<article id="snippet-0" data-record-type="snippet" data-snippet-index="0" data-source-file="YVault.sol" data-start="601" data-end="612" data-legacy-json="{&quot;file&quot;:&quot;YVault.sol&quot;,&quot;contract&quot;:&quot;Address&quot;,&quot;start&quot;:601,&quot;end&quot;:612,&quot;notes&quot;:[{&quot;title&quot;:&quot;运行时代码长度是判断依据&quot;,&quot;text&quot;:&quot;constructor 执行期间该长度仍是零，返回 false。&quot;,&quot;contains&quot;:&quot;uint256 size&quot;,&quot;from&quot;:606,&quot;to&quot;:610}]}"><h3>YVault.sol:601-612</h3>
+<a href="../buggy/YVault.sol#L601">打开登记源码行 601–612</a>
+<span class="source-line" id="snippet-0-L601"><span class="line-no">601</span>    function isContract(address account) internal view returns (bool) {</span>
+<span class="source-line" id="snippet-0-L602"><span class="line-no">602</span>        // This method relies on extcodesize, which returns 0 for contracts in</span>
+<span class="source-line" id="snippet-0-L603"><span class="line-no">603</span>        // construction, since the code is only stored at the end of the</span>
+<span class="source-line" id="snippet-0-L604"><span class="line-no">604</span>        // constructor execution.</span>
+<span class="source-line" id="snippet-0-L605"><span class="line-no">605</span></span>
+<span class="source-line" id="snippet-0-L606"><span class="line-no">606</span>        uint256 size;</span>
+<span class="source-line" id="snippet-0-L607"><span class="line-no">607</span>        assembly {</span>
+<span class="source-line" id="snippet-0-L608"><span class="line-no">608</span>            size := extcodesize(account)</span>
+<span class="source-line" id="snippet-0-L609"><span class="line-no">609</span>        }</span>
+<span class="source-line" id="snippet-0-L610"><span class="line-no">610</span>        return size &gt; 0;</span>
+<span class="source-line" id="snippet-0-L611"><span class="line-no">611</span>    }</span>
+<span class="source-line" id="snippet-0-L612"><span class="line-no">612</span></span>
+<aside data-record-type="snippet-note" data-from="606" data-to="610" data-contains="uint256 size" data-legacy-json="{&quot;title&quot;:&quot;运行时代码长度是判断依据&quot;,&quot;text&quot;:&quot;constructor 执行期间该长度仍是零，返回 false。&quot;,&quot;contains&quot;:&quot;uint256 size&quot;,&quot;from&quot;:606,&quot;to&quot;:610}"><a href="#snippet-0-L606">行 606–610</a> <strong>运行时代码长度是判断依据</strong><p>constructor 执行期间该长度仍是零，返回 false。</p></aside>
+<!-- fixed-version:start -->
+<section id="fixed-version" data-record-type="detail-field" data-field="fixedVersion">
+<h2>修复代码来源</h2>
+<p>已核验修复</p>
+<p>版本身份：repository: https://github.com/jpegd/core · commit: d29bbfb672445a36dd9569747eaa5f9eeb460ba9 · pr_url: https://github.com/jpegd/core/pull/17</p>
+<ul><li><a href="../fixed/yVault.sol">contracts/vaults/yVault/yVault.sol</a> · SHA-256 <code>39153fc97fda7415ca1a83772fe02a913b7c706a2856ed1201b74936156272ba</code></li><li><a href="../fixed/yVaultLPFarming.sol">contracts/farming/yVaultLPFarming.sol</a> · SHA-256 <code>6518e61aacc994059587b61c555bf4c3a900414fa496e6102b98ac9e8e1ba5cd</code></li></ul>
+<h3>来源</h3><ul><li><a href="https://github.com/jpegd/core/pull/17">https://github.com/jpegd/core/pull/17</a></li><li><a href="https://github.com/jpegd/core/commit/d29bbfb672445a36dd9569747eaa5f9eeb460ba9">https://github.com/jpegd/core/commit/d29bbfb672445a36dd9569747eaa5f9eeb460ba9</a></li><li><a href="https://raw.githubusercontent.com/jpegd/core/d29bbfb672445a36dd9569747eaa5f9eeb460ba9/contracts/vaults/yVault/yVault.sol">https://raw.githubusercontent.com/jpegd/core/d29bbfb672445a36dd9569747eaa5f9eeb460ba9/contracts/vaults/yVault/yVault.sol</a></li><li><a href="https://raw.githubusercontent.com/jpegd/core/d29bbfb672445a36dd9569747eaa5f9eeb460ba9/contracts/farming/yVaultLPFarming.sol">https://raw.githubusercontent.com/jpegd/core/d29bbfb672445a36dd9569747eaa5f9eeb460ba9/contracts/farming/yVaultLPFarming.sol</a></li></ul>
+</section><!-- fixed-version:end -->
+<!-- evaluation-reference:start -->
+<section id="evaluation-reference" data-record-type="evaluation-reference"><h2>Judge 漏洞参考</h2>
+<p>格式 v1 · 内容修订 1；agent 核验与人工复核分别记录。</p>
+<h3>M-09</h3>
+<p>YVault.deposit() 以 noContract 限制未白名单合约，但 isContract() 依赖 extcodesize；合约构造期间代码尚未写入，故该检查返回 false，构造函数可绕过白名单并执行受限存款。源码注释明确承认这一情形。影响限于以构造期交互突破其原定准入限制，不能仅凭该检查推导资金必然被盗。</p>
+<p>核验状态：source_checked；核验者：Codex/reference_batch_2。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/YVault.sol#L1082">buggy/YVault.sol:1082–1097</a> deposit(uint256)</p>
+<p>context：<a href="../buggy/YVault.sol#L601">buggy/YVault.sol:601–612</a> isContract(address)</p>
+<p>context：<a href="../buggy/YVault.sol#L995">buggy/YVault.sol:995–1007</a> noContract(address)</p>
+<p>affected_operation：<a href="../buggy/YVault.sol#L1106">buggy/YVault.sol:1106–1124</a> withdraw(uint256)</p>
+<p>E-code-1 · source：<a href="../buggy/YVault.sol">冻结材料 1082–1097</a></p><pre><code>    function deposit(uint256 _amount) public noContract(msg.sender) {
+        require(_amount &gt; 0, &quot;INVALID_AMOUNT&quot;);
+        uint256 balanceBefore = balance();
+        token.safeTransferFrom(msg.sender, address(this), _amount);
+        uint256 supply = totalSupply();
+        uint256 shares;
+        if (supply == 0) {
+            shares = _amount;
+        } else {
+            //balanceBefore can&#x27;t be 0 if totalSupply is &gt; 0
+            shares = (_amount * supply) / balanceBefore;
+        }
+        _mint(msg.sender, shares);
+
+        emit Deposit(msg.sender, _amount);
+    }</code></pre>
+<p>E-code-2 · source：<a href="../buggy/YVault.sol">冻结材料 601–612</a></p><pre><code>    function isContract(address account) internal view returns (bool) {
+        // This method relies on extcodesize, which returns 0 for contracts in
+        // construction, since the code is only stored at the end of the
+        // constructor execution.
+
+        uint256 size;
+        assembly {
+            size := extcodesize(account)
+        }
+        return size &gt; 0;
+    }
+</code></pre>
+<p>E-code-3 · source：<a href="../buggy/YVault.sol">冻结材料 995–1007</a></p><pre><code>
+    /// @dev Modifier that ensures that non-whitelisted contracts can&#x27;t interact with the vault.
+    /// Prevents non-whitelisted 3rd party contracts from diluting stakers.
+    /// The {isContract} function returns false when `_account` is a contract executing constructor code.
+    /// This may lead to some contracts being able to bypass this check.
+    /// @param _account Address to check
+    modifier noContract(address _account) {
+        require(
+            !_account.isContract() || whitelistedContracts[_account],
+            &quot;Contracts not allowed&quot;
+        );
+        _;
+    }</code></pre>
+<p>E-code-4 · source：<a href="../buggy/YVault.sol">冻结材料 1106–1124</a></p><pre><code>    function withdraw(uint256 _shares) public noContract(msg.sender) {
+        require(_shares &gt; 0, &quot;INVALID_AMOUNT&quot;);
+
+        uint256 supply = totalSupply();
+        require(supply &gt; 0, &quot;NO_TOKENS_DEPOSITED&quot;);
+
+        uint256 backingTokens = (balance() * _shares) / supply;
+        _burn(msg.sender, _shares);
+
+        // Check balance
+        uint256 vaultBalance = token.balanceOf(address(this));
+        if (vaultBalance &lt; backingTokens) {
+            uint256 toWithdraw = backingTokens - vaultBalance;
+            controller.withdraw(address(token), toWithdraw);
+        }
+
+        token.safeTransfer(msg.sender, backingTokens);
+        emit Withdrawal(msg.sender, backingTokens);
+    }</code></pre>
+<p>E-analysis · secondary：<a href="../description/assets/evaluation-reference/r1/analysis-1.txt">冻结材料 5–5</a></p><pre><code>noContract 的条件是“当前没有代码，或已在白名单中”。EVM 在 constructor 执行结束后才保存运行时代码，所以一个尚在构造的合约执行 isContract() 检测时会返回 false。该合约不需要白名单就能通过守卫。</code></pre>
+</details>
+</section>
+<!-- evaluation-reference:end -->
+</article>
+<article id="snippet-1" data-record-type="snippet" data-snippet-index="1" data-source-file="YVault.sol" data-start="995" data-end="1007" data-legacy-json="{&quot;file&quot;:&quot;YVault.sol&quot;,&quot;contract&quot;:&quot;YVault&quot;,&quot;start&quot;:995,&quot;end&quot;:1007,&quot;notes&quot;:[{&quot;title&quot;:&quot;把没有代码等同于允许直接调用&quot;,&quot;text&quot;:&quot;构造期间的合约满足左边条件，无需依赖白名单。&quot;,&quot;contains&quot;:&quot;!_account.isContract()&quot;,&quot;from&quot;:1003}]}"><h3>YVault.sol:995-1007</h3>
+<a href="../buggy/YVault.sol#L995">打开登记源码行 995–1007</a>
+<span class="source-line" id="snippet-1-L995"><span class="line-no">995</span></span>
+<span class="source-line" id="snippet-1-L996"><span class="line-no">996</span>    /// @dev Modifier that ensures that non-whitelisted contracts can&#x27;t interact with the vault.</span>
+<span class="source-line" id="snippet-1-L997"><span class="line-no">997</span>    /// Prevents non-whitelisted 3rd party contracts from diluting stakers.</span>
+<span class="source-line" id="snippet-1-L998"><span class="line-no">998</span>    /// The {isContract} function returns false when `_account` is a contract executing constructor code.</span>
+<span class="source-line" id="snippet-1-L999"><span class="line-no">999</span>    /// This may lead to some contracts being able to bypass this check.</span>
+<span class="source-line" id="snippet-1-L1000"><span class="line-no">1000</span>    /// @param _account Address to check</span>
+<span class="source-line" id="snippet-1-L1001"><span class="line-no">1001</span>    modifier noContract(address _account) {</span>
+<span class="source-line" id="snippet-1-L1002"><span class="line-no">1002</span>        require(</span>
+<span class="source-line" id="snippet-1-L1003"><span class="line-no">1003</span>            !_account.isContract() || whitelistedContracts[_account],</span>
+<span class="source-line" id="snippet-1-L1004"><span class="line-no">1004</span>            &quot;Contracts not allowed&quot;</span>
+<span class="source-line" id="snippet-1-L1005"><span class="line-no">1005</span>        );</span>
+<span class="source-line" id="snippet-1-L1006"><span class="line-no">1006</span>        _;</span>
+<span class="source-line" id="snippet-1-L1007"><span class="line-no">1007</span>    }</span>
+<aside data-record-type="snippet-note" data-from="1003" data-to="None" data-contains="!_account.isContract()" data-legacy-json="{&quot;title&quot;:&quot;把没有代码等同于允许直接调用&quot;,&quot;text&quot;:&quot;构造期间的合约满足左边条件，无需依赖白名单。&quot;,&quot;contains&quot;:&quot;!_account.isContract()&quot;,&quot;from&quot;:1003}"><a href="#snippet-1-L1003">行 1003–1003</a> <strong>把没有代码等同于允许直接调用</strong><p>构造期间的合约满足左边条件，无需依赖白名单。</p></aside>
+</article>
+<article id="snippet-2" data-record-type="snippet" data-snippet-index="2" data-source-file="YVault.sol" data-start="1029" data-end="1034" data-legacy-json="{&quot;file&quot;:&quot;YVault.sol&quot;,&quot;contract&quot;:&quot;YVault&quot;,&quot;start&quot;:1029,&quot;end&quot;:1034,&quot;notes&quot;:[{&quot;title&quot;:&quot;白名单本来由 owner 管理&quot;,&quot;text&quot;:&quot;构造期绕过并不需要取得白名单管理权限。&quot;,&quot;contains&quot;:&quot;onlyOwner&quot;,&quot;from&quot;:1031}]}"><h3>YVault.sol:1029-1034</h3>
+<a href="../buggy/YVault.sol#L1029">打开登记源码行 1029–1034</a>
+<span class="source-line" id="snippet-2-L1029"><span class="line-no">1029</span>    function setContractWhitelisted(address _contract, bool _isWhitelisted)</span>
+<span class="source-line" id="snippet-2-L1030"><span class="line-no">1030</span>        external</span>
+<span class="source-line" id="snippet-2-L1031"><span class="line-no">1031</span>        onlyOwner</span>
+<span class="source-line" id="snippet-2-L1032"><span class="line-no">1032</span>    {</span>
+<span class="source-line" id="snippet-2-L1033"><span class="line-no">1033</span>        whitelistedContracts[_contract] = _isWhitelisted;</span>
+<span class="source-line" id="snippet-2-L1034"><span class="line-no">1034</span>    }</span>
+<aside data-record-type="snippet-note" data-from="1031" data-to="None" data-contains="onlyOwner" data-legacy-json="{&quot;title&quot;:&quot;白名单本来由 owner 管理&quot;,&quot;text&quot;:&quot;构造期绕过并不需要取得白名单管理权限。&quot;,&quot;contains&quot;:&quot;onlyOwner&quot;,&quot;from&quot;:1031}"><a href="#snippet-2-L1031">行 1031–1031</a> <strong>白名单本来由 owner 管理</strong><p>构造期绕过并不需要取得白名单管理权限。</p></aside>
+</article>
+<article id="snippet-3" data-record-type="snippet" data-snippet-index="3" data-source-file="YVault.sol" data-start="1082" data-end="1097" data-legacy-json="{&quot;file&quot;:&quot;YVault.sol&quot;,&quot;contract&quot;:&quot;YVault&quot;,&quot;start&quot;:1082,&quot;end&quot;:1097,&quot;notes&quot;:[{&quot;title&quot;:&quot;受限存款入口&quot;,&quot;text&quot;:&quot;守卫未能识别构造中的合约后，未获白名单的构造中合约仍可进入正常存款逻辑。&quot;,&quot;contains&quot;:&quot;noContract(msg.sender)&quot;,&quot;from&quot;:1082},{&quot;title&quot;:&quot;存款仍须由调用者提供资产&quot;,&quot;text&quot;:&quot;绕过准入不等于绕过代币余额或 allowance 要求。&quot;,&quot;contains&quot;:&quot;safeTransferFrom(msg.sender&quot;,&quot;from&quot;:1085},{&quot;title&quot;:&quot;份额记给构造中的调用合约&quot;,&quot;text&quot;:&quot;可观察到的结果是原本不被准许的合约完成存款。&quot;,&quot;contains&quot;:&quot;_mint(msg.sender&quot;,&quot;from&quot;:1094}]}"><h3>YVault.sol:1082-1097</h3>
+<a href="../buggy/YVault.sol#L1082">打开登记源码行 1082–1097</a>
+<span class="source-line" id="snippet-3-L1082"><span class="line-no">1082</span>    function deposit(uint256 _amount) public noContract(msg.sender) {</span>
+<span class="source-line" id="snippet-3-L1083"><span class="line-no">1083</span>        require(_amount &gt; 0, &quot;INVALID_AMOUNT&quot;);</span>
+<span class="source-line" id="snippet-3-L1084"><span class="line-no">1084</span>        uint256 balanceBefore = balance();</span>
+<span class="source-line" id="snippet-3-L1085"><span class="line-no">1085</span>        token.safeTransferFrom(msg.sender, address(this), _amount);</span>
+<span class="source-line" id="snippet-3-L1086"><span class="line-no">1086</span>        uint256 supply = totalSupply();</span>
+<span class="source-line" id="snippet-3-L1087"><span class="line-no">1087</span>        uint256 shares;</span>
+<span class="source-line" id="snippet-3-L1088"><span class="line-no">1088</span>        if (supply == 0) {</span>
+<span class="source-line" id="snippet-3-L1089"><span class="line-no">1089</span>            shares = _amount;</span>
+<span class="source-line" id="snippet-3-L1090"><span class="line-no">1090</span>        } else {</span>
+<span class="source-line" id="snippet-3-L1091"><span class="line-no">1091</span>            //balanceBefore can&#x27;t be 0 if totalSupply is &gt; 0</span>
+<span class="source-line" id="snippet-3-L1092"><span class="line-no">1092</span>            shares = (_amount * supply) / balanceBefore;</span>
+<span class="source-line" id="snippet-3-L1093"><span class="line-no">1093</span>        }</span>
+<span class="source-line" id="snippet-3-L1094"><span class="line-no">1094</span>        _mint(msg.sender, shares);</span>
+<span class="source-line" id="snippet-3-L1095"><span class="line-no">1095</span></span>
+<span class="source-line" id="snippet-3-L1096"><span class="line-no">1096</span>        emit Deposit(msg.sender, _amount);</span>
+<span class="source-line" id="snippet-3-L1097"><span class="line-no">1097</span>    }</span>
+<aside data-record-type="snippet-note" data-from="1082" data-to="None" data-contains="noContract(msg.sender)" data-legacy-json="{&quot;title&quot;:&quot;受限存款入口&quot;,&quot;text&quot;:&quot;守卫未能识别构造中的合约后，未获白名单的构造中合约仍可进入正常存款逻辑。&quot;,&quot;contains&quot;:&quot;noContract(msg.sender)&quot;,&quot;from&quot;:1082}"><a href="#snippet-3-L1082">行 1082–1082</a> <strong>受限存款入口</strong><p>守卫未能识别构造中的合约后，未获白名单的构造中合约仍可进入正常存款逻辑。</p></aside>
+<aside data-record-type="snippet-note" data-from="1085" data-to="None" data-contains="safeTransferFrom(msg.sender" data-legacy-json="{&quot;title&quot;:&quot;存款仍须由调用者提供资产&quot;,&quot;text&quot;:&quot;绕过准入不等于绕过代币余额或 allowance 要求。&quot;,&quot;contains&quot;:&quot;safeTransferFrom(msg.sender&quot;,&quot;from&quot;:1085}"><a href="#snippet-3-L1085">行 1085–1085</a> <strong>存款仍须由调用者提供资产</strong><p>绕过准入不等于绕过代币余额或 allowance 要求。</p></aside>
+<aside data-record-type="snippet-note" data-from="1094" data-to="None" data-contains="_mint(msg.sender" data-legacy-json="{&quot;title&quot;:&quot;份额记给构造中的调用合约&quot;,&quot;text&quot;:&quot;可观察到的结果是原本不被准许的合约完成存款。&quot;,&quot;contains&quot;:&quot;_mint(msg.sender&quot;,&quot;from&quot;:1094}"><a href="#snippet-3-L1094">行 1094–1094</a> <strong>份额记给构造中的调用合约</strong><p>可观察到的结果是原本不被准许的合约完成存款。</p></aside>
+</article>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;jpegd-m9&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/Code4rena/2022-04-jpegd/source_code/YVault.sol&quot;,&quot;sha256&quot;:&quot;2b6d969e5e91a97ccf12902cc174200b11f8f0671276da6a780b1fd4c371e965&quot;,&quot;start&quot;:601,&quot;end&quot;:612,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/e05d84fbda1e8121.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;jpegd-m9&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/Code4rena/2022-04-jpegd/source_code/YVault.sol&quot;,&quot;sha256&quot;:&quot;2b6d969e5e91a97ccf12902cc174200b11f8f0671276da6a780b1fd4c371e965&quot;,&quot;start&quot;:995,&quot;end&quot;:1007,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/e05d84fbda1e8121.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;jpegd-m9&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/Code4rena/2022-04-jpegd/source_code/YVault.sol&quot;,&quot;sha256&quot;:&quot;2b6d969e5e91a97ccf12902cc174200b11f8f0671276da6a780b1fd4c371e965&quot;,&quot;start&quot;:1029,&quot;end&quot;:1034,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/e05d84fbda1e8121.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;jpegd-m9&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/Code4rena/2022-04-jpegd/source_code/YVault.sol&quot;,&quot;sha256&quot;:&quot;2b6d969e5e91a97ccf12902cc174200b11f8f0671276da6a780b1fd4c371e965&quot;,&quot;start&quot;:1082,&quot;end&quot;:1097,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/e05d84fbda1e8121.sol&quot;}"></div>
+</section>
+<section data-record-type="review-history"><h2>复核记录</h2>
+</section>
+<section data-record-type="attachments"><h2>研究附件</h2>
+</section><!-- metadata-details:start -->
+<section id="metadata-details" data-record-type="metadata-details"><h2>结构化详情附件</h2><ul><li><a href="assets/source-records.json">来源与导入记录</a></li><li><a href="assets/fixed-version.json">修复版本调研详情</a></li><li><a href="assets/evaluation-reference.json">Judge 证据与审核详情</a></li></ul></section>
+<!-- metadata-details:end -->
+</article></body></html>

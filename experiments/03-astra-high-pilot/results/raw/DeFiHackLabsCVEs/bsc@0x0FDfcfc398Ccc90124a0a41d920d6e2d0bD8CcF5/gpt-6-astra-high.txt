@@ -1,0 +1,57 @@
+The two files contain identical contract logic; line numbers below are relative to each file.
+
+### 1. `burn` / `_burn` — Burning beyond the caller’s ownership
+**Locations:** `CoinToken.sol:670–672, 684–689`; `MainContractFlattened.sol:673–675, 687–692`.
+
+**Reason:** `_burn` checks a token-denominated amount against `_rOwned`, which holds much larger reflection-denominated balances. Consequently, the check does not enforce that the caller owns the tokens being burned. An ordinary holder can reduce the entire token supply to zero, causing subsequent reflection calculations to revert.
+
+This is an accounting-driven authorization failure—not simply a missing `onlyOwner` modifier. Public self-burning is legitimate when ownership is correctly enforced.
+
+**PoC:** Deploy with supply `1000`, decimals `0`, and zero fees. Transfer `100` tokens to an attacker. The attacker calls `burn(1000)`. Their reflection balance exceeds `1000`, so the call succeeds and `totalSupply()` becomes zero despite their owning only `100` tokens.
+
+**Fix:** Validate the caller’s token balance and consistently update reflected balances, excluded balances, and both supply representations.
+
+### 2. `deliver` and `burn` — Missing pause authorization
+**Locations:** `CoinToken.sol:615–622, 670–672`; `MainContractFlattened.sol:618–625, 673–675`.
+
+**Reason:** Neither function applies `whenNotPaused`. Ordinary holders can therefore redistribute balances through `deliver` and reduce supply through `burn` even during `pause(true, true)`. This bypasses the emergency restriction applied to transfers and approvals, and leaves the first vulnerability exploitable while paused.
+
+**Fix:** Apply `whenNotPaused` to both entry points.
+
+**Foundry-style PoCs for findings 1 and 2** *(provided for reproduction; not executed here)*:
+
+```solidity
+// Each test starts with this fresh fixture.
+// This test contract is the owner; attacker has no privileged role.
+address attacker = address(0xBEEF);
+CoinToken token = new CoinToken(
+    "Test", "TST", 0, 1000, 0, 0, 0,
+    address(0xCAFE), address(this)
+);
+token.transfer(attacker, 100);
+
+// Finding 1:
+assertEq(token.balanceOf(attacker), 100);
+vm.prank(attacker);
+token.burn(1000);
+assertEq(token.totalSupply(), 0);
+```
+
+```solidity
+// Finding 2: use a fresh copy of the fixture above.
+token.pause(true, true);
+
+vm.prank(attacker);
+vm.expectRevert();
+token.transfer(address(0x1234), 1);
+
+vm.prank(attacker);
+token.deliver(10); // Unexpectedly succeeds while fully paused.
+assertEq(token.totalFees(), 10);
+
+vm.prank(attacker);
+token.burn(1);     // Also succeeds while fully paused.
+assertEq(token.totalSupply(), 999);
+```
+
+**Additional access-control design risk:** `whenNotPaused` (`CoinToken.sol:458–467`; flattened file:461–470) permanently authorizes two hardcoded addresses during public-only pauses. Changing the owner or `admin` cannot revoke their exemption. This is an explicit privileged-access design, not an arbitrary-caller bypass; use revocable roles if those addresses should not retain permanent access.

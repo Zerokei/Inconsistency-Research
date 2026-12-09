@@ -1,0 +1,101 @@
+{
+  "content": [
+    {
+      "type": "text",
+      "text": "Action completed."
+    }
+  ],
+  "structuredContent": {
+    "pull_request": {
+      "url": "https://github.com/asymmetryfinance/afeth/pull/193",
+      "number": 193,
+      "state": "closed",
+      "merged": true,
+      "mergeable": false,
+      "draft": false,
+      "body": "https://github.com/code-423n4/2023-09-asymmetry-findings/issues/38",
+      "title": "Dont pass amount to afEth.applyRewards()",
+      "base": "afeth_audit_fixes",
+      "base_sha": "a77fbbc5c63ff8d30d35d63f36e8d756db9df1f0",
+      "head": "fix_20",
+      "head_sha": "0365cad49b122bed50fca5eee76d6544cf0194e2",
+      "head_repo_id": 667460355,
+      "head_repo_full_name": "asymmetryfinance/afeth",
+      "merge_commit_sha": "02ba9949dd67e766fe70d37c64508744156d4b5e",
+      "user": {
+        "login": "elmutt",
+        "name": "elmutt",
+        "email": null,
+        "avatar_url": "https://avatars.githubusercontent.com/u/6187559?v=4",
+        "id": 6187559
+      },
+      "requested_reviewers": null,
+      "requested_team_reviewers": null,
+      "diff": "@@ -303,24 +303,22 @@ contract AfEth is Initializable, OwnableUpgradeable, ERC20Upgradeable {\n     /**\n      * @notice - sells _amount of eth from votium contract\n      * @dev - puts it into safEthStrategy or votiumStrategy, whichever is underweight.\\\n-     * @param _amount - amount of eth to sell\n-     * @param _safEthMinout - Minimum amount of safEth to receive from rewards when buying safEth\n+=     * @param _safEthMinout - Minimum amount of safEth to receive from rewards when buying safEth\n      * @param _cvxMinout - Minimum amount of cvx to receive from rewards when buying vAfEth\n      */\n     function depositRewards(\n-        uint256 _amount,\n         uint256 _safEthMinout,\n         uint256 _cvxMinout\n     ) public payable onlyVotiumOrRewarder {\n         require(!pauseDeposit, \"paused\");\n         IVotiumStrategy votiumStrategy = IVotiumStrategy(vEthAddress);\n-        uint256 feeAmount = (_amount * protocolFee) / 1e18;\n+        uint256 feeAmount = (msg.value * protocolFee) / 1e18;\n         if (feeAmount > 0) {\n             // solhint-disable-next-line\n             (bool sent, ) = feeAddress.call{value: feeAmount}(\"\");\n             if (!sent) revert FailedToSend();\n         }\n-        uint256 amount = _amount - feeAmount;\n+        uint256 amount = msg.value - feeAmount;\n         uint256 safEthTvl = (ISafEth(SAF_ETH_ADDRESS).approxPrice(true) *\n             safEthBalanceMinusPending()) / 1e18;\n         uint256 votiumTvl = ((votiumStrategy.cvxPerVotium() *\n@@ -5,7 +5,6 @@ interface IAfEth {\n     function applyStrategyReward(address) external payable;\n \n     function depositRewards(\n-        uint256 _amount,\n         uint256 _minSafEthAmount,\n         uint256 _minCvxAmount\n     ) external payable;\n@@ -334,7 +334,6 @@ contract VotiumStrategyCore is\n \n         if (address(manager) != address(0))\n             IAfEth(manager).depositRewards{value: ethReceived}(\n-                ethReceived,\n                 _safEthMinout,\n                 _cvxMinout\n             );\n@@ -337,7 +337,7 @@ describe(\"Test AfEth\", async function () {\n       within1Percent(afEthBalanceBeforeRequest1, afEthBalanceBeforeRequest2)\n     );\n \n-    const tx = await afEth.depositRewards(depositAmount, 0, 0, {\n+    const tx = await afEth.depositRewards(0, 0, {\n       value: depositAmount,\n     });\n     await tx.wait();\n@@ -419,7 +419,7 @@ describe(\"Test AfEth\", async function () {\n       .mul(user1BalanceRatio)\n       .div(ethers.utils.parseEther(\"1\"));\n \n-    let tx = await afEth.depositRewards(depositAmount, 0, 0, {\n+    let tx = await afEth.depositRewards(0, 0, {\n       value: rewardAmount,\n     });\n     await tx.wait();\n@@ -443,7 +443,7 @@ describe(\"Test AfEth\", async function () {\n       .mul(user2BalanceRatio)\n       .div(ethers.utils.parseEther(\"1\"));\n \n-    tx = await afEth.depositRewards(depositAmount, 0, 0, {\n+    tx = await afEth.depositRewards(0, 0, {\n       value: rewardAmount,\n     });\n     await tx.wait();\n@@ -505,7 +505,7 @@ describe(\"Test AfEth\", async function () {\n     });\n     await mintTx1.wait();\n \n-    const tx = await afEth.depositRewards(depositAmount, 0, 0, {\n+    const tx = await afEth.depositRewards(0, 0, {\n       value: depositAmount,\n     });\n     await tx.wait();\n@@ -948,7 +948,7 @@ describe(\"Test AfEth\", async function () {\n \n     const safEthStrategyTotalSupply0 = await afEth.safEthBalanceMinusPending();\n \n-    let tx = await afEth.depositRewards(rewardAmount, 0, 0, {\n+    let tx = await afEth.depositRewards(0, 0, {\n       value: rewardAmount,\n     });\n     await tx.wait();\n@@ -969,7 +969,7 @@ describe(\"Test AfEth\", async function () {\n     const safEthStrategyTotalSupply1 = await afEth.safEthBalanceMinusPending();\n     const votiumTotalSupply1 = await votiumStrategy.totalSupply();\n \n-    tx = await afEth.depositRewards(rewardAmount, 0, 0, {\n+    tx = await afEth.depositRewards(0, 0, {\n       value: rewardAmount,\n     });\n     await tx.wait();\n@@ -1025,7 +1025,7 @@ describe(\"Test AfEth\", async function () {\n     expect(within1Percent(ratio, startingTargetRatio)).eq(true);\n     // show the true ratio gets to 70%\n     for (let i = 0; i < 20; i++) {\n-      const tx = await afEth.depositRewards(rewardAmount, 0, 0, {\n+      const tx = await afEth.depositRewards(0, 0, {\n         value: rewardAmount,\n       });\n       await tx.wait();\n@@ -1051,7 +1051,7 @@ describe(\"Test AfEth\", async function () {\n \n     // show that the true ratio stays around 70% as more rewards are added\n     for (let i = 0; i < 10; i++) {\n-      const tx = await afEth.depositRewards(rewardAmount, 0, 0, {\n+      const tx = await afEth.depositRewards(0, 0, {\n         value: rewardAmount,\n       });\n       await tx.wait();\n@@ -1094,7 +1094,7 @@ describe(\"Test AfEth\", async function () {\n     });\n     await mintTx.wait();\n \n-    const tx = await afEth.depositRewards(rewardAmount, 0, 0, {\n+    const tx = await afEth.depositRewards(0, 0, {\n       value: rewardAmount,\n     });\n     await tx.wait();\n@@ -1163,7 +1163,7 @@ describe(\"Test AfEth\", async function () {\n     const rewardAmount = ethers.utils.parseEther(\"1\");\n \n     expect(\n-      afEth.depositRewards(rewardAmount, \"99999999999999999999999\", 0, {\n+      afEth.depositRewards(\"99999999999999999999999\", 0, {\n         value: rewardAmount,\n       })\n     ).to.be.revertedWith(\"BelowMinOut()\");\n@@ -1172,7 +1172,7 @@ describe(\"Test AfEth\", async function () {\n     const rewardAmount = ethers.utils.parseEther(\"1\");\n \n     expect(\n-      afEth.depositRewards(rewardAmount, 0, \"99999999999999999999999\", {\n+      afEth.depositRewards(0, \"99999999999999999999999\", {\n         value: rewardAmount,\n       })\n     ).to.be.revertedWith(\"BelowMinOut()\");\n@@ -25,7 +25,7 @@ const userInteractionsPerEpoch = 2;\n \n const startingEthBalances: any = [];\n \n-describe.skip(\"Votium integration test\", async function () {\n+describe(\"Votium integration test\", async function () {\n   let votiumStrategy: VotiumStrategy;\n \n   const resetToBlock = async (blockNumber: number) => {",
+      "comments": [
+        {
+          "url": "https://github.com/asymmetryfinance/afeth/pull/193#pullrequestreview-1680122961",
+          "body": "",
+          "user": {
+            "login": "to-sh-1",
+            "name": "to-sh-1",
+            "email": null,
+            "avatar_url": "https://avatars.githubusercontent.com/u/10103480?u=2f4204ac8786634fa3c179e2f27e958ea74fddb6&v=4",
+            "id": 10103480
+          },
+          "id": 1680122961,
+          "pull_request_review_id": null,
+          "in_reply_to_id": null,
+          "created_at": "2023-10-16T14:26:06Z",
+          "updated_at": null,
+          "review": "APPROVED",
+          "side": null,
+          "line": null,
+          "start_line": null,
+          "path": null,
+          "body_html": ""
+        }
+      ],
+      "created_at": "2023-10-16T14:23:18Z",
+      "updated_at": "2023-10-16T14:49:58Z",
+      "closed_at": "2023-10-16T14:49:58Z",
+      "merged_at": "2023-10-16T14:49:58Z",
+      "commits": 1,
+      "changed_files": 5,
+      "additions": 15,
+      "deletions": 19,
+      "display_url": "https://github.com/asymmetryfinance/afeth/pull/193",
+      "display_title": "Dont pass amount to afEth.applyRewards()"
+    },
+    "url": "https://github.com/asymmetryfinance/afeth/pull/193",
+    "title": "Dont pass amount to afEth.applyRewards()",
+    "diff": "@@ -303,24 +303,22 @@ contract AfEth is Initializable, OwnableUpgradeable, ERC20Upgradeable {\n     /**\n      * @notice - sells _amount of eth from votium contract\n      * @dev - puts it into safEthStrategy or votiumStrategy, whichever is underweight.\\\n-     * @param _amount - amount of eth to sell\n-     * @param _safEthMinout - Minimum amount of safEth to receive from rewards when buying safEth\n+=     * @param _safEthMinout - Minimum amount of safEth to receive from rewards when buying safEth\n      * @param _cvxMinout - Minimum amount of cvx to receive from rewards when buying vAfEth\n      */\n     function depositRewards(\n-        uint256 _amount,\n         uint256 _safEthMinout,\n         uint256 _cvxMinout\n     ) public payable onlyVotiumOrRewarder {\n         require(!pauseDeposit, \"paused\");\n         IVotiumStrategy votiumStrategy = IVotiumStrategy(vEthAddress);\n-        uint256 feeAmount = (_amount * protocolFee) / 1e18;\n+        uint256 feeAmount = (msg.value * protocolFee) / 1e18;\n         if (feeAmount > 0) {\n             // solhint-disable-next-line\n             (bool sent, ) = feeAddress.call{value: feeAmount}(\"\");\n             if (!sent) revert FailedToSend();\n         }\n-        uint256 amount = _amount - feeAmount;\n+        uint256 amount = msg.value - feeAmount;\n         uint256 safEthTvl = (ISafEth(SAF_ETH_ADDRESS).approxPrice(true) *\n             safEthBalanceMinusPending()) / 1e18;\n         uint256 votiumTvl = ((votiumStrategy.cvxPerVotium() *\n@@ -5,7 +5,6 @@ interface IAfEth {\n     function applyStrategyReward(address) external payable;\n \n     function depositRewards(\n-        uint256 _amount,\n         uint256 _minSafEthAmount,\n         uint256 _minCvxAmount\n     ) external payable;\n@@ -334,7 +334,6 @@ contract VotiumStrategyCore is\n \n         if (address(manager) != address(0))\n             IAfEth(manager).depositRewards{value: ethReceived}(\n-                ethReceived,\n                 _safEthMinout,\n                 _cvxMinout\n             );\n@@ -337,7 +337,7 @@ describe(\"Test AfEth\", async function () {\n       within1Percent(afEthBalanceBeforeRequest1, afEthBalanceBeforeRequest2)\n     );\n \n-    const tx = await afEth.depositRewards(depositAmount, 0, 0, {\n+    const tx = await afEth.depositRewards(0, 0, {\n       value: depositAmount,\n     });\n     await tx.wait();\n@@ -419,7 +419,7 @@ describe(\"Test AfEth\", async function () {\n       .mul(user1BalanceRatio)\n       .div(ethers.utils.parseEther(\"1\"));\n \n-    let tx = await afEth.depositRewards(depositAmount, 0, 0, {\n+    let tx = await afEth.depositRewards(0, 0, {\n       value: rewardAmount,\n     });\n     await tx.wait();\n@@ -443,7 +443,7 @@ describe(\"Test AfEth\", async function () {\n       .mul(user2BalanceRatio)\n       .div(ethers.utils.parseEther(\"1\"));\n \n-    tx = await afEth.depositRewards(depositAmount, 0, 0, {\n+    tx = await afEth.depositRewards(0, 0, {\n       value: rewardAmount,\n     });\n     await tx.wait();\n@@ -505,7 +505,7 @@ describe(\"Test AfEth\", async function () {\n     });\n     await mintTx1.wait();\n \n-    const tx = await afEth.depositRewards(depositAmount, 0, 0, {\n+    const tx = await afEth.depositRewards(0, 0, {\n       value: depositAmount,\n     });\n     await tx.wait();\n@@ -948,7 +948,7 @@ describe(\"Test AfEth\", async function () {\n \n     const safEthStrategyTotalSupply0 = await afEth.safEthBalanceMinusPending();\n \n-    let tx = await afEth.depositRewards(rewardAmount, 0, 0, {\n+    let tx = await afEth.depositRewards(0, 0, {\n       value: rewardAmount,\n     });\n     await tx.wait();\n@@ -969,7 +969,7 @@ describe(\"Test AfEth\", async function () {\n     const safEthStrategyTotalSupply1 = await afEth.safEthBalanceMinusPending();\n     const votiumTotalSupply1 = await votiumStrategy.totalSupply();\n \n-    tx = await afEth.depositRewards(rewardAmount, 0, 0, {\n+    tx = await afEth.depositRewards(0, 0, {\n       value: rewardAmount,\n     });\n     await tx.wait();\n@@ -1025,7 +1025,7 @@ describe(\"Test AfEth\", async function () {\n     expect(within1Percent(ratio, startingTargetRatio)).eq(true);\n     // show the true ratio gets to 70%\n     for (let i = 0; i < 20; i++) {\n-      const tx = await afEth.depositRewards(rewardAmount, 0, 0, {\n+      const tx = await afEth.depositRewards(0, 0, {\n         value: rewardAmount,\n       });\n       await tx.wait();\n@@ -1051,7 +1051,7 @@ describe(\"Test AfEth\", async function () {\n \n     // show that the true ratio stays around 70% as more rewards are added\n     for (let i = 0; i < 10; i++) {\n-      const tx = await afEth.depositRewards(rewardAmount, 0, 0, {\n+      const tx = await afEth.depositRewards(0, 0, {\n         value: rewardAmount,\n       });\n       await tx.wait();\n@@ -1094,7 +1094,7 @@ describe(\"Test AfEth\", async function () {\n     });\n     await mintTx.wait();\n \n-    const tx = await afEth.depositRewards(rewardAmount, 0, 0, {\n+    const tx = await afEth.depositRewards(0, 0, {\n       value: rewardAmount,\n     });\n     await tx.wait();\n@@ -1163,7 +1163,7 @@ describe(\"Test AfEth\", async function () {\n     const rewardAmount = ethers.utils.parseEther(\"1\");\n \n     expect(\n-      afEth.depositRewards(rewardAmount, \"99999999999999999999999\", 0, {\n+      afEth.depositRewards(\"99999999999999999999999\", 0, {\n         value: rewardAmount,\n       })\n     ).to.be.revertedWith(\"BelowMinOut()\");\n@@ -1172,7 +1172,7 @@ describe(\"Test AfEth\", async function () {\n     const rewardAmount = ethers.utils.parseEther(\"1\");\n \n     expect(\n-      afEth.depositRewards(rewardAmount, 0, \"99999999999999999999999\", {\n+      afEth.depositRewards(0, \"99999999999999999999999\", {\n         value: rewardAmount,\n       })\n     ).to.be.revertedWith(\"BelowMinOut()\");\n@@ -25,7 +25,7 @@ const userInteractionsPerEpoch = 2;\n \n const startingEthBalances: any = [];\n \n-describe.skip(\"Votium integration test\", async function () {\n+describe(\"Votium integration test\", async function () {\n   let votiumStrategy: VotiumStrategy;\n \n   const resetToBlock = async (blockNumber: number) => {",
+    "comments": [
+      {
+        "url": "https://github.com/asymmetryfinance/afeth/pull/193#pullrequestreview-1680122961",
+        "body": "",
+        "user": {
+          "login": "to-sh-1",
+          "name": "to-sh-1",
+          "email": null,
+          "avatar_url": "https://avatars.githubusercontent.com/u/10103480?u=2f4204ac8786634fa3c179e2f27e958ea74fddb6&v=4",
+          "id": 10103480
+        },
+        "id": 1680122961,
+        "pull_request_review_id": null,
+        "in_reply_to_id": null,
+        "created_at": "2023-10-16T14:26:06Z",
+        "updated_at": null,
+        "review": "APPROVED",
+        "side": null,
+        "line": null,
+        "start_line": null,
+        "path": null,
+        "body_html": ""
+      }
+    ],
+    "display_url": "https://github.com/asymmetryfinance/afeth/pull/193",
+    "display_title": "Dont pass amount to afEth.applyRewards()"
+  },
+  "isError": false
+}

@@ -1,0 +1,137 @@
+{
+  "schema_version": 1,
+  "revision": 2,
+  "findings": [
+    {
+      "id": "M17",
+      "description": "`NukeFund.nuke(tokenId)` 先检查 `msg.sender` 是 NFT owner/approved/operator，之后还检查该 NFT 是否允许 NukeFund 销毁：单 token `getApproved(tokenId)` 必须是 NukeFund，或 `isApprovedForAll(msg.sender, NukeFund)` 为真。第二项全局授权查询错误地以当前操作人作为 owner 查询，而非用 NFT 的真实 owner；若 Alice 将该 NFT 的单 token 销毁权授予 NukeFund，同时把 Bob 设为全局操作人，Bob 虽通过第一项检查，却因 `isApprovedForAll(Bob,NukeFund)` 为假被拒绝。故合法的“操作人获准操作 NFT + owner 授权销毁”组合无法工作；这里表现为过度限制，而非未经授权销毁。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "NFT owner 可以指定操作人并单独授权 NukeFund 执行 burn；两项授权代表不同主体/关系，核验销毁资格应查询真实 owner 的授权。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "statement": "具体奖励支付金额与成熟条件会受 NFT 及市场状态影响；本根因仅说明符合授权组合的调用可能回滚。",
+          "affects": "impact",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/NukeFund.sol",
+          "contract": "NukeFund",
+          "function": "nuke(uint256)",
+          "start_line": 4032,
+          "end_line": 4042,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/NukeFund.sol",
+          "contract": "TraitForgeNft",
+          "function": "burn(uint256)",
+          "start_line": 4478,
+          "end_line": 4488,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/NukeFund.sol",
+            "sha256": "dba6cb53fa055831fd06328310a94970ff7d09ff154fff080ffe3efbc4019575"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/NukeFund.sol",
+          "sha256": "dba6cb53fa055831fd06328310a94970ff7d09ff154fff080ffe3efbc4019575",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 4032,
+          "end_line": 4042,
+          "quote": "  function nuke(uint256 tokenId) public whenNotPaused nonReentrant {\n    require(\n      nftContract.isApprovedOrOwner(msg.sender, tokenId),\n      'ERC721: caller is not token owner or approved'\n    );\n    require(\n      nftContract.getApproved(tokenId) == address(this) ||\n        nftContract.isApprovedForAll(msg.sender, address(this)),\n      'Contract must be approved to transfer the NFT.'\n    );\n    require(canTokenBeNuked(tokenId), 'Token is not mature yet');",
+          "supports": [
+            "root_cause",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/NukeFund.sol",
+          "sha256": "dba6cb53fa055831fd06328310a94970ff7d09ff154fff080ffe3efbc4019575",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 4478,
+          "end_line": 4488,
+          "quote": "  function burn(uint256 tokenId) external whenNotPaused nonReentrant {\n    require(\n      isApprovedOrOwner(msg.sender, tokenId),\n      'ERC721: caller is not token owner or approved'\n    );\n    if (!airdropContract.airdropStarted()) {\n      uint256 entropy = getTokenEntropy(tokenId);\n      airdropContract.subUserAmount(initialOwners[tokenId], entropy);\n    }\n    _burn(tokenId);\n  }",
+          "supports": [
+            "path"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "1b9530536f7c7c154b6c3606badb986503fa8ef8ca494b0ea52f9647e66933f9",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "因此需要分别检查两项资格：发起者是否有权操作该 NFT，以及 NFT 的真实 owner 是否授权了 NukeFund。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_3",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "f48a79aa4f19e3d1b607c50ef153d4d6aac95414b246a7e4013b3d5c290718c6",
+        "note": "已核对 nuke 的两层资格检查与参数绑定。描述中的有效组合为 owner 对 NukeFund 的 token-specific approve，且 owner 对 operator 做 setApprovalForAll；没有声称对同一 token 可设置两个 getApproved 地址。",
+        "source_rebindings": [
+          {
+            "type": "mechanical_source_rebind",
+            "agent": "Codex/source_scope_pruning_v4",
+            "at": "2026-11-04T11:27:11.788443Z",
+            "run": "misc/dataset-workbench/source-scope-pruning-runs/20261104-remaining22-test-code-v4/traitforge-m17-NukeFund",
+            "source_path": "buggy/NukeFund.sol",
+            "old_source_sha256": "2d5756dfe5a76c6f68c2995ea68225ca6c8b99e7caece1a03c89f13a2ccaa2ad",
+            "source_sha256": "dba6cb53fa055831fd06328310a94970ff7d09ff154fff080ffe3efbc4019575",
+            "parent_review": {
+              "status": "source_checked",
+              "review_type": "agent_source_review",
+              "reviewer": "Codex/reference_batch_3",
+              "reviewed_at": "2026-10-29T12:26:33.761908Z",
+              "reviewed_content_sha256": "cb6ecf1adfcb7ae7bba7420d9a30e3d94843584e96c3bf78a905b9eb1e876222",
+              "note": "已核对 nuke 的两层资格检查与参数绑定。描述中的有效组合为 owner 对 NukeFund 的 token-specific approve，且 owner 对 operator 做 setApprovalForAll；没有声称对同一 token 可设置两个 getApproved 地址。"
+            },
+            "new_content_sha256": "f48a79aa4f19e3d1b607c50ef153d4d6aac95414b246a7e4013b3d5c290718c6",
+            "prior_decision_preserved": true,
+            "new_human_review": false,
+            "facts_quotes_and_qualifications_unchanged": true
+          }
+        ]
+      }
+    }
+  ]
+}

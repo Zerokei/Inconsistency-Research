@@ -1,0 +1,63 @@
+I reviewed the full concatenated file and focused on **access control** around state-changing external functions.
+
+## Findings
+
+### 1) `RngRelayAuction.rngComplete(...)` — **missing caller authorization**
+- **Function:** `rngComplete`
+- **Location:** `src/RngRelayAuction.sol` (function declaration `function rngComplete(...) external returns (bytes32)`)
+- **Issue type:** Critical access control bypass
+
+**Why this is vulnerable**
+- The contract defines `rngAuctionRelayer` as the trusted relayer, and comments state this callback is “called by the relayer”.
+- But `rngComplete` does **not** check `msg.sender == rngAuctionRelayer`.
+- Any external account can call it and:
+  1. Force draw closure (`prizePool.closeDraw(_randomNumber)`) with attacker-chosen randomness.
+  2. Influence reserve reward routing using attacker-supplied `_rewardRecipient` and `_rngAuctionResult`.
+  3. Set `_lastSequenceId` to an arbitrary large value (e.g., `type(uint32).max`) causing permanent DoS for future legitimate sequences due to:
+     - `_sequenceHasCompleted(_sequenceId)` => `_lastSequenceId >= _sequenceId`.
+
+**Proof of Concept (high-level)**
+1. Wait until draw is closeable (draw period ended).
+2. From attacker EOA, call:
+   - `rngComplete(fakeRandom, fakeCompletedAt, attacker, type(uint32).max, forgedAuctionResult)`
+3. Call succeeds (no relayer auth check).
+4. Effects:
+   - Draw closes with attacker-controlled random number.
+   - `_lastSequenceId` becomes max => future valid sequence IDs revert as “already completed”.
+   - Reserve rewards can be redirected/abused based on supplied auction data.
+
+---
+
+### 2) `PrizePool.setDrawManager(...)` — **unrestricted one-time manager initialization (front-runnable takeover)**
+- **Function:** `setDrawManager`
+- **Location:** `lib/pt-v5-prize-pool/src/PrizePool.sol` (function declaration `function setDrawManager(address _drawManager) external`)
+- **Issue type:** Initialization access control weakness / takeover risk
+
+**Why this is vulnerable**
+- When `drawManager == address(0)`, **anyone** can call `setDrawManager`.
+- If deployment leaves drawManager unset, a malicious actor can front-run and become draw manager.
+- Draw manager has privileged control via `onlyDrawManager` functions like:
+  - `closeDraw(...)`
+  - `withdrawReserve(...)`
+
+**Proof of Concept (high-level)**
+1. Deploy `PrizePool` with constructor `drawManager = address(0)`.
+2. Before intended admin sets it, attacker calls `setDrawManager(attacker)`.
+3. Attacker is now draw manager.
+4. Attacker can call privileged operations (`closeDraw`, `withdrawReserve`) and control critical protocol flow/funds.
+
+---
+
+## Recommended fixes
+
+1. **RngRelayAuction**
+   ```solidity
+   require(msg.sender == rngAuctionRelayer, "CallerNotRngAuctionRelayer");
+   ```
+   Add at start of `rngComplete`.
+
+2. **PrizePool**
+   - Prefer setting `drawManager` in constructor always (non-zero).
+   - Or gate `setDrawManager` with trusted auth (owner/governance/factory).
+   - If one-time permissionless set is intentional, treat as deployment-critical and enforce atomic initialization at deployment level.
+

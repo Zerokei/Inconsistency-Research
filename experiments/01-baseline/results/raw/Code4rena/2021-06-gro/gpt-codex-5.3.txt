@@ -1,0 +1,45 @@
+After reviewing the provided codebase (focusing on production contracts, excluding obvious test mocks), I found **one concrete access-control vulnerability**:
+
+---
+
+1. **Function: `distributeStrategyGainLoss`**  
+   **Location:** `Controller.sol` (line containing  
+   `require(index > 0 || index <= N_COINS + 1, "!VaultAdaptor");`)  
+
+   **Issue:** Incorrect authorization check allows **any caller** (not only vault adaptors) to invoke privileged PnL distribution.
+
+   **Why this is an access control bug:**
+   - The function is intended to be callable only by registered vaults (`underlyingVaults` or `curveVault`) using `vaultIndexes[msg.sender]`.
+   - But the check uses:
+     ```solidity
+     require(index > 0 || index <= N_COINS + 1, "!VaultAdaptor");
+     ```
+   - Since `index` is `uint256`, `index <= N_COINS + 1` is true for default `index = 0`.
+   - Therefore the condition is effectively always true for most values (especially 0), so **unauthorized EOAs/contracts can call it**.
+
+   **Impact:**
+   - Unauthorized actors can trigger:
+     - `IPnL(pnl).distributeStrategyGainLoss(...)`
+     - potential downstream `ipnl.distributePriceChange(...)`
+   - This lets attackers inject arbitrary gain/loss signals into accounting flow, corrupting system state and economic behavior.
+
+   **Proof of Concept (minimal):**
+   ```solidity
+   // attacker is NOT a registered vault (vaultIndexes[attacker] == 0)
+
+   vm.prank(attacker);
+   controller.distributeStrategyGainLoss(1e18, 0); 
+   // Expected: revert with "!VaultAdaptor"
+   // Actual: succeeds due to faulty `||` check
+   ```
+
+   **Recommended fix:**
+   Replace `||` with `&&`:
+   ```solidity
+   require(index > 0 && index <= N_COINS + 1, "!VaultAdaptor");
+   ```
+   This correctly restricts calls to only registered vault addresses.
+
+---
+
+If you want, I can also provide a hardened patch diff and a Foundry/Hardhat test case that demonstrates the exploit and verifies the fix.

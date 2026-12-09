@@ -1,0 +1,218 @@
+{
+  "schema_version": 1,
+  "revision": 2,
+  "findings": [
+    {
+      "id": "M-03",
+      "description": "receiveFromBridge() 公开接受桥接回调参数后直接进入 _swapAndExecute，没有验证调用者是否是可信桥或适配器。普通 swapAndExecute 路径则通过收费/签名修饰器准入。未授权地址因而可尝试伪造桥接后的指令，绕过预期来源限制；是否能产生资产影响取决于后续 token 余额、指令和执行目标。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "已核对入口和下游调用；需配置与资产条件支持利用，未重新执行攻击。",
+          "affects": "impact",
+          "evidence_ids": [
+            "E-code-1",
+            "E-analysis"
+          ]
+        },
+        {
+          "kind": "inference",
+          "statement": "桥接回调应由可信 bridge/adapter 发起的来源约束，依据普通收费签名入口及桥接回调用途推断；当前摘录未冻结部署期适配器地址。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-code-1",
+            "E-analysis"
+          ]
+        },
+        {
+          "kind": "inference",
+          "statement": "所补执行器与接口的两个重载兼容。UTB 允许 owner 配置 executor 地址，登记材料未绑定具体部署。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-code-3",
+            "E-code-4",
+            "E-code-5",
+            "E-code-6",
+            "E-code-7"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/UTB.sol",
+          "contract": "UTB",
+          "function": "receiveFromBridge(SwapInstructions,address,address,bytes,address)",
+          "start_line": 534,
+          "end_line": 542,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/UTB.sol",
+          "contract": "UTB",
+          "function": "swapAndExecute(SwapAndExecuteInstructions,FeeStructure,bytes)",
+          "start_line": 331,
+          "end_line": 347,
+          "role": "context"
+        },
+        {
+          "path": "buggy/UTB.sol",
+          "contract": "UTB",
+          "function": "_swapAndExecute(SwapInstructions,address,address,bytes,address)",
+          "start_line": 357,
+          "end_line": 385,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/src/UTBExecutor.sol",
+          "contract": "UTBExecutor",
+          "function": "execute(address,address,bytes,address,uint256,address,uint256)",
+          "start_line": 41,
+          "end_line": 81,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/UTB.sol",
+            "sha256": "49dadaed06c7b82dd16abc44a4cecbf033f70d587b1b123ba9942712f8b96824"
+          },
+          {
+            "path": "buggy/src/UTBExecutor.sol",
+            "sha256": "3793f97680c2b4f51f4ebfecedabcfcbf62afb2543cc1ee73e3eb5f337db075b"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/UTB.sol",
+          "sha256": "49dadaed06c7b82dd16abc44a4cecbf033f70d587b1b123ba9942712f8b96824",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 534,
+          "end_line": 542,
+          "quote": "    function receiveFromBridge(\n        SwapInstructions memory postBridge,\n        address target,\n        address paymentOperator,\n        bytes memory payload,\n        address payable refund\n    ) public {\n        _swapAndExecute(postBridge, target, paymentOperator, payload, refund);\n    }",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/UTB.sol",
+          "sha256": "49dadaed06c7b82dd16abc44a4cecbf033f70d587b1b123ba9942712f8b96824",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 331,
+          "end_line": 347,
+          "quote": "    function swapAndExecute(\n        SwapAndExecuteInstructions calldata instructions,\n        FeeStructure calldata fees,\n        bytes calldata signature\n    )\n        public\n        payable\n        retrieveAndCollectFees(fees, abi.encode(instructions, fees), signature)\n    {\n        _swapAndExecute(\n            instructions.swapInstructions,\n            instructions.target,\n            instructions.paymentOperator,\n            instructions.payload,\n            instructions.refund\n        );\n    }",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/UTB.sol",
+          "sha256": "49dadaed06c7b82dd16abc44a4cecbf033f70d587b1b123ba9942712f8b96824",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 357,
+          "end_line": 385,
+          "quote": "    function _swapAndExecute(\n        SwapInstructions memory swapInstructions,\n        address target,\n        address paymentOperator,\n        bytes memory payload,\n        address payable refund\n    ) private {\n        (address tokenOut, uint256 amountOut) = performSwap(swapInstructions);\n        if (tokenOut == address(0)) {\n            executor.execute{value: amountOut}(\n                target,\n                paymentOperator,\n                payload,\n                tokenOut,\n                amountOut,\n                refund\n            );\n        } else {\n            IERC20(tokenOut).approve(address(executor), amountOut);\n            executor.execute(\n                target,\n                paymentOperator,\n                payload,\n                tokenOut,\n                amountOut,\n                refund\n            );\n        }\n    }",
+          "supports": [
+            "path"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "321233d1691a5744ee5f0bb82ee92273fe433f84b1701e194973462877b8a015",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "普通 swapAndExecute() 在配置 feeCollector 时先经 retrieveAndCollectFees 收费并验证指令与费用签名，再调用 _swapAndExecute()。桥接入口 bridgeAndExecute() 同样执行该修饰器，然后发起桥接流程。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-code-4",
+          "kind": "source",
+          "path": "buggy/src/UTBExecutor.sol",
+          "sha256": "3793f97680c2b4f51f4ebfecedabcfcbf62afb2543cc1ee73e3eb5f337db075b",
+          "capture_scope": "full_document",
+          "origin_url": "https://github.com/code-423n4/2024-01-decent/blob/011f62059f3a0b1f3577c8ccd1140f0cf3e7bb29/src/UTBExecutor.sol",
+          "start_line": 26,
+          "end_line": 29,
+          "quote": "    ) public payable onlyOwner {\n        return\n            execute(target, paymentOperator, payload, token, amount, refund, 0);\n    }",
+          "supports": [
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-5",
+          "kind": "source",
+          "path": "buggy/src/UTBExecutor.sol",
+          "sha256": "3793f97680c2b4f51f4ebfecedabcfcbf62afb2543cc1ee73e3eb5f337db075b",
+          "capture_scope": "full_document",
+          "origin_url": "https://github.com/code-423n4/2024-01-decent/blob/011f62059f3a0b1f3577c8ccd1140f0cf3e7bb29/src/UTBExecutor.sol",
+          "start_line": 51,
+          "end_line": 52,
+          "quote": "        if (token == address(0)) {\n            (success, ) = target.call{value: amount}(payload);",
+          "supports": [
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-6",
+          "kind": "source",
+          "path": "buggy/src/UTBExecutor.sol",
+          "sha256": "3793f97680c2b4f51f4ebfecedabcfcbf62afb2543cc1ee73e3eb5f337db075b",
+          "capture_scope": "full_document",
+          "origin_url": "https://github.com/code-423n4/2024-01-decent/blob/011f62059f3a0b1f3577c8ccd1140f0cf3e7bb29/src/UTBExecutor.sol",
+          "start_line": 69,
+          "end_line": 71,
+          "quote": "        } else {\n            (success, ) = target.call(payload);\n        }",
+          "supports": [
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-7",
+          "kind": "source",
+          "path": "buggy/UTB.sol",
+          "sha256": "49dadaed06c7b82dd16abc44a4cecbf033f70d587b1b123ba9942712f8b96824",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 251,
+          "end_line": 253,
+          "quote": "    function setExecutor(address _executor) public onlyOwner {\n        executor = IUTBExecutor(_executor);\n    }",
+          "supports": [
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/source_supplement_081",
+        "reviewed_at": "2026-11-19T11:49:33.681553Z",
+        "reviewed_content_sha256": "710c16fa75f80efc58812d69cb651b5e66efd1627e89704780e817a04363e4ab",
+        "note": "核对同一审计提交的生产执行器、原接口、调用位置与重载。配置地址保留为条件。"
+      }
+    }
+  ]
+}

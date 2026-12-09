@@ -1,0 +1,85 @@
+The two files contain the same implementation; findings are listed once. Line numbers count from each file’s SPDX header.
+
+### 1. `deposit` — Unauthorized spending of another account’s allowance
+
+**Lines:** `contracts/LiquidXv2Zap.sol:399–442`; `MainContractFlattened.sol:402–445`, particularly lines **411 / 414**.
+
+**Reason:** Anyone can supply an arbitrary `account`. The function transfers tokens from that account without requiring the caller to be the account owner, an authorized operator, or a signed delegate. Approval to the Zap does not authorize arbitrary callers to choose transactions on the owner’s behalf.
+
+An attacker can force an approved user’s tokens into attacker-selected liquidity positions and baskets, with attacker-selected minimum amounts. Returning LP tokens to the victim does not prevent unauthorized conversion or associated losses.
+
+**PoC sequence:**
+```solidity
+// Preconditions: funded A/B pool; victim approved Zap to spend A.
+// emptyPath contains no swap blocks.
+vm.prank(attacker);
+zap.deposit(
+    victim, A, A, emptyPath, A, B,
+    [uint256(100 ether), uint256(0), uint256(0)], 123
+);
+```
+The victim’s A balance decreases and `balanceOf[victim][pair][123]` increases despite the attacker having no role.
+
+**Fix:** Authenticate the account owner or an explicitly authorized delegate before spending ERC-20 tokens from `account`.
+
+### 2. `withdraw` — Missing authorization for wallet-held LP tokens
+
+**Lines:** `contracts/LiquidXv2Zap.sol:444–457`; `MainContractFlattened.sol:447–460`.
+
+**Reason:** The authorization check applies only when `basketId != 0`. With `basketId == 0`, anyone can consume another user’s LP-token allowance, remove their liquidity, and choose the conversion parameters.
+
+Although proceeds go to `account`, an attacker can forcibly close the victim’s position and execute swaps with zero minimum outputs, enabling griefing and potential sandwich losses.
+
+**PoC sequence:**
+```solidity
+// Preconditions: victim holds LP(A/B) and approved Zap to spend it.
+vm.prank(attacker);
+zap.withdraw(
+    victim, A, B, victimLPAmount, A, 0, A, emptyPath,
+    [uint256(0), uint256(0), uint256(0)]
+);
+```
+The withdrawal succeeds without the victim submitting the transaction or authorizing the attacker.
+
+**Fix:** Apply account/delegate authorization before either basket branch.
+
+### 3. `withdraw` — Caller-selected output token permits theft of unrelated custody assets
+
+**Lines:** `contracts/LiquidXv2Zap.sol:467–499`; `MainContractFlattened.sol:470–502`.
+
+**Reason:** When `tokenOut` is neither pool token, the function still computes `vamount[2]` in units of `token0`, but transfers that numerical amount of the arbitrary `tokenOut`. There is no check that the transferred asset was produced by the withdrawal.
+
+Consequently, a caller can withdraw their own inexpensive LP tokens but receive unrelated tokens held for other users, including custodied LP tokens. Those users’ recorded basket balances remain unchanged.
+
+**PoC sequence:**
+1. Victims deposit LP token `V` into nonzero baskets, leaving `V` in the Zap.
+2. The attacker holds and approves LP tokens for an inexpensive A/B pool.
+3. The attacker calls:
+   ```solidity
+   zap.withdraw(
+       attacker, A, B, attackerLPAmount, V, 0, V, emptyPath,
+       [uint256(0), uint256(0), uint256(0)]
+   );
+   ```
+4. Provided the Zap holds enough `V`, it transfers `V` to the attacker using an amount calculated from A/B proceeds—not from any authorized entitlement to `V`.
+
+**Fix:** Require the intermediate output token to match the actual pool asset received, and pay only verified, operation-specific output.
+
+### 4. `deposit` / `_depositSwap` — Unvalidated input asset permits spending unrelated reserves
+
+**Lines:** `contracts/LiquidXv2Zap.sol:419–428, 515–545`; `MainContractFlattened.sol:422–431, 518–548`.
+
+**Reason:** `_depositSwap` assumes that any `inToken` other than `token0` must be `token1`. It returns the remaining input-token amount as though it were `token1`. Consequently, `addLiquidity` and the refund can spend pre-existing `token1` balances that do not belong to the caller.
+
+**PoC sequence:**
+1. The Zap holds valuable token `V` and has an existing router allowance for it.
+2. Pools A/V and X/A exist; X is an inexpensive attacker-controlled input token.
+3. The attacker calls `deposit(attacker, X, ..., A, V, ..., 0)` with an empty path.
+4. `_depositSwap` swaps some X for A but reports remaining X units as V units.
+5. Liquidity addition consumes the Zap’s existing V; the attacker receives LP tokens and potentially a V refund.
+
+This requires sufficient existing V balances and router allowance.
+
+**Fix:** After any preliminary swap, require `inToken == token0 || inToken == token1`, and account only for assets contributed or produced by the current operation.
+
+**Verification limitation:** These are source-derived PoC sequences, not executed tests. The administrative setters and `withdrawToken` already have explicit caller restrictions.

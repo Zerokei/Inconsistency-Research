@@ -1,0 +1,310 @@
+{
+  "caseId": "dc-eth-0xc9f27a50f82571c1c8423a42970613b8dbda14ef-01-report",
+  "status": "classified",
+  "patternIds": [
+    "missing-external-contract-authentication"
+  ],
+  "summary": "deposit() 未验证 from 作为可信 Visor 钱包的业务身份，仅采信其 owner() 返回值。恶意合约可通过所有权检查并空执行 delegatedTransferERC20()，池未收到 VISR 仍按声明金额铸造可赎回份额。",
+  "reason": "用户确认将 Visor / RewardsHypervisor 仅归入 Missing External Contract Authentication。用户可控的 from 只需有代码，就被当作可采信的 Visor 钱包执行委托转账；owner() == msg.sender 只检查该合约自报的所有权关系，不能认证其钱包实现、来源或转账行为。攻击者可以真实控制 from，并让 delegatedTransferERC20() 空执行；池没有独立核验实际 VISR 入账，仍根据声明的 visrDeposit 铸造 vVISR。因此外部合约被赋予未经认证的受信业务角色，其可控行为影响真实权益发行，符合本 Pattern。归类依据不是地址可传入或接口兼容本身，也不是冒充其他持有人的身份。可信钱包白名单或工厂登记可修复该信任边界，但没有证据证明原设计已有某份官方白名单；独立核验真实入金也可使开放付款合约的设计成立。本次仅采用用户确认的标签，不另加 Unauthorized Token Issuance。原始 PoC 直接证明空入金 mint，未在测试内执行 withdraw；源码支持后续用份额赎回池资产。未重新执行 EVM 复现或核验项目方最终补丁。",
+  "record": {
+    "project": "Visor / RewardsHypervisor",
+    "audit": "DeFiHackLabsCVEs/eth@0xc9f27a50f82571c1c8423a42970613b8dbda14ef",
+    "ref": "V-1",
+    "severity": "—",
+    "dataset": "DeFiHackLabsCVEs",
+    "candidateKeys": [
+      "DeFiHackLabsCVEs/eth@0xc9f27a50f82571c1c8423a42970613b8dbda14ef#entry-01"
+    ],
+    "title": "未认证可信钱包身份，空执行转账仍可铸造份额",
+    "snippets": [
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "RewardsHypervisor",
+        "start": 1611,
+        "end": 1635,
+        "notes": [
+          {
+            "from": 1613,
+            "contains": "address payable from,",
+            "title": "付款合约由调用者指定",
+            "text": "from 是外部输入，不能仅因其实现钱包接口，就认定它具备可信 Visor 钱包的业务身份。"
+          },
+          {
+            "from": 1620,
+            "to": 1623,
+            "contains": "shares = visrDeposit;",
+            "title": "按声明金额计算份额",
+            "text": "shares 在转账前基于 visrDeposit 计算，没有依据独立核验的实际入金。"
+          },
+          {
+            "from": 1626,
+            "contains": "if(isContract(from)) {",
+            "title": "有代码即进入钱包专用路径",
+            "text": "isContract 仅检查代码存在，不能证明钱包来自可信工厂、已获登记或具有受信实现。"
+          },
+          {
+            "from": 1627,
+            "contains": "require(IVisor(from).owner() == msg.sender);",
+            "title": "所有权关系不等同于可信钱包身份",
+            "text": "检查确实执行，但返回值由 from 自己控制。攻击者可以真实拥有自己的恶意合约，使条件成立，而无需冒充其他用户。"
+          },
+          {
+            "from": 1628,
+            "contains": "IVisor(from).delegatedTransferERC20(address(visr), address(this), visrDeposit);",
+            "title": "把入金交给未经认证的合约",
+            "text": "恶意合约可空执行并正常返回；本函数没有在返回后核对实际 VISR 余额增量。"
+          },
+          {
+            "from": 1631,
+            "contains": "visr.safeTransferFrom(from, address(this), visrDeposit);",
+            "title": "普通地址路径直接调用固定资产合约",
+            "text": "普通地址通过真实 VISR 合约执行 transferFrom；合约钱包路径却把转账行为交给用户提供的 from。"
+          },
+          {
+            "from": 1634,
+            "contains": "vvisr.mint(to, shares);",
+            "title": "无真实入金仍发行可赎回份额",
+            "text": "外部空执行未回滚便到达 mint，未经认证的钱包行为被当成付款完成的依据。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "RewardsHypervisor",
+        "start": 1641,
+        "end": 1655,
+        "notes": [
+          {
+            "from": 1650,
+            "contains": "rewards = visr.balanceOf(address(this)).mul(shares).div(vvisr.totalSupply());",
+            "title": "份额对应池中真实 VISR",
+            "text": "无入金获得的份额仍参与池资产按比例分配，稀释已有持有人。"
+          },
+          {
+            "from": 1651,
+            "contains": "visr.safeTransfer(to, rewards);",
+            "title": "正常赎回可支付真实资产",
+            "text": "此处使用固定 VISR 资产转账；这一结果依据源码推导，所引用简化 PoC 未执行 withdraw。"
+          },
+          {
+            "from": 1653,
+            "contains": "require(from == msg.sender || IVisor(from).owner() == msg.sender, \"Sender must own the tokens\");",
+            "title": "攻击者可使用自己的份额赎回",
+            "text": "利用不需要绕过他人的份额所有权检查；由攻击者持有新铸份额即可满足自身赎回条件。"
+          },
+          {
+            "from": 1654,
+            "contains": "vvisr.burn(from, shares);",
+            "title": "赎回消耗份额",
+            "text": "无抵押份额的创建发生在 deposit，不能把整个机制简化成 withdraw 任意扣减他人份额。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "RewardsHypervisor · 合约地址识别",
+        "start": 1669,
+        "end": 1675,
+        "notes": [
+          {
+            "from": 1672,
+            "contains": "size := extcodesize(_addr)",
+            "title": "只识别代码是否存在",
+            "text": "extcodesize 不能认证合约是哪个钱包实现、由哪个可信工厂创建或是否获准承担受信转账角色。"
+          },
+          {
+            "from": 1674,
+            "contains": "return (size > 0);",
+            "title": "恶意自建合约同样通过",
+            "text": "攻击者部署的空转账合约具备代码，能够进入 deposit 的合约分支。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "IVisor · 被信任的钱包接口",
+        "start": 942,
+        "end": 945,
+        "notes": [
+          {
+            "from": 943,
+            "contains": "function owner() external returns(address);",
+            "title": "接口兼容不是身份认证",
+            "text": "任意合约都可实现这个函数并返回攻击者控制的地址。"
+          },
+          {
+            "from": 944,
+            "contains": "function delegatedTransferERC20( address token, address to, uint256 amount) external;",
+            "title": "接口不保证实际转账",
+            "text": "该接口不返回可独立验证的入金凭证；恶意实现可以不转代币而正常结束。"
+          }
+        ]
+      }
+    ],
+    "detail": {
+      "background": [
+        "RewardsHypervisor 接收 VISR 存款，并按存款量及现有资产／份额比例铸造 vVISR。vVISR 是对池中真实 VISR 的可赎回权益，新增份额必须有真实入金支持。",
+        "deposit(visrDeposit, from, to) 将付款来源与份额接收者分开。普通地址路径通过固定 VISR 合约的 safeTransferFrom 收款；合约地址路径则把 from 当作 Visor 钱包，调用 owner() 与 delegatedTransferERC20()。",
+        "钱包所有权与钱包业务身份是两项不同的信任关系：知道调用者拥有某个合约，并不说明该合约具备可信钱包实现或会按约定付款。不能把任意合约正常返回，直接当作 VISR 已经到账。"
+      ],
+      "roles": [
+        {
+          "actor": "真实存款人",
+          "role": "提供真实 VISR，可为自己或指定接收者取得对应 vVISR 份额。"
+        },
+        {
+          "actor": "from 付款来源／钱包合约",
+          "role": "由调用者指定；合约分支通过其 owner() 询问所有权，再让其执行委托转账。"
+        },
+        {
+          "actor": "RewardsHypervisor",
+          "role": "掌握向 vVISR 发起铸造的路径，应认证受信钱包角色或独立验证付款事实。"
+        },
+        {
+          "actor": "攻击者恶意钱包",
+          "role": "实现 owner() 与 delegatedTransferERC20()，通过自报的所有权检查，但不实际转入 VISR。"
+        },
+        {
+          "actor": "to／份额接收者",
+          "role": "取得新铸 vVISR，之后可按份额赎回池中资产。"
+        }
+      ],
+      "description": [
+        "deposit() 接受用户传入的 from，先根据声明的 visrDeposit 计算 shares。isContract(from) 只通过 extcodesize 判断地址是否有代码，随后便进入 IVisor 委托转账路径；没有检查 from 的可信钱包资格、创建来源或受信实现。",
+        "合约分支并非完全没有检查：require(IVisor(from).owner() == msg.sender) 确实执行。但 owner() 的返回值由 from 自己定义，这项条件只涉及其自报的所有权关系，不能证明它是可采信的 Visor 钱包或会完成真实付款。",
+        "攻击者可以部署恶意合约 M，由 M 自己调用 deposit 并传入 from=M；令 M.owner() 返回 M，即满足检查。M.delegatedTransferERC20() 可以为空函数，不转任何 VISR，却正常返回。调用者拥有 from 这一关系可以真实成立，不需要冒充其他用户；仅增加 from == msg.sender 也不能阻断这条路径。",
+        "RewardsHypervisor 没有独立核验该调用后的 VISR 余额增量，继续执行 vvisr.mint(to, shares)。份额以攻击者声明的入金金额计算，因而没有真实存款也会发行可赎回权益。漏洞来自未经认证的外部合约被赋予可信转账执行者角色，其空执行被当作付款完成。",
+        "原始 DeFiHackLabs PoC 将攻击合约自身作为 from，在该合约中让 owner() 返回自身、delegatedTransferERC20() 空执行，再观察接收者获得的 vVISR。此简化 PoC 直接证明无入金铸造，不依赖重入，也没有执行 withdraw。",
+        "withdraw() 按所持份额比例计算并支付池中的真实 VISR，随后校验份额来源并销毁相应份额。源码因此支持攻击者用无入金取得的份额赎回池资产；本轮不将这一源码推导表述为所引用 PoC 已完整执行的提款结果。",
+        "**归入 Missing External Contract Authentication。** 依据是 from 被当作可信 Visor 钱包及转账执行方使用，却没有认证相应业务身份；不是仅因地址由用户传入或接口兼容就判定漏洞。未验证实际入金使这一信任缺口直接转化为无抵押份额发行，本次仅采用用户确认的这一标签。",
+        "白名单、可信工厂登记或受信实现验证，是限制该钱包专用路径的可行方案，并非已核实的项目原有策略。如果改为独立核验真实 VISR 入金并据此铸造份额，也可以支持开放的付款合约。本轮未核验项目方最终补丁，未重新执行 fork／EVM 复现。"
+      ],
+      "steps": [
+        "攻击者准备实现 IVisor 接口的合约 M，让 owner() 返回 M，并让 delegatedTransferERC20() 空执行。",
+        "由 M 调用 deposit，令 from=M、to 为攻击者控制的接收者，并声明较大的 visrDeposit。",
+        "isContract 检查与 owner() == msg.sender 均通过，转账调用正常返回，池实际未收到对应 VISR。",
+        "RewardsHypervisor 仍向 to 铸造按声明金额计算的 vVISR；原始简化 PoC 在此观察到新增份额。",
+        "这些份额可依据 withdraw 的正常路径兑换池中真实 VISR，损害既有持有人权益；该步骤依据源码，未在所引用简化 PoC 中执行。"
+      ],
+      "fix": [
+        "若继续使用可信钱包委托转账模式，在调用 owner() 与 delegatedTransferERC20() 前认证 from 的业务身份，例如由协议维护可信钱包白名单、检查可信工厂登记，或验证受信实现。不能仅依赖被验证合约自行返回 owner 地址。",
+        "独立记录转账前后的真实 VISR 余额，要求实际入金满足本次存款，或按真实收到的数量计算 shares；零入金不得获得份额。份额定价应使用入金前的资产与供应快照，实际入金应与本次发行保持对应。",
+        "协调外部交互与份额记账，采用适当重入保护。重入锁不能替代外部合约认证或到账验证，因为原始简化 PoC 不重入也能完成空入金铸造。",
+        "白名单是可行的信任边界修复方式，不是所有公开存款设计都必须具备的机制。上述为基于源码与公开证据的修复建议，未声称项目方采用了某份白名单或已核验其最终补丁。"
+      ],
+      "primarySources": [
+        {
+          "label": "DeFiHackLabs · 原始复现",
+          "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2021-12/Visor_exp.sol",
+          "detail": "已阅读 Visor_exp.sol：from 与池看到的 msg.sender 均为攻击合约，owner 返回自身，delegatedTransferERC20 为空。测试只执行 deposit 并观察新铸份额，未执行 withdraw；本轮未重新运行 fork。"
+        },
+        {
+          "label": "USENIX Security 2024 · AVVERIFIER",
+          "url": "https://www.usenix.org/system/files/usenixsecurity24-sun-tianle.pdf",
+          "detail": "论文 §3.1 与 Listing 3 直接以该 Visor deposit 作为地址验证漏洞示例，说明输入地址控制外部调用行为，最终在未收到代币时发行份额。用于支撑外部合约认证的机制分析，不作为项目原定白名单策略的证据。"
+        }
+      ],
+      "operationComparison": {
+        "title": "所有权检查、钱包身份与实际入金的代码对照",
+        "context": "owner() 检查可以通过，但不认证 from 的可信钱包资格；未经认证的转账执行结果被直接用于发行可赎回份额。",
+        "columns": [
+          "环节",
+          "现有行为",
+          "缺失约束与影响",
+          "源码依据"
+        ],
+        "rows": [
+          {
+            "values": [
+              "钱包路径选择",
+              "from 只要存在代码，就进入 IVisor 分支。",
+              "没有认证钱包来源、资格或受信实现，恶意合约也能取得该业务角色。"
+            ],
+            "evidence": [
+              {
+                "snippet": 0,
+                "line": 1626,
+                "label": "进入钱包路径"
+              },
+              {
+                "snippet": 2,
+                "line": 1672,
+                "label": "仅检测代码"
+              },
+              {
+                "snippet": 3,
+                "line": 943,
+                "label": "钱包接口"
+              }
+            ]
+          },
+          {
+            "values": [
+              "调用者与钱包关系",
+              "要求 from.owner() == msg.sender。",
+              "返回值由 from 自己提供；攻击者可真实控制恶意 from，所有权成立仍不可信。"
+            ],
+            "evidence": [
+              {
+                "snippet": 0,
+                "line": 1627,
+                "label": "现有 owner 检查"
+              }
+            ]
+          },
+          {
+            "values": [
+              "实际付款与份额发行",
+              "调用 from 的转账函数后直接 mint，shares 按声明金额预先计算。",
+              "恶意实现可空执行；未核验真实入金仍生成权益。"
+            ],
+            "evidence": [
+              {
+                "snippet": 0,
+                "line": 1620,
+                "label": "按声明金额算份额"
+              },
+              {
+                "snippet": 0,
+                "line": 1628,
+                "label": "外部转账执行者"
+              },
+              {
+                "snippet": 0,
+                "line": 1634,
+                "label": "直接铸造份额"
+              }
+            ]
+          },
+          {
+            "values": [
+              "权益兑现",
+              "withdraw 按份额占比支付池中真实 VISR，并销毁份额。",
+              "攻击者可使用自己新得的无抵押份额，无需绕过他人的份额所有权。"
+            ],
+            "evidence": [
+              {
+                "snippet": 1,
+                "line": 1650,
+                "label": "按份额计算资产"
+              },
+              {
+                "snippet": 1,
+                "line": 1653,
+                "label": "份额来源检查"
+              },
+              {
+                "snippet": 1,
+                "line": 1654,
+                "label": "销毁份额"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "evidence": {
+    "verification": "2026-10-22：依据冻结 RewardsHypervisor 源码、原始 DeFiHackLabs PoC 与 AVVERIFIER 论文复核外部钱包认证及空入金 mint 路径。保留原始身份与旧代码锚点；未运行新 EVM 复现，未核验项目方补丁。"
+  }
+}

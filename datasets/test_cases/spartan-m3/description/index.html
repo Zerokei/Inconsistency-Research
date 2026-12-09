@@ -1,0 +1,325 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{max-width:1100px;margin:2rem auto;padding:0 1.2rem;font:16px/1.65 system-ui,sans-serif;color:#20242a}h1,h2,h3{line-height:1.25}section{margin:2rem 0;padding:1rem;border:1px solid #d8dee7;border-radius:8px}code,pre{font-family:ui-monospace,SFMono-Regular,monospace}code{background:#f0f2f5;padding:.1em .25em;border-radius:3px}pre{overflow:auto;background:#f6f8fa;padding:1rem;border-radius:6px;max-width:100%}.source-line{display:block;white-space:pre;min-width:max-content}.line-no{display:inline-block;width:4.5em;color:#778196;text-align:right;margin-right:1em;user-select:none}table{border-collapse:collapse;width:100%;display:block;overflow-x:auto}th,td{border:1px solid #ccd3dd;padding:.55rem;vertical-align:top}th{background:#f3f5f8}aside{margin:.5rem 0 1rem 1rem;padding:.5rem .8rem;border-left:3px solid #8aa4c7;background:#f8faff}dl{display:grid;grid-template-columns:minmax(8rem,20%) 1fr;gap:.3rem 1rem}dt{font-weight:700}dd{margin:0}details{margin:.5rem 0}a{overflow-wrap:anywhere}</style>
+<title>第三方可强制替成员领取 LP，降低其投票和奖励权重</title><body>
+<article id="case" data-record-type="case" data-case-id="spartan-m3" data-status="classified" data-legacy-id="spartan-m3">
+<h1>第三方可强制替成员领取 LP，降低其投票和奖励权重</h1>
+<p data-field="shortDescription" data-legacy-json="&quot;在 Spartan M-03 中，`Dao.claimAllForMember(member)` 允许任意调用者指定成员，替其领取已解锁的 bonded LP，却未验证调用者是否获得该成员的领取授权。Dao 随后以获授权的身份调用 `BondVault.claimForMember()`，将 LP 转给成员本人，同时扣减其金库中的 `bondedLP` 并降低对应权重。第三方因此能够未经授权决定成员资产的领取时机和持有状态，并可在其投票或奖励领取前抢先执行，使后续操作使用较低权重，构成 Unauthorized Asset Disposition。&quot;">在 Spartan M-03 中，<code>Dao.claimAllForMember(member)</code> 允许任意调用者指定成员，替其领取已解锁的 bonded LP，却未验证调用者是否获得该成员的领取授权。Dao 随后以获授权的身份调用 <code>BondVault.claimForMember()</code>，将 LP 转给成员本人，同时扣减其金库中的 <code>bondedLP</code> 并降低对应权重。第三方因此能够未经授权决定成员资产的领取时机和持有状态，并可在其投票或奖励领取前抢先执行，使后续操作使用较低权重，构成 Unauthorized Asset Disposition。</p>
+<section data-record-type="background" data-field="background"><h2>背景</h2><div data-field="background" data-legacy-json="[&quot;Spartan 的成员通过 bond 操作把 LP 存在 BondVault 中，逐步解锁。在 LP 仍留在 BondVault 时，其剩余 bondedLP 对应成员的治理和奖励权重；取出已解锁 LP 后，这部分权重随之减少。&quot;,&quot;Dao 中投票与奖励计算会读取 DaoVault 和 BondVault 的当前权重。成员是否领取已解锁 LP，不只影响钱包余额，也决定本次投票或奖励计算使用的权益状态。&quot;]"><ul><li><span data-field="background" data-legacy-json="&quot;Spartan 的成员通过 bond 操作把 LP 存在 BondVault 中，逐步解锁。在 LP 仍留在 BondVault 时，其剩余 bondedLP 对应成员的治理和奖励权重；取出已解锁 LP 后，这部分权重随之减少。&quot;">Spartan 的成员通过 bond 操作把 LP 存在 BondVault 中，逐步解锁。在 LP 仍留在 BondVault 时，其剩余 bondedLP 对应成员的治理和奖励权重；取出已解锁 LP 后，这部分权重随之减少。</span></li><li><span data-field="background" data-legacy-json="&quot;Dao 中投票与奖励计算会读取 DaoVault 和 BondVault 的当前权重。成员是否领取已解锁 LP，不只影响钱包余额，也决定本次投票或奖励计算使用的权益状态。&quot;">Dao 中投票与奖励计算会读取 DaoVault 和 BondVault 的当前权重。成员是否领取已解锁 LP，不只影响钱包余额，也决定本次投票或奖励计算使用的权益状态。</span></li></ul></div></section>
+<section data-record-type="roles" data-field="roles"><h2>角色</h2><div data-field="roles" data-legacy-json="[{&quot;actor&quot;:&quot;bond 成员&quot;,&quot;role&quot;:&quot;拥有已解锁 LP 的领取权，并根据仍留在金库中的份额参与治理和奖励。&quot;},{&quot;actor&quot;:&quot;Dao&quot;,&quot;role&quot;:&quot;为成员发起领取，并读取两类金库权重计算投票和奖励。&quot;},{&quot;actor&quot;:&quot;BondVault&quot;,&quot;role&quot;:&quot;仅接受 Dao 等授权调用者的领取请求，更新 bondedLP、重算权重并向成员发 LP。&quot;},{&quot;actor&quot;:&quot;外部第三方&quot;,&quot;role&quot;:&quot;没有成员授权，却能通过公开批量入口替该成员决定领取时机。&quot;}]"><ul><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;bond 成员&quot;,&quot;role&quot;:&quot;拥有已解锁 LP 的领取权，并根据仍留在金库中的份额参与治理和奖励。&quot;}"><dt>bond 成员</dt><dd>拥有已解锁 LP 的领取权，并根据仍留在金库中的份额参与治理和奖励。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;Dao&quot;,&quot;role&quot;:&quot;为成员发起领取，并读取两类金库权重计算投票和奖励。&quot;}"><dt>Dao</dt><dd>为成员发起领取，并读取两类金库权重计算投票和奖励。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;BondVault&quot;,&quot;role&quot;:&quot;仅接受 Dao 等授权调用者的领取请求，更新 bondedLP、重算权重并向成员发 LP。&quot;}"><dt>BondVault</dt><dd>仅接受 Dao 等授权调用者的领取请求，更新 bondedLP、重算权重并向成员发 LP。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;外部第三方&quot;,&quot;role&quot;:&quot;没有成员授权，却能通过公开批量入口替该成员决定领取时机。&quot;}"><dt>外部第三方</dt><dd>没有成员授权，却能通过公开批量入口替该成员决定领取时机。</dd></dl></li></ul></div></section>
+<section data-record-type="description" data-field="description"><h2>问题说明</h2><div data-field="description" data-legacy-json="[&quot;claimAllForMember(member) 没有验证 member 与 msg.sender 的关系。外部调用者可填入任何成员，循环检查其已解锁 LP，并由 Dao 调用 BondVault.claimForMember()。&quot;,&quot;BondVault 的 onlyDAO 限制在此正常通过，因为直接调用者是 Dao；领取数量由解锁规则计算，接收者固定为 member。领取过程扣减该成员剩余的 bondedLP、执行 decreaseWeight()，最后把 LP 发送给 member。第三方不能任意指定领取金额或将 LP 转给自己，却能未经授权决定成员的领取时机。&quot;,&quot;第三方可在成员的 voteProposal() 或 harvest() 前抢先触发领取，使后续操作读取较低权重。例如原报告中，成员权重从 201 降至 101、总权重从 300 降至 200，使其占比从超过三分之二变成不足三分之二。原报告最终为 Medium，项目方认可该问题及限定本人领取的修复。&quot;,&quot;权重按领取后剩余的 bondedLP 更新，符合成员主动领取时的业务规则。本例的主要缺失约束是领取授权：第三方无权决定成员资产的持有状态，投票及奖励变化是这次未经授权处置的后续影响。&quot;]"><ul><li><span data-field="description" data-legacy-json="&quot;claimAllForMember(member) 没有验证 member 与 msg.sender 的关系。外部调用者可填入任何成员，循环检查其已解锁 LP，并由 Dao 调用 BondVault.claimForMember()。&quot;">claimAllForMember(member) 没有验证 member 与 msg.sender 的关系。外部调用者可填入任何成员，循环检查其已解锁 LP，并由 Dao 调用 BondVault.claimForMember()。</span></li><li><span data-field="description" data-legacy-json="&quot;BondVault 的 onlyDAO 限制在此正常通过，因为直接调用者是 Dao；领取数量由解锁规则计算，接收者固定为 member。领取过程扣减该成员剩余的 bondedLP、执行 decreaseWeight()，最后把 LP 发送给 member。第三方不能任意指定领取金额或将 LP 转给自己，却能未经授权决定成员的领取时机。&quot;">BondVault 的 onlyDAO 限制在此正常通过，因为直接调用者是 Dao；领取数量由解锁规则计算，接收者固定为 member。领取过程扣减该成员剩余的 bondedLP、执行 decreaseWeight()，最后把 LP 发送给 member。第三方不能任意指定领取金额或将 LP 转给自己，却能未经授权决定成员的领取时机。</span></li><li><span data-field="description" data-legacy-json="&quot;第三方可在成员的 voteProposal() 或 harvest() 前抢先触发领取，使后续操作读取较低权重。例如原报告中，成员权重从 201 降至 101、总权重从 300 降至 200，使其占比从超过三分之二变成不足三分之二。原报告最终为 Medium，项目方认可该问题及限定本人领取的修复。&quot;">第三方可在成员的 voteProposal() 或 harvest() 前抢先触发领取，使后续操作读取较低权重。例如原报告中，成员权重从 201 降至 101、总权重从 300 降至 200，使其占比从超过三分之二变成不足三分之二。原报告最终为 Medium，项目方认可该问题及限定本人领取的修复。</span></li><li><span data-field="description" data-legacy-json="&quot;权重按领取后剩余的 bondedLP 更新，符合成员主动领取时的业务规则。本例的主要缺失约束是领取授权：第三方无权决定成员资产的持有状态，投票及奖励变化是这次未经授权处置的后续影响。&quot;">权重按领取后剩余的 bondedLP 更新，符合成员主动领取时的业务规则。本例的主要缺失约束是领取授权：第三方无权决定成员资产的持有状态，投票及奖励变化是这次未经授权处置的后续影响。</span></li></ul></div></section>
+<section data-record-type="steps" data-field="steps"><h2>触发步骤</h2><div data-field="steps" data-legacy-json="[&quot;成员有可领取的 bonded LP，并计划按当前权重投票或领取奖励。&quot;,&quot;第三方抢先调用 Dao.claimAllForMember(victim)，无需 victim 授权。&quot;,&quot;Dao 以获授权身份调用 BondVault；金库把 LP 转给 victim，同时扣减其 bondedLP 并降低权重。&quot;,&quot;成员随后的投票或 harvest 使用降低后的当前权重，可能无法达到提案门槛或获得原本预期的奖励份额。&quot;]"><ol><li><span data-field="steps" data-legacy-json="&quot;成员有可领取的 bonded LP，并计划按当前权重投票或领取奖励。&quot;">成员有可领取的 bonded LP，并计划按当前权重投票或领取奖励。</span></li><li><span data-field="steps" data-legacy-json="&quot;第三方抢先调用 Dao.claimAllForMember(victim)，无需 victim 授权。&quot;">第三方抢先调用 Dao.claimAllForMember(victim)，无需 victim 授权。</span></li><li><span data-field="steps" data-legacy-json="&quot;Dao 以获授权身份调用 BondVault；金库把 LP 转给 victim，同时扣减其 bondedLP 并降低权重。&quot;">Dao 以获授权身份调用 BondVault；金库把 LP 转给 victim，同时扣减其 bondedLP 并降低权重。</span></li><li><span data-field="steps" data-legacy-json="&quot;成员随后的投票或 harvest 使用降低后的当前权重，可能无法达到提案门槛或获得原本预期的奖励份额。&quot;">成员随后的投票或 harvest 使用降低后的当前权重，可能无法达到提案门槛或获得原本预期的奖励份额。</span></li></ol></div></section>
+<section data-record-type="fix" data-field="fix"><h2>修复与边界</h2><div data-field="fix" data-legacy-json="[&quot;按照原报告，移除 claimAllForMember() 的 member 参数，循环中统一使用 msg.sender，只允许成员为自己领取；如保留参数，也必须验证它等于调用者。&quot;,&quot;保留 BondVault 对 Dao 的调用者限制，以及已解锁数量等正常检查。这样成员仍能自主批量领取，但第三方不能决定影响成员投票和奖励权益的领取时机。&quot;]"><ul><li><span data-field="fix" data-legacy-json="&quot;按照原报告，移除 claimAllForMember() 的 member 参数，循环中统一使用 msg.sender，只允许成员为自己领取；如保留参数，也必须验证它等于调用者。&quot;">按照原报告，移除 claimAllForMember() 的 member 参数，循环中统一使用 msg.sender，只允许成员为自己领取；如保留参数，也必须验证它等于调用者。</span></li><li><span data-field="fix" data-legacy-json="&quot;保留 BondVault 对 Dao 的调用者限制，以及已解锁数量等正常检查。这样成员仍能自主批量领取，但第三方不能决定影响成员投票和奖励权益的领取时机。&quot;">保留 BondVault 对 Dao 的调用者限制，以及已解锁数量等正常检查。这样成员仍能自主批量领取，但第三方不能决定影响成员投票和奖励权益的领取时机。</span></li></ul></div></section>
+<section data-record-type="classification" data-status="classified" data-pattern-ids="unauthorized-asset-disposition">
+<h2>分类与排除理由</h2>
+<div data-field="summary" data-legacy-json="&quot;在 Spartan M-03 中，`Dao.claimAllForMember(member)` 允许任意调用者指定成员，替其领取已解锁的 bonded LP，却未验证调用者是否获得该成员的领取授权。Dao 随后以获授权的身份调用 `BondVault.claimForMember()`，将 LP 转给成员本人，同时扣减其金库中的 `bondedLP` 并降低对应权重。第三方因此能够未经授权决定成员资产的领取时机和持有状态，并可在其投票或奖励领取前抢先执行，使后续操作使用较低权重，构成 Unauthorized Asset Disposition。&quot;"><h3>案例总结</h3><p>在 Spartan M-03 中，<code>Dao.claimAllForMember(member)</code> 允许任意调用者指定成员，替其领取已解锁的 bonded LP，却未验证调用者是否获得该成员的领取授权。Dao 随后以获授权的身份调用 <code>BondVault.claimForMember()</code>，将 LP 转给成员本人，同时扣减其金库中的 <code>bondedLP</code> 并降低对应权重。第三方因此能够未经授权决定成员资产的领取时机和持有状态，并可在其投票或奖励领取前抢先执行，使后续操作使用较低权重，构成 Unauthorized Asset Disposition。</p></div>
+<div data-field="reason" data-legacy-json="&quot;第三方未经授权决定成员资产的领取时机和持有状态；权重按剩余份额正常更新，投票及奖励变化属于后续影响。&quot;"><h3>纳入或排除理由</h3><p>第三方未经授权决定成员资产的领取时机和持有状态；权重按剩余份额正常更新，投票及奖励变化属于后续影响。</p></div>
+<div data-record-type="pattern-summary" data-pattern-id="unauthorized-asset-disposition" data-legacy-json="&quot;在 Spartan M-03 中，`Dao.claimAllForMember(member)` 允许任意调用者指定成员，替其领取已解锁的 bonded LP，却未验证调用者是否获得该成员的领取授权。Dao 随后以获授权的身份调用 `BondVault.claimForMember()`，将 LP 转给成员本人，同时扣减其金库中的 `bondedLP` 并降低对应权重。第三方因此能够未经授权决定成员资产的领取时机和持有状态，并可在其投票或奖励领取前抢先执行，使后续操作使用较低权重，构成 Unauthorized Asset Disposition。&quot;"><h3>Unauthorized Asset Disposition</h3><p>在 Spartan M-03 中，`Dao.claimAllForMember(member)` 允许任意调用者指定成员，替其领取已解锁的 bonded LP，却未验证调用者是否获得该成员的领取授权。Dao 随后以获授权的身份调用 `BondVault.claimForMember()`，将 LP 转给成员本人，同时扣减其金库中的 `bondedLP` 并降低对应权重。第三方因此能够未经授权决定成员资产的领取时机和持有状态，并可在其投票或奖励领取前抢先执行，使后续操作使用较低权重，构成 Unauthorized Asset Disposition。</p></div>
+</section>
+<section data-record-type="detail-field" data-field="fixCode"><h2>修复代码</h2><pre data-field="fixCode" data-legacy-json="&quot;function claimAllForMember() external returns (bool) {\n    address[] memory listedAssets = listedBondAssets;\n    for (uint i = 0; i &lt; listedAssets.length; i++) {\n        uint claimA = calcClaimBondedLP(msg.sender, listedAssets[i]);\n        if (claimA &gt; 0) {\n            _BONDVAULT.claimForMember(listedAssets[i], msg.sender);\n        }\n    }\n    return true;\n}&quot;"><code>function claimAllForMember() external returns (bool) {
+    address[] memory listedAssets = listedBondAssets;
+    for (uint i = 0; i &lt; listedAssets.length; i++) {
+        uint claimA = calcClaimBondedLP(msg.sender, listedAssets[i]);
+        if (claimA &gt; 0) {
+            _BONDVAULT.claimForMember(listedAssets[i], msg.sender);
+        }
+    }
+    return true;
+}</code></pre></section>
+<details data-record-type="confirmation" data-legacy-json="{&quot;date&quot;:&quot;2026-10-14&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;Unauthorized Asset Disposition：资产操作的授权边界。&quot;}"><summary>确认记录</summary><div data-field="confirmation" data-legacy-json="{&quot;date&quot;:&quot;2026-10-14&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;Unauthorized Asset Disposition：资产操作的授权边界。&quot;}"><div data-key="date"><strong>date</strong><span data-field="confirmation" data-legacy-json="&quot;2026-10-14&quot;">2026-10-14</span></div><div data-key="basis"><strong>basis</strong><span data-field="confirmation" data-legacy-json="&quot;user-decision&quot;">user-decision</span></div><div data-key="classification"><strong>classification</strong><span data-field="confirmation" data-legacy-json="&quot;Unauthorized Asset Disposition：资产操作的授权边界。&quot;">Unauthorized Asset Disposition：资产操作的授权边界。</span></div></div></details>
+<section data-record-type="primary-sources" data-legacy-json="[{&quot;label&quot;:&quot;Code4rena 原始报告 · M-03&quot;,&quot;url&quot;:&quot;https://code4rena.com/reports/2021-07-spartan#m-03-improper-access-control-of-claimallformember-allows-anyone-to-reduce-the-weight-of-a-member&quot;,&quot;detail&quot;:&quot;Medium finding，包含投票和奖励领取被抢跑的具体情景。&quot;},{&quot;label&quot;:&quot;原始 Finding #235&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-07-spartan-findings/issues/235&quot;,&quot;detail&quot;:&quot;第三方决定成员 LP 的领取时机及权重变化。&quot;},{&quot;label&quot;:&quot;审计仓库 Dao.sol&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-07-spartan/blob/main/contracts/Dao.sol&quot;,&quot;detail&quot;:&quot;批量入口与投票、奖励读取权重的业务规则。&quot;},{&quot;label&quot;:&quot;审计仓库 BondVault.sol&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-07-spartan/blob/main/contracts/BondVault.sol&quot;,&quot;detail&quot;:&quot;直接调用者限制、LP 领取及权重重算。&quot;}]"><h2>主要来源</h2><ul><li data-legacy-json="{&quot;label&quot;:&quot;Code4rena 原始报告 · M-03&quot;,&quot;url&quot;:&quot;https://code4rena.com/reports/2021-07-spartan#m-03-improper-access-control-of-claimallformember-allows-anyone-to-reduce-the-weight-of-a-member&quot;,&quot;detail&quot;:&quot;Medium finding，包含投票和奖励领取被抢跑的具体情景。&quot;}"><a href="https://code4rena.com/reports/2021-07-spartan#m-03-improper-access-control-of-claimallformember-allows-anyone-to-reduce-the-weight-of-a-member">Code4rena 原始报告 · M-03</a><p>Medium finding，包含投票和奖励领取被抢跑的具体情景。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;原始 Finding #235&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-07-spartan-findings/issues/235&quot;,&quot;detail&quot;:&quot;第三方决定成员 LP 的领取时机及权重变化。&quot;}"><a href="https://github.com/code-423n4/2021-07-spartan-findings/issues/235">原始 Finding #235</a><p>第三方决定成员 LP 的领取时机及权重变化。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;审计仓库 Dao.sol&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-07-spartan/blob/main/contracts/Dao.sol&quot;,&quot;detail&quot;:&quot;批量入口与投票、奖励读取权重的业务规则。&quot;}"><a href="https://github.com/code-423n4/2021-07-spartan/blob/main/contracts/Dao.sol">审计仓库 Dao.sol</a><p>批量入口与投票、奖励读取权重的业务规则。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;审计仓库 BondVault.sol&quot;,&quot;url&quot;:&quot;https://github.com/code-423n4/2021-07-spartan/blob/main/contracts/BondVault.sol&quot;,&quot;detail&quot;:&quot;直接调用者限制、LP 领取及权重重算。&quot;}"><a href="https://github.com/code-423n4/2021-07-spartan/blob/main/contracts/BondVault.sol">审计仓库 BondVault.sol</a><p>直接调用者限制、LP 领取及权重重算。</p></li></ul></section>
+<section data-record-type="source-snippets"><h2>登记源码片段与逐行注释</h2>
+<article id="snippet-0" data-record-type="snippet" data-snippet-index="0" data-source-file="Dao.sol" data-start="631" data-end="640" data-legacy-json="{&quot;file&quot;:&quot;Dao.sol&quot;,&quot;contract&quot;:&quot;Dao&quot;,&quot;start&quot;:631,&quot;end&quot;:640,&quot;notes&quot;:[{&quot;from&quot;:631,&quot;title&quot;:&quot;对外公开任意 member&quot;,&quot;text&quot;:&quot;未验证调用者是否有权代表这个成员发起领取。&quot;,&quot;contains&quot;:&quot;address member&quot;},{&quot;from&quot;:636,&quot;title&quot;:&quot;借 Dao 的合法身份进入下游&quot;,&quot;text&quot;:&quot;BondVault 看到的直接调用者是获授权的 Dao，onlyDAO 正常通过。&quot;,&quot;contains&quot;:&quot;claimForMember&quot;}]}"><h3>Dao.sol:631-640</h3>
+<a href="../buggy/Dao.sol#L631">打开登记源码行 631–640</a>
+<span class="source-line" id="snippet-0-L631"><span class="line-no">631</span>    function claimAllForMember(address member) external returns (bool){</span>
+<span class="source-line" id="snippet-0-L632"><span class="line-no">632</span>        address [] memory listedAssets = listedBondAssets; // Get array of bond assets</span>
+<span class="source-line" id="snippet-0-L633"><span class="line-no">633</span>        for(uint i = 0; i &lt; listedAssets.length; i++){</span>
+<span class="source-line" id="snippet-0-L634"><span class="line-no">634</span>            uint claimA = calcClaimBondedLP(member, listedAssets[i]); // Check user&#x27;s unlocked Bonded LPs for each asset</span>
+<span class="source-line" id="snippet-0-L635"><span class="line-no">635</span>            if(claimA &gt; 0){</span>
+<span class="source-line" id="snippet-0-L636"><span class="line-no">636</span>               _BONDVAULT.claimForMember(listedAssets[i], member); // Claim LPs if any unlocked</span>
+<span class="source-line" id="snippet-0-L637"><span class="line-no">637</span>            }</span>
+<span class="source-line" id="snippet-0-L638"><span class="line-no">638</span>        }</span>
+<span class="source-line" id="snippet-0-L639"><span class="line-no">639</span>        return true;</span>
+<span class="source-line" id="snippet-0-L640"><span class="line-no">640</span>    }</span>
+<aside data-record-type="snippet-note" data-from="631" data-to="None" data-contains="address member" data-legacy-json="{&quot;from&quot;:631,&quot;title&quot;:&quot;对外公开任意 member&quot;,&quot;text&quot;:&quot;未验证调用者是否有权代表这个成员发起领取。&quot;,&quot;contains&quot;:&quot;address member&quot;}"><a href="#snippet-0-L631">行 631–631</a> <strong>对外公开任意 member</strong><p>未验证调用者是否有权代表这个成员发起领取。</p></aside>
+<aside data-record-type="snippet-note" data-from="636" data-to="None" data-contains="claimForMember" data-legacy-json="{&quot;from&quot;:636,&quot;title&quot;:&quot;借 Dao 的合法身份进入下游&quot;,&quot;text&quot;:&quot;BondVault 看到的直接调用者是获授权的 Dao，onlyDAO 正常通过。&quot;,&quot;contains&quot;:&quot;claimForMember&quot;}"><a href="#snippet-0-L636">行 636–636</a> <strong>借 Dao 的合法身份进入下游</strong><p>BondVault 看到的直接调用者是获授权的 Dao，onlyDAO 正常通过。</p></aside>
+<!-- fixed-version:start -->
+<section id="fixed-version" data-record-type="detail-field" data-field="fixedVersion">
+<h2>修复代码来源</h2>
+<p>候选待核验</p>
+</section><!-- fixed-version:end -->
+<!-- evaluation-reference:start -->
+<section id="evaluation-reference" data-record-type="evaluation-reference"><h2>Judge 漏洞参考</h2>
+<p>格式 v1 · 内容修订 3；agent 核验与人工复核分别记录。</p>
+<h3>M-03</h3>
+<p>公开的 `Dao.claimAllForMember(member)` 允许任意调用者指定成员，遍历并触发其已解锁 bonded LP 的领取，没有要求 `member == msg.sender` 或核验其委托。Dao 随后作为已授权调用者调用 `BondVault.claimForMember()`；该金库把 LP 转给指定成员本人，同时扣减其未领取 bondedLP、更新领取时间并降低对应投票/奖励权重。第三方不能选择把 LP 转给自己或任意改变领取金额，但能未经本人授权决定领取时点及其权重状态；若成员后续投票/领取奖励依赖该权重，提前执行可能影响其结果。影响需满足该成员有可领取份额且下游操作发生在状态变化之后。</p>
+<p>核验状态：source_checked；核验者：Codex/reference_batch_3。</p>
+<p>inference / validity：领取已解锁份额的决策及其时点应由该成员控制；金库将资产发给 member 本人，说明风险是未经授权改变其资产/权重状态而非第三方直接拿走 LP。</p>
+<p>unknown / impact：对特定提案门槛或奖励份额的实际影响依赖当时总权重、提案状态及领取数额；本参考不将案例中的示例数字外推到所有状态。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/Dao.sol#L631">buggy/Dao.sol:631–640</a> claimAllForMember(address)</p>
+<p>affected_operation：<a href="../buggy/Dao.sol#L240">buggy/Dao.sol:240–253</a> claimForMember(address,address)</p>
+<p>context：<a href="../buggy/Dao.sol#L255">buggy/Dao.sol:255–260</a> decreaseWeight(address,address)</p>
+<p>context：<a href="../buggy/Dao.sol#L923">buggy/Dao.sol:923–928</a> countVotes()</p>
+<p>E-code-1 · source：<a href="../buggy/Dao.sol">冻结材料 631–640</a></p><pre><code>    function claimAllForMember(address member) external returns (bool){
+        address [] memory listedAssets = listedBondAssets; // Get array of bond assets
+        for(uint i = 0; i &lt; listedAssets.length; i++){
+            uint claimA = calcClaimBondedLP(member, listedAssets[i]); // Check user&#x27;s unlocked Bonded LPs for each asset
+            if(claimA &gt; 0){
+               _BONDVAULT.claimForMember(listedAssets[i], member); // Claim LPs if any unlocked
+            }
+        }
+        return true;
+    }</code></pre>
+<p>E-code-2 · source：<a href="../buggy/Dao.sol">冻结材料 240–253</a></p><pre><code>    function claimForMember(address asset, address member) public onlyDAO returns (bool){
+        require(mapBondAsset_memberDetails[asset].bondedLP[member] &gt; 0, &#x27;!bonded&#x27;); // They must have remaining unclaimed LPs
+        require(mapBondAsset_memberDetails[asset].isMember[member], &#x27;!member&#x27;); // They must be a member (scope: user -&gt; asset)
+        uint256 _claimable = calcBondedLP(member, asset); // Get the current claimable amount
+        address _pool = iPOOLFACTORY(_DAO().POOLFACTORY()).getPool(asset); // Get the pool address
+        mapBondAsset_memberDetails[asset].lastBlockTime[member] = block.timestamp; // Set lastBlockTime to current time
+        mapBondAsset_memberDetails[asset].bondedLP[member] -= _claimable; // Remove the claim amount from the user&#x27;s remainder
+        if(_claimable == mapBondAsset_memberDetails[asset].bondedLP[member]){
+            mapBondAsset_memberDetails[asset].claimRate[member] = 0; // If final claim; zero-out their claimRate
+        }
+        decreaseWeight(asset, member); // Update user&#x27;s weight
+        iBEP20(_pool).transfer(member, _claimable); // Send claim amount to user
+        return true;
+    }</code></pre>
+<p>E-code-3 · source：<a href="../buggy/Dao.sol">冻结材料 255–260</a></p><pre><code>    // Decrease user&#x27;s weight in the BondVault
+    function decreaseWeight(address asset, address member) internal {
+        address _pool = iPOOLFACTORY(_DAO().POOLFACTORY()).getPool(asset); // Get pool address
+        totalWeight -= mapMemberPool_weight[member][_pool]; // Remove user weight from totalWeight (scope: vault)
+        mapMember_weight[member] -= mapMemberPool_weight[member][_pool]; // Remove user weight from totalWeight (scope: user)
+        mapMemberPool_weight[member][_pool] = 0; // Zero out user weight (scope: user -&gt; pool)</code></pre>
+<p>E-code-4 · source：<a href="../buggy/Dao.sol">冻结材料 923–928</a></p><pre><code>    function countVotes() internal returns (uint voteWeight){
+        mapPID_votes[currentProposal] -= mapPIDMember_votes[currentProposal][msg.sender]; // Remove user&#x27;s current votes from the open proposal
+        voteWeight = _DAOVAULT.getMemberWeight(msg.sender) + _BONDVAULT.getMemberWeight(msg.sender); // Get user&#x27;s combined total weights
+        mapPID_votes[currentProposal] += voteWeight; // Add user&#x27;s total weight to the current open proposal (scope: proposal)
+        mapPIDMember_votes[currentProposal][msg.sender] = voteWeight; // Add user&#x27;s total weight to the current open proposal (scope: member)
+        return voteWeight;</code></pre>
+<p>E-analysis · secondary：<a href="../description/assets/evaluation-reference/r1/analysis-1.txt">冻结材料 5–5</a></p><pre><code>领取过程扣减该成员剩余的 bondedLP、执行 decreaseWeight()，最后把 LP 发送给 member。</code></pre>
+</details>
+<h3>AC-THIRD-PARTY-RELOCK-01</h3>
+<p>SynthVault.depositForMember(synth, member, amount)允许任意调用者替其他成员成功代存，未要求member本人或其委托授权；_deposit随后把成员级mapMember_depositTime及该synth的mapMemberSynth_lastTime设为当前时间加minimumDepositTime。正数锁定期内，第三方可重新锁定受害者已有存款并推迟对应收益领取；提款时间按成员而非synth保存，因此也影响其其他synth的提款。反复成功代存可持续推迟解锁。代存花费调用者自己的资产，不构成控制受害者既有资产解锁时点的授权；未证明可直接盗取本金。此GT仅确认第三方重锁的授权缺口，与已有Dao/BondVault的M-03及原审计M-04的旧收益结算问题分开。</p>
+<p>核验状态：human_reviewed；核验者：user。</p>
+<p>inference / validity：用户明确确认F-9中第三方代存重锁他人既有仓位为独立TP。公开代存本身可以是正常设计，越界点是未经成员同意修改其已有仓位的可提款时间，而非增加受赠资产或允许任意人作为调用者。转入调用者自己的资产只验证其支付能力，不能替代成员授权。</p>
+<p>inference / exploitability：需使用所示SynthVault和相应有效依赖，minimumDepositTime大于零，目标已有存款或可被延迟的收益。选择有效synth，调用者拥有并授权可成功转入的正额代币，且估值与记账均不回滚；本结论不依赖零金额转账一定成功。默认锁定期为3600秒，但setParams可修改，未核实具体部署参数。</p>
+<p>inference / impact：mapMember_depositTime以成员为键，withdraw通过_processWithdraw对成员已有本金执行相同时间门槛。第三方可在原本已解锁时再次锁定提款；即使所代存synth不同，也会影响该成员其他synth的提款。单次成功调用形成有限延期，持续阻断还需在解锁前重复成功代存及相应交易执行条件；不保证所有调度下永久锁定。</p>
+<p>inference / impact：对应synth的收益领取也检查被覆盖的mapMemberSynth_lastTime，因而可被推迟；本条不把历史未结算收益的核算损失作为授权GT的必要依据，不声称攻击者能够把目标本金或收益转给自己。</p>
+<p>inference / localization：已有M-03保护成员决定何时经Dao/BondVault领取已解锁bonded LP及改变权重，入口和敏感状态不同。原审计M-04关注_deposit未先结算旧收益，即使自己存款也会触发；本条关注未经同意重锁提款，不能仅因同一函数就命名为M-04或合并。没有据此新增M-04的非权限会计GT，也不将M-03的漏报改记命中。</p>
+<p>unknown / impact：未独立验证历史业务实例、有效资产、具体锁期、受害仓位、持续攻击成本或实际利用与损失；本次为用户确认的登记源码级GT，未执行EVM/链上PoC。</p>
+<details><summary>位置与证据</summary>
+<p>entry_point：<a href="../buggy/Dao.sol#L2495">buggy/Dao.sol:2495–2499</a> depositForMember</p>
+<p>root_cause：<a href="../buggy/Dao.sol#L2502">buggy/Dao.sol:2502–2516</a> _deposit</p>
+<p>affected_operation：<a href="../buggy/Dao.sol#L2575">buggy/Dao.sol:2575–2579</a> withdraw</p>
+<p>affected_operation：<a href="../buggy/Dao.sol#L2582">buggy/Dao.sol:2582–2592</a> _processWithdraw</p>
+<p>affected_operation：<a href="../buggy/Dao.sol#L2556">buggy/Dao.sol:2556–2562</a> calcCurrentReward</p>
+<p>context：<a href="../buggy/Dao.sol#L2449">buggy/Dao.sol:2449–2454</a> storage mappings</p>
+<p>context：<a href="../buggy/Dao.sol#L2435">buggy/Dao.sol:2435–2443</a> constructor</p>
+<p>context：<a href="../buggy/Dao.sol#L2481">buggy/Dao.sol:2481–2485</a> setParams</p>
+<p>E-entry · source：<a href="../buggy/Dao.sol">冻结材料 2495–2499</a></p><pre><code>    function depositForMember(address synth, address member, uint256 amount) public {
+        require(iSYNTHFACTORY(_DAO().SYNTHFACTORY()).isSynth(synth), &quot;!synth&quot;); // Must be a valid synth
+        require(iBEP20(synth).transferFrom(msg.sender, address(this), amount)); // Must successfuly transfer in
+        _deposit(synth, member, amount); // Assess and record the deposit
+    }</code></pre>
+<p>E-deposit · source：<a href="../buggy/Dao.sol">冻结材料 2502–2516</a></p><pre><code>    function _deposit(address _synth, address _member, uint256 _amount) internal {
+        if(!isStakedSynth[_synth]){
+            isStakedSynth[_synth] = true; // Record as a staked synth
+            stakedSynthAssets.push(_synth); // Add to staked synth array
+        }
+        mapMemberSynth_lastTime[_member][_synth] = block.timestamp + minimumDepositTime; // Record deposit time (scope: member -&gt; synth)
+        mapMember_depositTime[_member] = block.timestamp + minimumDepositTime; // Record deposit time (scope: member)
+        mapMemberSynth_deposit[_member][_synth] += _amount; // Record balance for member
+        uint256 _weight = iUTILS(_DAO().UTILS()).calcSpotValueInBase(iSYNTH(_synth).LayerONE(), _amount); // Get the SPARTA weight of the deposit
+        mapMemberSynth_weight[_member][_synth] += _weight; // Add the weight to the user (scope: member -&gt; synth)
+        mapMemberTotal_weight[_member] += _weight; // Add to the user&#x27;s total weight (scope: member)
+        totalWeight += _weight; // Add to the total weight (scope: vault)
+        isSynthMember[_member][_synth] = true; // Record user as a member
+        emit MemberDeposits(_synth, _member, _amount, _weight, totalWeight);
+    }</code></pre>
+<p>E-withdraw · source：<a href="../buggy/Dao.sol">冻结材料 2575–2579</a></p><pre><code>    function withdraw(address synth, uint256 basisPoints) external returns (uint256 redeemedAmount) {
+        redeemedAmount = _processWithdraw(synth, msg.sender, basisPoints); // Perform the withdrawal
+        require(iBEP20(synth).transfer(msg.sender, redeemedAmount)); // Transfer from SynthVault to user
+        return redeemedAmount;
+    }</code></pre>
+<p>E-withdraw-lock · source：<a href="../buggy/Dao.sol">冻结材料 2582–2592</a></p><pre><code>    function _processWithdraw(address _synth, address _member, uint256 _basisPoints) internal returns (uint256 synthReward) {
+        require((block.timestamp &gt; mapMember_depositTime[_member]), &quot;lockout&quot;); // Must not withdraw before lockup period passed
+        uint256 _principle = iUTILS(_DAO().UTILS()).calcPart(_basisPoints, mapMemberSynth_deposit[_member][_synth]); // Calc amount to withdraw
+        mapMemberSynth_deposit[_member][_synth] -= _principle; // Remove from user&#x27;s recorded vault holdings
+        uint256 _weight = iUTILS(_DAO().UTILS()).calcPart(_basisPoints, mapMemberSynth_weight[_member][_synth]); // Calc SPARTA value of amount
+        mapMemberTotal_weight[_member] -= _weight; // Remove from member&#x27;s total weight (scope: member)
+        mapMemberSynth_weight[_member][_synth] -= _weight; // Remove from member&#x27;s synth weight (scope: member -&gt; synth)
+        totalWeight -= _weight; // Remove from total weight (scope: vault)
+        emit MemberWithdraws(_synth, _member, synthReward, _weight, totalWeight);
+        return (_principle + synthReward);
+    }</code></pre>
+<p>E-harvest-lock · source：<a href="../buggy/Dao.sol">冻结材料 2556–2562</a></p><pre><code>    function calcCurrentReward(address synth, address member) public view returns (uint256 reward){
+        require((block.timestamp &gt; mapMemberSynth_lastTime[member][synth]), &quot;!unlocked&quot;); // Must not harvest before lockup period passed
+        uint256 _secondsSinceClaim = block.timestamp - mapMemberSynth_lastTime[member][synth]; // Get seconds passed since last claim
+        uint256 _share = calcReward(synth, member); // Get member&#x27;s share of RESERVE incentives
+        reward = (_share * _secondsSinceClaim) / iBASE(BASE).secondsPerEra(); // User&#x27;s share times eras since they last claimed
+        return reward;
+    }</code></pre>
+<p>E-scope · source：<a href="../buggy/Dao.sol">冻结材料 2449–2454</a></p><pre><code>    mapping(address =&gt; mapping(address =&gt; uint256)) private mapMemberSynth_weight;
+    mapping(address =&gt; uint256) private mapMemberTotal_weight;
+    mapping(address =&gt; mapping(address =&gt; uint256)) private mapMemberSynth_deposit;
+
+    mapping(address =&gt; mapping(address =&gt; uint256)) private mapMemberSynth_lastTime;
+    mapping(address =&gt; uint256) private mapMember_depositTime;</code></pre>
+<p>E-default · source：<a href="../buggy/Dao.sol">冻结材料 2435–2443</a></p><pre><code>    constructor(address _base) {
+        BASE = _base;
+        DEPLOYER = msg.sender;
+        erasToEarn = 30;
+        minimumDepositTime = 3600; // 1 hour
+        vaultClaim = 1000;
+        genesis = block.timestamp;
+        lastMonth = 0;
+    }</code></pre>
+<p>E-config · source：<a href="../buggy/Dao.sol">冻结材料 2481–2485</a></p><pre><code>    function setParams(uint256 one, uint256 two, uint256 three) external onlyDAO {
+        erasToEarn = one;
+        minimumDepositTime = two;
+        vaultClaim = three;
+    }</code></pre>
+</details>
+<h3>AC-DAO-LP-REWARD-RESET-01</h3>
+<p>Dao.depositLPForMember 允许第三方为成员存入 LP。对已有权重的成员，入口先调用 harvest()，该函数按 msg.sender 计算并支付奖励，随后外层更新 member 的最后领取时间。两者不同时，若代存成功且成员已有应计奖励，成员旧计息区间被重置而未获相应结算。</p>
+<p>核验状态：human_reviewed；核验者：user。</p>
+<p>inference / impact：0xRajeev 提交 #98，裁判标为 #235（M-03）的重复项。#235 涉及 claimAllForMember 与成员权重，本库按源码中的独立状态效果拆分。#97 的 relayer 用例因项目设计意图被判无效。不能据此认定 #98 被独立评为中危。 https://github.com/code-423n4/2021-07-spartan-findings/issues/235 、https://github.com/code-423n4/2021-07-spartan-findings/issues/97 本次按历史源码及报告准入，无同根因在野攻击证据。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/Dao.sol#L509">buggy/Dao.sol:509–522</a> depositLPForMember</p>
+<p>affected_operation：<a href="../buggy/Dao.sol#L534">buggy/Dao.sol:534–544</a> harvest</p>
+<p>context：<a href="../buggy/Dao.sol#L547">buggy/Dao.sol:547–551</a> calcCurrentReward</p>
+<p>E1 · source：<a href="../buggy/Dao.sol">冻结材料 509–522</a></p><pre><code>    function depositLPForMember(address pool, uint256 amount, address member) public {
+        require(_POOLFACTORY.isCuratedPool(pool) == true, &quot;!curated&quot;); // Pool must be Curated
+        require(amount &gt; 0, &quot;!amount&quot;); // Deposit amount must be valid
+        if (isMember[member] != true) {
+            arrayMembers.push(member); // If not a member; add user to member array
+            isMember[member] = true; // If not a member; register the user as member
+        }
+        if((_DAOVAULT.getMemberWeight(member) + _BONDVAULT.getMemberWeight(member)) &gt; 0) {
+            harvest(); // If member has existing weight; force harvest to block manipulation of lastTime + harvest
+        }
+        require(iBEP20(pool).transferFrom(msg.sender, address(_DAOVAULT), amount), &quot;!funds&quot;); // Send user&#x27;s deposit to the DAOVault
+        _DAOVAULT.depositLP(pool, amount, member); // Update user&#x27;s deposit balance &amp; weight
+        mapMember_lastTime[member] = block.timestamp; // Reset user&#x27;s last harvest time
+        emit MemberDeposits(member, pool, amount);</code></pre>
+<p>E2 · source：<a href="../buggy/Dao.sol">冻结材料 534–544</a></p><pre><code>    function harvest() public {
+        require(_RESERVE.emissions(), &quot;!emissions&quot;); // Reserve must have emissions turned on
+        uint reward = calcCurrentReward(msg.sender); // Calculate the user&#x27;s claimable incentive
+        mapMember_lastTime[msg.sender] = block.timestamp; // Reset user&#x27;s last harvest time
+        uint reserve = iBEP20(BASE).balanceOf(address(_RESERVE)); // Get total BASE balance of RESERVE
+        uint daoReward = (reserve * daoClaim) / 10000; // Get DAO&#x27;s share of BASE balance of RESERVE (max user claim amount)
+        if(reward &gt; daoReward){
+            reward = daoReward; // User cannot claim more than the daoReward limit
+        }
+        _RESERVE.grantFunds(reward, msg.sender); // Send the claim to the user
+    }</code></pre>
+<p>E3 · source：<a href="../buggy/Dao.sol">冻结材料 547–551</a></p><pre><code>    function calcCurrentReward(address member) public view returns(uint){
+        uint secondsSinceClaim = block.timestamp - mapMember_lastTime[member]; // Get seconds passed since last claim
+        uint share = calcReward(member); // Get share of rewards for user
+        uint reward = (share * secondsSinceClaim) / secondsPerEra; // User&#x27;s share times eras since they last claimed
+        return reward;</code></pre>
+<p>E-report · original_report：<a href="../description/assets/evaluation-reference/r3/original-report.txt">冻结材料 1–1</a></p><pre><code>Address confusion allows attacker to reset any user’s harvest rewards</code></pre>
+</details>
+</section>
+<!-- evaluation-reference:end -->
+</article>
+<article id="snippet-1" data-record-type="snippet" data-snippet-index="1" data-source-file="Dao.sol" data-start="180" data-end="183" data-legacy-json="{&quot;file&quot;:&quot;Dao.sol&quot;,&quot;contract&quot;:&quot;BondVault&quot;,&quot;start&quot;:180,&quot;end&quot;:183,&quot;notes&quot;:[{&quot;from&quot;:181,&quot;title&quot;:&quot;下游检查的是直接调用者&quot;,&quot;text&quot;:&quot;这里识别 Dao 或部署管理方，不会检查最初请求领取的外部用户。&quot;,&quot;contains&quot;:&quot;msg.sender ==&quot;}]}"><h3>Dao.sol:180-183</h3>
+<a href="../buggy/Dao.sol#L180">打开登记源码行 180–183</a>
+<span class="source-line" id="snippet-1-L180"><span class="line-no">180</span>    modifier onlyDAO() {</span>
+<span class="source-line" id="snippet-1-L181"><span class="line-no">181</span>        require(msg.sender == _DAO().DAO() || msg.sender == DEPLOYER);</span>
+<span class="source-line" id="snippet-1-L182"><span class="line-no">182</span>        _;</span>
+<span class="source-line" id="snippet-1-L183"><span class="line-no">183</span>    }</span>
+<aside data-record-type="snippet-note" data-from="181" data-to="None" data-contains="msg.sender ==" data-legacy-json="{&quot;from&quot;:181,&quot;title&quot;:&quot;下游检查的是直接调用者&quot;,&quot;text&quot;:&quot;这里识别 Dao 或部署管理方，不会检查最初请求领取的外部用户。&quot;,&quot;contains&quot;:&quot;msg.sender ==&quot;}"><a href="#snippet-1-L181">行 181–181</a> <strong>下游检查的是直接调用者</strong><p>这里识别 Dao 或部署管理方，不会检查最初请求领取的外部用户。</p></aside>
+</article>
+<article id="snippet-2" data-record-type="snippet" data-snippet-index="2" data-source-file="Dao.sol" data-start="240" data-end="265" data-legacy-json="{&quot;file&quot;:&quot;Dao.sol&quot;,&quot;contract&quot;:&quot;BondVault&quot;,&quot;start&quot;:240,&quot;end&quot;:265,&quot;notes&quot;:[{&quot;from&quot;:246,&quot;title&quot;:&quot;成员留在金库的份额减少&quot;,&quot;text&quot;:&quot;即使领取的是已解锁部分，也会改变后续权重的计算依据。&quot;,&quot;contains&quot;:&quot;bondedLP[member] -= _claimable&quot;},{&quot;from&quot;:250,&quot;title&quot;:&quot;同时触发权益权重更新&quot;,&quot;text&quot;:&quot;领取并非只给成员多发一笔钱，还会降低金库中的权重。&quot;,&quot;contains&quot;:&quot;decreaseWeight&quot;},{&quot;from&quot;:251,&quot;title&quot;:&quot;LP 仍然归成员本人&quot;,&quot;text&quot;:&quot;调用者不能将接收者改成自己，危害是未经授权的权益状态变化。&quot;,&quot;contains&quot;:&quot;transfer(member&quot;},{&quot;from&quot;:258,&quot;title&quot;:&quot;按剩余 bondedLP 重算权重&quot;,&quot;text&quot;:&quot;原权重先移除，再根据减少后的金库份额写入新权重。&quot;,&quot;contains&quot;:&quot;totalWeight -=&quot;,&quot;to&quot;:264}]}"><h3>Dao.sol:240-265</h3>
+<a href="../buggy/Dao.sol#L240">打开登记源码行 240–265</a>
+<span class="source-line" id="snippet-2-L240"><span class="line-no">240</span>    function claimForMember(address asset, address member) public onlyDAO returns (bool){</span>
+<span class="source-line" id="snippet-2-L241"><span class="line-no">241</span>        require(mapBondAsset_memberDetails[asset].bondedLP[member] &gt; 0, &#x27;!bonded&#x27;); // They must have remaining unclaimed LPs</span>
+<span class="source-line" id="snippet-2-L242"><span class="line-no">242</span>        require(mapBondAsset_memberDetails[asset].isMember[member], &#x27;!member&#x27;); // They must be a member (scope: user -&gt; asset)</span>
+<span class="source-line" id="snippet-2-L243"><span class="line-no">243</span>        uint256 _claimable = calcBondedLP(member, asset); // Get the current claimable amount</span>
+<span class="source-line" id="snippet-2-L244"><span class="line-no">244</span>        address _pool = iPOOLFACTORY(_DAO().POOLFACTORY()).getPool(asset); // Get the pool address</span>
+<span class="source-line" id="snippet-2-L245"><span class="line-no">245</span>        mapBondAsset_memberDetails[asset].lastBlockTime[member] = block.timestamp; // Set lastBlockTime to current time</span>
+<span class="source-line" id="snippet-2-L246"><span class="line-no">246</span>        mapBondAsset_memberDetails[asset].bondedLP[member] -= _claimable; // Remove the claim amount from the user&#x27;s remainder</span>
+<span class="source-line" id="snippet-2-L247"><span class="line-no">247</span>        if(_claimable == mapBondAsset_memberDetails[asset].bondedLP[member]){</span>
+<span class="source-line" id="snippet-2-L248"><span class="line-no">248</span>            mapBondAsset_memberDetails[asset].claimRate[member] = 0; // If final claim; zero-out their claimRate</span>
+<span class="source-line" id="snippet-2-L249"><span class="line-no">249</span>        }</span>
+<span class="source-line" id="snippet-2-L250"><span class="line-no">250</span>        decreaseWeight(asset, member); // Update user&#x27;s weight</span>
+<span class="source-line" id="snippet-2-L251"><span class="line-no">251</span>        iBEP20(_pool).transfer(member, _claimable); // Send claim amount to user</span>
+<span class="source-line" id="snippet-2-L252"><span class="line-no">252</span>        return true;</span>
+<span class="source-line" id="snippet-2-L253"><span class="line-no">253</span>    }</span>
+<span class="source-line" id="snippet-2-L254"><span class="line-no">254</span></span>
+<span class="source-line" id="snippet-2-L255"><span class="line-no">255</span>    // Decrease user&#x27;s weight in the BondVault</span>
+<span class="source-line" id="snippet-2-L256"><span class="line-no">256</span>    function decreaseWeight(address asset, address member) internal {</span>
+<span class="source-line" id="snippet-2-L257"><span class="line-no">257</span>        address _pool = iPOOLFACTORY(_DAO().POOLFACTORY()).getPool(asset); // Get pool address</span>
+<span class="source-line" id="snippet-2-L258"><span class="line-no">258</span>        totalWeight -= mapMemberPool_weight[member][_pool]; // Remove user weight from totalWeight (scope: vault)</span>
+<span class="source-line" id="snippet-2-L259"><span class="line-no">259</span>        mapMember_weight[member] -= mapMemberPool_weight[member][_pool]; // Remove user weight from totalWeight (scope: user)</span>
+<span class="source-line" id="snippet-2-L260"><span class="line-no">260</span>        mapMemberPool_weight[member][_pool] = 0; // Zero out user weight (scope: user -&gt; pool)</span>
+<span class="source-line" id="snippet-2-L261"><span class="line-no">261</span>        uint256 weight = iUTILS(_DAO().UTILS()).getPoolShareWeight(asset, mapBondAsset_memberDetails[asset].bondedLP[member]); // Calculate user&#x27;s bonded weight</span>
+<span class="source-line" id="snippet-2-L262"><span class="line-no">262</span>        mapMemberPool_weight[member][_pool] = weight; // Set new weight (scope: user -&gt; pool)</span>
+<span class="source-line" id="snippet-2-L263"><span class="line-no">263</span>        mapMember_weight[member] += weight; // Add new weight to totalWeight (scope: user)</span>
+<span class="source-line" id="snippet-2-L264"><span class="line-no">264</span>        totalWeight += weight; // // Add new weight to totalWeight (scope: vault)</span>
+<span class="source-line" id="snippet-2-L265"><span class="line-no">265</span>    }</span>
+<aside data-record-type="snippet-note" data-from="246" data-to="None" data-contains="bondedLP[member] -= _claimable" data-legacy-json="{&quot;from&quot;:246,&quot;title&quot;:&quot;成员留在金库的份额减少&quot;,&quot;text&quot;:&quot;即使领取的是已解锁部分，也会改变后续权重的计算依据。&quot;,&quot;contains&quot;:&quot;bondedLP[member] -= _claimable&quot;}"><a href="#snippet-2-L246">行 246–246</a> <strong>成员留在金库的份额减少</strong><p>即使领取的是已解锁部分，也会改变后续权重的计算依据。</p></aside>
+<aside data-record-type="snippet-note" data-from="250" data-to="None" data-contains="decreaseWeight" data-legacy-json="{&quot;from&quot;:250,&quot;title&quot;:&quot;同时触发权益权重更新&quot;,&quot;text&quot;:&quot;领取并非只给成员多发一笔钱，还会降低金库中的权重。&quot;,&quot;contains&quot;:&quot;decreaseWeight&quot;}"><a href="#snippet-2-L250">行 250–250</a> <strong>同时触发权益权重更新</strong><p>领取并非只给成员多发一笔钱，还会降低金库中的权重。</p></aside>
+<aside data-record-type="snippet-note" data-from="251" data-to="None" data-contains="transfer(member" data-legacy-json="{&quot;from&quot;:251,&quot;title&quot;:&quot;LP 仍然归成员本人&quot;,&quot;text&quot;:&quot;调用者不能将接收者改成自己，危害是未经授权的权益状态变化。&quot;,&quot;contains&quot;:&quot;transfer(member&quot;}"><a href="#snippet-2-L251">行 251–251</a> <strong>LP 仍然归成员本人</strong><p>调用者不能将接收者改成自己，危害是未经授权的权益状态变化。</p></aside>
+<aside data-record-type="snippet-note" data-from="258" data-to="264" data-contains="totalWeight -=" data-legacy-json="{&quot;from&quot;:258,&quot;title&quot;:&quot;按剩余 bondedLP 重算权重&quot;,&quot;text&quot;:&quot;原权重先移除，再根据减少后的金库份额写入新权重。&quot;,&quot;contains&quot;:&quot;totalWeight -=&quot;,&quot;to&quot;:264}"><a href="#snippet-2-L258">行 258–264</a> <strong>按剩余 bondedLP 重算权重</strong><p>原权重先移除，再根据减少后的金库份额写入新权重。</p></aside>
+</article>
+<article id="snippet-3" data-record-type="snippet" data-snippet-index="3" data-source-file="Dao.sol" data-start="547" data-end="561" data-legacy-json="{&quot;file&quot;:&quot;Dao.sol&quot;,&quot;contract&quot;:&quot;Dao&quot;,&quot;start&quot;:547,&quot;end&quot;:561,&quot;notes&quot;:[{&quot;from&quot;:556,&quot;title&quot;:&quot;奖励使用当前金库权重&quot;,&quot;text&quot;:&quot;强制领取会改变成员在本次奖励计算中的占比。&quot;,&quot;contains&quot;:&quot;getMemberWeight&quot;,&quot;to&quot;:557}]}"><h3>Dao.sol:547-561</h3>
+<a href="../buggy/Dao.sol#L547">打开登记源码行 547–561</a>
+<span class="source-line" id="snippet-3-L547"><span class="line-no">547</span>    function calcCurrentReward(address member) public view returns(uint){</span>
+<span class="source-line" id="snippet-3-L548"><span class="line-no">548</span>        uint secondsSinceClaim = block.timestamp - mapMember_lastTime[member]; // Get seconds passed since last claim</span>
+<span class="source-line" id="snippet-3-L549"><span class="line-no">549</span>        uint share = calcReward(member); // Get share of rewards for user</span>
+<span class="source-line" id="snippet-3-L550"><span class="line-no">550</span>        uint reward = (share * secondsSinceClaim) / secondsPerEra; // User&#x27;s share times eras since they last claimed</span>
+<span class="source-line" id="snippet-3-L551"><span class="line-no">551</span>        return reward;</span>
+<span class="source-line" id="snippet-3-L552"><span class="line-no">552</span>    }</span>
+<span class="source-line" id="snippet-3-L553"><span class="line-no">553</span></span>
+<span class="source-line" id="snippet-3-L554"><span class="line-no">554</span>    // Calculate the user&#x27;s current total claimable incentive</span>
+<span class="source-line" id="snippet-3-L555"><span class="line-no">555</span>    function calcReward(address member) public view returns(uint){</span>
+<span class="source-line" id="snippet-3-L556"><span class="line-no">556</span>        uint weight = _DAOVAULT.getMemberWeight(member) + _BONDVAULT.getMemberWeight(member); // Get combined total weights (scope: user)</span>
+<span class="source-line" id="snippet-3-L557"><span class="line-no">557</span>        uint _totalWeight = _DAOVAULT.totalWeight() + _BONDVAULT.totalWeight(); // Get combined total weights (scope: vaults)</span>
+<span class="source-line" id="snippet-3-L558"><span class="line-no">558</span>        uint reserve = iBEP20(BASE).balanceOf(address(_RESERVE)) / erasToEarn; // Aim to deplete reserve over a number of days</span>
+<span class="source-line" id="snippet-3-L559"><span class="line-no">559</span>        uint daoReward = (reserve * daoClaim) / 10000; // Get the DAO&#x27;s share of that</span>
+<span class="source-line" id="snippet-3-L560"><span class="line-no">560</span>        return _UTILS.calcShare(weight, _totalWeight, daoReward); // Get users&#x27;s share of that (1 era worth)</span>
+<span class="source-line" id="snippet-3-L561"><span class="line-no">561</span>    }</span>
+<aside data-record-type="snippet-note" data-from="556" data-to="557" data-contains="getMemberWeight" data-legacy-json="{&quot;from&quot;:556,&quot;title&quot;:&quot;奖励使用当前金库权重&quot;,&quot;text&quot;:&quot;强制领取会改变成员在本次奖励计算中的占比。&quot;,&quot;contains&quot;:&quot;getMemberWeight&quot;,&quot;to&quot;:557}"><a href="#snippet-3-L556">行 556–557</a> <strong>奖励使用当前金库权重</strong><p>强制领取会改变成员在本次奖励计算中的占比。</p></aside>
+</article>
+<article id="snippet-4" data-record-type="snippet" data-snippet-index="4" data-source-file="Dao.sol" data-start="923" data-end="941" data-legacy-json="{&quot;file&quot;:&quot;Dao.sol&quot;,&quot;contract&quot;:&quot;Dao&quot;,&quot;start&quot;:923,&quot;end&quot;:941,&quot;notes&quot;:[{&quot;from&quot;:925,&quot;title&quot;:&quot;本次投票按当前权重记票&quot;,&quot;text&quot;:&quot;抢先领取后的 BondVault 权重会直接进入本次投票。&quot;,&quot;contains&quot;:&quot;getMemberWeight&quot;},{&quot;from&quot;:934,&quot;to&quot;:936,&quot;title&quot;:&quot;多数门槛也按当前总权重计算&quot;,&quot;text&quot;:&quot;成员和总权重同时变化，仍可能让其占比从达标变成不足。&quot;,&quot;contains&quot;:&quot;totalWeight&quot;}]}"><h3>Dao.sol:923-941</h3>
+<a href="../buggy/Dao.sol#L923">打开登记源码行 923–941</a>
+<span class="source-line" id="snippet-4-L923"><span class="line-no">923</span>    function countVotes() internal returns (uint voteWeight){</span>
+<span class="source-line" id="snippet-4-L924"><span class="line-no">924</span>        mapPID_votes[currentProposal] -= mapPIDMember_votes[currentProposal][msg.sender]; // Remove user&#x27;s current votes from the open proposal</span>
+<span class="source-line" id="snippet-4-L925"><span class="line-no">925</span>        voteWeight = _DAOVAULT.getMemberWeight(msg.sender) + _BONDVAULT.getMemberWeight(msg.sender); // Get user&#x27;s combined total weights</span>
+<span class="source-line" id="snippet-4-L926"><span class="line-no">926</span>        mapPID_votes[currentProposal] += voteWeight; // Add user&#x27;s total weight to the current open proposal (scope: proposal)</span>
+<span class="source-line" id="snippet-4-L927"><span class="line-no">927</span>        mapPIDMember_votes[currentProposal][msg.sender] = voteWeight; // Add user&#x27;s total weight to the current open proposal (scope: member)</span>
+<span class="source-line" id="snippet-4-L928"><span class="line-no">928</span>        return voteWeight;</span>
+<span class="source-line" id="snippet-4-L929"><span class="line-no">929</span>    }</span>
+<span class="source-line" id="snippet-4-L930"><span class="line-no">930</span></span>
+<span class="source-line" id="snippet-4-L931"><span class="line-no">931</span>    // Check if a proposal has Majority consensus</span>
+<span class="source-line" id="snippet-4-L932"><span class="line-no">932</span>    function hasMajority(uint _proposalID) public view returns(bool){</span>
+<span class="source-line" id="snippet-4-L933"><span class="line-no">933</span>        uint votes = mapPID_votes[_proposalID]; // Get the proposal&#x27;s total voting weight</span>
+<span class="source-line" id="snippet-4-L934"><span class="line-no">934</span>        uint _totalWeight = _DAOVAULT.totalWeight() + _BONDVAULT.totalWeight(); // Get combined total vault weights</span>
+<span class="source-line" id="snippet-4-L935"><span class="line-no">935</span>        uint consensus = _totalWeight * majorityFactor / 10000; // Majority &gt; 66.6%</span>
+<span class="source-line" id="snippet-4-L936"><span class="line-no">936</span>        if(votes &gt; consensus){</span>
+<span class="source-line" id="snippet-4-L937"><span class="line-no">937</span>            return true;</span>
+<span class="source-line" id="snippet-4-L938"><span class="line-no">938</span>        } else {</span>
+<span class="source-line" id="snippet-4-L939"><span class="line-no">939</span>            return false;</span>
+<span class="source-line" id="snippet-4-L940"><span class="line-no">940</span>        }</span>
+<span class="source-line" id="snippet-4-L941"><span class="line-no">941</span>    }</span>
+<aside data-record-type="snippet-note" data-from="925" data-to="None" data-contains="getMemberWeight" data-legacy-json="{&quot;from&quot;:925,&quot;title&quot;:&quot;本次投票按当前权重记票&quot;,&quot;text&quot;:&quot;抢先领取后的 BondVault 权重会直接进入本次投票。&quot;,&quot;contains&quot;:&quot;getMemberWeight&quot;}"><a href="#snippet-4-L925">行 925–925</a> <strong>本次投票按当前权重记票</strong><p>抢先领取后的 BondVault 权重会直接进入本次投票。</p></aside>
+<aside data-record-type="snippet-note" data-from="934" data-to="936" data-contains="totalWeight" data-legacy-json="{&quot;from&quot;:934,&quot;to&quot;:936,&quot;title&quot;:&quot;多数门槛也按当前总权重计算&quot;,&quot;text&quot;:&quot;成员和总权重同时变化，仍可能让其占比从达标变成不足。&quot;,&quot;contains&quot;:&quot;totalWeight&quot;}"><a href="#snippet-4-L934">行 934–936</a> <strong>多数门槛也按当前总权重计算</strong><p>成员和总权重同时变化，仍可能让其占比从达标变成不足。</p></aside>
+</article>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;spartan-m3&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/Code4rena/2021-07-spartan/source_code/Dao.sol&quot;,&quot;sha256&quot;:&quot;108cd482e5bb7c0108a520bf628d96e439bfdc0fb920bdbd33b632a7d1908f9d&quot;,&quot;start&quot;:631,&quot;end&quot;:640,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/7fde4c075bf251d8.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;spartan-m3&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/Code4rena/2021-07-spartan/source_code/Dao.sol&quot;,&quot;sha256&quot;:&quot;108cd482e5bb7c0108a520bf628d96e439bfdc0fb920bdbd33b632a7d1908f9d&quot;,&quot;start&quot;:180,&quot;end&quot;:183,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/7fde4c075bf251d8.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;spartan-m3&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/Code4rena/2021-07-spartan/source_code/Dao.sol&quot;,&quot;sha256&quot;:&quot;108cd482e5bb7c0108a520bf628d96e439bfdc0fb920bdbd33b632a7d1908f9d&quot;,&quot;start&quot;:240,&quot;end&quot;:265,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/7fde4c075bf251d8.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;spartan-m3&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/Code4rena/2021-07-spartan/source_code/Dao.sol&quot;,&quot;sha256&quot;:&quot;108cd482e5bb7c0108a520bf628d96e439bfdc0fb920bdbd33b632a7d1908f9d&quot;,&quot;start&quot;:547,&quot;end&quot;:561,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/7fde4c075bf251d8.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;spartan-m3&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/Code4rena/2021-07-spartan/source_code/Dao.sol&quot;,&quot;sha256&quot;:&quot;108cd482e5bb7c0108a520bf628d96e439bfdc0fb920bdbd33b632a7d1908f9d&quot;,&quot;start&quot;:923,&quot;end&quot;:941,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/7fde4c075bf251d8.sol&quot;}"></div>
+</section>
+<section data-record-type="review-history"><h2>复核记录</h2>
+</section>
+<section data-record-type="attachments"><h2>研究附件</h2>
+</section><!-- metadata-details:start -->
+<section id="metadata-details" data-record-type="metadata-details"><h2>结构化详情附件</h2><ul><li><a href="assets/source-records.json">来源与导入记录</a></li><li><a href="assets/fixed-version.json">修复版本调研详情</a></li><li><a href="assets/evaluation-reference.json">Judge 证据与审核详情</a></li></ul></section>
+<!-- metadata-details:end -->
+<section data-record-type="evaluation-reference-extension"><h2>人工确认新增 Ground Truth</h2><p>新增：AC-THIRD-PARTY-RELOCK-01。用户明确确认F-9第三方代存重锁已有仓位为独立GT</p><p>仅追加用户明确确认的F-9第三方重锁授权GT；M-03原样保留，M-04旧收益会计问题不准入；源码与分类保持。</p></section>
+<section data-record-type="evaluation-reference-extension"><h2>人工确认新增 Ground Truth</h2><p>新增：AC-DAO-LP-REWARD-RESET-01。用户确认按本地独立根因补录 Spartan #98 的 DAO 代存奖励计时，保留原审重复项裁决。</p><p>0xRajeev 提交 #98，裁判标为 #235（M-03）的重复项。#235 涉及 claimAllForMember 与成员权重，本库按源码中的独立状态效果拆分。#97 的 relayer 用例因项目设计意图被判无效。不能据此认定 #98 被独立评为中危。 https://github.com/code-423n4/2021-07-spartan-findings/issues/235 、https://github.com/code-423n4/2021-07-spartan-findings/issues/97 实验 86 冻结报警 8b403dfb2c2518a852a4</p></section>
+</article></body></html>

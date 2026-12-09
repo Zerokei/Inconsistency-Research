@@ -1,0 +1,83 @@
+Let me analyze the contracts for access control issues.
+
+**MIMOAutoAction.sol - `setAutomation` function:**
+
+```solidity
+function setAutomation(uint256 vaultId, AutomatedVault calldata autoParams) external override {
+    address vaultOwner = a.vaultsData().vaultOwner(vaultId);
+    address mimoProxy = address(proxyRegistry.getCurrentProxy(msg.sender));
+
+    if (mimoProxy != vaultOwner && vaultOwner != msg.sender) {
+      revert CustomErrors.CALLER_NOT_VAULT_OWNER(mimoProxy, vaultOwner);
+    }
+    ...
+}
+```
+
+This check has a critical access control flaw. If `msg.sender` does not have a proxy registered, then `proxyRegistry.getCurrentProxy(msg.sender)` returns `address(0)`. For any vault that doesn't exist or has been deleted, `vaultOwner(vaultId)` may also return `address(0)`. Therefore, `mimoProxy == vaultOwner == address(0)`, and the check `mimoProxy != vaultOwner` becomes `false`, allowing anyone to set automation parameters for non-existent vaults.
+
+More importantly, even for existing vaults: an attacker without a proxy would have `mimoProxy = address(0)`. If somehow `vaultOwner` is `address(0)` (non-existent vault), the check passes. While this is less impactful for non-existent vaults, the broader problem is that the `_automatedVaults` mapping can be polluted by anyone for any vaultId where either the owner is unset or the attacker controls the proxy/owner.
+
+**MIMOProxyFactory.sol - `deployFor` function:**
+
+```solidity
+function deployFor(address owner) public override returns (IMIMOProxy proxy) {
+    proxy = IMIMOProxy(mimoProxyBase.clone());
+    proxy.initialize();
+    proxy.transferOwnership(owner);
+    _proxies[address(proxy)] = true;
+    emit DeployProxy(msg.sender, owner, address(proxy));
+}
+```
+
+Anyone can call `deployFor(victim)` to deploy a proxy on behalf of any victim. While the deployed proxy has the victim as owner, this doesn't grant the deployer any direct privileges. However, it could prevent a registry pattern where users expect "one proxy per owner". Looking at IMIMOProxyRegistry interface — `deployFor` requirements state: "The proxy must either not exist or its ownership must have been transferred by the owner." This restriction is in the Registry, not the Factory. So the Factory's `deployFor` is intentionally permissionless. Less concerning.
+
+**MIMOProxy.sol - `initialize` function:**
+
+```solidity
+function initialize() external initializer {
+    minGasReserve = 5_000;
+    owner = msg.sender;
+    emit TransferOwnership(address(0), msg.sender);
+}
+```
+
+The `initialize` function is protected by `initializer` modifier so it can only be called once. The factory calls it immediately after cloning, so it's safe in normal flow. However, on the implementation contract (mimoProxyBase), `initialize` is never called, so anyone can call it on the base contract and become its owner. Since proxies use `clone()` (delegatecall), this doesn't directly affect users, but the implementation contract itself becomes attacker-owned (low impact).
+
+## Output:
+
+1. **Function `setAutomation` in MIMOAutoAction.sol (lines ~835-855)** has access control issues. 
+
+   **Reason:** The access control check is:
+   ```solidity
+   address vaultOwner = a.vaultsData().vaultOwner(vaultId);
+   address mimoProxy = address(proxyRegistry.getCurrentProxy(msg.sender));
+   if (mimoProxy != vaultOwner && vaultOwner != msg.sender) {
+       revert CustomErrors.CALLER_NOT_VAULT_OWNER(mimoProxy, vaultOwner);
+   }
+   ```
+   
+   When `msg.sender` does not have a deployed proxy, `proxyRegistry.getCurrentProxy(msg.sender)` returns `address(0)`. For a non-existent or uninitialized `vaultId`, `vaultsData().vaultOwner(vaultId)` returns `address(0)`. In that case, `mimoProxy == vaultOwner == address(0)`, so the first condition `mimoProxy != vaultOwner` is false and the check passes. This allows any arbitrary address to call `setAutomation` for any non-existent `vaultId` and pollute `_automatedVaults` mapping with attacker-controlled parameters (e.g., setting up triggers for a `vaultId` that may exist later, or setting `toCollateral` to a malicious address that other components will read). The function should additionally verify `vaultOwner != address(0)` and that the caller actually controls the vault.
+
+   **PoC:**
+   ```solidity
+   // Attacker (with no proxy) calls:
+   AutomatedVault memory params = AutomatedVault({
+       isAutomated: true,
+       toCollateral: attackerControlledToken,
+       allowedVariation: type(uint256).max,
+       targetRatio: 1e18,
+       triggerRatio: type(uint256).max,
+       mcrBuffer: 1,
+       fixedFee: 0,
+       varFee: 0
+   });
+   mimoAutoAction.setAutomation(99999999, params); // vaultId not yet existing
+   // Passes because vaultOwner == address(0) == mimoProxy(attacker)
+   // When vault 99999999 is later created by victim, attacker-set automation parameters 
+   // are already in storage and will trigger malicious operations.
+   ```
+
+2. **Function `initialize` in MIMOProxy.sol (line ~786)** has a minor access control issue on the implementation contract.
+
+   **Reason:** The implementation contract `mimoProxyBase` is deployed without calling `initialize()`. Anyone can directly call `initialize()` on the base contract and become its owner. Although the base contract is intended to be used only via `clone()` (delegatecall pattern via EIP-1167 minimal proxies, where state is stored in the proxy not the implementation), best practice is to call `_disableInitializers()` in the constructor to lock the implementation. Currently, an attacker controlling the implementation contract poses limited risk (no funds in implementation), but if it ever has callable functions accessible via direct calls, that ownership could be abused.

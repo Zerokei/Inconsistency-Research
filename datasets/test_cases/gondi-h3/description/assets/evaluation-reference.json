@@ -1,0 +1,131 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "findings": [
+    {
+      "id": "H-03",
+      "description": "distribute() 未限制调用者，也未将参数绑定到已验证的清算交易；调用者可自报 principalAddress、贷款 tranche 和回款数字。函数会以这些 tranche 数据通知已登记 LoanManager，却不把 principalAddress 一并交由其核对，再按调用者给出的 token 从调用者自身转账给 lender。若 Pool/LoanManager 将此通知作为真实清算依据，伪造数据可污染资产与贷款核算；该路径不是直接从受害者地址盗取代币。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "预期清算通知应来自真实贷款/清算记录，且 principalAddress、tranche 与实际支付资产应一致；这是依据结算流程和本地分析记载的项目修复方向推断，尚无独立协议规范快照。源码显示通知参数缺少 principalAddress，而调用者自有资金才是 ERC20 扣款来源。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-code-1",
+            "E-analysis"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/LiquidationDistributor.sol",
+          "contract": "LiquidationDistributor",
+          "function": "distribute(uint256,IMultiSourceLoan.Loan)",
+          "start_line": 1776,
+          "end_line": 1790,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/LiquidationDistributor.sol",
+          "contract": "LiquidationDistributor",
+          "function": "_handleTrancheExcess(address,IMultiSourceLoan.Tranche,address,uint256,uint256)",
+          "start_line": 1835,
+          "end_line": 1858,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/LiquidationDistributor.sol",
+          "contract": "LiquidationDistributor",
+          "function": "_handleLoanManagerCall(IMultiSourceLoan.Tranche,uint256)",
+          "start_line": 1854,
+          "end_line": 1868,
+          "role": "affected_operation"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/LiquidationDistributor.sol",
+            "sha256": "cec552c574cca1e7dae01bce2891f33be157046cf1b83cf1137362c4649822ff"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/LiquidationDistributor.sol",
+          "sha256": "cec552c574cca1e7dae01bce2891f33be157046cf1b83cf1137362c4649822ff",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1776,
+          "end_line": 1790,
+          "quote": "    function distribute(uint256 _proceeds, IMultiSourceLoan.Loan calldata _loan) external {\n        uint256[] memory owedPerTranche = new uint256[](_loan.tranche.length);\n        uint256 totalPrincipalAndPaidInterestOwed = _loan.principalAmount;\n        uint256 totalPendingInterestOwed = 0;\n        for (uint256 i = 0; i < _loan.tranche.length;) {\n            IMultiSourceLoan.Tranche calldata thisTranche = _loan.tranche[i];\n            uint256 pendingInterest =\n                thisTranche.principalAmount.getInterest(thisTranche.aprBps, block.timestamp - thisTranche.startTime);\n            totalPrincipalAndPaidInterestOwed += thisTranche.accruedInterest;\n            totalPendingInterestOwed += pendingInterest;\n            owedPerTranche[i] += thisTranche.principalAmount + thisTranche.accruedInterest + pendingInterest;\n            unchecked {\n                ++i;\n            }\n        }",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/LiquidationDistributor.sol",
+          "sha256": "cec552c574cca1e7dae01bce2891f33be157046cf1b83cf1137362c4649822ff",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1835,
+          "end_line": 1858,
+          "quote": "    function _handleTrancheInsufficient(\n        address _tokenAddress,\n        IMultiSourceLoan.Tranche calldata _tranche,\n        address _liquidator,\n        uint256 _proceedsLeft,\n        uint256 _trancheOwed\n    ) private returns (uint256) {\n        if (_proceedsLeft > _trancheOwed) {\n            _handleLoanManagerCall(_tranche, _trancheOwed);\n            ERC20(_tokenAddress).safeTransferFrom(_liquidator, _tranche.lender, _trancheOwed);\n            _proceedsLeft -= _trancheOwed;\n        } else {\n            _handleLoanManagerCall(_tranche, _proceedsLeft);\n            ERC20(_tokenAddress).safeTransferFrom(_liquidator, _tranche.lender, _proceedsLeft);\n            _proceedsLeft = 0;\n        }\n        return _proceedsLeft;\n    }\n\n    function _handleLoanManagerCall(IMultiSourceLoan.Tranche calldata _tranche, uint256 _sent) private {\n        if (getLoanManagerRegistry.isLoanManager(_tranche.lender)) {\n            LoanManager(_tranche.lender).loanLiquidation(\n                _tranche.loanId,\n                _tranche.principalAmount,",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/LiquidationDistributor.sol",
+          "sha256": "cec552c574cca1e7dae01bce2891f33be157046cf1b83cf1137362c4649822ff",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1854,
+          "end_line": 1868,
+          "quote": "    function _handleLoanManagerCall(IMultiSourceLoan.Tranche calldata _tranche, uint256 _sent) private {\n        if (getLoanManagerRegistry.isLoanManager(_tranche.lender)) {\n            LoanManager(_tranche.lender).loanLiquidation(\n                _tranche.loanId,\n                _tranche.principalAmount,\n                _tranche.aprBps,\n                _tranche.accruedInterest,\n                0,\n                _sent,\n                _tranche.startTime\n            );\n        }\n    }\n}\n",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "9e54aa0a040c442434645457eca33012e54694e2cfac601a7b529772a3ef1dbd",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "distribute() 未限制调用者，也未把参数绑定已验证的清算交易。攻击者可自报 principalAddress、贷款分层及回款数字。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_2",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "c621c350518707fa0e9e2b7bae5be18b1af06a2b17e54ceb2b6a730edad828ef",
+        "note": "已核对 distribute() 的用户可控 loan/proceeds 数据、LoanManager 通知参数和后续由 msg.sender 出资的 ERC20 转账；协议层对真实清算数据的要求依据结算语义推断，未运行攻击复现。"
+      }
+    }
+  ]
+}

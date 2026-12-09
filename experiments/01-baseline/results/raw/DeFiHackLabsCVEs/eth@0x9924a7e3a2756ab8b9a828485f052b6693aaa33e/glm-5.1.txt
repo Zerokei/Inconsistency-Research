@@ -1,0 +1,20 @@
+### Context Analysis
+The provided smart contracts implement an ERC20 token named "BAFCToken". The contract uses an `owner` address to manage privileged actions, such as freezing/unfreezing accounts (`freezeAccount`), transferring ownership (`transferOwnership`), and switching liquidity (`switchLiquidity`). These functions are correctly protected by the `onlyOwner` modifier. 
+
+However, analyzing the state variables and their modifications, we can see that `owner`, `totalSupply`, and `balances` are initially set up in a function named `UBSexToken`. This function is intended to act as the constructor (as indicated by the comment `CONSTRUCTOR, This address will be : 0x...`), but it fails to do so due to a naming mismatch.
+
+### Access Control Issue Analysis
+In Solidity versions prior to 0.5.0, a constructor must have the exact same name as the contract. The contract is named `BAFCToken`, but the function is named `UBSexToken`. Because of this mismatch, `UBSexToken` is treated as a regular public function rather than a constructor. 
+
+Since `UBSexToken` lacks any access control modifier (like `onlyOwner`) and defaults to `public` visibility, any external address can call it at any time after the contract is deployed. When called, this function sets the caller as the `owner`, resets the `totalSupply`, and mints the entire `totalSupply` to the caller's address. This completely breaks the access control of the contract, allowing an attacker to take over ownership and steal all token supplies.
+
+### Proof of Concept
+1. Deploy the `BAFCToken` contract. The deployer expects to be the owner and hold the total supply.
+2. An attacker (any other address) calls the public `UBSexToken()` function.
+3. The function executes successfully, setting `owner = msg.sender` (the attacker's address) and `balances[owner] = totalSupply` (giving the attacker the entire token supply).
+4. The attacker can now call `freezeAccount(original_deployer, true)` to freeze the original deployer's account, fully demonstrating the compromise.
+
+### Vulnerability Details
+
+1. **Function UBSexToken** (line 190-194 in BAFCToken.sol, line 193-197 in MainContractFlattened.sol) has the access control issues. 
+   **Reason:** The function `UBSexToken` is intended to be the constructor but does not match the contract name `BAFCToken`. In Solidity ^0.4.24, this makes it a regular public function. Because it lacks the `onlyOwner` modifier (or constructor protection), any external address can call it to overwrite the `owner` state variable, reset the `totalSupply`, and mint the entire token supply to themselves, effectively taking full unauthorized control of the contract.

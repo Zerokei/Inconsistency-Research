@@ -1,0 +1,316 @@
+{
+  "schema_version": 1,
+  "revision": 4,
+  "findings": [
+    {
+      "id": "V-1",
+      "description": "Multichain 官方复盘指出，部分底层代币没有实现 permit，但其 fallback 正常返回。Router 将这次调用成功视为可以继续扣款，随后 transferFrom 可使用付款人先前授予 Router 的额度。登记入口接受外部提供的桥接 token，并信任其自报的 underlying()；风险成立需要底层资产余额及既有额度充足。官方也将 anySwapOutExactTokensForTokensUnderlyingWithPermit 和 anySwapOutExactTokensForNativeUnderlyingWithPermit 列为这一机制的受影响入口。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "已核对入口调用顺序和真实 WETH allowance 依赖；未重新运行 PoC，不能把 permit 回退解释成签名已验证。",
+          "affects": "impact",
+          "evidence_ids": [
+            "E-code-1",
+            "E-analysis"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "localization",
+          "statement": "官方复盘确认的是底层代币未实际执行 permit 验签的情形。anySwapOutExactTokensForNativeUnderlyingWithPermit 另有经本库人工确认的 AC-PERMIT-ORDER-01：标准 permit 真实有效时，其签名仍未绑定源链业务指令中的收款人。后者的历史利用、目标链改付及损失均未核实。",
+          "evidence_ids": [
+            "E-official"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "exploitability",
+          "statement": "官方复盘将 Tokens 入口列为受影响函数。其源码呈现 V-1 的相同授权路径；本次未核实历史攻击交易是否实际使用该入口。",
+          "evidence_ids": [
+            "E-tokens-entry",
+            "E-official-entries"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "AnyswapV4Router",
+          "function": "anySwapOutUnderlyingWithPermit(address,address,address,uint256,uint256,uint8,bytes32,bytes32,uint256)",
+          "start_line": 264,
+          "end_line": 280,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "AnyswapV4Router",
+          "function": "anySwapOutUnderlying(address,address,uint256,uint256)",
+          "start_line": 258,
+          "end_line": 262,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "AnyswapV4Router",
+          "function": "anySwapOutExactTokensForTokensUnderlyingWithPermit(address,uint256,uint256,address[],address,uint256,uint8,bytes32,bytes32,uint256)",
+          "start_line": 389,
+          "end_line": 416,
+          "role": "entry_point"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "483c86b36f0336bc855068fbab5c9c4d97c644d4f1d0168072e210190e32ddbd"
+          }
+        ],
+        "deployment": {
+          "chain": "Ethereum",
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "483c86b36f0336bc855068fbab5c9c4d97c644d4f1d0168072e210190e32ddbd",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 264,
+          "end_line": 280,
+          "quote": "    function anySwapOutUnderlyingWithPermit(\n        address from,\n        address token,\n        address to,\n        uint amount,\n        uint deadline,\n        uint8 v,\n        bytes32 r,\n        bytes32 s,\n        uint toChainID\n    ) external {\n        address _underlying = AnyswapV1ERC20(token).underlying();\n        IERC20(_underlying).permit(from, address(this), amount, deadline, v, r, s);\n        TransferHelper.safeTransferFrom(_underlying, from, token, amount);\n        AnyswapV1ERC20(token).depositVault(amount, from);\n        _anySwapOut(from, token, to, amount, toChainID);\n    }",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "483c86b36f0336bc855068fbab5c9c4d97c644d4f1d0168072e210190e32ddbd",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 258,
+          "end_line": 262,
+          "quote": "    function anySwapOutUnderlying(address token, address to, uint amount, uint toChainID) external {\n        TransferHelper.safeTransferFrom(AnyswapV1ERC20(token).underlying(), msg.sender, token, amount);\n        AnyswapV1ERC20(token).depositVault(amount, msg.sender);\n        _anySwapOut(msg.sender, token, to, amount, toChainID);\n    }",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "483c86b36f0336bc855068fbab5c9c4d97c644d4f1d0168072e210190e32ddbd",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 264,
+          "end_line": 280,
+          "quote": "    function anySwapOutUnderlyingWithPermit(\n        address from,\n        address token,\n        address to,\n        uint amount,\n        uint deadline,\n        uint8 v,\n        bytes32 r,\n        bytes32 s,\n        uint toChainID\n    ) external {\n        address _underlying = AnyswapV1ERC20(token).underlying();\n        IERC20(_underlying).permit(from, address(this), amount, deadline, v, r, s);\n        TransferHelper.safeTransferFrom(_underlying, from, token, amount);\n        AnyswapV1ERC20(token).depositVault(amount, from);\n        _anySwapOut(from, token, to, amount, toChainID);\n    }",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "b7fc655f498ff824789d4fc78693bbffef7c9a96990bbd9e2742d04fd0fcf83f",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "anySwapOutUnderlyingWithPermit() 接受用户指定的 token，直接查询 underlying()，随后把 token 作为底层资产接收方，再调用其 depositVault() 和 burn()。代码没有认证它是否是协议认可的桥接资产合约，也没有验证桥接 token 与 underlying 的可信对应关系。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-official",
+          "kind": "maintainer_confirmation",
+          "path": "description/assets/evaluation-reference/r3/multichain-post-mortem-excerpts.txt",
+          "sha256": "71006d63e05431a9cd5a23e12f4d051ba5461db05c3e9b2f1fe8f65b28868a63",
+          "capture_scope": "excerpt",
+          "origin_url": "https://medium.com/multichainorg/multichain-contract-vulnerability-post-mortem-d37bfab237c8",
+          "start_line": 3,
+          "end_line": 4,
+          "quote": "anySwapOutExactTokensForNativeUnderlyingWithPermit\nFor some underlying token contracts, they don’t implement a permit method, while containing a fallback (non-reverting) function.",
+          "supports": [
+            "root_cause",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-tokens-entry",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "483c86b36f0336bc855068fbab5c9c4d97c644d4f1d0168072e210190e32ddbd",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 401,
+          "end_line": 405,
+          "quote": "        address _underlying = AnyswapV1ERC20(path[0]).underlying();\n        IERC20(_underlying).permit(from, address(this), amountIn, deadline, v, r, s);\n        TransferHelper.safeTransferFrom(_underlying, from, path[0], amountIn);\n        AnyswapV1ERC20(path[0]).depositVault(amountIn, from);\n        AnyswapV1ERC20(path[0]).burn(from, amountIn);",
+          "supports": [
+            "path",
+            "root_cause"
+          ]
+        },
+        {
+          "id": "E-official-entries",
+          "kind": "maintainer_confirmation",
+          "path": "description/assets/evaluation-reference/r4/router-affected-entries.txt",
+          "sha256": "7eac99d2e7c3318a8cfcff7260d97d83a997d1c98ec8066f33e24124ba4c1137",
+          "capture_scope": "excerpt",
+          "origin_url": "https://medium.com/multichainorg/multichain-contract-vulnerability-post-mortem-d37bfab237c8",
+          "start_line": 4,
+          "end_line": 6,
+          "quote": "anySwapOutUnderlyingWithPermit\nanySwapOutExactTokensForTokensUnderlyingWithPermit\nanySwapOutExactTokensForNativeUnderlyingWithPermit",
+          "supports": [
+            "path"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex",
+        "reviewed_at": "2026-11-21T03:41:35.027323+00:00",
+        "reviewed_content_sha256": "3cb9430514eacfb691a1ede191b6a419c8dfa164e026199e62fd027f9a57e95d",
+        "note": "按用户决定核对官方列举的 Router 函数与 Tokens 入口源码，将其归入 V-1 的影响范围。"
+      }
+    },
+    {
+      "id": "AC-PERMIT-ORDER-01",
+      "description": "源链 anySwapOutExactTokensForNativeUnderlyingWithPermit 将代扣许可用于本次跨链请求，却未把付款人同意的业务参数与该许可绑定。对使用标准 ERC-2612 的底层代币，若有效许可在原请求确认前已可见、尚未使用且竞争调用先成功，提交者可决定事件中的收款人等参数，源链按该请求扣款、存入、销毁并消耗 nonce。原请求再次提交同一许可将失败。目标链实际收款人与经济损失取决于中继核验及结算，尚未确认。",
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "483c86b36f0336bc855068fbab5c9c4d97c644d4f1d0168072e210190e32ddbd"
+          }
+        ],
+        "deployment": {
+          "chain": "Ethereum",
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "AnyswapV4Router",
+          "function": "anySwapOutExactTokensForNativeUnderlyingWithPermit",
+          "start_line": 483,
+          "end_line": 510,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "AnyswapV4Router",
+          "function": "anySwapOutExactTokensForNativeUnderlying",
+          "start_line": 468,
+          "end_line": 480,
+          "role": "context"
+        }
+      ],
+      "evidence": [
+        {
+          "id": "E-request",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "483c86b36f0336bc855068fbab5c9c4d97c644d4f1d0168072e210190e32ddbd",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 483,
+          "end_line": 508,
+          "quote": "    function anySwapOutExactTokensForNativeUnderlyingWithPermit(\n        address from,\n        uint amountIn,\n        uint amountOutMin,\n        address[] calldata path,\n        address to,\n        uint deadline,\n        uint8 v,\n        bytes32 r,\n        bytes32 s,\n        uint toChainID\n    ) external virtual ensure(deadline) {\n        address _underlying = AnyswapV1ERC20(path[0]).underlying();\n        IERC20(_underlying).permit(from, address(this), amountIn, deadline, v, r, s);\n        TransferHelper.safeTransferFrom(_underlying, from, path[0], amountIn);\n        AnyswapV1ERC20(path[0]).depositVault(amountIn, from);\n        AnyswapV1ERC20(path[0]).burn(from, amountIn);\n        {\n        address[] memory _path = path;\n        address _from = from;\n        address _to = to;\n        uint _amountIn = amountIn;\n        uint _amountOutMin = amountOutMin;\n        uint _cID = cID();\n        uint _toChainID = toChainID;\n        emit LogAnySwapTradeTokensForNative(_path, _from, _to, _amountIn, _amountOutMin, _cID, _toChainID);",
+          "supports": [
+            "root_cause",
+            "path",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-direct",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "483c86b36f0336bc855068fbab5c9c4d97c644d4f1d0168072e210190e32ddbd",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 475,
+          "end_line": 479,
+          "quote": "    ) external virtual ensure(deadline) {\n        TransferHelper.safeTransferFrom(AnyswapV1ERC20(path[0]).underlying(), msg.sender, path[0], amountIn);\n        AnyswapV1ERC20(path[0]).depositVault(amountIn, msg.sender);\n        AnyswapV1ERC20(path[0]).burn(msg.sender, amountIn);\n        emit LogAnySwapTradeTokensForNative(path, msg.sender, to, amountIn, amountOutMin, cID(), toChainID);",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-permit",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "483c86b36f0336bc855068fbab5c9c4d97c644d4f1d0168072e210190e32ddbd",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 175,
+          "end_line": 175,
+          "quote": "    function permit(address target, address spender, uint256 value, uint256 deadline, uint8 v, bytes32 r, bytes32 s) external;",
+          "supports": [
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-settle",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "483c86b36f0336bc855068fbab5c9c4d97c644d4f1d0168072e210190e32ddbd",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 533,
+          "end_line": 548,
+          "quote": "    function anySwapInExactTokensForNative(\n        bytes32 txs,\n        uint amountIn,\n        uint amountOutMin,\n        address[] calldata path,\n        address to,\n        uint deadline,\n        uint fromChainID\n    ) external onlyMPC virtual ensure(deadline) returns (uint[] memory amounts) {\n        require(path[path.length - 1] == wNATIVE, 'AnyswapV3Router: INVALID_PATH');\n        amounts = SushiswapV2Library.getAmountsOut(factory, amountIn, path);\n        require(amounts[amounts.length - 1] >= amountOutMin, 'AnyswapV3Router: INSUFFICIENT_OUTPUT_AMOUNT');\n        _anySwapIn(txs, path[0],  SushiswapV2Library.pairFor(factory, path[0], path[1]), amounts[0], fromChainID);\n        _swap(amounts, path, address(this));\n        IwNATIVE(wNATIVE).withdraw(amounts[amounts.length - 1]);\n        TransferHelper.safeTransferNative(to, amounts[amounts.length - 1]);",
+          "supports": [
+            "impact"
+          ]
+        }
+      ],
+      "qualifications": [
+        {
+          "kind": "inference",
+          "affects": "exploitability",
+          "statement": "要求签名可被另一提交者获得、有效且未超期，底层代币实施标准 nonce 规则，竞争请求的源链操作整体成功。许可可由他人代交是标准允许的行为；授权缺口在于同一许可可以用于具有不同业务参数的源链请求。",
+          "evidence_ids": [
+            "E-request",
+            "E-permit",
+            "E-direct"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "impact",
+          "statement": "源码证明源链可记录未由付款人业务签名绑定的收款人。历史部署中继如何选择或核验目标链收款人、是否发生抢先执行及损失均未核实。",
+          "evidence_ids": [
+            "E-request",
+            "E-settle"
+          ]
+        }
+      ],
+      "review": {
+        "status": "human_reviewed",
+        "review_type": "human",
+        "reviewer": "user",
+        "reviewed_at": "2026-11-20T13:28:00.835738+00:00",
+        "reviewed_content_sha256": "9e7ae722af07c6cf4e6555df882c3b9beff5ec0f2b78561cae504b85aae7c78b",
+        "note": "那是不是可以写入 GT 了，我认同这个问题。"
+      }
+    }
+  ]
+}

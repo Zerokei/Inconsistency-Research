@@ -1,0 +1,133 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "findings": [
+    {
+      "id": "V-1",
+      "description": "代理构造期间已经执行初始化并设置 admin，但 RewardVault.initialize() 可在部署完成后再次由任意调用者运行，只要求期限为正，就覆盖代理存储中的 admin、distributor 等配置。调用者随后可以通过原本正常的 onlyAdmin 检查修改实现地址；风险依赖代理实际委托到该实现且状态已初始化。公开攻击回执和历史实现对应关系由现有分析记录，未在本轮重放。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "管理员配置应仅在代理初始化时设置一次并由授权主体控制，是由构造期间初始化和 later onlyAdmin 权限用途推断；恶意实现/资金影响需要实际升级与代理存储状态。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-code-1",
+            "E-code-2",
+            "E-code-3"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "RewardVaultDelegator",
+          "function": "constructor(...)",
+          "start_line": 148,
+          "end_line": 174,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "RewardVault",
+          "function": "initialize(address,address,uint64)",
+          "start_line": 52,
+          "end_line": 59,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "Adminable",
+          "function": "onlyAdmin()",
+          "start_line": 22,
+          "end_line": 25,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/RewardVault.sol",
+            "sha256": "160be1833ebe1260678321cd4a3a34ebf6ad7fc0ffed8860932541902e159674"
+          },
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "85a426464a4619046465fb86b57725c0ecacb0db9b466a3e747619b8071d5768"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "85a426464a4619046465fb86b57725c0ecacb0db9b466a3e747619b8071d5768",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 148,
+          "end_line": 174,
+          "quote": "    constructor(\n        address payable _admin,\n        address _distributor,\n        uint64 _defaultExpireDuration,\n        address implementation_){\n        admin = payable(msg.sender);\n        // Creator of the contract is admin during initialization\n        // First delegate gets to initialize the delegator (i.e. storage contract)\n        delegateTo(implementation_, abi.encodeWithSignature(\"initialize(address,address,uint64)\",\n            _admin,\n            _distributor,\n            _defaultExpireDuration\n            ));\n        implementation = implementation_;\n        // Set the proper admin now that initialization is done\n        admin = _admin;\n    }\n\n    /**\n     * Called by the admin to update the implementation of the delegator\n     * @param implementation_ The address of the new implementation for delegation\n     */\n    function setImplementation(address implementation_) public override onlyAdmin {\n        address oldImplementation = implementation;\n        implementation = implementation_;\n        emit NewImplementation(oldImplementation, implementation);\n    }",
+          "supports": [
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "85a426464a4619046465fb86b57725c0ecacb0db9b466a3e747619b8071d5768",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 52,
+          "end_line": 59,
+          "quote": "}\n\nabstract contract DelegatorInterface {\n    /**\n     * Implementation address for this contract\n     */\n    address public implementation;\n",
+          "supports": [
+            "root_cause"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "85a426464a4619046465fb86b57725c0ecacb0db9b466a3e747619b8071d5768",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 22,
+          "end_line": 25,
+          "quote": "    modifier onlyAdmin() {\n        require(msg.sender == admin, \"caller must be admin\");\n        _;\n    }",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "a10d55b6a04e564660e7eb694c184a5415ab82b29fe3c43e8e2c502e373fbdd1",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "代理构造器已经委托调用过 initialize()，并在构造结束前设置正式管理员。攻击者在部署后经代理再次调用同一初始化函数，传入自己的地址和正数期限；fallback 将调用 delegatecall 给原实现，因此赋值修改的是代理自身的管理员和配置，而非仅修改实现本体。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_1",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "c912c9470a6ac78f6d17e0c5125c72c0d2db19d0a7e7292bf98947e580696803",
+        "note": "本目录为含 implementation 与代理的本地展平源码；核对构造初始化和代理 delegatecall 语义。地址、攻击回执细节按 analysis 摘录保留，未独立重放。"
+      }
+    }
+  ]
+}

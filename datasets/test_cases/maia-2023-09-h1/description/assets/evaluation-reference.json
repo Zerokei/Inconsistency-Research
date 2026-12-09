@@ -1,0 +1,137 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "findings": [
+    {
+      "id": "H-01",
+      "description": "`VirtualAccount.call()` 对整批外部调用使用 `requiresApprovedCaller`，该修饰器只允许账户用户或被批准的 router；同样能以账户身份调用任意目标的 `payableCall()` 却没有这一限制。任意第三方可在 `payableCall()` 的参数中指定代币/NFT 合约调用数据及接收地址，使资产合约看到 VirtualAccount 为调用者并将账户资产转出。函数末尾对 `msg.value` 与各子调用原生币金额求和的检查不能约束零 value 的 ERC20/NFT 调用。影响以账户持有相应资产、目标调用成功为前提；现有代码未证明具体被盗事件。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "账户调用和资产处置应限于用户或获批 router；源码中 call() 与提款路径实施该身份规则，payableCall() 具备同等账户代理能力但未实施。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "statement": "攻击者能否转出某类代币仍取决于账户余额、代币接口行为和目标调用成功；本参考不主张链上已发生攻击。",
+          "affects": "impact",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/VirtualAccount.sol",
+          "contract": "VirtualAccount",
+          "function": "payableCall(PayableCall[])",
+          "start_line": 1811,
+          "end_line": 1838,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/VirtualAccount.sol",
+          "contract": "VirtualAccount",
+          "function": "call(Call[])",
+          "start_line": 1792,
+          "end_line": 1808,
+          "role": "context"
+        },
+        {
+          "path": "buggy/VirtualAccount.sol",
+          "contract": "VirtualAccount",
+          "function": "requiresApprovedCaller()",
+          "start_line": 1885,
+          "end_line": 1893,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/VirtualAccount.sol",
+            "sha256": "38d4305c8be5f34170282272501cb3d1d3179d507e829faaf3d09cbc2bf444d8"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/VirtualAccount.sol",
+          "sha256": "38d4305c8be5f34170282272501cb3d1d3179d507e829faaf3d09cbc2bf444d8",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1811,
+          "end_line": 1838,
+          "quote": "    function payableCall(PayableCall[] calldata calls) public payable returns (bytes[] memory returnData) {\n        uint256 valAccumulator;\n        uint256 length = calls.length;\n        returnData = new bytes[](length);\n        PayableCall calldata _call;\n        for (uint256 i = 0; i < length;) {\n            _call = calls[i];\n            uint256 val = _call.value;\n            // Humanity will be a Type V Kardashev Civilization before this overflows - andreas\n            // ~ 10^25 Wei in existence << ~ 10^76 size uint fits in a uint256\n            unchecked {\n                valAccumulator += val;\n            }\n\n            bool success;\n\n            if (isContract(_call.target)) (success, returnData[i]) = _call.target.call{value: val}(_call.callData);\n\n            if (!success) revert CallFailed();\n\n            unchecked {\n                ++i;\n            }\n        }\n\n        // Finally, make sure the msg.value = SUM(call[0...i].value)\n        if (msg.value != valAccumulator) revert CallFailed();\n    }",
+          "supports": [
+            "root_cause",
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/VirtualAccount.sol",
+          "sha256": "38d4305c8be5f34170282272501cb3d1d3179d507e829faaf3d09cbc2bf444d8",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1792,
+          "end_line": 1808,
+          "quote": "    function call(Call[] calldata calls) external override requiresApprovedCaller returns (bytes[] memory returnData) {\n        uint256 length = calls.length;\n        returnData = new bytes[](length);\n\n        for (uint256 i = 0; i < length;) {\n            bool success;\n            Call calldata _call = calls[i];\n\n            if (isContract(_call.target)) (success, returnData[i]) = _call.target.call(_call.callData);\n\n            if (!success) revert CallFailed();\n\n            unchecked {\n                ++i;\n            }\n        }\n    }",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/VirtualAccount.sol",
+          "sha256": "38d4305c8be5f34170282272501cb3d1d3179d507e829faaf3d09cbc2bf444d8",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1885,
+          "end_line": 1893,
+          "quote": "    /// @notice Modifier that verifies msg sender is the approved to use the virtual account. Either the owner or an approved router.\n    modifier requiresApprovedCaller() {\n        if (!IRootPort(localPortAddress).isRouterApproved(this, msg.sender)) {\n            if (msg.sender != userAddress) {\n                revert UnauthorizedCaller();\n            }\n        }\n        _;\n    }",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "52f5bd37b47c4b6cf5855ef820756b98bc65f878e6f26d57ab720fdb38e3a206",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "VirtualAccount.call() 在函数声明中使用 requiresApprovedCaller；该修饰器先核对调用者是否为本账户获批准的 router，若不是，则要求 msg.sender == userAddress，否则以 UnauthorizedCaller 回滚。普通批量调用因而只允许账户主人或获批准的 router 发起。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_3",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "ff56e468d35f1a9b4d71c7efaa0d09bb45be7bd4fe8278a046359c47ab908713",
+        "note": "已核对 payableCall 的外部调用循环和缺失 modifier、call() 的 requiresApprovedCaller 及其主体判定。区别了原生币价值求和与 ERC20/NFT 零 value 调用；实际链上资产及事件未知。"
+      }
+    }
+  ]
+}

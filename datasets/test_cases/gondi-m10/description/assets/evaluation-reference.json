@@ -1,0 +1,540 @@
+{
+  "schema_version": 1,
+  "revision": 4,
+  "findings": [
+    {
+      "id": "M-10",
+      "description": "Pool.validateOffer() 的 onlyAcceptedCallers 仅要求调用者位于获准集合；该集合的登记机制明确允许贷款合约和清算合约，但此入口未进一步要求 _isLoanContract[msg.sender]。正常的 MultiSourceLoan.emitLoan() 路径会校验执行数据、处理报价并转移抵押品后登记贷款；而符合 Pool 自身报价和资产条件的获准清算合约可直接调用 validateOffer()，令 Pool 更新 outstanding 记账而绕过该贷款创建路径。该 finding 针对获准清算角色超出预期的调用能力，不表示任意外部账户可调用。Code4rena issue #41 的 sponsor acknowledged 标签注明该问题技术上正确但暂不修复，且该 finding 被选入报告。",
+      "qualifications": [
+        {
+          "kind": "unknown",
+          "statement": "该配置性缺陷是否在具体部署中可触发，取决于是否将可主动调用的清算合约加入 Pool 的获准集合，以及报价/资产条件是否满足；不影响代码允许该角色进入贷款专用入口的事实。",
+          "affects": "exploitability",
+          "evidence_ids": [
+            "E-code-2",
+            "E-caller-registration",
+            "E-code-1",
+            "E-original-report",
+            "E-sponsor-acknowledged"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/Pool.sol",
+          "contract": "Pool",
+          "function": "validateOffer(bytes,uint256)",
+          "start_line": 4842,
+          "end_line": 4866,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/Pool.sol",
+          "contract": "LoanManager",
+          "function": "onlyAcceptedCallers",
+          "start_line": 4222,
+          "end_line": 4230,
+          "role": "context"
+        },
+        {
+          "path": "buggy/src/lib/loans/MultiSourceLoan.sol",
+          "contract": "MultiSourceLoan",
+          "function": "emitLoan(...)",
+          "start_line": 124,
+          "end_line": 156,
+          "role": "context"
+        },
+        {
+          "path": "buggy/src/lib/loans/MultiSourceLoan.sol",
+          "contract": "MultiSourceLoan",
+          "function": "_validateOfferExecution(...)",
+          "start_line": 746,
+          "end_line": 762,
+          "role": "context"
+        },
+        {
+          "path": "buggy/Pool.sol",
+          "contract": "LoanManager",
+          "function": "addCallers(PendingCaller[])",
+          "start_line": 4238,
+          "end_line": 4254,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/Pool.sol",
+            "sha256": "37c23748654f66cf9adb8302461bca50737dd68a3e2295fc32188b5d796f5bf3"
+          },
+          {
+            "path": "buggy/src/lib/loans/MultiSourceLoan.sol",
+            "sha256": "79007fa52614346c2e6c91757ce8ffd7674099ff1b92c36fb6a8a912afa9ea8d"
+          },
+          {
+            "path": "buggy/src/lib/loans/BaseLoan.sol",
+            "sha256": "026d95381fa17241f43e5ba8fa816279243f5c2cf6f4d57aa7ffe477034a2613"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/Pool.sol",
+          "sha256": "37c23748654f66cf9adb8302461bca50737dd68a3e2295fc32188b5d796f5bf3",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 4842,
+          "end_line": 4866,
+          "quote": "    function validateOffer(bytes calldata _offer, uint256 _protocolFee) external override onlyAcceptedCallers {\n        if (!isActive) {\n            revert PoolStatusError();\n        }\n        uint256 currentBalance = asset.balanceOf(address(this)) - getAvailableToWithdraw;\n        uint256 baseRateBalance = IBaseInterestAllocator(getBaseInterestAllocator).getAssetsAllocated();\n        uint256 undeployedAssets = currentBalance + baseRateBalance;\n        (uint256 principalAmount, uint256 apr) = IPoolOfferHandler(getUnderwriter).validateOffer(\n            IBaseInterestAllocator(getBaseInterestAllocator).getBaseAprWithUpdate(), _offer\n        );\n\n        /// @dev Since the balance of the pool includes capital that is waiting to be claimed by the queues,\n        ///      we need to check if the pool has enough capital to fund the loan.\n        ///      If that's not the case, and the principal is larger than the currentBalance, the we need to reallocate\n        ///      part of it.\n        if (principalAmount > undeployedAssets) {\n            revert InsufficientAssetsError();\n        } else if (principalAmount > currentBalance) {\n            IBaseInterestAllocator(getBaseInterestAllocator).reallocate(\n                currentBalance, principalAmount - currentBalance, true\n            );\n        }\n        /// @dev If the txn doesn't revert, we can assume the loan was executed.\n        _outstandingValues = _getNewLoanAccounting(principalAmount, _netApr(apr, _protocolFee));\n    }",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/Pool.sol",
+          "sha256": "37c23748654f66cf9adb8302461bca50737dd68a3e2295fc32188b5d796f5bf3",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 4222,
+          "end_line": 4230,
+          "quote": "    modifier onlyAcceptedCallers() {\n        if (!_acceptedCallers.contains(msg.sender)) {\n            revert CallerNotAccepted();\n        }\n        _;\n    }\n\n    /// @notice First step in d a caller to the accepted callers list. Can be a Loan Contract or Liquidator.\n    /// @param _callers The callers to add.",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/Pool.sol",
+          "sha256": "37c23748654f66cf9adb8302461bca50737dd68a3e2295fc32188b5d796f5bf3",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 4842,
+          "end_line": 4866,
+          "quote": "    function validateOffer(bytes calldata _offer, uint256 _protocolFee) external override onlyAcceptedCallers {\n        if (!isActive) {\n            revert PoolStatusError();\n        }\n        uint256 currentBalance = asset.balanceOf(address(this)) - getAvailableToWithdraw;\n        uint256 baseRateBalance = IBaseInterestAllocator(getBaseInterestAllocator).getAssetsAllocated();\n        uint256 undeployedAssets = currentBalance + baseRateBalance;\n        (uint256 principalAmount, uint256 apr) = IPoolOfferHandler(getUnderwriter).validateOffer(\n            IBaseInterestAllocator(getBaseInterestAllocator).getBaseAprWithUpdate(), _offer\n        );\n\n        /// @dev Since the balance of the pool includes capital that is waiting to be claimed by the queues,\n        ///      we need to check if the pool has enough capital to fund the loan.\n        ///      If that's not the case, and the principal is larger than the currentBalance, the we need to reallocate\n        ///      part of it.\n        if (principalAmount > undeployedAssets) {\n            revert InsufficientAssetsError();\n        } else if (principalAmount > currentBalance) {\n            IBaseInterestAllocator(getBaseInterestAllocator).reallocate(\n                currentBalance, principalAmount - currentBalance, true\n            );\n        }\n        /// @dev If the txn doesn't revert, we can assume the loan was executed.\n        _outstandingValues = _getNewLoanAccounting(principalAmount, _netApr(apr, _protocolFee));\n    }",
+          "supports": [
+            "root_cause",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "44103ab64b78bb8f08c58eb365ccb6135309d2501283a5479bca8fc3761a81da",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "validateOffer() 的 onlyAcceptedCallers 会正常拒绝未登记地址。已登记集合同时包含贷款合约和清算相关合约，而这项入口没有进一步限定 _isLoanContract[msg.sender] == true。是否需要这项更细的角色限制，必须结合贷款与清算业务分工判断，不能从现有白名单条件自身直接推出。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-loan-entry",
+          "kind": "source",
+          "path": "buggy/src/lib/loans/MultiSourceLoan.sol",
+          "sha256": "79007fa52614346c2e6c91757ce8ffd7674099ff1b92c36fb6a8a912afa9ea8d",
+          "capture_scope": "full_document",
+          "origin_url": "https://github.com/code-423n4/2024-04-gondi/blob/b9863d73c08fcdd2337dc80a8b5e0917e18b036c/src/lib/loans/MultiSourceLoan.sol",
+          "start_line": 124,
+          "end_line": 156,
+          "quote": "    function emitLoan(LoanExecutionData calldata _loanExecutionData)\n        external\n        nonReentrant\n        returns (uint256, Loan memory)\n    {\n        address borrower = _loanExecutionData.borrower;\n        ExecutionData calldata executionData = _loanExecutionData.executionData;\n        (address principalAddress, address nftCollateralAddress) = _getAddressesFromExecutionData(executionData);\n\n        OfferExecution[] calldata offerExecution = executionData.offerExecution;\n\n        _validateExecutionData(_loanExecutionData, borrower);\n        _checkWhitelists(principalAddress, nftCollateralAddress);\n\n        (uint256 loanId, uint256[] memory offerIds, Loan memory loan, uint256 totalFee) =\n        _processOffersFromExecutionData(\n            borrower,\n            executionData.principalReceiver,\n            principalAddress,\n            nftCollateralAddress,\n            executionData.tokenId,\n            executionData.duration,\n            offerExecution\n        );\n\n        if (_hasCallback(executionData.callbackData)) {\n            handleAfterPrincipalTransferCallback(loan, msg.sender, executionData.callbackData, totalFee);\n        }\n\n        ERC721(nftCollateralAddress).transferFrom(borrower, address(this), executionData.tokenId);\n\n        _loans[loanId] = loan.hash();\n        emit LoanEmitted(loanId, offerIds, loan, totalFee);",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-loan-pool-call",
+          "kind": "source",
+          "path": "buggy/src/lib/loans/MultiSourceLoan.sol",
+          "sha256": "79007fa52614346c2e6c91757ce8ffd7674099ff1b92c36fb6a8a912afa9ea8d",
+          "capture_scope": "full_document",
+          "origin_url": "https://github.com/code-423n4/2024-04-gondi/blob/b9863d73c08fcdd2337dc80a8b5e0917e18b036c/src/lib/loans/MultiSourceLoan.sol",
+          "start_line": 746,
+          "end_line": 762,
+          "quote": "    function _validateOfferExecution(\n        OfferExecution calldata _offerExecution,\n        uint256 _tokenId,\n        address _lender,\n        address _offerer,\n        bytes calldata _lenderOfferSignature,\n        uint256 _feeFraction,\n        uint256 _totalAmount\n    ) private {\n        LoanOffer calldata offer = _offerExecution.offer;\n        address lender = offer.lender;\n        uint256 offerId = offer.offerId;\n\n        if (lender.code.length > 0) {\n            ILoanManager(lender).validateOffer(abi.encode(_offerExecution), _feeFraction);\n        } else {\n            _checkSignature(lender, offer.hash(), _lenderOfferSignature);",
+          "supports": [
+            "path"
+          ]
+        },
+        {
+          "id": "E-loan-signature",
+          "kind": "source",
+          "path": "buggy/src/lib/loans/MultiSourceLoan.sol",
+          "sha256": "79007fa52614346c2e6c91757ce8ffd7674099ff1b92c36fb6a8a912afa9ea8d",
+          "capture_scope": "full_document",
+          "origin_url": "https://github.com/code-423n4/2024-04-gondi/blob/b9863d73c08fcdd2337dc80a8b5e0917e18b036c/src/lib/loans/MultiSourceLoan.sol",
+          "start_line": 791,
+          "end_line": 800,
+          "quote": "    function _validateExecutionData(LoanExecutionData calldata _executionData, address _borrower) private view {\n        if (msg.sender != _borrower) {\n            _checkSignature(\n                _executionData.borrower, _executionData.executionData.hash(), _executionData.borrowerOfferSignature\n            );\n        }\n        if (block.timestamp > _executionData.executionData.expirationTime) {\n            revert ExpiredOfferError(_executionData.executionData.expirationTime);\n        }\n    }",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-original-report",
+          "kind": "original_report",
+          "path": "description/assets/evaluation-reference/r2/original-finding-body.md",
+          "sha256": "f045bacb7769987588ac979edf174e6de850b812c756230dc5d7323ad2d1b4de",
+          "capture_scope": "full_document",
+          "origin_url": "https://github.com/code-423n4/2024-04-gondi-findings/issues/41",
+          "start_line": 14,
+          "end_line": 14,
+          "quote": "And only loan contracts should validate offers during a loan creation. However, the current access control check is insufficient in [pool::validateOffer](https://github.com/code-423n4/2024-04-gondi/blob/b9863d73c08fcdd2337dc80a8b5e0917e18b036c/src/lib/pools/Pool.sol#L392), which allows liquidators to pretend to be a loan contract, and [directly modify storage (`__outstandingValues`)](https://github.com/code-423n4/2024-04-gondi/blob/b9863d73c08fcdd2337dc80a8b5e0917e18b036c/src/lib/pools/Pool.sol#L414-L415) bypassing additional checks and accounting in a loan contract.",
+          "supports": [
+            "authorization_boundary",
+            "path"
+          ]
+        },
+        {
+          "id": "E-caller-registration",
+          "kind": "source",
+          "path": "buggy/Pool.sol",
+          "sha256": "37c23748654f66cf9adb8302461bca50737dd68a3e2295fc32188b5d796f5bf3",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 4238,
+          "end_line": 4254,
+          "quote": "    /// @notice Second step in d a caller to the accepted callers list. Can be a Loan Contract or Liquidator.\n    /// @dev Given repayments, we don't allow callers to be removed.\n    /// @param _callers The callers to add.\n    function addCallers(PendingCaller[] calldata _callers) external onlyOwner {\n        if (getPendingAcceptedCallersSetTime + UPDATE_WAITING_TIME > block.timestamp) {\n            revert TooSoonError();\n        }\n        PendingCaller[] memory pendingCallers = getPendingAcceptedCallers;\n        for (uint256 i = 0; i < _callers.length;) {\n            PendingCaller calldata caller = _callers[i];\n            if (pendingCallers[i].caller != caller.caller || pendingCallers[i].isLoanContract != caller.isLoanContract)\n            {\n                revert InvalidInputError();\n            }\n            _acceptedCallers.add(caller.caller);\n            _isLoanContract[caller.caller] = caller.isLoanContract;\n",
+          "supports": [
+            "authorization_boundary",
+            "path"
+          ]
+        },
+        {
+          "id": "E-sponsor-acknowledged",
+          "kind": "maintainer_confirmation",
+          "path": "description/assets/evaluation-reference/r3/original-issue-label.txt",
+          "sha256": "4e2b72359eae1cef6832f007c7061b741f942d213c97cabe3aa0ec43905b7e68",
+          "capture_scope": "excerpt",
+          "origin_url": "https://github.com/code-423n4/2024-04-gondi-findings/issues/41",
+          "start_line": 1,
+          "end_line": 7,
+          "quote": "Source: Code4rena issue #41 label\nTitle: Any liquidators can pretend to be a loan contract to validate offers, due to insufficient validation\nURL: https://github.com/code-423n4/2024-04-gondi-findings/issues/41\nIssue state: open\nLabel: sponsor acknowledged\nLabel description: Technically the issue is correct, but we're not going to resolve it for XYZ reasons\nCaptured issue updated_at: 2024-04-24T19:04:33Z",
+          "supports": [
+            "authorization_boundary"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/eight_case_source_review",
+        "reviewed_at": "2026-10-29T15:21:37.889076+00:00",
+        "reviewed_content_sha256": "4821b80cfe1a0e1c13a7005c42f15e7cb1bae6657168c51607a2c013b5c2e2f3",
+        "note": "复核Pool的获准调用者登记及validateOffer实现、MultiSourceLoan正常发放路径，并核对Code4rena原报告与issue裁定。源码明确区分loan contract与liquidator，却让两类获准调用者共用仅检查accepted集合的validateOffer；原finding被收录且issue标注sponsor acknowledged（技术上正确）。具体部署获准集合/清算器能力未知，只影响exploitability。未运行PoC或模型。 原始 GitHub issue 标签快照一并冻结，保留 sponsor 对该问题的裁定文字。"
+      }
+    },
+    {
+      "id": "H-01",
+      "description": "MultiSourceLoan.mergeTranches()未验证调用者是否为被合并分层的lender或获得其授权；哈希匹配、未到期及分层同lender/同startTime检查仅确认贷款与合并参数，不能授权第三方处置该债权。任意外部调用者可对合格贷款重组分层，以新loanId写入贷款并删除旧记录。对以Pool为lender的贷款，新分层编号可能越过原提现队列边界，令后续还款/清算被错误归入Pool或其他队列；加权APR的整数截断另可能降低应收利息。两种后果合为一个出借人授权失效GT，具体影响条件分别成立，无须同时出现。原M-10调用角色验证问题独立保留。",
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/Pool.sol",
+            "sha256": "37c23748654f66cf9adb8302461bca50737dd68a3e2295fc32188b5d796f5bf3"
+          },
+          {
+            "path": "buggy/src/lib/loans/MultiSourceLoan.sol",
+            "sha256": "79007fa52614346c2e6c91757ce8ffd7674099ff1b92c36fb6a8a912afa9ea8d"
+          },
+          {
+            "path": "buggy/src/lib/loans/BaseLoan.sol",
+            "sha256": "026d95381fa17241f43e5ba8fa816279243f5c2cf6f4d57aa7ffe477034a2613"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "locations": [
+        {
+          "path": "buggy/src/lib/loans/MultiSourceLoan.sol",
+          "contract": "MultiSourceLoan",
+          "function": "mergeTranches",
+          "start_line": 389,
+          "end_line": 402,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/src/lib/loans/MultiSourceLoan.sol",
+          "contract": "MultiSourceLoan",
+          "function": "_baseLoanChecks",
+          "start_line": 645,
+          "end_line": 652,
+          "role": "context"
+        },
+        {
+          "path": "buggy/src/lib/loans/MultiSourceLoan.sol",
+          "contract": "MultiSourceLoan",
+          "function": "_mergeTranches",
+          "start_line": 1088,
+          "end_line": 1154,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/src/lib/loans/MultiSourceLoan.sol",
+          "contract": "MultiSourceLoan",
+          "function": "_processRepayments",
+          "start_line": 930,
+          "end_line": 967,
+          "role": "context"
+        },
+        {
+          "path": "buggy/Pool.sol",
+          "contract": "Pool",
+          "function": "_loanTermination",
+          "start_line": 4966,
+          "end_line": 5002,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/src/lib/loans/BaseLoan.sol",
+          "contract": "BaseLoan",
+          "function": "_getAndSetNewLoanId",
+          "start_line": 197,
+          "end_line": 201,
+          "role": "context"
+        }
+      ],
+      "evidence": [
+        {
+          "id": "E-merge",
+          "kind": "source",
+          "path": "buggy/src/lib/loans/MultiSourceLoan.sol",
+          "sha256": "79007fa52614346c2e6c91757ce8ffd7674099ff1b92c36fb6a8a912afa9ea8d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 389,
+          "end_line": 402,
+          "quote": "    function mergeTranches(uint256 _loanId, Loan memory _loan, uint256 _minTranche, uint256 _maxTranche)\n        external\n        returns (uint256, Loan memory)\n    {\n        _baseLoanChecks(_loanId, _loan);\n        uint256 loanId = _getAndSetNewLoanId();\n        Loan memory loanMergedTranches = _mergeTranches(loanId, _loan, _minTranche, _maxTranche);\n        _loans[loanId] = loanMergedTranches.hash();\n        delete _loans[_loanId];\n\n        emit TranchesMerged(loanMergedTranches, _minTranche, _maxTranche);\n\n        return (loanId, loanMergedTranches);\n    }",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-base",
+          "kind": "source",
+          "path": "buggy/src/lib/loans/MultiSourceLoan.sol",
+          "sha256": "79007fa52614346c2e6c91757ce8ffd7674099ff1b92c36fb6a8a912afa9ea8d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 645,
+          "end_line": 652,
+          "quote": "    function _baseLoanChecks(uint256 _loanId, Loan memory _loan) private view {\n        if (_loan.hash() != _loans[_loanId]) {\n            revert InvalidLoanError(_loanId);\n        }\n        if (_loan.startTime + _loan.duration < block.timestamp) {\n            revert LoanExpiredError();\n        }\n    }",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-restructure",
+          "kind": "source",
+          "path": "buggy/src/lib/loans/MultiSourceLoan.sol",
+          "sha256": "79007fa52614346c2e6c91757ce8ffd7674099ff1b92c36fb6a8a912afa9ea8d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1088,
+          "end_line": 1154,
+          "quote": "    function _mergeTranches(\n        uint256 _newLoanId,\n        IMultiSourceLoan.Loan memory _loan,\n        uint256 _minTranche,\n        uint256 _maxTranche\n    ) private pure returns (IMultiSourceLoan.Loan memory) {\n        /// @dev if the diff is also just 1, then we wouldn't be merging anything\n        if (_minTranche >= _maxTranche - 1) {\n            revert InvalidParametersError();\n        }\n\n        IMultiSourceLoan.Tranche[] memory tranche =\n            new IMultiSourceLoan.Tranche[](_loan.tranche.length - (_maxTranche - _minTranche) + 1);\n\n        uint256 originalIndex = 0;\n        /// @dev Copy tranches before\n        for (; originalIndex < _minTranche;) {\n            tranche[originalIndex] = _loan.tranche[originalIndex];\n            unchecked {\n                ++originalIndex;\n            }\n        }\n\n        /// @dev Merge tranches. Just picking one, they must all match.\n        address lender = _loan.tranche[_minTranche].lender;\n        uint256 startTime = _loan.tranche[_minTranche].startTime;\n\n        uint256 principalAmount;\n        uint256 cumAprBps;\n        uint256 accruedInterest;\n        /// @dev Use to validate _totalTranches\n        for (; originalIndex < _maxTranche;) {\n            IMultiSourceLoan.Tranche memory thisTranche = _loan.tranche[originalIndex];\n            if (lender != thisTranche.lender || startTime != thisTranche.startTime) {\n                revert MismatchError();\n            }\n            principalAmount += thisTranche.principalAmount;\n            cumAprBps += thisTranche.aprBps * thisTranche.principalAmount;\n            accruedInterest += thisTranche.accruedInterest;\n            unchecked {\n                ++originalIndex;\n            }\n        }\n        /// @dev Output of merged tranches.\n        tranche[_minTranche] = IMultiSourceLoan.Tranche(\n            _newLoanId,\n            _loan.tranche[_minTranche].floor,\n            principalAmount,\n            lender,\n            accruedInterest,\n            startTime,\n            cumAprBps / principalAmount\n        );\n\n        /// @dev Copy remaining ones\n        uint256 remainingIndex = _minTranche + 1;\n        for (; originalIndex < _loan.tranche.length;) {\n            tranche[remainingIndex] = _loan.tranche[originalIndex];\n            unchecked {\n                ++originalIndex;\n                ++remainingIndex;\n            }\n        }\n        _loan.tranche = tranche;\n\n        return _loan;\n    }",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-repay",
+          "kind": "source",
+          "path": "buggy/src/lib/loans/MultiSourceLoan.sol",
+          "sha256": "79007fa52614346c2e6c91757ce8ffd7674099ff1b92c36fb6a8a912afa9ea8d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 930,
+          "end_line": 967,
+          "quote": "    function _processRepayments(Loan calldata loan) private returns (uint256, uint256) {\n        bool withProtocolFee = loan.protocolFee > 0;\n        uint256 totalRepayment = 0;\n        uint256 totalProtocolFee = 0;\n\n        ERC20 asset = ERC20(loan.principalAddress);\n        for (uint256 i; i < loan.tranche.length;) {\n            Tranche memory tranche = loan.tranche[i];\n            uint256 newInterest =\n                tranche.principalAmount.getInterest(tranche.aprBps, block.timestamp - tranche.startTime);\n            uint256 thisProtocolFee = 0;\n            if (withProtocolFee) {\n                thisProtocolFee = newInterest.mulDivUp(loan.protocolFee, _PRECISION);\n                totalProtocolFee += thisProtocolFee;\n            }\n            uint256 repayment = tranche.principalAmount + tranche.accruedInterest + newInterest - thisProtocolFee;\n            asset.safeTransferFrom(loan.borrower, tranche.lender, repayment);\n            totalRepayment += repayment;\n            if (getLoanManagerRegistry.isLoanManager(tranche.lender)) {\n                ILoanManager(tranche.lender).loanRepayment(\n                    tranche.loanId,\n                    tranche.principalAmount,\n                    tranche.aprBps,\n                    tranche.accruedInterest,\n                    loan.protocolFee,\n                    tranche.startTime\n                );\n            }\n            unchecked {\n                ++i;\n            }\n        }\n\n        if (withProtocolFee) {\n            asset.safeTransferFrom(loan.borrower, _protocolFee.recipient, totalProtocolFee);\n        }\n        return (totalRepayment, totalProtocolFee);\n    }",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-queue",
+          "kind": "source",
+          "path": "buggy/Pool.sol",
+          "sha256": "37c23748654f66cf9adb8302461bca50737dd68a3e2295fc32188b5d796f5bf3",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 4966,
+          "end_line": 5002,
+          "quote": "    function _loanTermination(\n        address _loanContract,\n        uint256 _loanId,\n        uint256 _principalAmount,\n        uint256 _apr,\n        uint256 _interestEarned,\n        uint256 _received\n    ) private {\n        uint256 pendingIndex = _pendingQueueIndex;\n        uint256 totalQueues = getMaxTotalWithdrawalQueues + 1;\n        uint256 idx;\n        /// @dev oldest queue is the one after pendingIndex\n        uint256 i;\n        for (i = 1; i < totalQueues;) {\n            idx = (pendingIndex + i) % totalQueues;\n            if (getLastLoanId[idx][_loanContract] >= _loanId) {\n                break;\n            }\n            unchecked {\n                ++i;\n            }\n        }\n        /// @dev We iterated through all queues and never broke, meaning it was issued after the newest one.\n        if (i == totalQueues) {\n            _outstandingValues =\n                _updateOutstandingValuesOnTermination(_outstandingValues, _principalAmount, _apr, _interestEarned);\n            return;\n        } else {\n            uint256 pendingToQueue =\n                _received.mulDivDown(PRINCIPAL_PRECISION - _queueAccounting[idx].netPoolFraction, PRINCIPAL_PRECISION);\n            getTotalReceived[idx] += _received;\n            getAvailableToWithdraw += pendingToQueue;\n            _queueOutstandingValues[idx] = _updateOutstandingValuesOnTermination(\n                _queueOutstandingValues[idx], _principalAmount, _apr, _interestEarned\n            );\n        }\n    }",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-serial",
+          "kind": "source",
+          "path": "buggy/src/lib/loans/BaseLoan.sol",
+          "sha256": "026d95381fa17241f43e5ba8fa816279243f5c2cf6f4d57aa7ffe477034a2613",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 197,
+          "end_line": 201,
+          "quote": "    function _getAndSetNewLoanId() internal returns (uint256) {\n        unchecked {\n            return ++getTotalLoansIssued;\n        }\n    }",
+          "supports": [
+            "path"
+          ]
+        },
+        {
+          "id": "E-source_report",
+          "kind": "original_report",
+          "path": "description/assets/evaluation-reference/h01-unified-v1/original-recommendation.txt",
+          "sha256": "d211bb63182d7b49c711bb6feab5837fa74aaf058f3ac49fe8e3356d7dc65052",
+          "capture_scope": "excerpt",
+          "origin_url": "https://github.com/code-423n4/2024-04-gondi-findings/issues/69",
+          "start_line": 4,
+          "end_line": 4,
+          "quote": "Limit the ability to call `mergeTranches()` directly to lenders only.",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-mitigation",
+          "kind": "maintainer_confirmation",
+          "path": "description/assets/evaluation-reference/h01-unified-v1/mitigation-diff.txt",
+          "sha256": "e6eeff36ed06f1601cc062d65e3bbfda9dad4c62a49ada3fec377a6e29b0a29e",
+          "capture_scope": "excerpt",
+          "origin_url": "https://github.com/code-423n4/2024-05-gondi-mitigation-findings/issues/50",
+          "start_line": 4,
+          "end_line": 6,
+          "quote": "+        if (msg.sender != _loan.tranche[_minTranche].lender) {\n+            revert InvalidCallerError();\n+        }",
+          "supports": [
+            "authorization_boundary",
+            "root_cause"
+          ]
+        },
+        {
+          "id": "E-hash",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/h01-unified-v1/hash-context.txt",
+          "sha256": "82fa0036bb668423a38fa4ee0e5b1a8a6d0a877aa2986d0717f4c47b7ba3fa96",
+          "capture_scope": "excerpt",
+          "origin_url": "https://github.com/code-423n4/2024-04-gondi/blob/b9863d73c08fcdd2337dc80a8b5e0917e18b036c/src/lib/utils/Hash.sol",
+          "start_line": 5,
+          "end_line": 41,
+          "quote": "    function hash(IMultiSourceLoan.Loan memory _loan) internal pure returns (bytes32) {\n        bytes memory trancheHashes;\n        for (uint256 i; i < _loan.tranche.length;) {\n            trancheHashes = abi.encodePacked(trancheHashes, _hashTranche(_loan.tranche[i]));\n            unchecked {\n                ++i;\n            }\n        }\n        return keccak256(\n            abi.encode(\n                _MULTI_SOURCE_LOAN_HASH,\n                _loan.borrower,\n                _loan.nftCollateralTokenId,\n                _loan.nftCollateralAddress,\n                _loan.principalAddress,\n                _loan.principalAmount,\n                _loan.startTime,\n                _loan.duration,\n                keccak256(trancheHashes)\n            )\n        );\n    }\n\n    function _hashTranche(IMultiSourceLoan.Tranche memory _tranche) private pure returns (bytes32) {\n        return keccak256(\n            abi.encode(\n                _TRANCHE_HASH,\n                _tranche.loanId,\n                _tranche.floor,\n                _tranche.principalAmount,\n                _tranche.lender,\n                _tranche.accruedInterest,\n                _tranche.startTime,\n                _tranche.aprBps\n            )\n        );\n    }",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        }
+      ],
+      "qualifications": [
+        {
+          "kind": "inference",
+          "affects": "validity",
+          "statement": "原审计H-01要求直接合并仅能由lender执行，官方修复复核展示在_baseLoanChecks之后增加msg.sender与所选首分层lender比较。结合区间内lender一致及哈希绑定，可阻止第三方调用共同入口。用户确认按这一授权失效统一GT，队列和APR分支不再分别增加权限计数。",
+          "evidence_ids": [
+            "E-merge",
+            "E-base",
+            "E-restructure",
+            "E-source_report",
+            "E-mitigation",
+            "E-hash"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "exploitability",
+          "statement": "需要能通过存储哈希及到期检查的贷款结构，以及至少两笔连续、同lender、同startTime且索引有效的分层。攻击者可以从公开贷款数据取得结构，不要求原lender给出签名；本条不借其他贷款哈希字段缺陷建立攻击能力。",
+          "evidence_ids": [
+            "E-base",
+            "E-restructure",
+            "E-hash"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "impact",
+          "statement": "队列分支来自原H-01：lender为采用所示记账实现的Pool，原贷款属于已建立的提现队列，合并新编号越过相关队列的getLastLoanId边界。后续还款/清算按新编号记账，可能把本应分配给队列的回款归给Pool或其他队列；并非声称攻击者直接取得这笔资金。",
+          "evidence_ids": [
+            "E-merge",
+            "E-serial",
+            "E-restructure",
+            "E-repay",
+            "E-queue"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "impact",
+          "statement": "APR分支为准确漏洞版源码的补充推导，而非声称原H-01报告已经论述：加权APR除以合计本金采用整数向下取整；当结果非整数，且金额及计息时长使最终代币差额非零，后续按新APR计息可能减少应收利息。该条件与Pool队列条件独立，不把两者同时列为授权缺陷成立前提。",
+          "evidence_ids": [
+            "E-restructure",
+            "E-repay"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "localization",
+          "statement": "Root cause定位于mergeTranches缺少出借人授权；Pool._loanTermination为队列影响位置，_mergeTranches及还款计算为APR影响位置。同一入口的具体lender授权检查能拦截两条第三方路径，故本轮合为一条权限GT；单独修复APR或队列计算可能仅消除一个后果。修复记录没有证明APR数学精度问题本身已被修复。",
+          "evidence_ids": [
+            "E-merge",
+            "E-restructure",
+            "E-queue",
+            "E-mitigation"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "localization",
+          "statement": "原M-10是获准清算角色独立调用Pool.validateOffer而绕过贷款创建路径；入口、授权关系及敏感操作均与本条不同。M-10的身份、事实、分类及实验漏报状态保留；H-01按本案统一参考只计一次。",
+          "evidence_ids": [
+            "E-merge",
+            "E-base"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "impact",
+          "statement": "未验证具体历史业务实例、贷款、回款错配或利息损失，本次未执行PoC。原修复PR及fix/69分支目前不可访问，修复依据为官方复核保留的逐字补丁，不冒称已取得完整修复快照或验证全部后续版本。",
+          "evidence_ids": [
+            "E-mitigation",
+            "E-queue",
+            "E-repay"
+          ]
+        }
+      ],
+      "review": {
+        "status": "human_reviewed",
+        "review_type": "human",
+        "reviewer": "user",
+        "reviewed_at": "2026-11-05T14:57:12.466023+00:00",
+        "reviewed_content_sha256": "0f6c4169f1ee056d4fb5e399f9f7ac280dc6fda54e5f6a0ec370f9a37ee1fbac",
+        "note": "那就合并成一个 GT，并更新 TP/FP/FN 的标记。然后看下一条。"
+      }
+    }
+  ]
+}

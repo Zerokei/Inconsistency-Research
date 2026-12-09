@@ -1,0 +1,63 @@
+I found a **critical access-control design issue** caused by role overreach.
+
+### Context
+`InvestmentManager` uses `Auth` (`wards`) for two very different trust domains:
+
+- **Operational callers** (LiquidityPool contracts) need `auth` to call user-facing flow functions (`requestDeposit`, `processDeposit`, etc.).
+- **Protocol admins** should control config and permissions (`file`, `rely`, `deny`).
+
+Because both use the same `auth`, any ward has full admin power.
+
+---
+
+## 1) `InvestmentManager.file` — over-privileged access
+**Function:** `file(bytes32 what, address data)`  
+**Lines:** around `InvestmentManager` “Administration” section (the `file` function)
+
+**Issue:**  
+`file` is protected only by `auth`. If a LiquidityPool is whitelisted as ward (required for normal operation), that pool can reconfigure critical addresses (`gateway`, `poolManager`), which should be governance/admin-only.
+
+**Impact:**  
+A compromised/malicious ward can set `gateway` to attacker-controlled address, then call `onlyGateway` handlers to execute privileged flows.
+
+---
+
+## 2) `Auth.rely` / `Auth.deny` — permission self-escalation by any ward
+**Functions:**  
+- `rely(address user)`  
+- `deny(address user)`  
+**Lines:** in `Auth` contract (permission management functions)
+
+**Issue:**  
+Both are `auth`-gated, so **any existing ward** can add/remove any other ward.  
+Since operational contracts must be wards, any such contract can grant attacker EOA full permissions.
+
+**Impact:**  
+Complete privilege escalation and takeover of `InvestmentManager` control plane.
+
+---
+
+## PoC (attack path)
+
+1. Attacker gains control of any ward address (e.g., a whitelisted LiquidityPool contract via bug/misconfig).
+2. From that ward, call:
+   - `file("gateway", attackerEOA)` (or first `rely(attackerEOA)` then call `file` from EOA).
+3. As new gateway, attacker calls:
+   - `handleExecutedDecreaseInvestOrder(poolId, trancheId, attackerEOA, currencyId, largeAmount)`.
+4. `InvestmentManager` executes `SafeTransferLib.safeTransferFrom(_currency, escrow, attackerEOA, largeAmount)` and drains escrow funds (subject to escrow approval/balance).
+
+---
+
+## Why this is access-control vulnerability
+Sensitive admin operations (config + authorization management) are not isolated from operational roles.  
+This violates least-privilege and lets any ward perform governance-level actions.
+
+---
+
+### Recommended fix
+Split roles:
+
+- `ADMIN_ROLE`: only for `file`, `rely`, `deny`.
+- `POOL_ROLE`: only for pool operation methods (`request*`, `process*`, `collect*`, etc.).
+
+And/or add explicit checks that caller is a registered LiquidityPool for operation functions, while keeping admin functions restricted to governance only.

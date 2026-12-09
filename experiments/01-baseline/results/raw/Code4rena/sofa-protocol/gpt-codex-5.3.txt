@@ -1,0 +1,45 @@
+I found **2 access-control issues** in `Automator.sol` (project file `contracts/vaults/Automator.sol` section of the flattened file).
+
+---
+
+1. **Function `initialize` (around lines 88–102)**  
+   **Issue:** Missing caller restriction on initialization ownership bootstrap.  
+   **Why this is an access-control risk:**  
+   `initialize(...)` is `external initializer` and sets critical authority/config (`owner`, `collateral`, `feeCollector`, `referral`).  
+   If the proxy is deployed without immediate init calldata, **any external account can call initialize first** and become owner (via `__Ownable_init()`), then control privileged functions (`enableVaults`, `enableMakers`, `updateReferral`, etc.).
+
+   **PoC (takeover scenario):**
+   1. Deploy proxy pointing to `Automator` implementation with no init data.
+   2. Attacker front-runs and calls:
+      ```solidity
+      initialize(attackerChosenCollateral, attackerReferral, attackerFeeCollector)
+      ```
+   3. `__Ownable_init()` sets attacker as owner.
+   4. Attacker now calls owner-only functions, e.g. `enableVaults(...)`, `enableMakers(...)`.
+
+---
+
+2. **Function `burnProducts` (around lines 156–187)**  
+   **Issue:** No authorization check for sensitive position-management action.  
+   **Why this is an access-control risk:**  
+   `burnProducts(...)` can be called by anyone and performs strategy-critical operations:
+   - Calls external vault `burnBatch(...)`
+   - Updates `_positions`
+   - Updates `totalCollateral`
+   - Accrues `totalFee`
+   
+   There is no `onlyOwner`, no keeper role, no maker signature gate, and no vault whitelist check here.  
+   This allows arbitrary users to force product burns/unwinds at times not intended by strategy operators.
+
+   **PoC (unauthorized unwind):**
+   1. Assume protocol has active positions in a vault.
+   2. Any attacker account calls:
+      ```solidity
+      burnProducts(productBurnArrayForOpenPositions)
+      ```
+   3. Call succeeds (no role check).
+   4. State is changed (`_positions` deleted, `totalCollateral`/`totalFee` updated), forcing premature/unauthorized strategy execution.
+
+---
+
+If you want, I can also provide a minimal Foundry test snippet for both PoCs.

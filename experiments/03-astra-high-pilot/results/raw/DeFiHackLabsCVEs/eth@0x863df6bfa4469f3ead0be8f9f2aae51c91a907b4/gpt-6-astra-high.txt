@@ -1,0 +1,52 @@
+### 1. `initWallet` / `initMultiowned`: unauthorized initialization of the shared library
+
+**Locations**
+- `MainContractFlattened.sol`: `initWallet` **223–226**, `initMultiowned` **111–121**.
+- `WalletLibrary.sol`: `initWallet` **219–222**, `initMultiowned` **107–117**.
+
+**Reason:** These functions are implicitly public. `only_uninitialized` checks whether initialization occurred, not whether the caller is authorized.
+
+Wallet construction initializes **proxy storage** through `delegatecall`, leaving the separately deployed `WalletLibrary` uninitialized. Anyone can therefore call the library directly, become its sole owner, and set the signature requirement to one.
+
+The attacker can subsequently call `kill` (`MainContractFlattened.sol` **229–231**; `WalletLibrary.sol` **225–227**) and satisfy its ownership checks legitimately through the stolen role.
+
+**Impact:** Unauthorized control of the implementation and its funds. Under historical, pre-EIP-6780 `SELFDESTRUCT` semantics, destroying the shared implementation also disables dependent wallets, freezing their funds. On current Ethereum, destruction of an already-existing implementation no longer deletes its code.
+
+**PoC — ethers-style reproduction, not executed here:**
+```javascript
+// L is a freshly deployed WalletLibrary.
+// attacker is unrelated to its deployer.
+assert.equal(await L.isOwner(attacker.address), false);
+
+await (await L.connect(attacker).initWallet([], 1, 0)).wait();
+
+assert.equal(await L.isOwner(attacker.address), true);
+assert.equal((await L.m_required()).toString(), "1");
+
+await (await L.connect(attacker).kill(attacker.address)).wait();
+```
+Calling `initMultiowned([], 1)` directly achieves the same takeover. `initDaylimit` is also publicly writable before initialization, although it does not itself grant ownership.
+
+**Fix:** Disable initialization on the implementation, make initializer helpers internal, and ensure proxy initialization is atomic and successful.
+
+### 2. `Wallet.isOwner` / `Wallet.hasConfirmed`: authorization queries return call success instead of authorization
+
+**Locations**
+- `MainContractFlattened.sol`: `isOwner` **450–452**, `hasConfirmed` **446–448**.
+- `WalletLibrary.sol`: `isOwner` **446–448**, `hasConfirmed` **442–444**.
+
+**Reason:** Both wrappers return the boolean success status of `delegatecall`, rather than the boolean returned by the library. A successful library call returning `false` therefore becomes `true` at the proxy interface.
+
+**PoC — assuming a correctly initialized proxy `W`:**
+```javascript
+// outsider is not an owner and has never confirmed this operation.
+assert.equal(await W.isOwner(outsider.address), true);
+assert.equal(
+  await W.hasConfirmed("0x" + "00".repeat(32), outsider.address),
+  true
+);
+```
+
+**Impact:** An external contract relying on these queries for authorization can accept nonowners or nonexistent confirmations. This does **not** directly bypass this wallet’s internal modifiers, which use the library’s actual ownership checks.
+
+**Fix:** Return the decoded library result, not the low-level call’s success flag.

@@ -1,0 +1,39 @@
+Looking at the Upkeep contract, I need to analyze the access control on each function.
+
+The contract has 11 step functions (`step1` through `step11`) that are all `public` but protected by the `onlySameContract` modifier, which restricts callers to `address(this)`. This is correct.
+
+The `performUpkeep()` function is `public` and `nonReentrant`, intended to be called by anyone (with rewards going to `msg.sender`). This is by design.
+
+Let me look more carefully at `step11`:
+
+```solidity
+function step11() public onlySameContract
+{
+    uint256 releaseableAmount = VestingWallet(payable(exchangeConfig.teamVestingWallet())).releasable(address(salt));
+    VestingWallet(payable(exchangeConfig.teamVestingWallet())).release(address(salt));
+    salt.safeTransfer( exchangeConfig.managedTeamWallet().mainWallet(), releaseableAmount );
+}
+```
+
+This is access-controlled correctly via `onlySameContract`.
+
+Let me check `step2`:
+```solidity
+function step2(address receiver) public onlySameContract
+```
+
+Also protected correctly.
+
+After analysis, all the step functions are properly protected by `onlySameContract`, and `performUpkeep()` is intentionally public for anyone to call (with the reward mechanism).
+
+**Output:**
+
+No access control issues were found in the Upkeep.sol contract.
+
+All sensitive functions (`step1` through `step11`) are properly protected by the `onlySameContract` modifier, which ensures they can only be invoked through the `performUpkeep()` entry point (via `try this.stepN()` calls where `msg.sender == address(this)`). 
+
+The `performUpkeep()` function itself is intentionally permissionless — anyone may call it, and the caller (`msg.sender`) is rewarded with up to 5% of withdrawn WETH arbitrage profits in `step2`. This is by design (a keeper-style incentive model) and is reentrancy-protected via `nonReentrant`.
+
+The constructor properly sets all immutable references, and there are no state-modifying functions besides `performUpkeep()` and the internally-callable `stepN()` functions. The two state variables `lastUpkeepTimeEmissions` and `lastUpkeepTimeRewardsEmitters` can only be updated through `step6` and `step8` respectively, both of which require `onlySameContract`.
+
+Therefore, **no access control vulnerabilities are present** in this contract.

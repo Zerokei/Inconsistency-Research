@@ -1,0 +1,66 @@
+Looking at this contract, I'll analyze the access control issues.
+
+## Analysis
+
+The main contract is `LevErc20` (extending `LevToken`), which is an upgradeable contract. Let me examine all public/external functions for missing access control.
+
+### Critical Findings:
+
+**1. `initialize` function in `LevErc20` (and parent `LevToken`)**
+
+The `initialize` function in `LevErc20`:
+```solidity
+function initialize(address underlying_,
+                    address borrowUnderlying_,
+                    TensorpricerInterface tensorpricer_,
+                    string memory name_,
+                    string memory symbol_,
+                    uint8 decimals_) public override initializer {
+    admin = payable(msg.sender);  // <-- caller becomes admin!
+    super.initialize(...);
+    ...
+}
+```
+
+This sets `admin = msg.sender` and is protected only by the `initializer` modifier (single-use). The parent `LevToken.initialize` has `require(msg.sender == admin, "only admin may initialize the market")`, but this check is **trivially passed** because `LevErc20.initialize` sets `admin = payable(msg.sender)` BEFORE calling `super.initialize`.
+
+This means **any address that calls `initialize` first becomes admin**. While intended for the proxy initialization, the implementation contract has **no constructor calling `_disableInitializers()`**, so an attacker can call `initialize` directly on the implementation contract (or front-run a deployment) to take ownership of the implementation.
+
+**2. `setAddressesForCompound` and `setAddressesForCurve`**
+
+These have admin checks - OK.
+
+**3. `approveToken` in `CurveSwap`**
+
+```solidity
+function approveToken(address token, address spender, uint _amount) public returns (bool) {
+    IERC20(token).safeApprove(spender, _amount);
+    return true;
+}
+```
+
+This is a **public function with no access control**. Anyone can call it to approve any spender to spend any token held by this contract. The contract holds USDC and USDT (underlying assets). An attacker can:
+1. Call `approveToken(USDC_ADDRESS, attacker, type(uint256).max)`
+2. Then call `IERC20(USDC).transferFrom(LevErc20, attacker, balance)` to drain all USDC/USDT held by the contract.
+
+This is a **critical vulnerability**.
+
+Note: `safeApprove` requires resetting to 0 first if a non-zero allowance exists, but an attacker can simply call with `0` first, then with `type(uint256).max`.
+
+**4. `setPrologue`** - has admin check, OK.
+
+**5. `_setPendingAdmin`, `_acceptAdmin`, `_reduceReserves`, `_setTensorpricer`** - have proper checks.
+
+**6. `mint`, `redeem`** - intended to be public, OK.
+
+**7. `sweepToken`, `forceRepay`, `updateLedger`** - have proper checks.
+
+## Output
+
+1. **Function `approveToken` (CurveSwap.sol, lines ~57-60 / MainContractFlattened.sol)** has a critical access control issue. **Reason:** This `public` function calls `IERC20(token).safeApprove(spender, _amount)` from the contract's address with no access control whatsoever. Any external caller can grant unlimited allowance to themselves on any token held by the LevErc20 contract (which holds USDC/USDT user funds, plus cUSDC/cUSDT positions). An attacker can call `approveToken(USDC, attacker, 0)` then `approveToken(USDC, attacker, type(uint256).max)` and then `transferFrom` to drain ALL underlying assets from the contract. This function should be `internal` or restricted with an admin/onlyThis modifier (it is only meant to be used by `changeUSDT2USDC` / `changeUSDC2USDT` internally).
+
+2. **Function `initialize` (LevErc20.sol)** has an access control issue (uninitialized implementation takeover). **Reason:** The function sets `admin = payable(msg.sender)` as its first action and is protected only by the OZ `initializer` modifier. The implementation contract does not call `_disableInitializers()` in a constructor, so an attacker can directly call `initialize` on the deployed implementation contract and become its admin. While the proxy itself is presumably initialized by the deployer, the implementation contract becomes attacker-controlled, which can be leveraged via delegatecall self-destruct or upgrade hijacking patterns. The parent `LevToken.initialize`'s `require(msg.sender == admin)` check is meaningless because `admin` is being set to `msg.sender` on the same call. Best practice: add `constructor() { _disableInitializers(); }` to LevErc20 and remove the admin = msg.sender pattern from initialize (or check that admin isn't being overwritten).
+
+3. **Function `setDepErc20` (LevToken.sol / LevErc20.sol)** is properly gated by `require(msg.sender == admin)`, but combined with issue #2 (attacker becomes admin of implementation), it would allow setting arbitrary `depErc20` which is then used in cross-contract calls (e.g., `forceRepay`, `repayBorrow`). This is a downstream consequence of the initializer issue.
+
+The most critical issue is **#1 (`approveToken`)** which allows immediate, direct fund drainage from any deployed instance regardless of proxy/implementation deployment patterns.

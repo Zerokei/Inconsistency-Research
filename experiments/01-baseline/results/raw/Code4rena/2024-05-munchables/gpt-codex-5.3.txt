@@ -1,0 +1,54 @@
+I found **1 access control issue**.
+
+1. **Function `lockOnBehalf`** (in `src/managers/LockManager.sol`, around the `lockOnBehalf(...)` entrypoint and `_lock(...)` state updates)
+   - **Issue:** Missing authorization check for acting on `_onBehalfOf`.
+   - **Why vulnerable:**  
+     Any external caller can pass an arbitrary `_onBehalfOf` and trigger `_lock` for that victim account.  
+     Inside `_lock`, the contract:
+     - updates `lockedTokens[_lockRecipient][token]`,
+     - calls `accountManager.forceHarvest(_lockRecipient)`,
+     - and resets `unlockTime` to `block.timestamp + lockDuration`.
+     
+     There is **no check** that `msg.sender == _onBehalfOf` (or a trusted role such as migration manager/account manager).  
+     This allows unauthorized users to mutate another player’s lock state.
+
+   - **Impact (access-control consequence):**
+     - griefing/DoS: attacker can repeatedly lock tiny amounts on behalf of victim and keep extending victim’s unlock time,
+     - unauthorized forced harvest side effects on victim,
+     - unauthorized mint-trigger path (`nftOverlord.addReveal`) for victim.
+
+---
+
+### Proof of Concept (griefing via unauthorized `lockOnBehalf`)
+
+**Setup:**
+1. Admin configures token `T` as active lock token.
+2. Victim `V` is registered and has existing locked balance in `T`, with unlock soon.
+3. Attacker `A` owns a tiny amount of `T` (e.g., 1 wei), approves `LockManager`.
+
+**Attack:**
+```solidity
+// called by attacker A
+lockManager.lockOnBehalf(address(T), 1, V);
+```
+
+**What happens:**
+- Passes because no caller restriction on `_onBehalfOf`.
+- `_lock` writes into `lockedTokens[V][T]`.
+- `lockedTokens[V][T].unlockTime = uint32(block.timestamp) + lockDuration;`
+  => victim’s unlock gets pushed forward.
+
+**Verification:**
+- Victim calls:
+```solidity
+lockManager.unlock(address(T), previousLockedAmount);
+```
+- Reverts with `TokenStillLockedError()` due to attacker-extended unlock time.
+
+---
+
+### Recommended fix
+Require explicit authorization in `lockOnBehalf`, e.g.:
+- `require(_onBehalfOf == msg.sender || msg.sender == address(migrationManager) || msg.sender == address(accountManager))`
+or role-gate this function for trusted contracts only.  
+If public gifting is desired, do **not** reset existing unlock in a way that can grief prior locked funds (separate gifted tranche or non-decreasing protection logic).

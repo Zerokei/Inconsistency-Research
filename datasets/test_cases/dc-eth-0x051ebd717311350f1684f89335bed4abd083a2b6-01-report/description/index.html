@@ -1,0 +1,433 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{max-width:1100px;margin:2rem auto;padding:0 1.2rem;font:16px/1.65 system-ui,sans-serif;color:#20242a}h1,h2,h3{line-height:1.25}section{margin:2rem 0;padding:1rem;border:1px solid #d8dee7;border-radius:8px}code,pre{font-family:ui-monospace,SFMono-Regular,monospace}code{background:#f0f2f5;padding:.1em .25em;border-radius:3px}pre{overflow:auto;background:#f6f8fa;padding:1rem;border-radius:6px;max-width:100%}.source-line{display:block;white-space:pre;min-width:max-content}.line-no{display:inline-block;width:4.5em;color:#778196;text-align:right;margin-right:1em;user-select:none}table{border-collapse:collapse;width:100%;display:block;overflow-x:auto}th,td{border:1px solid #ccd3dd;padding:.55rem;vertical-align:top}th{background:#f3f5f8}aside{margin:.5rem 0 1rem 1rem;padding:.5rem .8rem;border-left:3px solid #8aa4c7;background:#f8faff}dl{display:grid;grid-template-columns:minmax(8rem,20%) 1fr;gap:.3rem 1rem}dt{font-weight:700}dd{margin:0}details{margin:.5rem 0}a{overflow-wrap:anywhere}</style>
+<title>重复初始化可替换资产配置，绕过闪电贷偿还检查</title><body>
+<article id="case" data-record-type="case" data-case-id="dc-eth-0x051ebd717311350f1684f89335bed4abd083a2b6-01-report" data-status="classified" data-legacy-id="dc-eth-0x051ebd717311350f1684f89335bed4abd083a2b6-01-report">
+<h1>重复初始化可替换资产配置，绕过闪电贷偿还检查</h1>
+<p data-field="shortDescription" data-legacy-json="&quot;init() 缺少一次性初始化约束，任意调用者可覆盖交易池已生效的资产与做市配置。攻击者在闪电贷回调中替换 base/quote 地址，使偿还检查转而读取其他代币余额，绕过真实贷出资产的还款要求。&quot;">init() 缺少一次性初始化约束，任意调用者可覆盖交易池已生效的资产与做市配置。攻击者在闪电贷回调中替换 base/quote 地址，使偿还检查转而读取其他代币余额，绕过真实贷出资产的还款要求。</p>
+<section data-record-type="background" data-field="background"><h2>背景</h2><div data-field="background" data-legacy-json="[&quot;DODO VendingMachine 的 init() 配置交易池的 base/quote 资产、价格与曲率参数、费率及相关地址。资产地址不仅用于转账，也用于余额查询、储备同步和偿还判断，是运行中的有效业务配置。&quot;,&quot;flashLoan() 先转出资产，再调用借款人提供的接收合约，回调后检查余额并按做市规则处理不足。协议可以允许用另一侧资产完成等价补偿；所有判断都必须针对原交易池的合法资产与配置。&quot;,&quot;初始化应属于创建阶段的一次性操作。这里缺少的约束是已初始化实例不得被第三方重新配置；不能把首次初始化接口公开，等同于借款人在运行阶段有权覆盖池配置。&quot;]"><ul><li><span data-field="background" data-legacy-json="&quot;DODO VendingMachine 的 init() 配置交易池的 base/quote 资产、价格与曲率参数、费率及相关地址。资产地址不仅用于转账，也用于余额查询、储备同步和偿还判断，是运行中的有效业务配置。&quot;">DODO VendingMachine 的 init() 配置交易池的 base/quote 资产、价格与曲率参数、费率及相关地址。资产地址不仅用于转账，也用于余额查询、储备同步和偿还判断，是运行中的有效业务配置。</span></li><li><span data-field="background" data-legacy-json="&quot;flashLoan() 先转出资产，再调用借款人提供的接收合约，回调后检查余额并按做市规则处理不足。协议可以允许用另一侧资产完成等价补偿；所有判断都必须针对原交易池的合法资产与配置。&quot;">flashLoan() 先转出资产，再调用借款人提供的接收合约，回调后检查余额并按做市规则处理不足。协议可以允许用另一侧资产完成等价补偿；所有判断都必须针对原交易池的合法资产与配置。</span></li><li><span data-field="background" data-legacy-json="&quot;初始化应属于创建阶段的一次性操作。这里缺少的约束是已初始化实例不得被第三方重新配置；不能把首次初始化接口公开，等同于借款人在运行阶段有权覆盖池配置。&quot;">初始化应属于创建阶段的一次性操作。这里缺少的约束是已初始化实例不得被第三方重新配置；不能把首次初始化接口公开，等同于借款人在运行阶段有权覆盖池配置。</span></li></ul></div></section>
+<section data-record-type="roles" data-field="roles"><h2>角色</h2><div data-field="roles" data-legacy-json="[{&quot;actor&quot;:&quot;交易池创建流程&quot;,&quot;role&quot;:&quot;在创建阶段确定资产与做市参数，并应在同一交易内完成首次初始化。&quot;},{&quot;actor&quot;:&quot;闪电贷借款人／接收合约&quot;,&quot;role&quot;:&quot;可按协议规则取得临时资金并执行回调，不因此获得改写运行中池配置的权限。&quot;},{&quot;actor&quot;:&quot;_MAINTAINER_&quot;,&quot;role&quot;:&quot;作为协议费用接收地址使用，不能据此假定其是 DVM 的 owner。&quot;},{&quot;actor&quot;:&quot;攻击者&quot;,&quot;role&quot;:&quot;在闪电贷回调中调用未锁定的 init()，用其他 token 地址覆盖合法配置，改变后续检查对象。&quot;}]"><ul><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;交易池创建流程&quot;,&quot;role&quot;:&quot;在创建阶段确定资产与做市参数，并应在同一交易内完成首次初始化。&quot;}"><dt>交易池创建流程</dt><dd>在创建阶段确定资产与做市参数，并应在同一交易内完成首次初始化。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;闪电贷借款人／接收合约&quot;,&quot;role&quot;:&quot;可按协议规则取得临时资金并执行回调，不因此获得改写运行中池配置的权限。&quot;}"><dt>闪电贷借款人／接收合约</dt><dd>可按协议规则取得临时资金并执行回调，不因此获得改写运行中池配置的权限。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;_MAINTAINER_&quot;,&quot;role&quot;:&quot;作为协议费用接收地址使用，不能据此假定其是 DVM 的 owner。&quot;}"><dt>_MAINTAINER_</dt><dd>作为协议费用接收地址使用，不能据此假定其是 DVM 的 owner。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;攻击者&quot;,&quot;role&quot;:&quot;在闪电贷回调中调用未锁定的 init()，用其他 token 地址覆盖合法配置，改变后续检查对象。&quot;}"><dt>攻击者</dt><dd>在闪电贷回调中调用未锁定的 init()，用其他 token 地址覆盖合法配置，改变后续检查对象。</dd></dl></li></ul></div></section>
+<section data-record-type="description" data-field="description"><h2>问题说明</h2><div data-field="description" data-legacy-json="[&quot;init() 是 external，没有一次性初始化检查，也没有阻止运行后重新配置的调用约束。baseTokenAddress != quoteTokenAddress、i 和 k 的范围判断仅检查参数，无法区分首次创建与已经投入运行后的恶意覆写。&quot;,&quot;该函数直接写入 _BASE_TOKEN_、_QUOTE_TOKEN_，并覆盖 _I_、_K_、_LP_FEE_RATE_、_MT_FEE_RATE_MODEL_、_MAINTAINER_ 等参数。普通外部调用者因此能够改变本应由创建阶段确定的池配置，而无需先获得对应配置权限。&quot;,&quot;flashLoan() 在执行回调前通过 _transferBaseOut() 与 _transferQuoteOut() 转出原配置下的真实资产。攻击者在 DVMFlashLoanCall() 中重新调用 init()，把两种资产改为其他 token。回调结束后，baseBalance 与 quoteBalance 从新的 token 合约读取，不再对应先前贷出的真实资产。&quot;,&quot;现有余额和兑换偿还分支仍会执行，但检查对象已经被替换，无法保证原配置下的真实资产得到有效偿还。这里的问题不是代码完全没有还款检查，也不是正常跨资产偿还本身越权，而是借款人能够改写这些检查所依赖的资产及做市配置。&quot;,&quot;flashLoan() 虽有 preventReentrant，init() 却没有执行该锁检查；因此锁不能阻止回调进入这个配置写入入口。重复初始化是直接的配置越权，闪电贷回调提供了在出金与验证之间改写配置的利用窗口。&quot;,&quot;原始 DeFiHackLabs PoC 对该 DVM 发起 wCRES 与 USDT 闪电贷，在 DVMFlashLoanCall() 内使用另外两个 token 地址调用 dvm.init()，随后把收到的真实资产转出。本轮依据源码与原始 PoC 阅读更新说明，未重新执行 fork／EVM 复现。&quot;,&quot;**归入 Unauthorized Configuration Modification。** 未授权操作是覆盖已生效的资产与做市配置，真实资产损失为后续结果。缺少的是初始化完成后禁止再次配置的生命周期约束；不涉及先初始化共享实现自身再破坏代理的机制，也不要求把攻击者解释为获得 owner 身份。&quot;]"><ul><li><span data-field="description" data-legacy-json="&quot;init() 是 external，没有一次性初始化检查，也没有阻止运行后重新配置的调用约束。baseTokenAddress != quoteTokenAddress、i 和 k 的范围判断仅检查参数，无法区分首次创建与已经投入运行后的恶意覆写。&quot;">init() 是 external，没有一次性初始化检查，也没有阻止运行后重新配置的调用约束。baseTokenAddress != quoteTokenAddress、i 和 k 的范围判断仅检查参数，无法区分首次创建与已经投入运行后的恶意覆写。</span></li><li><span data-field="description" data-legacy-json="&quot;该函数直接写入 _BASE_TOKEN_、_QUOTE_TOKEN_，并覆盖 _I_、_K_、_LP_FEE_RATE_、_MT_FEE_RATE_MODEL_、_MAINTAINER_ 等参数。普通外部调用者因此能够改变本应由创建阶段确定的池配置，而无需先获得对应配置权限。&quot;">该函数直接写入 _BASE_TOKEN_、_QUOTE_TOKEN_，并覆盖 _I_、_K_、_LP_FEE_RATE_、_MT_FEE_RATE_MODEL_、_MAINTAINER_ 等参数。普通外部调用者因此能够改变本应由创建阶段确定的池配置，而无需先获得对应配置权限。</span></li><li><span data-field="description" data-legacy-json="&quot;flashLoan() 在执行回调前通过 _transferBaseOut() 与 _transferQuoteOut() 转出原配置下的真实资产。攻击者在 DVMFlashLoanCall() 中重新调用 init()，把两种资产改为其他 token。回调结束后，baseBalance 与 quoteBalance 从新的 token 合约读取，不再对应先前贷出的真实资产。&quot;">flashLoan() 在执行回调前通过 _transferBaseOut() 与 _transferQuoteOut() 转出原配置下的真实资产。攻击者在 DVMFlashLoanCall() 中重新调用 init()，把两种资产改为其他 token。回调结束后，baseBalance 与 quoteBalance 从新的 token 合约读取，不再对应先前贷出的真实资产。</span></li><li><span data-field="description" data-legacy-json="&quot;现有余额和兑换偿还分支仍会执行，但检查对象已经被替换，无法保证原配置下的真实资产得到有效偿还。这里的问题不是代码完全没有还款检查，也不是正常跨资产偿还本身越权，而是借款人能够改写这些检查所依赖的资产及做市配置。&quot;">现有余额和兑换偿还分支仍会执行，但检查对象已经被替换，无法保证原配置下的真实资产得到有效偿还。这里的问题不是代码完全没有还款检查，也不是正常跨资产偿还本身越权，而是借款人能够改写这些检查所依赖的资产及做市配置。</span></li><li><span data-field="description" data-legacy-json="&quot;flashLoan() 虽有 preventReentrant，init() 却没有执行该锁检查；因此锁不能阻止回调进入这个配置写入入口。重复初始化是直接的配置越权，闪电贷回调提供了在出金与验证之间改写配置的利用窗口。&quot;">flashLoan() 虽有 preventReentrant，init() 却没有执行该锁检查；因此锁不能阻止回调进入这个配置写入入口。重复初始化是直接的配置越权，闪电贷回调提供了在出金与验证之间改写配置的利用窗口。</span></li><li><span data-field="description" data-legacy-json="&quot;原始 DeFiHackLabs PoC 对该 DVM 发起 wCRES 与 USDT 闪电贷，在 DVMFlashLoanCall() 内使用另外两个 token 地址调用 dvm.init()，随后把收到的真实资产转出。本轮依据源码与原始 PoC 阅读更新说明，未重新执行 fork／EVM 复现。&quot;">原始 DeFiHackLabs PoC 对该 DVM 发起 wCRES 与 USDT 闪电贷，在 DVMFlashLoanCall() 内使用另外两个 token 地址调用 dvm.init()，随后把收到的真实资产转出。本轮依据源码与原始 PoC 阅读更新说明，未重新执行 fork／EVM 复现。</span></li><li><span data-field="description" data-legacy-json="&quot;**归入 Unauthorized Configuration Modification。** 未授权操作是覆盖已生效的资产与做市配置，真实资产损失为后续结果。缺少的是初始化完成后禁止再次配置的生命周期约束；不涉及先初始化共享实现自身再破坏代理的机制，也不要求把攻击者解释为获得 owner 身份。&quot;">**归入 Unauthorized Configuration Modification。** 未授权操作是覆盖已生效的资产与做市配置，真实资产损失为后续结果。缺少的是初始化完成后禁止再次配置的生命周期约束；不涉及先初始化共享实现自身再破坏代理的机制，也不要求把攻击者解释为获得 owner 身份。</span></li></ul></div></section>
+<section data-record-type="steps" data-field="steps"><h2>触发步骤</h2><div data-field="steps" data-legacy-json="[&quot;对已初始化且持有真实资产的 DVM 调用 flashLoan()，指定接收合约和非空回调数据。&quot;,&quot;DVM 按原配置向接收合约转出真实 base/quote token，再进入 DVMFlashLoanCall()。&quot;,&quot;接收合约在回调中重复调用 init()，覆盖 base/quote 地址及相关配置；原始 PoC 随后转走收到的真实资产。&quot;,&quot;回调返回后，DVM 按被替换的资产读取余额并执行偿还判断，真实贷出资产脱离有效检查，攻击者得以保留所得。&quot;]"><ol><li><span data-field="steps" data-legacy-json="&quot;对已初始化且持有真实资产的 DVM 调用 flashLoan()，指定接收合约和非空回调数据。&quot;">对已初始化且持有真实资产的 DVM 调用 flashLoan()，指定接收合约和非空回调数据。</span></li><li><span data-field="steps" data-legacy-json="&quot;DVM 按原配置向接收合约转出真实 base/quote token，再进入 DVMFlashLoanCall()。&quot;">DVM 按原配置向接收合约转出真实 base/quote token，再进入 DVMFlashLoanCall()。</span></li><li><span data-field="steps" data-legacy-json="&quot;接收合约在回调中重复调用 init()，覆盖 base/quote 地址及相关配置；原始 PoC 随后转走收到的真实资产。&quot;">接收合约在回调中重复调用 init()，覆盖 base/quote 地址及相关配置；原始 PoC 随后转走收到的真实资产。</span></li><li><span data-field="steps" data-legacy-json="&quot;回调返回后，DVM 按被替换的资产读取余额并执行偿还判断，真实贷出资产脱离有效检查，攻击者得以保留所得。&quot;">回调返回后，DVM 按被替换的资产读取余额并执行偿还判断，真实贷出资产脱离有效检查，攻击者得以保留所得。</span></li></ol></div></section>
+<section data-record-type="fix" data-field="fix"><h2>修复与边界</h2><div data-field="fix" data-legacy-json="[&quot;为 init() 增加可靠的一次性初始化状态约束，在任何外部交互前设置初始化状态，保证首次成功初始化后不能再执行。将创建实例与首次初始化放在同一笔交易内原子完成，避免独立部署后留下被抢先初始化的窗口。&quot;,&quot;保留创建流程中必要的参数校验，初始化完成后封闭资产与做市配置的重写。不能仅把 init 机械改成 onlyOwner：此 DVM 没有可直接套用的 owner 管理路径，_MAINTAINER_ 也不等同于 owner。若另行设计可变配置，应明确配置者权限和允许变更的阶段。&quot;,&quot;对出金、回调、偿还检查共同依赖的资产及配置维护一致约束。缓存或核对资产身份、让关键配置变更共享必要的执行锁，可作为补充防护；仅修改 flashLoan 的检查或锁不能替代彻底关闭任意重复初始化。上述为基于源码的修复建议，未核验项目方最终补丁。&quot;]"><ul><li><span data-field="fix" data-legacy-json="&quot;为 init() 增加可靠的一次性初始化状态约束，在任何外部交互前设置初始化状态，保证首次成功初始化后不能再执行。将创建实例与首次初始化放在同一笔交易内原子完成，避免独立部署后留下被抢先初始化的窗口。&quot;">为 init() 增加可靠的一次性初始化状态约束，在任何外部交互前设置初始化状态，保证首次成功初始化后不能再执行。将创建实例与首次初始化放在同一笔交易内原子完成，避免独立部署后留下被抢先初始化的窗口。</span></li><li><span data-field="fix" data-legacy-json="&quot;保留创建流程中必要的参数校验，初始化完成后封闭资产与做市配置的重写。不能仅把 init 机械改成 onlyOwner：此 DVM 没有可直接套用的 owner 管理路径，_MAINTAINER_ 也不等同于 owner。若另行设计可变配置，应明确配置者权限和允许变更的阶段。&quot;">保留创建流程中必要的参数校验，初始化完成后封闭资产与做市配置的重写。不能仅把 init 机械改成 onlyOwner：此 DVM 没有可直接套用的 owner 管理路径，_MAINTAINER_ 也不等同于 owner。若另行设计可变配置，应明确配置者权限和允许变更的阶段。</span></li><li><span data-field="fix" data-legacy-json="&quot;对出金、回调、偿还检查共同依赖的资产及配置维护一致约束。缓存或核对资产身份、让关键配置变更共享必要的执行锁，可作为补充防护；仅修改 flashLoan 的检查或锁不能替代彻底关闭任意重复初始化。上述为基于源码的修复建议，未核验项目方最终补丁。&quot;">对出金、回调、偿还检查共同依赖的资产及配置维护一致约束。缓存或核对资产身份、让关键配置变更共享必要的执行锁，可作为补充防护；仅修改 flashLoan 的检查或锁不能替代彻底关闭任意重复初始化。上述为基于源码的修复建议，未核验项目方最终补丁。</span></li></ul></div></section>
+<section data-record-type="classification" data-status="classified" data-pattern-ids="[&quot;unauthorized-configuration-modification&quot;,&quot;first-call-initialization-hijacking&quot;]">
+<h2>分类与排除理由</h2>
+<div data-field="summary" data-legacy-json="&quot;init() 缺少一次性初始化约束，任意调用者可覆盖交易池已生效的资产与做市配置。攻击者在闪电贷回调中替换 base/quote 地址，使偿还检查转而读取其他代币余额，绕过真实贷出资产的还款要求。&quot;"><h3>案例总结</h3><p>init() 缺少一次性初始化约束，任意调用者可覆盖交易池已生效的资产与做市配置。攻击者在闪电贷回调中替换 base/quote 地址，使偿还检查转而读取其他代币余额，绕过真实贷出资产的还款要求。</p></div>
+<div data-field="reason" data-legacy-json="&quot;用户确认将 DODO VendingMachine 归入 Unauthorized Configuration Modification。DVM.init() 为 external，缺少一次性初始化标记及阻止运行后重新配置的约束，可反复覆盖 _BASE_TOKEN_、_QUOTE_TOKEN_、价格、曲率与费率等有效配置。flashLoan() 先按原配置贷出真实资产，再执行外部回调，回调后读取当前 token 地址进行余额和偿还检查；原始 PoC 在回调中重新 init()，使验证对象偏离真实贷出资产。未授权行为直接发生在已初始化池子的配置覆盖，符合本 Pattern；资产损失为后续结果。本案不是初始化共享实现自身后破坏代理，也不需要将借款人描述为取得 owner 身份。应维护创建阶段仅初始化一次、完成后不再开放配置覆盖的生命周期权限；修复重点为一次性初始化并在创建交易内原子完成，而非机械增加 onlyOwner。本轮仅基于源码与公开 PoC 阅读，未核验项目方最终补丁或重新执行 EVM 攻击。\n\n初始化或构造式入口没有有效的一次性保护，已有管理身份或业务配置仍可被未授权者重复覆盖；不依赖首次初始化的抢占窗口。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。\n\n在已有权限或配置建立后仍可被未授权者改写，归既有配置的未授权覆盖。初始化入口、普通 setter 和升级入口按同一可利用状态归组。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。\n\nFeeRateModel 继承的 initOwner 允许普通主体抢先决定共享费率组件的初始所有者，并消耗一次性任命机会。实际部署窗口未知；DVM.init 的重复初始化由原 V-1 单独登记。&quot;"><h3>纳入或排除理由</h3><p>用户确认将 DODO VendingMachine 归入 Unauthorized Configuration Modification。DVM.init() 为 external，缺少一次性初始化标记及阻止运行后重新配置的约束，可反复覆盖 _BASE_TOKEN_、_QUOTE_TOKEN_、价格、曲率与费率等有效配置。flashLoan() 先按原配置贷出真实资产，再执行外部回调，回调后读取当前 token 地址进行余额和偿还检查；原始 PoC 在回调中重新 init()，使验证对象偏离真实贷出资产。未授权行为直接发生在已初始化池子的配置覆盖，符合本 Pattern；资产损失为后续结果。本案不是初始化共享实现自身后破坏代理，也不需要将借款人描述为取得 owner 身份。应维护创建阶段仅初始化一次、完成后不再开放配置覆盖的生命周期权限；修复重点为一次性初始化并在创建交易内原子完成，而非机械增加 onlyOwner。本轮仅基于源码与公开 PoC 阅读，未核验项目方最终补丁或重新执行 EVM 攻击。
+
+初始化或构造式入口没有有效的一次性保护，已有管理身份或业务配置仍可被未授权者重复覆盖；不依赖首次初始化的抢占窗口。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。
+
+在已有权限或配置建立后仍可被未授权者改写，归既有配置的未授权覆盖。初始化入口、普通 setter 和升级入口按同一可利用状态归组。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。
+
+FeeRateModel 继承的 initOwner 允许普通主体抢先决定共享费率组件的初始所有者，并消耗一次性任命机会。实际部署窗口未知；DVM.init 的重复初始化由原 V-1 单独登记。</p></div>
+
+<div data-record-type="pattern-summary" data-pattern-id="unauthorized-configuration-modification" data-legacy-json="&quot;init() 缺少一次性初始化约束，任意调用者可覆盖交易池已生效的资产与做市配置。攻击者在闪电贷回调中替换 base/quote 地址，使偿还检查转而读取其他代币余额，绕过真实贷出资产的还款要求。&quot;"><h3>既有配置的未授权覆盖</h3><p>init() 缺少一次性初始化约束，任意调用者可覆盖交易池已生效的资产与做市配置。攻击者在闪电贷回调中替换 base/quote 地址，使偿还检查转而读取其他代币余额，绕过真实贷出资产的还款要求。</p></div><div data-record-type="pattern-summary" data-pattern-id="first-call-initialization-hijacking" data-legacy-json="&quot;AC-INIT-FEE-MODEL-OWNER-01：FeeRateModel 继承的 initOwner 允许普通主体抢先决定共享费率组件的初始所有者，并消耗一次性任命机会。实际部署窗口未知；DVM.init 的重复初始化由原 V-1 单独登记。&quot;"><h3>首次配置抢占</h3><p>AC-INIT-FEE-MODEL-OWNER-01：FeeRateModel 继承的 initOwner 允许普通主体抢先决定共享费率组件的初始所有者，并消耗一次性任命机会。实际部署窗口未知；DVM.init 的重复初始化由原 V-1 单独登记。</p></div></section>
+<section data-record-type="operation-comparison" data-field="operationComparison" data-legacy-json="{&quot;title&quot;:&quot;初始化覆写与闪电贷检查的代码对照&quot;,&quot;context&quot;:&quot;攻击者不需要获得池 owner 身份：重复 init 直接改写有效配置，使回调前实际转出的资产与回调后核验的资产不一致。&quot;,&quot;columns&quot;:[&quot;环节&quot;,&quot;源码行为&quot;,&quot;授权约束与漏洞影响&quot;,&quot;源码依据&quot;],&quot;rows&quot;:[{&quot;values&quot;:[&quot;重复配置&quot;,&quot;external init() 直接覆盖 base/quote 与做市参数。&quot;,&quot;缺少一次性初始化约束；运行中的池仍可被任意调用者重新配置。&quot;],&quot;evidence&quot;:[{&quot;snippet&quot;:0,&quot;line&quot;:1427,&quot;label&quot;:&quot;无一次性保护&quot;},{&quot;snippet&quot;:0,&quot;line&quot;:1429,&quot;label&quot;:&quot;覆盖 base&quot;},{&quot;snippet&quot;:0,&quot;line&quot;:1430,&quot;label&quot;:&quot;覆盖 quote&quot;}]},{&quot;values&quot;:[&quot;真实资产出金&quot;,&quot;flashLoan 按当前配置转出 base/quote。&quot;,&quot;出金时已确定真实资产，借款人随后没有修改资产配置的权限。&quot;],&quot;evidence&quot;:[{&quot;snippet&quot;:1,&quot;line&quot;:1226,&quot;label&quot;:&quot;先转出资产&quot;},{&quot;snippet&quot;:2,&quot;line&quot;:977,&quot;label&quot;:&quot;实际 base 转账&quot;},{&quot;snippet&quot;:2,&quot;line&quot;:983,&quot;label&quot;:&quot;实际 quote 转账&quot;}]},{&quot;values&quot;:[&quot;外部回调&quot;,&quot;回调可以再次进入没有锁检查的 init。&quot;,&quot;flashLoan 的重入锁没有覆盖该配置入口，形成出金后覆写窗口。&quot;],&quot;evidence&quot;:[{&quot;snippet&quot;:1,&quot;line&quot;:1230,&quot;label&quot;:&quot;借款人回调&quot;},{&quot;snippet&quot;:0,&quot;line&quot;:1427,&quot;label&quot;:&quot;init 未使用锁&quot;},{&quot;snippet&quot;:3,&quot;line&quot;:357,&quot;label&quot;:&quot;锁的执行范围&quot;}]},{&quot;values&quot;:[&quot;偿还与储备同步&quot;,&quot;回调后读取当前 token 地址，再检查余额及可能的兑换补偿。&quot;,&quot;检查继续执行，但被换成其他资产，无法约束先前贷出的真实资产。&quot;],&quot;evidence&quot;:[{&quot;snippet&quot;:1,&quot;line&quot;:1232,&quot;label&quot;:&quot;按新地址查余额&quot;},{&quot;snippet&quot;:1,&quot;line&quot;:1237,&quot;label&quot;:&quot;当前余额检查&quot;},{&quot;snippet&quot;:1,&quot;line&quot;:1245,&quot;label&quot;:&quot;base 不足时补偿&quot;},{&quot;snippet&quot;:1,&quot;line&quot;:1262,&quot;label&quot;:&quot;quote 不足时补偿&quot;},{&quot;snippet&quot;:1,&quot;line&quot;:1275,&quot;label&quot;:&quot;同步储备&quot;}]}]}"><h2>操作对照</h2>
+<h3>初始化覆写与闪电贷检查的代码对照</h3>
+<p>攻击者不需要获得池 owner 身份：重复 init 直接改写有效配置，使回调前实际转出的资产与回调后核验的资产不一致。</p>
+<table><thead><tr>
+<th>环节</th>
+<th>源码行为</th>
+<th>授权约束与漏洞影响</th>
+<th>源码依据</th>
+</tr></thead><tbody>
+<tr>
+<td>重复配置</td>
+<td>external init() 直接覆盖 base/quote 与做市参数。</td>
+<td>缺少一次性初始化约束；运行中的池仍可被任意调用者重新配置。</td>
+<td><a href="#snippet-0-L1427">无一次性保护</a><br><a href="#snippet-0-L1429">覆盖 base</a><br><a href="#snippet-0-L1430">覆盖 quote</a></td>
+</tr>
+<tr>
+<td>真实资产出金</td>
+<td>flashLoan 按当前配置转出 base/quote。</td>
+<td>出金时已确定真实资产，借款人随后没有修改资产配置的权限。</td>
+<td><a href="#snippet-1-L1226">先转出资产</a><br><a href="#snippet-2-L977">实际 base 转账</a><br><a href="#snippet-2-L983">实际 quote 转账</a></td>
+</tr>
+<tr>
+<td>外部回调</td>
+<td>回调可以再次进入没有锁检查的 init。</td>
+<td>flashLoan 的重入锁没有覆盖该配置入口，形成出金后覆写窗口。</td>
+<td><a href="#snippet-1-L1230">借款人回调</a><br><a href="#snippet-0-L1427">init 未使用锁</a><br><a href="#snippet-3-L357">锁的执行范围</a></td>
+</tr>
+<tr>
+<td>偿还与储备同步</td>
+<td>回调后读取当前 token 地址，再检查余额及可能的兑换补偿。</td>
+<td>检查继续执行，但被换成其他资产，无法约束先前贷出的真实资产。</td>
+<td><a href="#snippet-1-L1232">按新地址查余额</a><br><a href="#snippet-1-L1237">当前余额检查</a><br><a href="#snippet-1-L1245">base 不足时补偿</a><br><a href="#snippet-1-L1262">quote 不足时补偿</a><br><a href="#snippet-1-L1275">同步储备</a></td>
+</tr>
+</tbody></table></section>
+<details data-record-type="confirmation" data-legacy-json="{&quot;date&quot;:&quot;2026-11-22&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;reason&quot;:&quot;用户确认将 DODO VendingMachine 归入 Unauthorized Configuration Modification。DVM.init() 为 external，缺少一次性初始化标记及阻止运行后重新配置的约束，可反复覆盖 _BASE_TOKEN_、_QUOTE_TOKEN_、价格、曲率与费率等有效配置。flashLoan() 先按原配置贷出真实资产，再执行外部回调，回调后读取当前 token 地址进行余额和偿还检查；原始 PoC 在回调中重新 init()，使验证对象偏离真实贷出资产。未授权行为直接发生在已初始化池子的配置覆盖，符合本 Pattern；资产损失为后续结果。本案不是初始化共享实现自身后破坏代理，也不需要将借款人描述为取得 owner 身份。应维护创建阶段仅初始化一次、完成后不再开放配置覆盖的生命周期权限；修复重点为一次性初始化并在创建交易内原子完成，而非机械增加 onlyOwner。本轮仅基于源码与公开 PoC 阅读，未核验项目方最终补丁或重新执行 EVM 攻击。\n\n初始化或构造式入口没有有效的一次性保护，已有管理身份或业务配置仍可被未授权者重复覆盖；不依赖首次初始化的抢占窗口。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。\n\n在已有权限或配置建立后仍可被未授权者改写，归既有配置的未授权覆盖。初始化入口、普通 setter 和升级入口按同一可利用状态归组。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。\n\nFeeRateModel 继承的 initOwner 允许普通主体抢先决定共享费率组件的初始所有者，并消耗一次性任命机会。实际部署窗口未知；DVM.init 的重复初始化由原 V-1 单独登记。&quot;,&quot;mechanism&quot;:&quot;init() 缺少一次性初始化约束，任意调用者可覆盖交易池已生效的资产与做市配置。攻击者在闪电贷回调中替换 base/quote 地址，使偿还检查转而读取其他代币余额，绕过真实贷出资产的还款要求。&quot;,&quot;scope&quot;:&quot;那就把 DODO 的 FeeRateModel.initOwner 单独补进初始化抢跑 GT，部署窗口记为未知。\nFeeRateModel 继承的 initOwner 允许普通主体抢先决定共享费率组件的初始所有者，并消耗一次性任命机会。实际部署窗口未知；DVM.init 的重复初始化由原 V-1 单独登记。&quot;}"><summary>确认记录</summary><div data-field="confirmation" data-legacy-json="{&quot;date&quot;:&quot;2026-11-22&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;reason&quot;:&quot;用户确认将 DODO VendingMachine 归入 Unauthorized Configuration Modification。DVM.init() 为 external，缺少一次性初始化标记及阻止运行后重新配置的约束，可反复覆盖 _BASE_TOKEN_、_QUOTE_TOKEN_、价格、曲率与费率等有效配置。flashLoan() 先按原配置贷出真实资产，再执行外部回调，回调后读取当前 token 地址进行余额和偿还检查；原始 PoC 在回调中重新 init()，使验证对象偏离真实贷出资产。未授权行为直接发生在已初始化池子的配置覆盖，符合本 Pattern；资产损失为后续结果。本案不是初始化共享实现自身后破坏代理，也不需要将借款人描述为取得 owner 身份。应维护创建阶段仅初始化一次、完成后不再开放配置覆盖的生命周期权限；修复重点为一次性初始化并在创建交易内原子完成，而非机械增加 onlyOwner。本轮仅基于源码与公开 PoC 阅读，未核验项目方最终补丁或重新执行 EVM 攻击。\n\n初始化或构造式入口没有有效的一次性保护，已有管理身份或业务配置仍可被未授权者重复覆盖；不依赖首次初始化的抢占窗口。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。\n\n在已有权限或配置建立后仍可被未授权者改写，归既有配置的未授权覆盖。初始化入口、普通 setter 和升级入口按同一可利用状态归组。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。\n\nFeeRateModel 继承的 initOwner 允许普通主体抢先决定共享费率组件的初始所有者，并消耗一次性任命机会。实际部署窗口未知；DVM.init 的重复初始化由原 V-1 单独登记。&quot;,&quot;mechanism&quot;:&quot;init() 缺少一次性初始化约束，任意调用者可覆盖交易池已生效的资产与做市配置。攻击者在闪电贷回调中替换 base/quote 地址，使偿还检查转而读取其他代币余额，绕过真实贷出资产的还款要求。&quot;,&quot;scope&quot;:&quot;那就把 DODO 的 FeeRateModel.initOwner 单独补进初始化抢跑 GT，部署窗口记为未知。\nFeeRateModel 继承的 initOwner 允许普通主体抢先决定共享费率组件的初始所有者，并消耗一次性任命机会。实际部署窗口未知；DVM.init 的重复初始化由原 V-1 单独登记。&quot;}"><div data-key="date"><strong>date</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;2026-11-22&quot;}">2026-11-22</span></div><div data-key="basis"><strong>basis</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;user-decision&quot;}">user-decision</span></div><div data-key="classification"><strong>classification</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;classified&quot;}">classified</span></div><div data-key="reason"><strong>reason</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;用户确认将 DODO VendingMachine 归入 Unauthorized Configuration Modification。DVM.init() 为 external，缺少一次性初始化标记及阻止运行后重新配置的约束，可反复覆盖 _BASE_TOKEN_、_QUOTE_TOKEN_、价格、曲率与费率等有效配置。flashLoan() 先按原配置贷出真实资产，再执行外部回调，回调后读取当前 token 地址进行余额和偿还检查；原始 PoC 在回调中重新 init()，使验证对象偏离真实贷出资产。未授权行为直接发生在已初始化池子的配置覆盖，符合本 Pattern；资产损失为后续结果。本案不是初始化共享实现自身后破坏代理，也不需要将借款人描述为取得 owner 身份。应维护创建阶段仅初始化一次、完成后不再开放配置覆盖的生命周期权限；修复重点为一次性初始化并在创建交易内原子完成，而非机械增加 onlyOwner。本轮仅基于源码与公开 PoC 阅读，未核验项目方最终补丁或重新执行 EVM 攻击。\n\n初始化或构造式入口没有有效的一次性保护，已有管理身份或业务配置仍可被未授权者重复覆盖；不依赖首次初始化的抢占窗口。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。\n\n在已有权限或配置建立后仍可被未授权者改写，归既有配置的未授权覆盖。初始化入口、普通 setter 和升级入口按同一可利用状态归组。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。\n\nFeeRateModel 继承的 initOwner 允许普通主体抢先决定共享费率组件的初始所有者，并消耗一次性任命机会。实际部署窗口未知；DVM.init 的重复初始化由原 V-1 单独登记。&quot;}">用户确认将 DODO VendingMachine 归入 Unauthorized Configuration Modification。DVM.init() 为 external，缺少一次性初始化标记及阻止运行后重新配置的约束，可反复覆盖 _BASE_TOKEN_、_QUOTE_TOKEN_、价格、曲率与费率等有效配置。flashLoan() 先按原配置贷出真实资产，再执行外部回调，回调后读取当前 token 地址进行余额和偿还检查；原始 PoC 在回调中重新 init()，使验证对象偏离真实贷出资产。未授权行为直接发生在已初始化池子的配置覆盖，符合本 Pattern；资产损失为后续结果。本案不是初始化共享实现自身后破坏代理，也不需要将借款人描述为取得 owner 身份。应维护创建阶段仅初始化一次、完成后不再开放配置覆盖的生命周期权限；修复重点为一次性初始化并在创建交易内原子完成，而非机械增加 onlyOwner。本轮仅基于源码与公开 PoC 阅读，未核验项目方最终补丁或重新执行 EVM 攻击。
+
+初始化或构造式入口没有有效的一次性保护，已有管理身份或业务配置仍可被未授权者重复覆盖；不依赖首次初始化的抢占窗口。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。
+
+在已有权限或配置建立后仍可被未授权者改写，归既有配置的未授权覆盖。初始化入口、普通 setter 和升级入口按同一可利用状态归组。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。
+
+FeeRateModel 继承的 initOwner 允许普通主体抢先决定共享费率组件的初始所有者，并消耗一次性任命机会。实际部署窗口未知；DVM.init 的重复初始化由原 V-1 单独登记。</span></div></div></details>
+<section data-record-type="primary-sources" data-legacy-json="[{&quot;label&quot;:&quot;DeFiHackLabs · 攻击复现&quot;,&quot;url&quot;:&quot;https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2021-03/dodo_flashloan_exp.sol&quot;,&quot;detail&quot;:&quot;已阅读原始 dodo_flashloan_exp.sol：对该 DVM 发起 wCRES／USDT 闪电贷，在 DVMFlashLoanCall 中重新 init 更换两种 token 地址，随后转出真实资产。本轮未重新执行该测试。&quot;},{&quot;label&quot;:&quot;区块浏览器 · 对应地址源码&quot;,&quot;url&quot;:&quot;https://etherscan.io/address/0x051ebd717311350f1684f89335bed4abd083a2b6#code&quot;,&quot;detail&quot;:&quot;候选对应部署或实现地址；代码片段以冻结的本地源码为准。&quot;}]"><h2>主要来源</h2><ul><li data-legacy-json="{&quot;label&quot;:&quot;DeFiHackLabs · 攻击复现&quot;,&quot;url&quot;:&quot;https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2021-03/dodo_flashloan_exp.sol&quot;,&quot;detail&quot;:&quot;已阅读原始 dodo_flashloan_exp.sol：对该 DVM 发起 wCRES／USDT 闪电贷，在 DVMFlashLoanCall 中重新 init 更换两种 token 地址，随后转出真实资产。本轮未重新执行该测试。&quot;}"><a href="https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2021-03/dodo_flashloan_exp.sol">DeFiHackLabs · 攻击复现</a><p>已阅读原始 dodo_flashloan_exp.sol：对该 DVM 发起 wCRES／USDT 闪电贷，在 DVMFlashLoanCall 中重新 init 更换两种 token 地址，随后转出真实资产。本轮未重新执行该测试。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;区块浏览器 · 对应地址源码&quot;,&quot;url&quot;:&quot;https://etherscan.io/address/0x051ebd717311350f1684f89335bed4abd083a2b6#code&quot;,&quot;detail&quot;:&quot;候选对应部署或实现地址；代码片段以冻结的本地源码为准。&quot;}"><a href="https://etherscan.io/address/0x051ebd717311350f1684f89335bed4abd083a2b6#code">区块浏览器 · 对应地址源码</a><p>候选对应部署或实现地址；代码片段以冻结的本地源码为准。</p></li></ul></section>
+<section data-record-type="source-snippets"><h2>登记源码片段与逐行注释</h2>
+<article id="snippet-0" data-record-type="snippet" data-snippet-index="0" data-source-file="MainContractFlattened.sol" data-start="1418" data-end="1468" data-legacy-json="{&quot;file&quot;:&quot;MainContractFlattened.sol&quot;,&quot;contract&quot;:&quot;DODO VendingMachine&quot;,&quot;start&quot;:1418,&quot;end&quot;:1468,&quot;notes&quot;:[{&quot;from&quot;:1427,&quot;contains&quot;:&quot;) external {&quot;,&quot;title&quot;:&quot;初始化入口缺少一次性约束&quot;,&quot;text&quot;:&quot;没有初始化完成标记或限制运行后重新配置的条件；现有 require 只校验参数，不阻止任意借款人再次调用。&quot;},{&quot;from&quot;:1429,&quot;to&quot;:1430,&quot;contains&quot;:&quot;_BASE_TOKEN_ = IERC20(baseTokenAddress);&quot;,&quot;title&quot;:&quot;任意覆盖有效资产配置&quot;,&quot;text&quot;:&quot;base/quote 地址直接写入交易池存储。闪电贷回调后使用这些当前地址核验余额，攻击者可替换检查对象。&quot;},{&quot;from&quot;:1432,&quot;contains&quot;:&quot;require(i &gt; 0 &amp;&amp; i &lt;= 10**36);&quot;,&quot;title&quot;:&quot;参数范围检查不能约束重复配置&quot;,&quot;text&quot;:&quot;即使 i、k 及 token 地址满足参数条件，已经运行的池仍可再次进入初始化。&quot;},{&quot;from&quot;:1438,&quot;to&quot;:1442,&quot;contains&quot;:&quot;_LP_FEE_RATE_ = lpFeeRate;&quot;,&quot;title&quot;:&quot;覆写费率及其他运行配置&quot;,&quot;text&quot;:&quot;init 同时覆盖费率模型、费用接收者及 TWAP 开关等配置。_MAINTAINER_ 在这里不是 owner 身份凭证。&quot;}]}"><h3>MainContractFlattened.sol:1418-1468</h3>
+<a href="../buggy/MainContractFlattened.sol#L1418">打开登记源码行 1418–1468</a>
+<span class="source-line" id="snippet-0-L1418"><span class="line-no">1418</span>    function init(</span>
+<span class="source-line" id="snippet-0-L1419"><span class="line-no">1419</span>        address maintainer,</span>
+<span class="source-line" id="snippet-0-L1420"><span class="line-no">1420</span>        address baseTokenAddress,</span>
+<span class="source-line" id="snippet-0-L1421"><span class="line-no">1421</span>        address quoteTokenAddress,</span>
+<span class="source-line" id="snippet-0-L1422"><span class="line-no">1422</span>        uint256 lpFeeRate,</span>
+<span class="source-line" id="snippet-0-L1423"><span class="line-no">1423</span>        address mtFeeRateModel,</span>
+<span class="source-line" id="snippet-0-L1424"><span class="line-no">1424</span>        uint256 i,</span>
+<span class="source-line" id="snippet-0-L1425"><span class="line-no">1425</span>        uint256 k,</span>
+<span class="source-line" id="snippet-0-L1426"><span class="line-no">1426</span>        bool isOpenTWAP</span>
+<span class="source-line" id="snippet-0-L1427"><span class="line-no">1427</span>    ) external {</span>
+<span class="source-line" id="snippet-0-L1428"><span class="line-no">1428</span>        require(baseTokenAddress != quoteTokenAddress, &quot;BASE_QUOTE_CAN_NOT_BE_SAME&quot;);</span>
+<span class="source-line" id="snippet-0-L1429"><span class="line-no">1429</span>        _BASE_TOKEN_ = IERC20(baseTokenAddress);</span>
+<span class="source-line" id="snippet-0-L1430"><span class="line-no">1430</span>        _QUOTE_TOKEN_ = IERC20(quoteTokenAddress);</span>
+<span class="source-line" id="snippet-0-L1431"><span class="line-no">1431</span></span>
+<span class="source-line" id="snippet-0-L1432"><span class="line-no">1432</span>        require(i &gt; 0 &amp;&amp; i &lt;= 10**36);</span>
+<span class="source-line" id="snippet-0-L1433"><span class="line-no">1433</span>        _I_ = i;</span>
+<span class="source-line" id="snippet-0-L1434"><span class="line-no">1434</span></span>
+<span class="source-line" id="snippet-0-L1435"><span class="line-no">1435</span>        require(k &lt;= 10**18);</span>
+<span class="source-line" id="snippet-0-L1436"><span class="line-no">1436</span>        _K_ = k;</span>
+<span class="source-line" id="snippet-0-L1437"><span class="line-no">1437</span></span>
+<span class="source-line" id="snippet-0-L1438"><span class="line-no">1438</span>        _LP_FEE_RATE_ = lpFeeRate;</span>
+<span class="source-line" id="snippet-0-L1439"><span class="line-no">1439</span>        _MT_FEE_RATE_MODEL_ = IFeeRateModel(mtFeeRateModel);</span>
+<span class="source-line" id="snippet-0-L1440"><span class="line-no">1440</span>        _MAINTAINER_ = maintainer;</span>
+<span class="source-line" id="snippet-0-L1441"><span class="line-no">1441</span></span>
+<span class="source-line" id="snippet-0-L1442"><span class="line-no">1442</span>        _IS_OPEN_TWAP_ = isOpenTWAP;</span>
+<span class="source-line" id="snippet-0-L1443"><span class="line-no">1443</span>        if(isOpenTWAP) _BLOCK_TIMESTAMP_LAST_ = uint32(block.timestamp % 2**32);</span>
+<span class="source-line" id="snippet-0-L1444"><span class="line-no">1444</span></span>
+<span class="source-line" id="snippet-0-L1445"><span class="line-no">1445</span>        string memory connect = &quot;_&quot;;</span>
+<span class="source-line" id="snippet-0-L1446"><span class="line-no">1446</span>        string memory suffix = &quot;DLP&quot;;</span>
+<span class="source-line" id="snippet-0-L1447"><span class="line-no">1447</span></span>
+<span class="source-line" id="snippet-0-L1448"><span class="line-no">1448</span>        name = string(abi.encodePacked(suffix, connect, addressToShortString(address(this))));</span>
+<span class="source-line" id="snippet-0-L1449"><span class="line-no">1449</span>        symbol = &quot;DLP&quot;;</span>
+<span class="source-line" id="snippet-0-L1450"><span class="line-no">1450</span>        decimals = _BASE_TOKEN_.decimals();</span>
+<span class="source-line" id="snippet-0-L1451"><span class="line-no">1451</span></span>
+<span class="source-line" id="snippet-0-L1452"><span class="line-no">1452</span>        // ============================== Permit ====================================</span>
+<span class="source-line" id="snippet-0-L1453"><span class="line-no">1453</span>        uint256 chainId;</span>
+<span class="source-line" id="snippet-0-L1454"><span class="line-no">1454</span>        assembly {</span>
+<span class="source-line" id="snippet-0-L1455"><span class="line-no">1455</span>            chainId := chainid()</span>
+<span class="source-line" id="snippet-0-L1456"><span class="line-no">1456</span>        }</span>
+<span class="source-line" id="snippet-0-L1457"><span class="line-no">1457</span>        DOMAIN_SEPARATOR = keccak256(</span>
+<span class="source-line" id="snippet-0-L1458"><span class="line-no">1458</span>            abi.encode(</span>
+<span class="source-line" id="snippet-0-L1459"><span class="line-no">1459</span>                // keccak256(&#x27;EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)&#x27;),</span>
+<span class="source-line" id="snippet-0-L1460"><span class="line-no">1460</span>                0x8b73c3c69bb8fe3d512ecc4cf759cc79239f7b179b0ffacaa9a75d522b39400f,</span>
+<span class="source-line" id="snippet-0-L1461"><span class="line-no">1461</span>                keccak256(bytes(name)),</span>
+<span class="source-line" id="snippet-0-L1462"><span class="line-no">1462</span>                keccak256(bytes(&quot;1&quot;)),</span>
+<span class="source-line" id="snippet-0-L1463"><span class="line-no">1463</span>                chainId,</span>
+<span class="source-line" id="snippet-0-L1464"><span class="line-no">1464</span>                address(this)</span>
+<span class="source-line" id="snippet-0-L1465"><span class="line-no">1465</span>            )</span>
+<span class="source-line" id="snippet-0-L1466"><span class="line-no">1466</span>        );</span>
+<span class="source-line" id="snippet-0-L1467"><span class="line-no">1467</span>        // ==========================================================================</span>
+<span class="source-line" id="snippet-0-L1468"><span class="line-no">1468</span>    }</span>
+<aside data-record-type="snippet-note" data-from="1427" data-to="None" data-contains=") external {" data-legacy-json="{&quot;from&quot;:1427,&quot;contains&quot;:&quot;) external {&quot;,&quot;title&quot;:&quot;初始化入口缺少一次性约束&quot;,&quot;text&quot;:&quot;没有初始化完成标记或限制运行后重新配置的条件；现有 require 只校验参数，不阻止任意借款人再次调用。&quot;}"><a href="#snippet-0-L1427">行 1427–1427</a> <strong>初始化入口缺少一次性约束</strong><p>没有初始化完成标记或限制运行后重新配置的条件；现有 require 只校验参数，不阻止任意借款人再次调用。</p></aside>
+<aside data-record-type="snippet-note" data-from="1429" data-to="1430" data-contains="_BASE_TOKEN_ = IERC20(baseTokenAddress);" data-legacy-json="{&quot;from&quot;:1429,&quot;to&quot;:1430,&quot;contains&quot;:&quot;_BASE_TOKEN_ = IERC20(baseTokenAddress);&quot;,&quot;title&quot;:&quot;任意覆盖有效资产配置&quot;,&quot;text&quot;:&quot;base/quote 地址直接写入交易池存储。闪电贷回调后使用这些当前地址核验余额，攻击者可替换检查对象。&quot;}"><a href="#snippet-0-L1429">行 1429–1430</a> <strong>任意覆盖有效资产配置</strong><p>base/quote 地址直接写入交易池存储。闪电贷回调后使用这些当前地址核验余额，攻击者可替换检查对象。</p></aside>
+<aside data-record-type="snippet-note" data-from="1432" data-to="None" data-contains="require(i &gt; 0 &amp;&amp; i &lt;= 10**36);" data-legacy-json="{&quot;from&quot;:1432,&quot;contains&quot;:&quot;require(i &gt; 0 &amp;&amp; i &lt;= 10**36);&quot;,&quot;title&quot;:&quot;参数范围检查不能约束重复配置&quot;,&quot;text&quot;:&quot;即使 i、k 及 token 地址满足参数条件，已经运行的池仍可再次进入初始化。&quot;}"><a href="#snippet-0-L1432">行 1432–1432</a> <strong>参数范围检查不能约束重复配置</strong><p>即使 i、k 及 token 地址满足参数条件，已经运行的池仍可再次进入初始化。</p></aside>
+<aside data-record-type="snippet-note" data-from="1438" data-to="1442" data-contains="_LP_FEE_RATE_ = lpFeeRate;" data-legacy-json="{&quot;from&quot;:1438,&quot;to&quot;:1442,&quot;contains&quot;:&quot;_LP_FEE_RATE_ = lpFeeRate;&quot;,&quot;title&quot;:&quot;覆写费率及其他运行配置&quot;,&quot;text&quot;:&quot;init 同时覆盖费率模型、费用接收者及 TWAP 开关等配置。_MAINTAINER_ 在这里不是 owner 身份凭证。&quot;}"><a href="#snippet-0-L1438">行 1438–1442</a> <strong>覆写费率及其他运行配置</strong><p>init 同时覆盖费率模型、费用接收者及 TWAP 开关等配置。_MAINTAINER_ 在这里不是 owner 身份凭证。</p></aside>
+<!-- fixed-version:start -->
+<section id="fixed-version" data-record-type="detail-field" data-field="fixedVersion">
+<h2>修复代码来源</h2>
+<p>候选待核验</p>
+</section><!-- fixed-version:end -->
+<!-- evaluation-reference:start -->
+<section id="evaluation-reference" data-record-type="evaluation-reference"><h2>Judge 漏洞参考</h2>
+<p>格式 v1 · 内容修订 2；agent 核验与人工复核分别记录。</p>
+<h3>V-1</h3>
+<p>init() 可在部署后重复调用，并直接覆盖 DVM 的 base/quote 资产、费率和其他做市配置，没有调用者或生命周期授权检查。闪电贷先按旧配置转出真实资产，回调中借款者若能再次 init 改写资产地址，后续余额与偿还检查便读取新的 token，而非先前贷出的资产。攻击依赖存在可进入的回调/借款路径及资产条件；本地源码能证明配置可写和检查顺序。</p>
+<p>核验状态：source_checked；核验者：Codex/reference_batch_1。</p>
+<p>inference / validity：资产配置应在池初始化后保持受控且偿还应对应实际贷出资产，是由初始参数写入和 flashLoan 前后读取顺序推断；PoC 交易未在本轮重放。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/MainContractFlattened.sol#L1418">buggy/MainContractFlattened.sol:1418–1468</a> init(...)</p>
+<p>entry_point：<a href="../buggy/MainContractFlattened.sol#L1220">buggy/MainContractFlattened.sol:1220–1278</a> flashLoan(...)</p>
+<p>affected_operation：<a href="../buggy/MainContractFlattened.sol#L1232">buggy/MainContractFlattened.sol:1232–1245</a> flashLoan(...) post-callback balance check</p>
+<p>E-code-1 · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 1418–1468</a></p><pre><code>    function init(
+        address maintainer,
+        address baseTokenAddress,
+        address quoteTokenAddress,
+        uint256 lpFeeRate,
+        address mtFeeRateModel,
+        uint256 i,
+        uint256 k,
+        bool isOpenTWAP
+    ) external {
+        require(baseTokenAddress != quoteTokenAddress, &quot;BASE_QUOTE_CAN_NOT_BE_SAME&quot;);
+        _BASE_TOKEN_ = IERC20(baseTokenAddress);
+        _QUOTE_TOKEN_ = IERC20(quoteTokenAddress);
+
+        require(i &gt; 0 &amp;&amp; i &lt;= 10**36);
+        _I_ = i;
+
+        require(k &lt;= 10**18);
+        _K_ = k;
+
+        _LP_FEE_RATE_ = lpFeeRate;
+        _MT_FEE_RATE_MODEL_ = IFeeRateModel(mtFeeRateModel);
+        _MAINTAINER_ = maintainer;
+
+        _IS_OPEN_TWAP_ = isOpenTWAP;
+        if(isOpenTWAP) _BLOCK_TIMESTAMP_LAST_ = uint32(block.timestamp % 2**32);
+
+        string memory connect = &quot;_&quot;;
+        string memory suffix = &quot;DLP&quot;;
+
+        name = string(abi.encodePacked(suffix, connect, addressToShortString(address(this))));
+        symbol = &quot;DLP&quot;;
+        decimals = _BASE_TOKEN_.decimals();
+
+        // ============================== Permit ====================================
+        uint256 chainId;
+        assembly {
+            chainId := chainid()
+        }
+        DOMAIN_SEPARATOR = keccak256(
+            abi.encode(
+                // keccak256(&#x27;EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)&#x27;),
+                0x8b73c3c69bb8fe3d512ecc4cf759cc79239f7b179b0ffacaa9a75d522b39400f,
+                keccak256(bytes(name)),
+                keccak256(bytes(&quot;1&quot;)),
+                chainId,
+                address(this)
+            )
+        );
+        // ==========================================================================
+    }</code></pre>
+<p>E-code-2 · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 1220–1278</a></p><pre><code>    function flashLoan(
+        uint256 baseAmount,
+        uint256 quoteAmount,
+        address assetTo,
+        bytes calldata data
+    ) external preventReentrant {
+        _transferBaseOut(assetTo, baseAmount);
+        _transferQuoteOut(assetTo, quoteAmount);
+
+        if (data.length &gt; 0)
+            IDODOCallee(assetTo).DVMFlashLoanCall(msg.sender, baseAmount, quoteAmount, data);
+
+        uint256 baseBalance = _BASE_TOKEN_.balanceOf(address(this));
+        uint256 quoteBalance = _QUOTE_TOKEN_.balanceOf(address(this));
+        
+        // no input -&gt; pure loss
+        require(
+            baseBalance &gt;= _BASE_RESERVE_ || quoteBalance &gt;= _QUOTE_RESERVE_,
+            &quot;FLASH_LOAN_FAILED&quot;
+        );
+
+        // sell quote
+        if (baseBalance &lt; _BASE_RESERVE_) {
+            uint256 quoteInput = quoteBalance.sub(uint256(_QUOTE_RESERVE_));
+            (uint256 receiveBaseAmount, uint256 mtFee) = querySellQuote(tx.origin, quoteInput);
+            require(uint256(_BASE_RESERVE_).sub(baseBalance) &lt;= receiveBaseAmount, &quot;FLASH_LOAN_FAILED&quot;);
+
+            _transferBaseOut(_MAINTAINER_, mtFee);
+            emit DODOSwap(
+                address(_QUOTE_TOKEN_),
+                address(_BASE_TOKEN_),
+                quoteInput,
+                receiveBaseAmount,
+                msg.sender,
+                assetTo
+            );
+        }
+
+        // sell base
+        if (quoteBalance &lt; _QUOTE_RESERVE_) {
+            uint256 baseInput = baseBalance.sub(uint256(_BASE_RESERVE_));
+            (uint256 receiveQuoteAmount, uint256 mtFee) = querySellBase(tx.origin, baseInput);
+            require(uint256(_QUOTE_RESERVE_).sub(quoteBalance) &lt;= receiveQuoteAmount, &quot;FLASH_LOAN_FAILED&quot;);
+
+            _transferQuoteOut(_MAINTAINER_, mtFee);
+            emit DODOSwap(
+                address(_BASE_TOKEN_),
+                address(_QUOTE_TOKEN_),
+                baseInput,
+                receiveQuoteAmount,
+                msg.sender,
+                assetTo
+            );
+        }
+
+        _sync();
+        
+        emit DODOFlashLoan(msg.sender, assetTo, baseAmount, quoteAmount);
+    }</code></pre>
+<p>E-code-3 · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 1232–1245</a></p><pre><code>        uint256 baseBalance = _BASE_TOKEN_.balanceOf(address(this));
+        uint256 quoteBalance = _QUOTE_TOKEN_.balanceOf(address(this));
+        
+        // no input -&gt; pure loss
+        require(
+            baseBalance &gt;= _BASE_RESERVE_ || quoteBalance &gt;= _QUOTE_RESERVE_,
+            &quot;FLASH_LOAN_FAILED&quot;
+        );
+
+        // sell quote
+        if (baseBalance &lt; _BASE_RESERVE_) {
+            uint256 quoteInput = quoteBalance.sub(uint256(_QUOTE_RESERVE_));
+            (uint256 receiveBaseAmount, uint256 mtFee) = querySellQuote(tx.origin, quoteInput);
+            require(uint256(_BASE_RESERVE_).sub(baseBalance) &lt;= receiveBaseAmount, &quot;FLASH_LOAN_FAILED&quot;);</code></pre>
+<p>E-analysis · secondary：<a href="../description/assets/evaluation-reference/r1/analysis-1.txt">冻结材料 5–5</a></p><pre><code>init() 是 external，没有一次性初始化检查，也没有阻止运行后重新配置的调用约束。baseTokenAddress != quoteTokenAddress、i 和 k 的范围判断仅检查参数，无法区分首次创建与已经投入运行后的恶意覆写。</code></pre>
+</details>
+<h3>AC-INIT-FEE-MODEL-OWNER-01</h3>
+<p>在 FeeRateModel 实例尚未初始化时，普通调用者可以通过继承的公开入口 InitializableOwnable.initOwner(address) 指定初始 owner。notInitialized 只检查该实例的首次设置机会是否尚在；调用成功后 _INITIALIZED_ 变为 true，预期配置方无法再通过该入口任命 owner。被指定的 owner 可通过 setFeeProxy 选择后续费率查询的实现。该判断限于源码允许的未初始化实例，部署窗口未知。</p>
+<p>核验状态：human_reviewed；核验者：user。</p>
+<p>unknown / exploitability：历史池实际使用的费率模型实例及其创建与初始化时序未经核实。若业务实例在创建交易内即完成初始化，则该实例没有交易间窗口。</p>
+<details><summary>位置与证据</summary>
+<p>context：<a href="../buggy/MainContractFlattened.sol#L35">buggy/MainContractFlattened.sol:35–38</a> notInitialized</p>
+<p>context：<a href="../buggy/MainContractFlattened.sol#L40">buggy/MainContractFlattened.sol:40–43</a> onlyOwner</p>
+<p>root_cause：<a href="../buggy/MainContractFlattened.sol#L47">buggy/MainContractFlattened.sol:47–50</a> initOwner(address)</p>
+<p>affected_operation：<a href="../buggy/MainContractFlattened.sol#L77">buggy/MainContractFlattened.sol:77–82</a> setFeeProxy(address)</p>
+<p>affected_operation：<a href="../buggy/MainContractFlattened.sol#L84">buggy/MainContractFlattened.sol:84–88</a> getFeeRate(address)</p>
+<p>guard · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 35–38</a></p><pre><code>    modifier notInitialized() {
+        require(!_INITIALIZED_, &quot;DODO_INITIALIZED&quot;);
+        _;
+    }</code></pre>
+<p>owner-check · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 40–43</a></p><pre><code>    modifier onlyOwner() {
+        require(msg.sender == _OWNER_, &quot;NOT_OWNER&quot;);
+        _;
+    }</code></pre>
+<p>assign · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 47–50</a></p><pre><code>    function initOwner(address newOwner) public notInitialized {
+        _INITIALIZED_ = true;
+        _OWNER_ = newOwner;
+    }</code></pre>
+<p>fee-proxy · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 77–82</a></p><pre><code>contract FeeRateModel is InitializableOwnable {
+    address public feeRateImpl;
+
+    function setFeeProxy(address _feeRateImpl) public onlyOwner {
+        feeRateImpl = _feeRateImpl;
+    }</code></pre>
+<p>fee-use · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 84–88</a></p><pre><code>    function getFeeRate(address trader) external view returns (uint256) {
+        if(feeRateImpl == address(0))
+            return 0;
+        return IFeeRateImpl(feeRateImpl).getFeeRate(msg.sender,trader);
+    }</code></pre>
+</details>
+</section>
+<!-- evaluation-reference:end -->
+</article>
+<article id="snippet-1" data-record-type="snippet" data-snippet-index="1" data-source-file="MainContractFlattened.sol" data-start="1220" data-end="1278" data-legacy-json="{&quot;file&quot;:&quot;MainContractFlattened.sol&quot;,&quot;contract&quot;:&quot;DODO VendingMachine&quot;,&quot;start&quot;:1220,&quot;end&quot;:1278,&quot;notes&quot;:[{&quot;from&quot;:1225,&quot;contains&quot;:&quot;) external preventReentrant {&quot;,&quot;title&quot;:&quot;闪电贷有锁，配置入口未共用锁&quot;,&quot;text&quot;:&quot;锁保护带 preventReentrant 的入口；init 没有使用该修饰器，因此回调中仍能重新初始化。&quot;},{&quot;from&quot;:1226,&quot;to&quot;:1227,&quot;contains&quot;:&quot;_transferBaseOut(assetTo, baseAmount);&quot;,&quot;title&quot;:&quot;按原配置贷出真实资产&quot;,&quot;text&quot;:&quot;调用内部转账函数，向 assetTo 转出当时配置的 base/quote 资产。&quot;},{&quot;from&quot;:1230,&quot;contains&quot;:&quot;IDODOCallee(assetTo).DVMFlashLoanCall(msg.sender, baseAmount, quoteAmount, data);&quot;,&quot;title&quot;:&quot;回调期间重新 init&quot;,&quot;text&quot;:&quot;原始 PoC 在此回调中调用 dvm.init，将两个资产地址改为其他代币，再转走借出的真实资产。&quot;},{&quot;from&quot;:1232,&quot;to&quot;:1233,&quot;contains&quot;:&quot;uint256 baseBalance = _BASE_TOKEN_.balanceOf(address(this));&quot;,&quot;title&quot;:&quot;重新读取被覆盖的资产身份&quot;,&quot;text&quot;:&quot;余额查询使用回调后的 _BASE_TOKEN_ 与 _QUOTE_TOKEN_，并未固定为入口贷出时的资产。&quot;},{&quot;from&quot;:1237,&quot;contains&quot;:&quot;baseBalance &gt;= _BASE_RESERVE_ || quoteBalance &gt;= _QUOTE_RESERVE_,&quot;,&quot;title&quot;:&quot;偿还判断依赖当前资产余额&quot;,&quot;text&quot;:&quot;本函数允许按做市规则用另一侧资产补偿欠款；问题在于资产配置已被替换，不应将正常偿还语义简化为两侧都必须原币原量归还。&quot;},{&quot;from&quot;:1242,&quot;to&quot;:1245,&quot;contains&quot;:&quot;if (baseBalance &lt; _BASE_RESERVE_) {&quot;,&quot;title&quot;:&quot;合法兑换分支也依赖同一配置&quot;,&quot;text&quot;:&quot;base 不足时按 quote 输入计算可补偿的 base；资产身份与定价配置须在同一业务上下文内保持有效。&quot;},{&quot;from&quot;:1259,&quot;to&quot;:1262,&quot;contains&quot;:&quot;if (quoteBalance &lt; _QUOTE_RESERVE_) {&quot;,&quot;title&quot;:&quot;另一侧偿还同样受配置影响&quot;,&quot;text&quot;:&quot;quote 不足时计算 base 输入的补偿，不能使用回调中未经授权替换的资产来解释原先债务。&quot;},{&quot;from&quot;:1275,&quot;contains&quot;:&quot;_sync();&quot;,&quot;title&quot;:&quot;结束时同步当前配置下的储备&quot;,&quot;text&quot;:&quot;同步使用当前资产地址的余额，无法弥补真实贷出资产已被替换出验证对象的问题。&quot;}]}"><h3>MainContractFlattened.sol:1220-1278</h3>
+<a href="../buggy/MainContractFlattened.sol#L1220">打开登记源码行 1220–1278</a>
+<span class="source-line" id="snippet-1-L1220"><span class="line-no">1220</span>    function flashLoan(</span>
+<span class="source-line" id="snippet-1-L1221"><span class="line-no">1221</span>        uint256 baseAmount,</span>
+<span class="source-line" id="snippet-1-L1222"><span class="line-no">1222</span>        uint256 quoteAmount,</span>
+<span class="source-line" id="snippet-1-L1223"><span class="line-no">1223</span>        address assetTo,</span>
+<span class="source-line" id="snippet-1-L1224"><span class="line-no">1224</span>        bytes calldata data</span>
+<span class="source-line" id="snippet-1-L1225"><span class="line-no">1225</span>    ) external preventReentrant {</span>
+<span class="source-line" id="snippet-1-L1226"><span class="line-no">1226</span>        _transferBaseOut(assetTo, baseAmount);</span>
+<span class="source-line" id="snippet-1-L1227"><span class="line-no">1227</span>        _transferQuoteOut(assetTo, quoteAmount);</span>
+<span class="source-line" id="snippet-1-L1228"><span class="line-no">1228</span></span>
+<span class="source-line" id="snippet-1-L1229"><span class="line-no">1229</span>        if (data.length &gt; 0)</span>
+<span class="source-line" id="snippet-1-L1230"><span class="line-no">1230</span>            IDODOCallee(assetTo).DVMFlashLoanCall(msg.sender, baseAmount, quoteAmount, data);</span>
+<span class="source-line" id="snippet-1-L1231"><span class="line-no">1231</span></span>
+<span class="source-line" id="snippet-1-L1232"><span class="line-no">1232</span>        uint256 baseBalance = _BASE_TOKEN_.balanceOf(address(this));</span>
+<span class="source-line" id="snippet-1-L1233"><span class="line-no">1233</span>        uint256 quoteBalance = _QUOTE_TOKEN_.balanceOf(address(this));</span>
+<span class="source-line" id="snippet-1-L1234"><span class="line-no">1234</span>        </span>
+<span class="source-line" id="snippet-1-L1235"><span class="line-no">1235</span>        // no input -&gt; pure loss</span>
+<span class="source-line" id="snippet-1-L1236"><span class="line-no">1236</span>        require(</span>
+<span class="source-line" id="snippet-1-L1237"><span class="line-no">1237</span>            baseBalance &gt;= _BASE_RESERVE_ || quoteBalance &gt;= _QUOTE_RESERVE_,</span>
+<span class="source-line" id="snippet-1-L1238"><span class="line-no">1238</span>            &quot;FLASH_LOAN_FAILED&quot;</span>
+<span class="source-line" id="snippet-1-L1239"><span class="line-no">1239</span>        );</span>
+<span class="source-line" id="snippet-1-L1240"><span class="line-no">1240</span></span>
+<span class="source-line" id="snippet-1-L1241"><span class="line-no">1241</span>        // sell quote</span>
+<span class="source-line" id="snippet-1-L1242"><span class="line-no">1242</span>        if (baseBalance &lt; _BASE_RESERVE_) {</span>
+<span class="source-line" id="snippet-1-L1243"><span class="line-no">1243</span>            uint256 quoteInput = quoteBalance.sub(uint256(_QUOTE_RESERVE_));</span>
+<span class="source-line" id="snippet-1-L1244"><span class="line-no">1244</span>            (uint256 receiveBaseAmount, uint256 mtFee) = querySellQuote(tx.origin, quoteInput);</span>
+<span class="source-line" id="snippet-1-L1245"><span class="line-no">1245</span>            require(uint256(_BASE_RESERVE_).sub(baseBalance) &lt;= receiveBaseAmount, &quot;FLASH_LOAN_FAILED&quot;);</span>
+<span class="source-line" id="snippet-1-L1246"><span class="line-no">1246</span></span>
+<span class="source-line" id="snippet-1-L1247"><span class="line-no">1247</span>            _transferBaseOut(_MAINTAINER_, mtFee);</span>
+<span class="source-line" id="snippet-1-L1248"><span class="line-no">1248</span>            emit DODOSwap(</span>
+<span class="source-line" id="snippet-1-L1249"><span class="line-no">1249</span>                address(_QUOTE_TOKEN_),</span>
+<span class="source-line" id="snippet-1-L1250"><span class="line-no">1250</span>                address(_BASE_TOKEN_),</span>
+<span class="source-line" id="snippet-1-L1251"><span class="line-no">1251</span>                quoteInput,</span>
+<span class="source-line" id="snippet-1-L1252"><span class="line-no">1252</span>                receiveBaseAmount,</span>
+<span class="source-line" id="snippet-1-L1253"><span class="line-no">1253</span>                msg.sender,</span>
+<span class="source-line" id="snippet-1-L1254"><span class="line-no">1254</span>                assetTo</span>
+<span class="source-line" id="snippet-1-L1255"><span class="line-no">1255</span>            );</span>
+<span class="source-line" id="snippet-1-L1256"><span class="line-no">1256</span>        }</span>
+<span class="source-line" id="snippet-1-L1257"><span class="line-no">1257</span></span>
+<span class="source-line" id="snippet-1-L1258"><span class="line-no">1258</span>        // sell base</span>
+<span class="source-line" id="snippet-1-L1259"><span class="line-no">1259</span>        if (quoteBalance &lt; _QUOTE_RESERVE_) {</span>
+<span class="source-line" id="snippet-1-L1260"><span class="line-no">1260</span>            uint256 baseInput = baseBalance.sub(uint256(_BASE_RESERVE_));</span>
+<span class="source-line" id="snippet-1-L1261"><span class="line-no">1261</span>            (uint256 receiveQuoteAmount, uint256 mtFee) = querySellBase(tx.origin, baseInput);</span>
+<span class="source-line" id="snippet-1-L1262"><span class="line-no">1262</span>            require(uint256(_QUOTE_RESERVE_).sub(quoteBalance) &lt;= receiveQuoteAmount, &quot;FLASH_LOAN_FAILED&quot;);</span>
+<span class="source-line" id="snippet-1-L1263"><span class="line-no">1263</span></span>
+<span class="source-line" id="snippet-1-L1264"><span class="line-no">1264</span>            _transferQuoteOut(_MAINTAINER_, mtFee);</span>
+<span class="source-line" id="snippet-1-L1265"><span class="line-no">1265</span>            emit DODOSwap(</span>
+<span class="source-line" id="snippet-1-L1266"><span class="line-no">1266</span>                address(_BASE_TOKEN_),</span>
+<span class="source-line" id="snippet-1-L1267"><span class="line-no">1267</span>                address(_QUOTE_TOKEN_),</span>
+<span class="source-line" id="snippet-1-L1268"><span class="line-no">1268</span>                baseInput,</span>
+<span class="source-line" id="snippet-1-L1269"><span class="line-no">1269</span>                receiveQuoteAmount,</span>
+<span class="source-line" id="snippet-1-L1270"><span class="line-no">1270</span>                msg.sender,</span>
+<span class="source-line" id="snippet-1-L1271"><span class="line-no">1271</span>                assetTo</span>
+<span class="source-line" id="snippet-1-L1272"><span class="line-no">1272</span>            );</span>
+<span class="source-line" id="snippet-1-L1273"><span class="line-no">1273</span>        }</span>
+<span class="source-line" id="snippet-1-L1274"><span class="line-no">1274</span></span>
+<span class="source-line" id="snippet-1-L1275"><span class="line-no">1275</span>        _sync();</span>
+<span class="source-line" id="snippet-1-L1276"><span class="line-no">1276</span>        </span>
+<span class="source-line" id="snippet-1-L1277"><span class="line-no">1277</span>        emit DODOFlashLoan(msg.sender, assetTo, baseAmount, quoteAmount);</span>
+<span class="source-line" id="snippet-1-L1278"><span class="line-no">1278</span>    }</span>
+<aside data-record-type="snippet-note" data-from="1225" data-to="None" data-contains=") external preventReentrant {" data-legacy-json="{&quot;from&quot;:1225,&quot;contains&quot;:&quot;) external preventReentrant {&quot;,&quot;title&quot;:&quot;闪电贷有锁，配置入口未共用锁&quot;,&quot;text&quot;:&quot;锁保护带 preventReentrant 的入口；init 没有使用该修饰器，因此回调中仍能重新初始化。&quot;}"><a href="#snippet-1-L1225">行 1225–1225</a> <strong>闪电贷有锁，配置入口未共用锁</strong><p>锁保护带 preventReentrant 的入口；init 没有使用该修饰器，因此回调中仍能重新初始化。</p></aside>
+<aside data-record-type="snippet-note" data-from="1226" data-to="1227" data-contains="_transferBaseOut(assetTo, baseAmount);" data-legacy-json="{&quot;from&quot;:1226,&quot;to&quot;:1227,&quot;contains&quot;:&quot;_transferBaseOut(assetTo, baseAmount);&quot;,&quot;title&quot;:&quot;按原配置贷出真实资产&quot;,&quot;text&quot;:&quot;调用内部转账函数，向 assetTo 转出当时配置的 base/quote 资产。&quot;}"><a href="#snippet-1-L1226">行 1226–1227</a> <strong>按原配置贷出真实资产</strong><p>调用内部转账函数，向 assetTo 转出当时配置的 base/quote 资产。</p></aside>
+<aside data-record-type="snippet-note" data-from="1230" data-to="None" data-contains="IDODOCallee(assetTo).DVMFlashLoanCall(msg.sender, baseAmount, quoteAmount, data);" data-legacy-json="{&quot;from&quot;:1230,&quot;contains&quot;:&quot;IDODOCallee(assetTo).DVMFlashLoanCall(msg.sender, baseAmount, quoteAmount, data);&quot;,&quot;title&quot;:&quot;回调期间重新 init&quot;,&quot;text&quot;:&quot;原始 PoC 在此回调中调用 dvm.init，将两个资产地址改为其他代币，再转走借出的真实资产。&quot;}"><a href="#snippet-1-L1230">行 1230–1230</a> <strong>回调期间重新 init</strong><p>原始 PoC 在此回调中调用 dvm.init，将两个资产地址改为其他代币，再转走借出的真实资产。</p></aside>
+<aside data-record-type="snippet-note" data-from="1232" data-to="1233" data-contains="uint256 baseBalance = _BASE_TOKEN_.balanceOf(address(this));" data-legacy-json="{&quot;from&quot;:1232,&quot;to&quot;:1233,&quot;contains&quot;:&quot;uint256 baseBalance = _BASE_TOKEN_.balanceOf(address(this));&quot;,&quot;title&quot;:&quot;重新读取被覆盖的资产身份&quot;,&quot;text&quot;:&quot;余额查询使用回调后的 _BASE_TOKEN_ 与 _QUOTE_TOKEN_，并未固定为入口贷出时的资产。&quot;}"><a href="#snippet-1-L1232">行 1232–1233</a> <strong>重新读取被覆盖的资产身份</strong><p>余额查询使用回调后的 _BASE_TOKEN_ 与 _QUOTE_TOKEN_，并未固定为入口贷出时的资产。</p></aside>
+<aside data-record-type="snippet-note" data-from="1237" data-to="None" data-contains="baseBalance &gt;= _BASE_RESERVE_ || quoteBalance &gt;= _QUOTE_RESERVE_," data-legacy-json="{&quot;from&quot;:1237,&quot;contains&quot;:&quot;baseBalance &gt;= _BASE_RESERVE_ || quoteBalance &gt;= _QUOTE_RESERVE_,&quot;,&quot;title&quot;:&quot;偿还判断依赖当前资产余额&quot;,&quot;text&quot;:&quot;本函数允许按做市规则用另一侧资产补偿欠款；问题在于资产配置已被替换，不应将正常偿还语义简化为两侧都必须原币原量归还。&quot;}"><a href="#snippet-1-L1237">行 1237–1237</a> <strong>偿还判断依赖当前资产余额</strong><p>本函数允许按做市规则用另一侧资产补偿欠款；问题在于资产配置已被替换，不应将正常偿还语义简化为两侧都必须原币原量归还。</p></aside>
+<aside data-record-type="snippet-note" data-from="1242" data-to="1245" data-contains="if (baseBalance &lt; _BASE_RESERVE_) {" data-legacy-json="{&quot;from&quot;:1242,&quot;to&quot;:1245,&quot;contains&quot;:&quot;if (baseBalance &lt; _BASE_RESERVE_) {&quot;,&quot;title&quot;:&quot;合法兑换分支也依赖同一配置&quot;,&quot;text&quot;:&quot;base 不足时按 quote 输入计算可补偿的 base；资产身份与定价配置须在同一业务上下文内保持有效。&quot;}"><a href="#snippet-1-L1242">行 1242–1245</a> <strong>合法兑换分支也依赖同一配置</strong><p>base 不足时按 quote 输入计算可补偿的 base；资产身份与定价配置须在同一业务上下文内保持有效。</p></aside>
+<aside data-record-type="snippet-note" data-from="1259" data-to="1262" data-contains="if (quoteBalance &lt; _QUOTE_RESERVE_) {" data-legacy-json="{&quot;from&quot;:1259,&quot;to&quot;:1262,&quot;contains&quot;:&quot;if (quoteBalance &lt; _QUOTE_RESERVE_) {&quot;,&quot;title&quot;:&quot;另一侧偿还同样受配置影响&quot;,&quot;text&quot;:&quot;quote 不足时计算 base 输入的补偿，不能使用回调中未经授权替换的资产来解释原先债务。&quot;}"><a href="#snippet-1-L1259">行 1259–1262</a> <strong>另一侧偿还同样受配置影响</strong><p>quote 不足时计算 base 输入的补偿，不能使用回调中未经授权替换的资产来解释原先债务。</p></aside>
+<aside data-record-type="snippet-note" data-from="1275" data-to="None" data-contains="_sync();" data-legacy-json="{&quot;from&quot;:1275,&quot;contains&quot;:&quot;_sync();&quot;,&quot;title&quot;:&quot;结束时同步当前配置下的储备&quot;,&quot;text&quot;:&quot;同步使用当前资产地址的余额，无法弥补真实贷出资产已被替换出验证对象的问题。&quot;}"><a href="#snippet-1-L1275">行 1275–1275</a> <strong>结束时同步当前配置下的储备</strong><p>同步使用当前资产地址的余额，无法弥补真实贷出资产已被替换出验证对象的问题。</p></aside>
+</article>
+<article id="snippet-2" data-record-type="snippet" data-snippet-index="2" data-source-file="MainContractFlattened.sol" data-start="975" data-end="984" data-legacy-json="{&quot;file&quot;:&quot;MainContractFlattened.sol&quot;,&quot;contract&quot;:&quot;DVMVault · 按当前资产配置转账&quot;,&quot;start&quot;:975,&quot;end&quot;:984,&quot;notes&quot;:[{&quot;from&quot;:977,&quot;contains&quot;:&quot;_BASE_TOKEN_.safeTransfer(to, amount);&quot;,&quot;title&quot;:&quot;原资产实际转出&quot;,&quot;text&quot;:&quot;贷出阶段读取当时的 _BASE_TOKEN_；与回调后余额检查的 token 地址未形成不可变绑定。&quot;},{&quot;from&quot;:983,&quot;contains&quot;:&quot;_QUOTE_TOKEN_.safeTransfer(to, amount);&quot;,&quot;title&quot;:&quot;quote 资产同样实际转出&quot;,&quot;text&quot;:&quot;攻击者收到真实 quote token 后，修改配置不能免除这笔资金原本应承担的偿还义务。&quot;}]}"><h3>MainContractFlattened.sol:975-984</h3>
+<a href="../buggy/MainContractFlattened.sol#L975">打开登记源码行 975–984</a>
+<span class="source-line" id="snippet-2-L975"><span class="line-no">975</span>    function _transferBaseOut(address to, uint256 amount) internal {</span>
+<span class="source-line" id="snippet-2-L976"><span class="line-no">976</span>        if (amount &gt; 0) {</span>
+<span class="source-line" id="snippet-2-L977"><span class="line-no">977</span>            _BASE_TOKEN_.safeTransfer(to, amount);</span>
+<span class="source-line" id="snippet-2-L978"><span class="line-no">978</span>        }</span>
+<span class="source-line" id="snippet-2-L979"><span class="line-no">979</span>    }</span>
+<span class="source-line" id="snippet-2-L980"><span class="line-no">980</span></span>
+<span class="source-line" id="snippet-2-L981"><span class="line-no">981</span>    function _transferQuoteOut(address to, uint256 amount) internal {</span>
+<span class="source-line" id="snippet-2-L982"><span class="line-no">982</span>        if (amount &gt; 0) {</span>
+<span class="source-line" id="snippet-2-L983"><span class="line-no">983</span>            _QUOTE_TOKEN_.safeTransfer(to, amount);</span>
+<span class="source-line" id="snippet-2-L984"><span class="line-no">984</span>        }</span>
+<aside data-record-type="snippet-note" data-from="977" data-to="None" data-contains="_BASE_TOKEN_.safeTransfer(to, amount);" data-legacy-json="{&quot;from&quot;:977,&quot;contains&quot;:&quot;_BASE_TOKEN_.safeTransfer(to, amount);&quot;,&quot;title&quot;:&quot;原资产实际转出&quot;,&quot;text&quot;:&quot;贷出阶段读取当时的 _BASE_TOKEN_；与回调后余额检查的 token 地址未形成不可变绑定。&quot;}"><a href="#snippet-2-L977">行 977–977</a> <strong>原资产实际转出</strong><p>贷出阶段读取当时的 _BASE_TOKEN_；与回调后余额检查的 token 地址未形成不可变绑定。</p></aside>
+<aside data-record-type="snippet-note" data-from="983" data-to="None" data-contains="_QUOTE_TOKEN_.safeTransfer(to, amount);" data-legacy-json="{&quot;from&quot;:983,&quot;contains&quot;:&quot;_QUOTE_TOKEN_.safeTransfer(to, amount);&quot;,&quot;title&quot;:&quot;quote 资产同样实际转出&quot;,&quot;text&quot;:&quot;攻击者收到真实 quote token 后，修改配置不能免除这笔资金原本应承担的偿还义务。&quot;}"><a href="#snippet-2-L983">行 983–983</a> <strong>quote 资产同样实际转出</strong><p>攻击者收到真实 quote token 后，修改配置不能免除这笔资金原本应承担的偿还义务。</p></aside>
+</article>
+<article id="snippet-3" data-record-type="snippet" data-snippet-index="3" data-source-file="MainContractFlattened.sol" data-start="352" data-end="362" data-legacy-json="{&quot;file&quot;:&quot;MainContractFlattened.sol&quot;,&quot;contract&quot;:&quot;ReentrancyGuard · 修饰器的覆盖范围&quot;,&quot;start&quot;:352,&quot;end&quot;:362,&quot;notes&quot;:[{&quot;from&quot;:357,&quot;to&quot;:361,&quot;contains&quot;:&quot;modifier preventReentrant() {&quot;,&quot;title&quot;:&quot;只有使用修饰器的入口才执行锁检查&quot;,&quot;text&quot;:&quot;_ENTERED_ 不是自动覆盖所有外部函数的全局访问策略。init 未套用此修饰器，故 flashLoan 回调仍可进入 init。&quot;}]}"><h3>MainContractFlattened.sol:352-362</h3>
+<a href="../buggy/MainContractFlattened.sol#L352">打开登记源码行 352–362</a>
+<span class="source-line" id="snippet-3-L352"><span class="line-no">352</span>contract ReentrancyGuard {</span>
+<span class="source-line" id="snippet-3-L353"><span class="line-no">353</span>    // https://solidity.readthedocs.io/en/latest/control-structures.html?highlight=zero-state#scoping-and-declarations</span>
+<span class="source-line" id="snippet-3-L354"><span class="line-no">354</span>    // zero-state of _ENTERED_ is false</span>
+<span class="source-line" id="snippet-3-L355"><span class="line-no">355</span>    bool private _ENTERED_;</span>
+<span class="source-line" id="snippet-3-L356"><span class="line-no">356</span></span>
+<span class="source-line" id="snippet-3-L357"><span class="line-no">357</span>    modifier preventReentrant() {</span>
+<span class="source-line" id="snippet-3-L358"><span class="line-no">358</span>        require(!_ENTERED_, &quot;REENTRANT&quot;);</span>
+<span class="source-line" id="snippet-3-L359"><span class="line-no">359</span>        _ENTERED_ = true;</span>
+<span class="source-line" id="snippet-3-L360"><span class="line-no">360</span>        _;</span>
+<span class="source-line" id="snippet-3-L361"><span class="line-no">361</span>        _ENTERED_ = false;</span>
+<span class="source-line" id="snippet-3-L362"><span class="line-no">362</span>    }</span>
+<aside data-record-type="snippet-note" data-from="357" data-to="361" data-contains="modifier preventReentrant() {" data-legacy-json="{&quot;from&quot;:357,&quot;to&quot;:361,&quot;contains&quot;:&quot;modifier preventReentrant() {&quot;,&quot;title&quot;:&quot;只有使用修饰器的入口才执行锁检查&quot;,&quot;text&quot;:&quot;_ENTERED_ 不是自动覆盖所有外部函数的全局访问策略。init 未套用此修饰器，故 flashLoan 回调仍可进入 init。&quot;}"><a href="#snippet-3-L357">行 357–361</a> <strong>只有使用修饰器的入口才执行锁检查</strong><p>_ENTERED_ 不是自动覆盖所有外部函数的全局访问策略。init 未套用此修饰器，故 flashLoan 回调仍可进入 init。</p></aside>
+</article>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;dc-eth-0x051ebd717311350f1684f89335bed4abd083a2b6-01-report&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/DeFiHackLabsCVEs/eth@0x051ebd717311350f1684f89335bed4abd083a2b6/source_code/MainContractFlattened.sol&quot;,&quot;sha256&quot;:&quot;60e1c016c6f6b5b67c5562ec1d9306e58d62ba34856eac17145466078016c0b1&quot;,&quot;start&quot;:1418,&quot;end&quot;:1468,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/f0b746c657d0bcc0.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;dc-eth-0x051ebd717311350f1684f89335bed4abd083a2b6-01-report&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/DeFiHackLabsCVEs/eth@0x051ebd717311350f1684f89335bed4abd083a2b6/source_code/MainContractFlattened.sol&quot;,&quot;sha256&quot;:&quot;60e1c016c6f6b5b67c5562ec1d9306e58d62ba34856eac17145466078016c0b1&quot;,&quot;start&quot;:1220,&quot;end&quot;:1278,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/f0b746c657d0bcc0.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;dc-eth-0x051ebd717311350f1684f89335bed4abd083a2b6-01-report&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/DeFiHackLabsCVEs/eth@0x051ebd717311350f1684f89335bed4abd083a2b6/source_code/MainContractFlattened.sol&quot;,&quot;sha256&quot;:&quot;60e1c016c6f6b5b67c5562ec1d9306e58d62ba34856eac17145466078016c0b1&quot;,&quot;start&quot;:975,&quot;end&quot;:984,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/f0b746c657d0bcc0.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;dc-eth-0x051ebd717311350f1684f89335bed4abd083a2b6-01-report&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/DeFiHackLabsCVEs/eth@0x051ebd717311350f1684f89335bed4abd083a2b6/source_code/MainContractFlattened.sol&quot;,&quot;sha256&quot;:&quot;60e1c016c6f6b5b67c5562ec1d9306e58d62ba34856eac17145466078016c0b1&quot;,&quot;start&quot;:352,&quot;end&quot;:362,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/f0b746c657d0bcc0.sol&quot;}"></div>
+</section>
+<section data-record-type="review-history"><h2>复核记录</h2>
+<details data-record-type="review-event" data-date="2026-10-22" data-legacy-json="{&quot;date&quot;:&quot;2026-10-22&quot;,&quot;caseId&quot;:&quot;dc-eth-0x051ebd717311350f1684f89335bed4abd083a2b6-01-report&quot;,&quot;before&quot;:null,&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;init() 缺少一次性初始化约束，任意调用者可覆盖交易池已生效的资产与做市配置。攻击者在闪电贷回调中替换 base/quote 地址，使偿还检查转而读取其他代币余额，绕过真实贷出资产的还款要求。&quot;,&quot;reason&quot;:&quot;用户确认将 DODO VendingMachine 归入 Unauthorized Configuration Modification。DVM.init() 为 external，缺少一次性初始化标记及阻止运行后重新配置的约束，可反复覆盖 _BASE_TOKEN_、_QUOTE_TOKEN_、价格、曲率与费率等有效配置。flashLoan() 先按原配置贷出真实资产，再执行外部回调，回调后读取当前 token 地址进行余额和偿还检查；原始 PoC 在回调中重新 init()，使验证对象偏离真实贷出资产。未授权行为直接发生在已初始化池子的配置覆盖，符合本 Pattern；资产损失为后续结果。本案不是初始化共享实现自身后破坏代理，也不需要将借款人描述为取得 owner 身份。应维护创建阶段仅初始化一次、完成后不再开放配置覆盖的生命周期权限；修复重点为一次性初始化并在创建交易内原子完成，而非机械增加 onlyOwner。本轮仅基于源码与公开 PoC 阅读，未核验项目方最终补丁或重新执行 EVM 攻击。&quot;,&quot;patternIds&quot;:[&quot;unauthorized-configuration-modification&quot;]},&quot;recordFields&quot;:[&quot;audit&quot;,&quot;candidateKeys&quot;,&quot;dataset&quot;,&quot;detail&quot;,&quot;project&quot;,&quot;ref&quot;,&quot;severity&quot;,&quot;snippets&quot;,&quot;title&quot;]}"><summary>2026-10-22</summary><div data-field="reviewEvent" data-legacy-json="{&quot;date&quot;:&quot;2026-10-22&quot;,&quot;caseId&quot;:&quot;dc-eth-0x051ebd717311350f1684f89335bed4abd083a2b6-01-report&quot;,&quot;before&quot;:null,&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;init() 缺少一次性初始化约束，任意调用者可覆盖交易池已生效的资产与做市配置。攻击者在闪电贷回调中替换 base/quote 地址，使偿还检查转而读取其他代币余额，绕过真实贷出资产的还款要求。&quot;,&quot;reason&quot;:&quot;用户确认将 DODO VendingMachine 归入 Unauthorized Configuration Modification。DVM.init() 为 external，缺少一次性初始化标记及阻止运行后重新配置的约束，可反复覆盖 _BASE_TOKEN_、_QUOTE_TOKEN_、价格、曲率与费率等有效配置。flashLoan() 先按原配置贷出真实资产，再执行外部回调，回调后读取当前 token 地址进行余额和偿还检查；原始 PoC 在回调中重新 init()，使验证对象偏离真实贷出资产。未授权行为直接发生在已初始化池子的配置覆盖，符合本 Pattern；资产损失为后续结果。本案不是初始化共享实现自身后破坏代理，也不需要将借款人描述为取得 owner 身份。应维护创建阶段仅初始化一次、完成后不再开放配置覆盖的生命周期权限；修复重点为一次性初始化并在创建交易内原子完成，而非机械增加 onlyOwner。本轮仅基于源码与公开 PoC 阅读，未核验项目方最终补丁或重新执行 EVM 攻击。&quot;,&quot;patternIds&quot;:[&quot;unauthorized-configuration-modification&quot;]},&quot;recordFields&quot;:[&quot;audit&quot;,&quot;candidateKeys&quot;,&quot;dataset&quot;,&quot;detail&quot;,&quot;project&quot;,&quot;ref&quot;,&quot;severity&quot;,&quot;snippets&quot;,&quot;title&quot;]}"><div data-key="date"><strong>date</strong><span data-field="reviewEvent" data-legacy-json="&quot;2026-10-22&quot;">2026-10-22</span></div><div data-key="caseId"><strong>caseId</strong><span data-field="reviewEvent" data-legacy-json="&quot;dc-eth-0x051ebd717311350f1684f89335bed4abd083a2b6-01-report&quot;">dc-eth-0x051ebd717311350f1684f89335bed4abd083a2b6-01-report</span></div><div data-key="before"><strong>before</strong><span data-field="reviewEvent" data-legacy-json="null">None</span></div><div data-key="after"><strong>after</strong><div data-field="reviewEvent" data-legacy-json="{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;init() 缺少一次性初始化约束，任意调用者可覆盖交易池已生效的资产与做市配置。攻击者在闪电贷回调中替换 base/quote 地址，使偿还检查转而读取其他代币余额，绕过真实贷出资产的还款要求。&quot;,&quot;reason&quot;:&quot;用户确认将 DODO VendingMachine 归入 Unauthorized Configuration Modification。DVM.init() 为 external，缺少一次性初始化标记及阻止运行后重新配置的约束，可反复覆盖 _BASE_TOKEN_、_QUOTE_TOKEN_、价格、曲率与费率等有效配置。flashLoan() 先按原配置贷出真实资产，再执行外部回调，回调后读取当前 token 地址进行余额和偿还检查；原始 PoC 在回调中重新 init()，使验证对象偏离真实贷出资产。未授权行为直接发生在已初始化池子的配置覆盖，符合本 Pattern；资产损失为后续结果。本案不是初始化共享实现自身后破坏代理，也不需要将借款人描述为取得 owner 身份。应维护创建阶段仅初始化一次、完成后不再开放配置覆盖的生命周期权限；修复重点为一次性初始化并在创建交易内原子完成，而非机械增加 onlyOwner。本轮仅基于源码与公开 PoC 阅读，未核验项目方最终补丁或重新执行 EVM 攻击。&quot;,&quot;patternIds&quot;:[&quot;unauthorized-configuration-modification&quot;]}"><div data-key="status"><strong>status</strong><span data-field="reviewEvent" data-legacy-json="&quot;classified&quot;">classified</span></div><div data-key="summary"><strong>summary</strong><span data-field="reviewEvent" data-legacy-json="&quot;init() 缺少一次性初始化约束，任意调用者可覆盖交易池已生效的资产与做市配置。攻击者在闪电贷回调中替换 base/quote 地址，使偿还检查转而读取其他代币余额，绕过真实贷出资产的还款要求。&quot;">init() 缺少一次性初始化约束，任意调用者可覆盖交易池已生效的资产与做市配置。攻击者在闪电贷回调中替换 base/quote 地址，使偿还检查转而读取其他代币余额，绕过真实贷出资产的还款要求。</span></div><div data-key="reason"><strong>reason</strong><span data-field="reviewEvent" data-legacy-json="&quot;用户确认将 DODO VendingMachine 归入 Unauthorized Configuration Modification。DVM.init() 为 external，缺少一次性初始化标记及阻止运行后重新配置的约束，可反复覆盖 _BASE_TOKEN_、_QUOTE_TOKEN_、价格、曲率与费率等有效配置。flashLoan() 先按原配置贷出真实资产，再执行外部回调，回调后读取当前 token 地址进行余额和偿还检查；原始 PoC 在回调中重新 init()，使验证对象偏离真实贷出资产。未授权行为直接发生在已初始化池子的配置覆盖，符合本 Pattern；资产损失为后续结果。本案不是初始化共享实现自身后破坏代理，也不需要将借款人描述为取得 owner 身份。应维护创建阶段仅初始化一次、完成后不再开放配置覆盖的生命周期权限；修复重点为一次性初始化并在创建交易内原子完成，而非机械增加 onlyOwner。本轮仅基于源码与公开 PoC 阅读，未核验项目方最终补丁或重新执行 EVM 攻击。&quot;">用户确认将 DODO VendingMachine 归入 Unauthorized Configuration Modification。DVM.init() 为 external，缺少一次性初始化标记及阻止运行后重新配置的约束，可反复覆盖 _BASE_TOKEN_、_QUOTE_TOKEN_、价格、曲率与费率等有效配置。flashLoan() 先按原配置贷出真实资产，再执行外部回调，回调后读取当前 token 地址进行余额和偿还检查；原始 PoC 在回调中重新 init()，使验证对象偏离真实贷出资产。未授权行为直接发生在已初始化池子的配置覆盖，符合本 Pattern；资产损失为后续结果。本案不是初始化共享实现自身后破坏代理，也不需要将借款人描述为取得 owner 身份。应维护创建阶段仅初始化一次、完成后不再开放配置覆盖的生命周期权限；修复重点为一次性初始化并在创建交易内原子完成，而非机械增加 onlyOwner。本轮仅基于源码与公开 PoC 阅读，未核验项目方最终补丁或重新执行 EVM 攻击。</span></div><div data-key="patternIds"><strong>patternIds</strong><div data-field="reviewEvent" data-legacy-json="[&quot;unauthorized-configuration-modification&quot;]"><ul><li><span data-field="reviewEvent" data-legacy-json="&quot;unauthorized-configuration-modification&quot;">unauthorized-configuration-modification</span></li></ul></div></div></div></div><div data-key="recordFields"><strong>recordFields</strong><div data-field="reviewEvent" data-legacy-json="[&quot;audit&quot;,&quot;candidateKeys&quot;,&quot;dataset&quot;,&quot;detail&quot;,&quot;project&quot;,&quot;ref&quot;,&quot;severity&quot;,&quot;snippets&quot;,&quot;title&quot;]"><ul><li><span data-field="reviewEvent" data-legacy-json="&quot;audit&quot;">audit</span></li><li><span data-field="reviewEvent" data-legacy-json="&quot;candidateKeys&quot;">candidateKeys</span></li><li><span data-field="reviewEvent" data-legacy-json="&quot;dataset&quot;">dataset</span></li><li><span data-field="reviewEvent" data-legacy-json="&quot;detail&quot;">detail</span></li><li><span data-field="reviewEvent" data-legacy-json="&quot;project&quot;">project</span></li><li><span data-field="reviewEvent" data-legacy-json="&quot;ref&quot;">ref</span></li><li><span data-field="reviewEvent" data-legacy-json="&quot;severity&quot;">severity</span></li><li><span data-field="reviewEvent" data-legacy-json="&quot;snippets&quot;">snippets</span></li><li><span data-field="reviewEvent" data-legacy-json="&quot;title&quot;">title</span></li></ul></div></div></div></details>
+<details data-record-type="review-event" data-date="2026-10-31" data-legacy-json="{&quot;date&quot;:&quot;2026-10-31&quot;,&quot;before&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;init() 缺少一次性初始化约束，任意调用者可覆盖交易池已生效的资产与做市配置。攻击者在闪电贷回调中替换 base/quote 地址，使偿还检查转而读取其他代币余额，绕过真实贷出资产的还款要求。&quot;,&quot;reason&quot;:&quot;用户确认将 DODO VendingMachine 归入 Unauthorized Configuration Modification。DVM.init() 为 external，缺少一次性初始化标记及阻止运行后重新配置的约束，可反复覆盖 _BASE_TOKEN_、_QUOTE_TOKEN_、价格、曲率与费率等有效配置。flashLoan() 先按原配置贷出真实资产，再执行外部回调，回调后读取当前 token 地址进行余额和偿还检查；原始 PoC 在回调中重新 init()，使验证对象偏离真实贷出资产。未授权行为直接发生在已初始化池子的配置覆盖，符合本 Pattern；资产损失为后续结果。本案不是初始化共享实现自身后破坏代理，也不需要将借款人描述为取得 owner 身份。应维护创建阶段仅初始化一次、完成后不再开放配置覆盖的生命周期权限；修复重点为一次性初始化并在创建交易内原子完成，而非机械增加 onlyOwner。本轮仅基于源码与公开 PoC 阅读，未核验项目方最终补丁或重新执行 EVM 攻击。&quot;,&quot;patternIds&quot;:[&quot;unauthorized-configuration-modification&quot;],&quot;confirmation&quot;:{&quot;date&quot;:&quot;2026-10-22&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;reason&quot;:&quot;用户确认将 DODO VendingMachine 归入 Unauthorized Configuration Modification。DVM.init() 为 external，缺少一次性初始化标记及阻止运行后重新配置的约束，可反复覆盖 _BASE_TOKEN_、_QUOTE_TOKEN_、价格、曲率与费率等有效配置。flashLoan() 先按原配置贷出真实资产，再执行外部回调，回调后读取当前 token 地址进行余额和偿还检查；原始 PoC 在回调中重新 init()，使验证对象偏离真实贷出资产。未授权行为直接发生在已初始化池子的配置覆盖，符合本 Pattern；资产损失为后续结果。本案不是初始化共享实现自身后破坏代理，也不需要将借款人描述为取得 owner 身份。应维护创建阶段仅初始化一次、完成后不再开放配置覆盖的生命周期权限；修复重点为一次性初始化并在创建交易内原子完成，而非机械增加 onlyOwner。本轮仅基于源码与公开 PoC 阅读，未核验项目方最终补丁或重新执行 EVM 攻击。&quot;}},&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;init() 缺少一次性初始化约束，任意调用者可覆盖交易池已生效的资产与做市配置。攻击者在闪电贷回调中替换 base/quote 地址，使偿还检查转而读取其他代币余额，绕过真实贷出资产的还款要求。&quot;,&quot;reason&quot;:&quot;用户确认将 DODO VendingMachine 归入 Unauthorized Configuration Modification。DVM.init() 为 external，缺少一次性初始化标记及阻止运行后重新配置的约束，可反复覆盖 _BASE_TOKEN_、_QUOTE_TOKEN_、价格、曲率与费率等有效配置。flashLoan() 先按原配置贷出真实资产，再执行外部回调，回调后读取当前 token 地址进行余额和偿还检查；原始 PoC 在回调中重新 init()，使验证对象偏离真实贷出资产。未授权行为直接发生在已初始化池子的配置覆盖，符合本 Pattern；资产损失为后续结果。本案不是初始化共享实现自身后破坏代理，也不需要将借款人描述为取得 owner 身份。应维护创建阶段仅初始化一次、完成后不再开放配置覆盖的生命周期权限；修复重点为一次性初始化并在创建交易内原子完成，而非机械增加 onlyOwner。本轮仅基于源码与公开 PoC 阅读，未核验项目方最终补丁或重新执行 EVM 攻击。\n\n初始化或构造式入口没有有效的一次性保护，已有管理身份或业务配置仍可被未授权者重复覆盖；不依赖首次初始化的抢占窗口。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。&quot;,&quot;patternIds&quot;:[&quot;unrestricted-reinitialization&quot;]},&quot;note&quot;:&quot;我觉得可以把这两种问题给分开来，就是首次调用可抢占，以及初始化后仍可被覆盖的问题，现在的分类可以更加细化了，方便我针对每种漏洞的特征，进行重组。\n初始化或构造式入口没有有效的一次性保护，已有管理身份或业务配置仍可被未授权者重复覆盖；不依赖首次初始化的抢占窗口。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。&quot;}"><summary>分类复核记录 · 2026-10-31</summary><p data-field="note">我觉得可以把这两种问题给分开来，就是首次调用可抢占，以及初始化后仍可被覆盖的问题，现在的分类可以更加细化了，方便我针对每种漏洞的特征，进行重组。
+初始化或构造式入口没有有效的一次性保护，已有管理身份或业务配置仍可被未授权者重复覆盖；不依赖首次初始化的抢占窗口。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。</p><p data-field="summary">init() 缺少一次性初始化约束，任意调用者可覆盖交易池已生效的资产与做市配置。攻击者在闪电贷回调中替换 base/quote 地址，使偿还检查转而读取其他代币余额，绕过真实贷出资产的还款要求。</p><p data-field="reason">用户确认将 DODO VendingMachine 归入 Unauthorized Configuration Modification。DVM.init() 为 external，缺少一次性初始化标记及阻止运行后重新配置的约束，可反复覆盖 _BASE_TOKEN_、_QUOTE_TOKEN_、价格、曲率与费率等有效配置。flashLoan() 先按原配置贷出真实资产，再执行外部回调，回调后读取当前 token 地址进行余额和偿还检查；原始 PoC 在回调中重新 init()，使验证对象偏离真实贷出资产。未授权行为直接发生在已初始化池子的配置覆盖，符合本 Pattern；资产损失为后续结果。本案不是初始化共享实现自身后破坏代理，也不需要将借款人描述为取得 owner 身份。应维护创建阶段仅初始化一次、完成后不再开放配置覆盖的生命周期权限；修复重点为一次性初始化并在创建交易内原子完成，而非机械增加 onlyOwner。本轮仅基于源码与公开 PoC 阅读，未核验项目方最终补丁或重新执行 EVM 攻击。
+
+初始化或构造式入口没有有效的一次性保护，已有管理身份或业务配置仍可被未授权者重复覆盖；不依赖首次初始化的抢占窗口。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。</p></details><details data-record-type="review-event" data-date="2026-10-31" data-legacy-json="{&quot;date&quot;:&quot;2026-10-31&quot;,&quot;before&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;init() 缺少一次性初始化约束，任意调用者可覆盖交易池已生效的资产与做市配置。攻击者在闪电贷回调中替换 base/quote 地址，使偿还检查转而读取其他代币余额，绕过真实贷出资产的还款要求。&quot;,&quot;reason&quot;:&quot;用户确认将 DODO VendingMachine 归入 Unauthorized Configuration Modification。DVM.init() 为 external，缺少一次性初始化标记及阻止运行后重新配置的约束，可反复覆盖 _BASE_TOKEN_、_QUOTE_TOKEN_、价格、曲率与费率等有效配置。flashLoan() 先按原配置贷出真实资产，再执行外部回调，回调后读取当前 token 地址进行余额和偿还检查；原始 PoC 在回调中重新 init()，使验证对象偏离真实贷出资产。未授权行为直接发生在已初始化池子的配置覆盖，符合本 Pattern；资产损失为后续结果。本案不是初始化共享实现自身后破坏代理，也不需要将借款人描述为取得 owner 身份。应维护创建阶段仅初始化一次、完成后不再开放配置覆盖的生命周期权限；修复重点为一次性初始化并在创建交易内原子完成，而非机械增加 onlyOwner。本轮仅基于源码与公开 PoC 阅读，未核验项目方最终补丁或重新执行 EVM 攻击。\n\n初始化或构造式入口没有有效的一次性保护，已有管理身份或业务配置仍可被未授权者重复覆盖；不依赖首次初始化的抢占窗口。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。&quot;,&quot;patternIds&quot;:[&quot;unrestricted-reinitialization&quot;],&quot;confirmation&quot;:{&quot;date&quot;:&quot;2026-10-31&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;reason&quot;:&quot;用户确认将 DODO VendingMachine 归入 Unauthorized Configuration Modification。DVM.init() 为 external，缺少一次性初始化标记及阻止运行后重新配置的约束，可反复覆盖 _BASE_TOKEN_、_QUOTE_TOKEN_、价格、曲率与费率等有效配置。flashLoan() 先按原配置贷出真实资产，再执行外部回调，回调后读取当前 token 地址进行余额和偿还检查；原始 PoC 在回调中重新 init()，使验证对象偏离真实贷出资产。未授权行为直接发生在已初始化池子的配置覆盖，符合本 Pattern；资产损失为后续结果。本案不是初始化共享实现自身后破坏代理，也不需要将借款人描述为取得 owner 身份。应维护创建阶段仅初始化一次、完成后不再开放配置覆盖的生命周期权限；修复重点为一次性初始化并在创建交易内原子完成，而非机械增加 onlyOwner。本轮仅基于源码与公开 PoC 阅读，未核验项目方最终补丁或重新执行 EVM 攻击。\n\n初始化或构造式入口没有有效的一次性保护，已有管理身份或业务配置仍可被未授权者重复覆盖；不依赖首次初始化的抢占窗口。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。&quot;,&quot;mechanism&quot;:&quot;init() 缺少一次性初始化约束，任意调用者可覆盖交易池已生效的资产与做市配置。攻击者在闪电贷回调中替换 base/quote 地址，使偿还检查转而读取其他代币余额，绕过真实贷出资产的还款要求。&quot;,&quot;scope&quot;:&quot;我觉得可以把这两种问题给分开来，就是首次调用可抢占，以及初始化后仍可被覆盖的问题，现在的分类可以更加细化了，方便我针对每种漏洞的特征，进行重组。\n初始化或构造式入口没有有效的一次性保护，已有管理身份或业务配置仍可被未授权者重复覆盖；不依赖首次初始化的抢占窗口。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。&quot;}},&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;init() 缺少一次性初始化约束，任意调用者可覆盖交易池已生效的资产与做市配置。攻击者在闪电贷回调中替换 base/quote 地址，使偿还检查转而读取其他代币余额，绕过真实贷出资产的还款要求。&quot;,&quot;reason&quot;:&quot;用户确认将 DODO VendingMachine 归入 Unauthorized Configuration Modification。DVM.init() 为 external，缺少一次性初始化标记及阻止运行后重新配置的约束，可反复覆盖 _BASE_TOKEN_、_QUOTE_TOKEN_、价格、曲率与费率等有效配置。flashLoan() 先按原配置贷出真实资产，再执行外部回调，回调后读取当前 token 地址进行余额和偿还检查；原始 PoC 在回调中重新 init()，使验证对象偏离真实贷出资产。未授权行为直接发生在已初始化池子的配置覆盖，符合本 Pattern；资产损失为后续结果。本案不是初始化共享实现自身后破坏代理，也不需要将借款人描述为取得 owner 身份。应维护创建阶段仅初始化一次、完成后不再开放配置覆盖的生命周期权限；修复重点为一次性初始化并在创建交易内原子完成，而非机械增加 onlyOwner。本轮仅基于源码与公开 PoC 阅读，未核验项目方最终补丁或重新执行 EVM 攻击。\n\n初始化或构造式入口没有有效的一次性保护，已有管理身份或业务配置仍可被未授权者重复覆盖；不依赖首次初始化的抢占窗口。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。\n\n在已有权限或配置建立后仍可被未授权者改写，归既有配置的未授权覆盖。初始化入口、普通 setter 和升级入口按同一可利用状态归组。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。&quot;,&quot;patternIds&quot;:[&quot;unauthorized-configuration-modification&quot;]},&quot;note&quot;:&quot;是的，只需要划分成首次配置抢占与既有配置的未授权覆盖。\n在已有权限或配置建立后仍可被未授权者改写，归既有配置的未授权覆盖。初始化入口、普通 setter 和升级入口按同一可利用状态归组。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。&quot;}"><summary>分类复核记录 · 2026-10-31</summary><p data-field="note">是的，只需要划分成首次配置抢占与既有配置的未授权覆盖。
+在已有权限或配置建立后仍可被未授权者改写，归既有配置的未授权覆盖。初始化入口、普通 setter 和升级入口按同一可利用状态归组。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。</p><p data-field="summary">init() 缺少一次性初始化约束，任意调用者可覆盖交易池已生效的资产与做市配置。攻击者在闪电贷回调中替换 base/quote 地址，使偿还检查转而读取其他代币余额，绕过真实贷出资产的还款要求。</p><p data-field="reason">用户确认将 DODO VendingMachine 归入 Unauthorized Configuration Modification。DVM.init() 为 external，缺少一次性初始化标记及阻止运行后重新配置的约束，可反复覆盖 _BASE_TOKEN_、_QUOTE_TOKEN_、价格、曲率与费率等有效配置。flashLoan() 先按原配置贷出真实资产，再执行外部回调，回调后读取当前 token 地址进行余额和偿还检查；原始 PoC 在回调中重新 init()，使验证对象偏离真实贷出资产。未授权行为直接发生在已初始化池子的配置覆盖，符合本 Pattern；资产损失为后续结果。本案不是初始化共享实现自身后破坏代理，也不需要将借款人描述为取得 owner 身份。应维护创建阶段仅初始化一次、完成后不再开放配置覆盖的生命周期权限；修复重点为一次性初始化并在创建交易内原子完成，而非机械增加 onlyOwner。本轮仅基于源码与公开 PoC 阅读，未核验项目方最终补丁或重新执行 EVM 攻击。
+
+初始化或构造式入口没有有效的一次性保护，已有管理身份或业务配置仍可被未授权者重复覆盖；不依赖首次初始化的抢占窗口。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。
+
+在已有权限或配置建立后仍可被未授权者改写，归既有配置的未授权覆盖。初始化入口、普通 setter 和升级入口按同一可利用状态归组。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。</p></details><details data-record-type="review-event" data-date="2026-11-22" data-legacy-json="{&quot;date&quot;:&quot;2026-11-22&quot;,&quot;before&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;init() 缺少一次性初始化约束，任意调用者可覆盖交易池已生效的资产与做市配置。攻击者在闪电贷回调中替换 base/quote 地址，使偿还检查转而读取其他代币余额，绕过真实贷出资产的还款要求。&quot;,&quot;reason&quot;:&quot;用户确认将 DODO VendingMachine 归入 Unauthorized Configuration Modification。DVM.init() 为 external，缺少一次性初始化标记及阻止运行后重新配置的约束，可反复覆盖 _BASE_TOKEN_、_QUOTE_TOKEN_、价格、曲率与费率等有效配置。flashLoan() 先按原配置贷出真实资产，再执行外部回调，回调后读取当前 token 地址进行余额和偿还检查；原始 PoC 在回调中重新 init()，使验证对象偏离真实贷出资产。未授权行为直接发生在已初始化池子的配置覆盖，符合本 Pattern；资产损失为后续结果。本案不是初始化共享实现自身后破坏代理，也不需要将借款人描述为取得 owner 身份。应维护创建阶段仅初始化一次、完成后不再开放配置覆盖的生命周期权限；修复重点为一次性初始化并在创建交易内原子完成，而非机械增加 onlyOwner。本轮仅基于源码与公开 PoC 阅读，未核验项目方最终补丁或重新执行 EVM 攻击。\n\n初始化或构造式入口没有有效的一次性保护，已有管理身份或业务配置仍可被未授权者重复覆盖；不依赖首次初始化的抢占窗口。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。\n\n在已有权限或配置建立后仍可被未授权者改写，归既有配置的未授权覆盖。初始化入口、普通 setter 和升级入口按同一可利用状态归组。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。&quot;,&quot;patternIds&quot;:[&quot;unauthorized-configuration-modification&quot;],&quot;confirmation&quot;:{&quot;date&quot;:&quot;2026-10-31&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;reason&quot;:&quot;用户确认将 DODO VendingMachine 归入 Unauthorized Configuration Modification。DVM.init() 为 external，缺少一次性初始化标记及阻止运行后重新配置的约束，可反复覆盖 _BASE_TOKEN_、_QUOTE_TOKEN_、价格、曲率与费率等有效配置。flashLoan() 先按原配置贷出真实资产，再执行外部回调，回调后读取当前 token 地址进行余额和偿还检查；原始 PoC 在回调中重新 init()，使验证对象偏离真实贷出资产。未授权行为直接发生在已初始化池子的配置覆盖，符合本 Pattern；资产损失为后续结果。本案不是初始化共享实现自身后破坏代理，也不需要将借款人描述为取得 owner 身份。应维护创建阶段仅初始化一次、完成后不再开放配置覆盖的生命周期权限；修复重点为一次性初始化并在创建交易内原子完成，而非机械增加 onlyOwner。本轮仅基于源码与公开 PoC 阅读，未核验项目方最终补丁或重新执行 EVM 攻击。\n\n初始化或构造式入口没有有效的一次性保护，已有管理身份或业务配置仍可被未授权者重复覆盖；不依赖首次初始化的抢占窗口。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。\n\n在已有权限或配置建立后仍可被未授权者改写，归既有配置的未授权覆盖。初始化入口、普通 setter 和升级入口按同一可利用状态归组。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。&quot;,&quot;mechanism&quot;:&quot;init() 缺少一次性初始化约束，任意调用者可覆盖交易池已生效的资产与做市配置。攻击者在闪电贷回调中替换 base/quote 地址，使偿还检查转而读取其他代币余额，绕过真实贷出资产的还款要求。&quot;,&quot;scope&quot;:&quot;是的，只需要划分成首次配置抢占与既有配置的未授权覆盖。\n在已有权限或配置建立后仍可被未授权者改写，归既有配置的未授权覆盖。初始化入口、普通 setter 和升级入口按同一可利用状态归组。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。&quot;}},&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;init() 缺少一次性初始化约束，任意调用者可覆盖交易池已生效的资产与做市配置。攻击者在闪电贷回调中替换 base/quote 地址，使偿还检查转而读取其他代币余额，绕过真实贷出资产的还款要求。&quot;,&quot;reason&quot;:&quot;用户确认将 DODO VendingMachine 归入 Unauthorized Configuration Modification。DVM.init() 为 external，缺少一次性初始化标记及阻止运行后重新配置的约束，可反复覆盖 _BASE_TOKEN_、_QUOTE_TOKEN_、价格、曲率与费率等有效配置。flashLoan() 先按原配置贷出真实资产，再执行外部回调，回调后读取当前 token 地址进行余额和偿还检查；原始 PoC 在回调中重新 init()，使验证对象偏离真实贷出资产。未授权行为直接发生在已初始化池子的配置覆盖，符合本 Pattern；资产损失为后续结果。本案不是初始化共享实现自身后破坏代理，也不需要将借款人描述为取得 owner 身份。应维护创建阶段仅初始化一次、完成后不再开放配置覆盖的生命周期权限；修复重点为一次性初始化并在创建交易内原子完成，而非机械增加 onlyOwner。本轮仅基于源码与公开 PoC 阅读，未核验项目方最终补丁或重新执行 EVM 攻击。\n\n初始化或构造式入口没有有效的一次性保护，已有管理身份或业务配置仍可被未授权者重复覆盖；不依赖首次初始化的抢占窗口。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。\n\n在已有权限或配置建立后仍可被未授权者改写，归既有配置的未授权覆盖。初始化入口、普通 setter 和升级入口按同一可利用状态归组。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。\n\nFeeRateModel 继承的 initOwner 允许普通主体抢先决定共享费率组件的初始所有者，并消耗一次性任命机会。实际部署窗口未知；DVM.init 的重复初始化由原 V-1 单独登记。&quot;,&quot;patternIds&quot;:[&quot;unauthorized-configuration-modification&quot;,&quot;first-call-initialization-hijacking&quot;]},&quot;note&quot;:&quot;那就把 DODO 的 FeeRateModel.initOwner 单独补进初始化抢跑 GT，部署窗口记为未知。\nFeeRateModel 继承的 initOwner 允许普通主体抢先决定共享费率组件的初始所有者，并消耗一次性任命机会。实际部署窗口未知；DVM.init 的重复初始化由原 V-1 单独登记。&quot;}"><summary>分类复核记录 · 2026-11-22</summary><p data-field="note">那就把 DODO 的 FeeRateModel.initOwner 单独补进初始化抢跑 GT，部署窗口记为未知。
+FeeRateModel 继承的 initOwner 允许普通主体抢先决定共享费率组件的初始所有者，并消耗一次性任命机会。实际部署窗口未知；DVM.init 的重复初始化由原 V-1 单独登记。</p><p data-field="summary">init() 缺少一次性初始化约束，任意调用者可覆盖交易池已生效的资产与做市配置。攻击者在闪电贷回调中替换 base/quote 地址，使偿还检查转而读取其他代币余额，绕过真实贷出资产的还款要求。</p><p data-field="reason">用户确认将 DODO VendingMachine 归入 Unauthorized Configuration Modification。DVM.init() 为 external，缺少一次性初始化标记及阻止运行后重新配置的约束，可反复覆盖 _BASE_TOKEN_、_QUOTE_TOKEN_、价格、曲率与费率等有效配置。flashLoan() 先按原配置贷出真实资产，再执行外部回调，回调后读取当前 token 地址进行余额和偿还检查；原始 PoC 在回调中重新 init()，使验证对象偏离真实贷出资产。未授权行为直接发生在已初始化池子的配置覆盖，符合本 Pattern；资产损失为后续结果。本案不是初始化共享实现自身后破坏代理，也不需要将借款人描述为取得 owner 身份。应维护创建阶段仅初始化一次、完成后不再开放配置覆盖的生命周期权限；修复重点为一次性初始化并在创建交易内原子完成，而非机械增加 onlyOwner。本轮仅基于源码与公开 PoC 阅读，未核验项目方最终补丁或重新执行 EVM 攻击。
+
+初始化或构造式入口没有有效的一次性保护，已有管理身份或业务配置仍可被未授权者重复覆盖；不依赖首次初始化的抢占窗口。 本次仅细化分类，不变更漏洞事实、GT 准入、源码或案例归属。
+
+在已有权限或配置建立后仍可被未授权者改写，归既有配置的未授权覆盖。初始化入口、普通 setter 和升级入口按同一可利用状态归组。 按用户决定仅保留这两种状态分类；其他有依据的标签保留，源码、GT 事实及案例归属不变。
+
+FeeRateModel 继承的 initOwner 允许普通主体抢先决定共享费率组件的初始所有者，并消耗一次性任命机会。实际部署窗口未知；DVM.init 的重复初始化由原 V-1 单独登记。</p></details></section>
+<section data-record-type="attachments"><h2>研究附件</h2>
+<article data-record-type="attachment" data-legacy-json="{&quot;file&quot;:&quot;review-input.json&quot;,&quot;label&quot;:&quot;review-input.json&quot;,&quot;detail&quot;:&quot;迁移自与本案关联的研究证据目录。&quot;,&quot;path&quot;:&quot;assets/review-input.json&quot;,&quot;sha256&quot;:&quot;bd275819edc1c7727d2cd6873038ad087133369ecc393e83b9cad3a39d09094e&quot;,&quot;source_origin&quot;:&quot;datasets/curated/evidence/2026-10-22-dodo-configuration/review-input.json&quot;}"><a href="assets/review-input.json">review-input.json</a><p>迁移自与本案关联的研究证据目录。</p></article>
+</section><!-- metadata-details:start -->
+<section id="metadata-details" data-record-type="metadata-details"><h2>结构化详情附件</h2><ul><li><a href="assets/source-records.json">来源与导入记录</a></li><li><a href="assets/fixed-version.json">修复版本调研详情</a></li><li><a href="assets/evaluation-reference.json">Judge 证据与审核详情</a></li></ul></section>
+<!-- metadata-details:end -->
+<section data-record-type="evaluation-reference-extension"><h2>人工确认新增 Ground Truth</h2><p>新增：AC-INIT-FEE-MODEL-OWNER-01。人工确认 FeeRateModel 的首次 owner 任命为独立源码级 GT，部署窗口未知。</p><p>FeeRateModel 继承的 initOwner 允许普通主体抢先决定共享费率组件的初始所有者，并消耗一次性任命机会。实际部署窗口未知；DVM.init 的重复初始化由原 V-1 单独登记。</p></section>
+</article></body></html>

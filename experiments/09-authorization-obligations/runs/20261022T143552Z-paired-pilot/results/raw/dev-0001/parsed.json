@@ -1,0 +1,163 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed the supplied contracts and libraries for vault isolation, delegation, draw administration, prize eligibility, contribution credit, and reward withdrawals. Identified three supported authorization-related root causes.",
+  "findings": [
+    {
+      "id": "AUTH-01",
+      "title": "Next-draw contributions change eligibility for an already closed draw",
+      "authorization_rule": "Contributions recorded for the next draw must not confer prize eligibility for the already closed draw.",
+      "rule_basis": "Source-supported inference from contribution attribution to lastClosedDrawId + 1, the contribution event's documented first applicable draw, and claims being for the last closed draw. Accumulator ranges are explicitly inclusive.",
+      "locations": [
+        {
+          "file": "unit_038.sol",
+          "line": 180,
+          "evidence": "ContributePrizeTokens documents drawId as the first draw that the tokens will be applied to."
+        },
+        {
+          "file": "unit_038.sol",
+          "line": 319,
+          "evidence": "Contributions are recorded for lastClosedDrawId + 1."
+        },
+        {
+          "file": "unit_038.sol",
+          "line": 906,
+          "evidence": "_computeVaultTierDetails includes _lastClosedDrawId + 1 as the contribution range end."
+        },
+        {
+          "file": "unit_040.sol",
+          "line": 163,
+          "evidence": "getDisbursedBetween treats the ending draw ID as inclusive."
+        }
+      ],
+      "reachable_path": [
+        "A vault has historical delegated balances during the closed draw's TWAB window.",
+        "After closeDraw publishes the winning random number, tokens are contributed for that vault to the next draw.",
+        "claimPrize computes the closed draw's vault portion using a range that includes the new contribution.",
+        "An otherwise ineligible prize can pass _isWinner and be paid, or another vault's unclaimed winning prize can become ineligible."
+      ],
+      "preconditions": [
+        "A draw has closed and claims remain open.",
+        "The contribution has a positive disbursement in the next draw.",
+        "Historical TWABs, prize liquidity, and the random threshold permit the changed eligibility to affect a claim."
+      ],
+      "impact": "Callers can acquire closed-draw eligibility using later contributions, after learning the random number. Later contributions can also invalidate existing unclaimed winners.",
+      "counterevidence_considered": [
+        "Contributing tokens is intentionally public and requires available tokens; the violation is their application to an earlier draw, not public contribution access.",
+        "Claims remain bound to the calling vault and require historical TWABs.",
+        "The accumulator's historical-query restriction permits an end at the closed draw when its newest observation is the next draw; it does not require including the next draw."
+      ],
+      "root_cause": "An inclusive contribution range ends one draw too late.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-02",
+      "title": "Reserve deposits can be credited again as vault contributions",
+      "authorization_rule": "Vault contribution credit may consume only available, unaccounted prize tokens, not tokens already allocated through a reserve deposit.",
+      "rule_basis": "The contribution error explicitly describes available unaccounted balance. increaseReserve explicitly allocates its transferred tokens to the reserve, independently of vault contributions.",
+      "locations": [
+        {
+          "file": "unit_038.sol",
+          "line": 54,
+          "evidence": "ContributionGTDeltaBalance documents the limit as available, unaccounted balance."
+        },
+        {
+          "file": "unit_038.sol",
+          "line": 312,
+          "evidence": "contributePrizeTokens computes available tokens as balanceOf(this) - _accountedBalance()."
+        },
+        {
+          "file": "unit_038.sol",
+          "line": 498,
+          "evidence": "increaseReserve increases _reserve and transfers tokens but does not update contribution accounting."
+        },
+        {
+          "file": "unit_038.sol",
+          "line": 743,
+          "evidence": "_accountedBalance counts only totalAccumulator available plus disbursed, minus withdrawals."
+        }
+      ],
+      "reachable_path": [
+        "A donor calls increaseReserve(R), successfully transferring R tokens and increasing the reserve.",
+        "Those tokens remain absent from _accountedBalance and appear as contribution delta.",
+        "Any caller invokes contributePrizeTokens(attackerVault, R) without transferring additional tokens.",
+        "The call commits vault contribution credit and total contribution credit while retaining the original reserve allocation."
+      ],
+      "preconditions": [
+        "A positive reserve deposit has completed.",
+        "The resulting apparent delta has not already been consumed.",
+        "Normal token transfers and valid accumulator parameters allow the calls to complete."
+      ],
+      "impact": "An arbitrary caller can obtain prize-eligibility contribution credit from another party's reserve deposit without supplying new contribution tokens. The same assets also back two allocations.",
+      "counterevidence_considered": [
+        "Public attribution of genuinely unaccounted token transfers is documented and is not itself a finding.",
+        "Reserve consumption by winning claims is explicitly permitted; this finding concerns obtaining contribution credit from already allocated reserve assets.",
+        "The token balance check succeeds because reserve deposits are omitted from the accounting baseline."
+      ],
+      "root_cause": "Reserve inflows are excluded from the accounting used to enforce the unaccounted-token contribution boundary.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-03",
+      "title": "Zero-address delegation breaks subsequent authorized balance operations",
+      "authorization_rule": "Delegation must consistently move only the delegator's balance-backed rights and preserve subsequent authorized transfers and delegation changes.",
+      "rule_basis": "The controller documents delegation of the user's own balance and vault-authorized transfers. Its internal transfer logic explicitly handles zero-address delegation, but its delegate resolver interprets zero as self-delegation.",
+      "locations": [
+        {
+          "file": "unit_033.sol",
+          "line": 491,
+          "evidence": "delegate accepts _to without rejecting or normalizing address(0)."
+        },
+        {
+          "file": "unit_033.sol",
+          "line": 597,
+          "evidence": "_delegateOf treats a stored zero delegate as the user themselves."
+        },
+        {
+          "file": "unit_033.sol",
+          "line": 624,
+          "evidence": "Delegating to address(0) removes delegated total supply."
+        },
+        {
+          "file": "unit_033.sol",
+          "line": 654,
+          "evidence": "_delegate stores the raw _to and transfers delegation to that raw destination."
+        },
+        {
+          "file": "unit_033.sol",
+          "line": 526,
+          "evidence": "Transfers from an account resolved as self-delegating decrease both its balance and delegateBalance."
+        }
+      ],
+      "reachable_path": [
+        "A user with positive self-delegated balance and no incoming delegation calls delegate(vault, address(0)).",
+        "The call commits removal of their delegateBalance and delegated total supply while retaining their token balance.",
+        "Later, _delegateOf resolves the stored zero back to that user.",
+        "A vault transfer or burn attempts to subtract nonexistent delegateBalance and reverts; changing to another delegate also attempts that subtraction and reverts.",
+        "Explicitly delegating back to self instead reverts with SameDelegateAlreadySet."
+      ],
+      "preconditions": [
+        "The user has positive balance in the vault.",
+        "The user initially delegates to self and has no additional incoming delegated balance.",
+        "The user submits a zero-address delegation."
+      ],
+      "impact": "An accepted delegation leaves the user's existing balance unable to undergo ordinary authorized transfers, burns, or delegation restoration without additional balance changes.",
+      "counterevidence_considered": [
+        "The user initiates the zero delegation; this is an authorized-operation failure, not an arbitrary caller modifying another user's delegate.",
+        "The sponsorship address is a supported alternative and does not have this zero-sentinel inconsistency.",
+        "Insufficient-delegate-balance checks roll back later operations, but do not undo the earlier successful delegation.",
+        "No supplied entry-point check declares zero delegation invalid."
+      ],
+      "root_cause": "Zero represents self-delegation during lookup but removal of delegation during mutation.",
+      "confidence": "high"
+    }
+  ],
+  "uncertainties": [
+    "No deployment parameters were supplied; TWAB period alignment, retained history, and numeric limits may affect eligibility but deployment-specific violations were not assumed.",
+    "Vault and prize-token implementations were not supplied. Their user-level claim authorization and token behavior remain outside this assessment."
+  ],
+  "coverage_limits": [
+    "Static source review only; no tools or execution tests were used.",
+    "The documented public draw-manager initialization, vault-scoped TWAB writes, vault-selected prize recipients, and sender-bound reward withdrawals were considered legitimate authority paths.",
+    "This review targets authorization and supported entitlements, not a complete mathematical or economic audit."
+  ]
+}

@@ -1,0 +1,130 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "findings": [
+    {
+      "id": "V-1",
+      "description": "onERC1155Received() 校验 id 后，仅在 msg.sender 等于指定 ERC1155 合约时提前返回；其他来源反而继续按调用者自填的 from、amount 铸造包装币。普通地址可直接调用回调，无需先转入 NFT；若供应上限尚有空间，便可无抵押增加自己余额。ERC721 回调有明确来源限制，可作为相邻处理路径对照。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "包装币发行应仅对应真实受信 NFT 转入；该业务约定由 ERC721 回调的来源校验及两类回调的铸币行为推断。源码明确显示 ERC1155 的受信来源分支先返回，其他来源继续铸币。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-code-1",
+            "E-code-2",
+            "E-code-3"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "TSURUWrapper",
+          "function": "onERC1155Received(...)",
+          "start_line": 1833,
+          "end_line": 1848,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "TSURUWrapper",
+          "function": "onERC721Received(...)",
+          "start_line": 1821,
+          "end_line": 1831,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "TSURUWrapper",
+          "function": "_safeMint(address,uint256)",
+          "start_line": 1911,
+          "end_line": 1920,
+          "role": "affected_operation"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "5813d5237721b63d5cad4417394a71e253c36c163172b2d8f7445c2a0eb0b25f"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "5813d5237721b63d5cad4417394a71e253c36c163172b2d8f7445c2a0eb0b25f",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1833,
+          "end_line": 1848,
+          "quote": "    function onERC1155Received(\n        address,\n        address from,\n        uint256 id,\n        uint256 amount,\n        bytes calldata\n    ) external override nonReentrant returns (bytes4) {\n        require(id == tokenID, \"Token ID does not match\");\n        \n        if (msg.sender == address(erc1155Contract)) {\n            return this.onERC1155Received.selector;\n        }\n\n        _safeMint(from, amount * ERC1155_RATIO); // Adjust minting based on the ERC1155_RATIO\n        return this.onERC1155Received.selector;\n    }",
+          "supports": [
+            "root_cause",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "5813d5237721b63d5cad4417394a71e253c36c163172b2d8f7445c2a0eb0b25f",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1821,
+          "end_line": 1831,
+          "quote": "    function onERC721Received(\n        address,\n        address from,\n        uint256,\n        bytes calldata\n    ) external override nonReentrant returns (bytes4) {\n        require(_opened, \"Already yet open.\");\n        require(msg.sender == address(erc721Contract), \"Unauthorized token\");\n        _safeMint(from, ERC721_RATIO); // Adjust minting based on the ERC721_RATIO\n        return this.onERC721Received.selector;\n    }",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "5813d5237721b63d5cad4417394a71e253c36c163172b2d8f7445c2a0eb0b25f",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1911,
+          "end_line": 1920,
+          "quote": "    function _safeMint(address account, uint256 value) internal {\n        require(_maxTotalSupply > totalSupply() + value, \"Max supply exceeded.\");\n\n        _mint(account, value);\n        \n        if (_balancesOfOwner[account] == 0) {\n            ++_holders;\n        }\n        _balancesOfOwner[account] = _balancesOfOwner[account] + value;\n    }",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "d52a14055faea1c38b4538977bcf18f427142e9e4fbfd9052b8f9e8ff99d1f41",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "非指定来源继续执行 _safeMint(from, amount * ERC1155_RATIO)，因此攻击者可以把 from 设为自己，在总供应上限剩余额度内无抵押增发。nonReentrant 只阻止重入，_safeMint 的供应量检查只限制总量，都不能认证回调来源。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_1",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "8867de4fe27d5b8af87e79590ad590602de8e6c56f9d633f638bfb8e02f8f1b3",
+        "note": "已逐行核对两个回调的完整分支顺序及 _safeMint 实现；ERC1155 受信来源分支提前返回，来源不匹配时继续铸币。DeFiHackLabs 复现未在本轮重新执行。"
+      }
+    }
+  ]
+}

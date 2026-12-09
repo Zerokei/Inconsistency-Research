@@ -1,0 +1,88 @@
+I found **2 concrete access-control issues** (and 1 conditional deployment risk) in the provided contracts.
+
+---
+
+### 1) `VaultProxy.initialise` — **missing caller restriction**  
+**File:** `VaultProxy.sol`  
+**Function:** `initialise(bool,uint8,uint256,address)`  
+**Location:** in `contract VaultProxy` (the external initializer function)
+
+**Why this is vulnerable:**
+- `initialise` is `external` and only checks `isInitialized`.
+- There is **no access check** (no factory-only, no owner-only, no role check).
+- Any address can initialize a freshly deployed proxy first (front-run/takeover), set arbitrary `_staderConfig`, and force `owner = staderConfig.getAdmin()` from attacker-controlled config.
+- This gives attacker control over:
+  - `updateOwner`
+  - `updateStaderConfig`
+  - implementation routing via fallback (delegatecall target decided by `staderConfig`).
+
+**PoC (attack flow):**
+1. Attacker deploys malicious `StaderConfigMock` where:
+   - `getAdmin()` returns attacker EOA.
+   - `getValidatorWithdrawalVaultImplementation()` / `getNodeELRewardVaultImplementation()` return attacker implementation.
+2. A new `VaultProxy` is deployed (not yet initialized).
+3. Attacker calls:
+   ```solidity
+   vaultProxy.initialise(true, 1, 123, address(staderConfigMock));
+   ```
+4. Attacker is now effective owner and controls implementation target used by fallback delegatecall.
+5. Any ETH sent to the vault can be manipulated/drained via malicious implementation logic.
+
+---
+
+### 2) `StaderConfig.updateAdmin` — **admin rotation does not revoke previous admin (privilege retention)**  
+**File:** `StaderConfig.sol`  
+**Function:** `updateAdmin(address _admin)`  
+**Location:** in `contract StaderConfig` (Accounts setters section)
+
+**Why this is vulnerable:**
+- `updateAdmin` tries to revoke previous admin using:
+  ```solidity
+  address oldAdmin = accountsMap[ADMIN];
+  ...
+  _revokeRole(DEFAULT_ADMIN_ROLE, oldAdmin);
+  ```
+- But `accountsMap[ADMIN]` is never set during `initialize`.
+- So `oldAdmin` is initially `address(0)`, revoke does nothing, and previous admin keeps `DEFAULT_ADMIN_ROLE`.
+- This breaks expected privilege transfer semantics: “new admin” does not replace old admin.
+
+**PoC (verification):**
+1. Initialize with admin `A`.
+2. `A` calls `updateAdmin(B)`.
+3. Check roles:
+   - `hasRole(DEFAULT_ADMIN_ROLE, A) == true` (unexpected if rotation intended)
+   - `hasRole(DEFAULT_ADMIN_ROLE, B) == true`
+4. `A` can still call all `onlyRole(DEFAULT_ADMIN_ROLE)` privileged functions.
+
+---
+
+## Conditional/Deployment access-control risk (important hardening note)
+
+### 3) `StaderConfig.initialize` — **externally callable initializer**  
+**File:** `StaderConfig.sol`  
+**Function:** `initialize(address _admin, address _ethDepositContract)`
+
+**Risk context:**
+- This is standard upgradeable pattern, but if proxy deployment does **not** initialize atomically, anyone can call `initialize` first and become admin.
+- Not a bug if deployment is correctly done with init calldata, but it is an access-control takeover risk under misdeployment.
+
+**PoC (misdeployment scenario):**
+1. Proxy for `StaderConfig` deployed without initialization data.
+2. Attacker calls:
+   ```solidity
+   initialize(attacker, attackerDepositContract);
+   ```
+3. Attacker gets `DEFAULT_ADMIN_ROLE` and can set all critical protocol contract addresses/roles.
+
+---
+
+## Summary of vulnerable functions requested
+
+1. **`VaultProxy.initialise`** (in `VaultProxy.sol`, initializer function in `VaultProxy`)  
+   - **Issue:** No access control on initialization; any caller can seize uninitialized proxy.
+
+2. **`StaderConfig.updateAdmin`** (in `StaderConfig.sol`, Accounts setters)  
+   - **Issue:** Incorrect admin revocation path due to unset `ADMIN` mapping at init; old admin keeps privileges after rotation.
+
+3. **`StaderConfig.initialize`** (in `StaderConfig.sol`, initializer) — **conditional risk**  
+   - **Issue:** Public one-time initializer can be hijacked if proxy is left uninitialized at deployment.

@@ -1,0 +1,59 @@
+Analyzing the contracts for access control issues:
+
+## NovoNFT Contract
+
+### 1. `mintForStakingV1ByOwner` - Critical access control issue
+Although marked `onlyOwner`, the function uses `novo.transferFrom(_stakingV1, _stakerAddress, ...)`. While this is owner-only, it doesn't directly modify `minted` or staking state in a malicious way to non-owner. Owner-protected, so OK.
+
+### 2. `staking` (internal) - called from `mint`
+The public `mint` function allows anyone to call. Inside `mint`, `staking` is called which does `mapStakers[_tokenId] = newStake`. The `_amount` is checked against `novo.balanceOf(msg.sender)` but no NOVO is actually transferred or locked. This means a user can call `mint` claiming they're staking X NOVO, but the contract never takes custody of those tokens. The balance is only "locked" via the `getLockedAmount` check in NOVO's transfer. However, this is a logic flaw rather than pure access control.
+
+### 3. `getReward` - Critical issue
+```solidity
+function getReward(address _address) public returns (uint256) {
+    require(msg.sender == address(novo), "This function should be called by NOVO");
+    ...
+}
+```
+This has access control (only NOVO contract). However, NOVO's `transfer` and `transferFrom` call `_novoNFT.getReward(sender)` whenever recipient is `uniswapV2Router`. **Anyone can call NOVO.transfer to the router with their own `_address` indirectly** — actually `getReward` is called for `_msgSender()`/`sender` of NOVO transfer, so user controls who gets reward. Still goes through NOVO. The issue is `getReward` increases `mapStakers[].bagSizeReward` and `mapStakers[].stakingTimeReward` but never actually transfers any NOVO. The "rewards" are paid in NOVO via NOVO contract's `_transfer(_stakingPoolAddress, sender, rewards)`. This grants `rewards` from staking pool with no proper accounting limits — anyone can spam by calling NOVO.transfer to router repeatedly to drain staking pool.
+
+## NOVO Contract
+
+### 4. `setNovoNFTAddress` - OK (onlyOwner)
+
+### 5. `migrate` - OK (checked migration address)
+
+### 6. `transfer` / `transferFrom` reward draining
+In NOVO's `transfer()`:
+```solidity
+if (recipient == address(uniswapV2Router)) {
+    uint256 rewards = _novoNFT.getReward(_msgSender());
+    if (rewards > 0) {
+        _transfer(_stakingPoolAddress, _msgSender(), rewards);
+    }
+}
+```
+And `transferFrom`:
+```solidity
+if (recipient == address(uniswapV2Router)) {
+    uint256 rewards = _novoNFT.getReward(sender);
+    if (rewards > 0) {
+        _transfer(_stakingPoolAddress, sender, rewards);
+    }
+}
+```
+**Critical issue in `transferFrom`**: there is NO `_approve` deduction (commented out). So anyone can call `transferFrom(victim, anyAddr, 0)` — but more importantly, `transferFrom(anyStaker, address(uniswapV2Router), 0)` to trigger reward payment to the staker without the staker's consent. More dangerously: `transferFrom` doesn't check allowance at all, meaning **anyone can transfer tokens from any account to anyone else without approval**. This is a catastrophic access control / authorization bug.
+
+## Output
+
+1. **Function `transferFrom` in NOVO contract** has critical access control issues. Reason: The standard ERC20 allowance check (`_approve(sender, _msgSender(), _allowances[sender][_msgSender()].sub(amount, ...))`) has been commented out. As a result, `transferFrom` calls `_transfer(sender, recipient, amount)` without verifying that the caller has an approved allowance from `sender`. **Any attacker can drain all NOVO tokens from any account** by calling `transferFrom(victim, attacker, balance)`. PoC: `novo.transferFrom(victimAddress, attackerAddress, novo.balanceOf(victimAddress))` will succeed for any attacker.
+
+2. **Function `mint` in NovoNFT contract** has access control / authorization issues. Reason: The public `mint` function calls internal `staking()` which records a staking position with arbitrary `_stakingAmount`, but never takes custody of the NOVO tokens (no `transferFrom` of NOVO from the user to the contract). It only checks the user *currently* has the balance. The "lock" is enforced solely in NOVO's transfer hook by reading `getLockedAmountByAddress`. A user can mint while owning balance, then have it locked indefinitely or grow disproportionate rewards (since `totalBagSize` increases but no actual tokens are locked in any vault).
+
+3. **Function `getReward` in NovoNFT contract** combined with NOVO's transfer triggers, allows reward drainage. Reason: `getReward` only checks `msg.sender == address(novo)`, but NOVO's `transfer`/`transferFrom` triggers `getReward` on every transfer to `uniswapV2Router`. Combined with the missing allowance check in `transferFrom` (issue 1), an attacker can repeatedly call `novo.transferFrom(anyAddress, uniswapV2Router, 0)` to repeatedly accrue rewards on behalf of any staker and drain the staking pool. Even without issue 1, a staker can trigger their own reward payout indefinitely via `transfer(uniswapV2Router, 0)` to siphon the entire staking pool, since no time-gating (`claimLimitTime`) is actually enforced.
+
+4. **Function `mintForStakingV1ByOwner` in NovoNFT contract** (line ~mintForStakingV1ByOwner) – correctly `onlyOwner`, but it relies on `novo.transferFrom(_stakingV1, _stakerAddress, ...)`, which (because of issue 1) means the owner can transfer arbitrary amounts of NOVO from any V1 staking address without approval. This compounds the privilege held by owner and anyone via issue 1.
+
+5. **Function `__NOVO_init_unchained` / `__NOVO_tiers_init` in NOVO contract** uses `initializer` modifier on internal/initializer functions, but the parent `initialize(address _router)` is publicly callable with `initializer` modifier. Standard initializer pattern is OK because the modifier prevents re-initialization. However, the implementation contract (if deployed standalone, not behind proxy) would be exposed to anyone calling `initialize`, since `_disableInitializers` is not invoked in any constructor.
+
+The most severe issue is **#1 (NOVO.transferFrom missing allowance check)** — this single bug allows complete theft of all NOVO tokens from any holder.

@@ -1,0 +1,56 @@
+Looking at the WildcatMarketConfig contract, I need to analyze access control on its external functions.
+
+Key functions to analyze:
+
+1. **`nukeFromOrbit(address accountAddress)`** - Has its own access check via `IWildcatSanctionsSentinel.isSanctioned()`. Anyone can call it but only if the account is actually sanctioned. This is by design.
+
+2. **`stunningReversal(address accountAddress)`** - Permissionless by design, allows unblocking accounts no longer sanctioned.
+
+3. **`updateAccountAuthorization`** - Protected by `onlyController`. ✓
+
+4. **`setMaxTotalSupply`** - Protected by `onlyController`. ✓
+
+5. **`setAnnualInterestBips`** - Protected by `onlyController`. ✓
+
+6. **`setReserveRatioBips`** - Protected by `onlyController`. ✓
+
+Now let me look more carefully at **`stunningReversal`**:
+
+```solidity
+function stunningReversal(address accountAddress) external nonReentrant {
+    Account memory account = _accounts[accountAddress];
+    if (account.approval != AuthRole.Blocked) {
+      revert AccountNotBlocked();
+    }
+
+    if (IWildcatSanctionsSentinel(sentinel).isSanctioned(borrower, accountAddress)) {
+      revert NotReversedOrStunning();
+    }
+
+    account.approval = AuthRole.Null;
+    emit AuthorizationStatusUpdated(accountAddress, account.approval);
+
+    _accounts[accountAddress] = account;
+  }
+```
+
+This function resets the account's approval to `AuthRole.Null`. However, looking at `_blockAccount`, when an account is blocked, its scaled balance was transferred to an escrow address (and `account.scaledBalance = 0`). So after `stunningReversal`, the account is reset properly.
+
+The issue here: even though the function is permissionless (anyone can call it for any blocked account that's no longer sanctioned), this is by design since it merely undoes the block and the balance was already moved to escrow.
+
+However, I notice a more subtle issue with `stunningReversal`: it does NOT call `_getUpdatedState()` or `_writeState()`. This is acceptable since it doesn't modify state values that need accruing, only the user's role.
+
+Let me re-examine **`nukeFromOrbit`**: this is permissionless but only operates on truly sanctioned addresses, so this is intentional.
+
+Looking at the contract carefully, all state-modifying setter functions (`setMaxTotalSupply`, `setAnnualInterestBips`, `setReserveRatioBips`, `updateAccountAuthorization`) properly use the `onlyController` modifier.
+
+## Analysis Result
+
+After careful review of the `WildcatMarketConfig.sol` contract, I do **not** find any access control vulnerabilities in the WildcatMarketConfig contract itself:
+
+- `nukeFromOrbit` is intentionally permissionless but gated by an on-chain sanctions check (`isSanctioned`).
+- `stunningReversal` is intentionally permissionless but gated by checks that the account is actually `Blocked` and is no longer sanctioned. The blocked account's funds were already moved to escrow during blocking, so resetting the role to `Null` does not give back funds.
+- `updateAccountAuthorization`, `setMaxTotalSupply`, `setAnnualInterestBips`, and `setReserveRatioBips` are all properly protected with the `onlyController` modifier.
+- View getters (`maximumDeposit`, `maxTotalSupply`, `annualInterestBips`, `reserveRatioBips`) are read-only and require no access control.
+
+**No access control issues identified in WildcatMarketConfig.sol.** All state-mutating administrative functions are properly gated by `onlyController`, and the two permissionless functions (`nukeFromOrbit` and `stunningReversal`) have appropriate on-chain conditions that match their intended permissionless design (operating only on sanctioned/previously-sanctioned accounts as verified through the sentinel).

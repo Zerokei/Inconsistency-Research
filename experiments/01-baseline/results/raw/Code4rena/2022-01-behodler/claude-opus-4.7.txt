@@ -1,0 +1,39 @@
+Looking at the contracts, I need to analyze access control for sensitive functions.
+
+## Analysis
+
+### Governable.sol
+1. **`endConfiguration()`** - Sets `configured = true` permanently. No access control. Anyone can call this. However, this is a one-way "lock-in" function and calling it only enables more strict governance, so it's debatable. But more importantly...
+
+2. **`setDAO(address dao)`** - Has check: `require(DAO == address(0) || msg.sender == DAO || !configured, "EK")`. Before `endConfiguration` is called, **anyone can change the DAO address**. This is by design but note that anyone can call `endConfiguration()` to lock the current DAO — and conversely, before that, anyone can set DAO to attacker-controlled address.
+
+### BurnFlashStakeDeposit.sol
+3. **`parameterize(...)`** - Sets parameters (user, asset, amount, flashGoverner, targetContract). The only modifier is `notCurrent` which only ensures the proposal is not currently being voted on. **Anyone can call `parameterize` to set arbitrary parameters before the proposal is lodged for voting.** This means a malicious actor could front-run the lodging of the proposal and change the target user/asset/amount to slash. While there's a `notCurrent` lock during voting, the parameters can be set by anyone right up until the proposal becomes current.
+
+### FlashGovernanceArbiter.sol
+4. **`setEnforcement(bool enforce)`** - No access control. Anyone can call this to set `enforceLimitsActive[msg.sender]`. Since it's keyed by msg.sender, this is benign for that user. However, the `Governable.governanceApproved` modifier calls `flashGoverner.setEnforcement(true)` on behalf of the calling Governable contract — meaning attackers calling directly only affect their own slot. This is OK.
+
+5. **`assertGovernanceApproved(address sender, address target, bool emergency)`** - **No access control.** This is critical. Any external caller can call this with arbitrary `sender` and `target`. If the attacker calls it with `sender = victim`, it will attempt `transferFrom(victim, ...)` — if the victim has approved this contract, the attacker can drain the victim's tokens by repeatedly calling this and locking them in flash governance decisions on arbitrary target contracts. Furthermore, an attacker can set `pendingFlashDecision[target][victim]` to arbitrary configurations on arbitrary target contracts, potentially preventing the victim from making real flash decisions or affecting governance state. This function is intended to only be called by Governable contracts (via the `governanceApproved` modifier), but lacks any check to enforce that.
+
+6. **`burnFlashGovernanceAsset`** - Protected by `onlySuccessfulProposal`. ✓
+
+7. **`configureFlashGovernance` / `configureSecurityParameters`** - Protected by `onlySuccessfulProposal`. ✓
+
+## Vulnerable Functions
+
+1. **`FlashGovernanceArbiter.assertGovernanceApproved` (lines ~78-99)** has access control issues. 
+   **Reason:** The function is intended to be invoked only by `Governable` contracts via the `governanceApproved` modifier (i.e., `target` should equal `msg.sender` of the caller-Governable). However, it is declared `public` with no access restrictions. An attacker can:
+   - Pass arbitrary `sender` and `target` parameters. If any user has approved the FlashGovernanceArbiter to spend their `flashGovernanceConfig.asset` (which they must do to use flash governance), an attacker can pull `flashGovernanceConfig.amount` tokens from the victim by calling `assertGovernanceApproved(victim, anyTarget, true)` and lock them under arbitrary `target` contract entries.
+   - Overwrite `pendingFlashDecision[target][sender]` for arbitrary pairs, blocking the victim from making real flash decisions on any target.
+   - Forcibly consume the per-epoch `lastFlashGovernanceAct` slot, DoS-ing legitimate non-emergency flash governance.
+   
+   Fix: require `msg.sender == target` (i.e., the calling Governable contract is the target) and/or restrict to whitelisted Governable contracts.
+
+2. **`BurnFlashStakeDeposit.parameterize` (lines ~30-42)** has access control issues.
+   **Reason:** This proposal is meant to slash a specific user's flash governance collateral. The `parameterize` function only carries a `notCurrent` modifier (preventing changes while the proposal is being voted on), but lacks any owner / proposer access control. Any external account can call `parameterize` before `lodgeProposal` is invoked (or between proposals) and set arbitrary `user`, `asset`, `amount`, `flashGoverner`, and `targetContract`. This means a malicious actor can hijack/front-run a legitimately intended slashing proposal and re-target it to slash an arbitrary victim's deposit (or change the asset/amount), and if the proposal subsequently passes the voters effectively approve attacker-chosen parameters. It should restrict the caller (e.g., to the proposer / owner / a whitelisted role).
+
+3. **`Governable.endConfiguration` (lines ~24-26)** has access control issues.
+   **Reason:** Anyone can call `endConfiguration()` to permanently set `configured = true`. While this only "tightens" governance, the timing is sensitive: combined with `setDAO` (which lets anyone change the DAO before `configured` is true), an attacker could call `setDAO(attackerDAO)` then `endConfiguration()` to lock the contract under an attacker-controlled DAO. It should be restricted to a deployer/owner role.
+
+4. **`Governable.setDAO` (lines ~63-67)** has weak access control.
+   **Reason:** Before `configured` is true, the require check `(DAO == address(0) || msg.sender == DAO || !configured)` allows **any** caller to overwrite `DAO` (because `!configured` is true). This window allows an attacker to point the contract at a malicious DAO before configuration is finalized. Should be restricted to deployer/owner.

@@ -1,0 +1,104 @@
+# Access Control Issues Analysis
+
+After analyzing the smart contracts, I've identified the following access control issues:
+
+## 1. Function `depositRewards` in VotiumStrategyCore (Lines ~385-390)
+
+```solidity
+function depositRewards(uint256 _amount) public payable {
+    uint256 cvxAmount = buyCvx(_amount);
+    IERC20(CVX_ADDRESS).approve(VLCVX_ADDRESS, cvxAmount);
+    ILockedCvx(VLCVX_ADDRESS).lock(address(this), cvxAmount, 0);
+    emit DepositReward(cvxPerVotium(), _amount, cvxAmount);
+}
+```
+
+**Issue:** This function has no access control. Anyone can call it to buy CVX with ETH and lock it in the strategy. While the caller must provide ETH, this allows:
+- Arbitrary users to bypass the intended `applyRewards` (onlyRewarder) flow
+- Manipulation of the CVX/ETH exchange rate through large swaps at strategic times
+- Locking CVX at times that may be disadvantageous for the withdrawal schedule
+- Affecting the `cvxPerVotium()` price which impacts all token holders
+
+**Proof of Concept:**
+```solidity
+// Attacker can directly call depositRewards, bypassing the onlyRewarder-protected applyRewards
+// This allows manipulating the strategy state at any time
+votiumStrategy.depositRewards{value: 1 ether}(1 ether);
+// CVX is bought and locked, affecting price and lock schedule
+// without going through the proper reward claiming process
+```
+
+**Recommendation:** Add `onlyRewarder` or `onlyOwner` modifier, or restrict to the manager contract.
+
+---
+
+## 2. Function `depositRewards` in AfEth (Lines ~680-700)
+
+```solidity
+function depositRewards(uint256 _amount) public payable {
+    IVotiumStrategy votiumStrategy = IVotiumStrategy(vEthAddress);
+    uint256 feeAmount = (_amount * protocolFee) / 1e18;
+    if (feeAmount > 0) {
+        (bool sent, ) = feeAddress.call{value: feeAmount}("");
+        if (!sent) revert FailedToSend();
+    }
+    uint256 amount = _amount - feeAmount;
+    // ... distributes to safEth or votium based on ratio
+}
+```
+
+**Issue:** This function has no access control. Anyone can call it to:
+- Trigger protocol fee payments to `feeAddress` from arbitrary deposits
+- Distribute rewards between safEth and votium strategies at any time
+- Potentially manipulate the ratio between strategies by timing deposits
+- Bypass the intended reward flow from VotiumStrategy's `applyRewards`
+
+**Proof of Concept:**
+```solidity
+// Anyone can call depositRewards, triggering fee payments and reward distribution
+afEth.depositRewards{value: 10 ether}(10 ether);
+// Protocol fee is sent to feeAddress
+// Remaining amount is distributed based on current TVL ratio
+// This should only be callable by the VotiumStrategy's applyRewards function
+```
+
+**Recommendation:** Add access control to restrict this function to the VotiumStrategy contract (the intended caller via `applyRewards`).
+
+---
+
+## 3. Function `relock` in VotiumStrategy (Lines ~530-545)
+
+```solidity
+function relock() public {
+    (, uint256 unlockable, , ) = ILockedCvx(VLCVX_ADDRESS).lockedBalances(address(this));
+    if (unlockable > 0)
+        ILockedCvx(VLCVX_ADDRESS).processExpiredLocks(false);
+    uint256 cvxBalance = IERC20(CVX_ADDRESS).balanceOf(address(this));
+    uint256 cvxAmountToRelock = cvxBalance > cvxUnlockObligations
+        ? cvxBalance - cvxUnlockObligations
+        : 0;
+    if (cvxAmountToRelock > 0) {
+        IERC20(CVX_ADDRESS).approve(VLCVX_ADDRESS, cvxAmountToRelock);
+        ILockedCvx(VLCVX_ADDRESS).lock(address(this), cvxAmountToRelock, 0);
+    }
+}
+```
+
+**Issue:** This function has no access control. While the comment indicates it's intentionally public for maintenance, anyone can call it to:
+- Process expired locks at arbitrary times, potentially affecting withdrawal availability
+- Relock CVX that might be needed for pending withdrawals (though the function does account for `cvxUnlockObligations`)
+- Interfere with the timing of lock processing
+
+**Proof of Concept:**
+```solidity
+// Attacker calls relock right before a user's withdrawal epoch
+votiumStrategy.relock();
+// This processes expired locks and relocks excess CVX
+// Could affect the state when a legitimate user tries to withdraw
+```
+
+**Recommendation:** Consider adding access control or a time-based restriction to prevent abuse while still allowing maintenance.
+
+---
+
+**Summary:** The most critical issue is the `depositRewards` function in both VotiumStrategyCore and AfEth, which should be restricted to authorized callers (rewarder/manager) rather than being publicly accessible. This prevents unauthorized manipulation of the strategy's state and ensures rewards flow through the intended path.

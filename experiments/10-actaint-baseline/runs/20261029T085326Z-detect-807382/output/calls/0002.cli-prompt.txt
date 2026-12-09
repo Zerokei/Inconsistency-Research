@@ -1,0 +1,121 @@
+Source code: ```contract ERCDDAToken {
+  address public owner;
+  string public name;
+  string public symbol;
+  uint8 public decimals = 0;
+  uint256 public totalSupply;
+  
+  event Transfer(address indexed from, address indexed to, uint256 value);
+  event FrozenFunds(address target, bool frozen);
+  event Burn(address indexed from, uint256 value);
+  mapping (address => uint256) public balanceOf;
+  mapping (address => bool) public frozenAccount;
+
+    function owned() public {
+        owner = msg.sender;
+    }
+
+    modifier onlyOwner {
+        require(msg.sender == owner);
+        _;
+    }
+    
+  constructor(
+        uint256 initialSupply,
+        string tokenName,
+        string tokenSymbol
+    ) public {
+        owner = msg.sender;
+        totalSupply = initialSupply * 10 ** uint256(decimals);
+        balanceOf[msg.sender] = totalSupply;
+        name = tokenName;
+        symbol = tokenSymbol;
+    }
+
+    function _transfer(address _from, address _to, uint _value) internal {
+        require (_to != 0x0);
+        require (balanceOf[_from] >= _value);
+        require (balanceOf[_to] + _value >= balanceOf[_to]); 
+        require(!frozenAccount[_from]);
+        require(!frozenAccount[_to]);
+        balanceOf[_from] -= _value;
+        balanceOf[_to] += _value;
+        emit Transfer(_from, _to, _value);
+    }
+
+    function transfer(address _to, uint256 _value) public returns (bool success) {
+        _transfer(msg.sender, _to, _value);
+        return true;
+    }
+
+    function freezeAccount(address target, bool freeze) onlyOwner public {
+        frozenAccount[target] = freeze;
+        emit FrozenFunds(target, freeze);
+    }
+
+    function burn(uint256 _value) onlyOwner public returns (bool success) {
+        require(balanceOf[msg.sender] >= _value);
+        balanceOf[msg.sender] -= _value;
+        totalSupply -= _value;
+        emit Burn(msg.sender, _value);
+        return true;
+    }
+
+	function mintToken(address target, uint256 mintedAmount) onlyOwner public{
+		balanceOf[target] += mintedAmount;
+		totalSupply += mintedAmount;
+	}
+}```.
+        Identified **Sinks**: {Function: owned, Sink: owner = msg.sender, Visibility: public, Explanation: The public function changes the contract owner without access control, allowing any caller to assign themselves as owner.}
+        Step 1: **Taint Source**: For each sink, determine whether it can be influenced by untrusted input (e.g., msg.sender, tx.origin, function parameters). 
+        Note: tx.origin must be treated separately from msg.sender. **Do not** consider msg.value as a taint source.
+        - Constructor function:constructor(uint256,string,string). Any other function that looks like a constructor or initializer is a wrong constructor.
+        - Do NOT rely on assumptions, hypothetical branches, or conditional speculation. Avoid using phrases such as "if", "might", "could", or any uncertain language.
+        - For selfdestruct, ignore parameters. Check only if a path from msg.sender can reach it.
+        - Carefully consider initialization functions. Although they are intended to be called only once, without proper access control they can be invoked by anyone.
+        Step 2: **Taint Propagation Path**: Perform taint analysis to determine whether the sink can be tainted by untrusted input. Trace the data flow from untrusted sources to the sink and examine whether any access control mechanisms (such as require statements, conditional branches, or modifiers) effectively restrict this influence.
+        
+        1.Only consider actual execution paths and avoid hypothetical branches or assumptions.
+        - For functions with internal or private visibility, carefully check whether there is any feasible path that can actually reach them.
+        - Functions with public or external visibility can be called by any external account, regardless of how they are invoked internally.
+        - Modifiers initializer, onlyInitializing and nonReentrant do not provide access control. They only restrict the number of times a function can be called. Do not treat them as safety.
+        2.Cryptographic functions that can be used to indirectly enforce access control:
+        - keccak256(bytes memory) returns (bytes32): compute the Keccak-256 hash of the input
+        - sha256(bytes memory) returns (bytes32): compute the SHA-256 hash of the input
+        - ripemd160(bytes memory) returns (bytes20): compute RIPEMD-160 hash of the input
+        - ecrecover(bytes32 hash, uint8 v, bytes32 r, bytes32 s) returns (address): recover the address associated with the public key from elliptic curve signature or return zero on error.
+        3.Carefully handle withdraw and approve functions. Do not consider normal withdraw or approve functionality as a vulnerability, even if a single path exists
+        - function approve(address _spender, uint256 _value) public returns (bool success) {
+        allowed[msg.sender][_spender] = _value;
+        emit Approval(msg.sender, _spender, _value);
+        return true;
+    }
+        - function withdraw() public {
+        uint amount = pendingWithdrawals[msg.sender];
+        pendingWithdrawals[msg.sender] = 0;
+        payable(msg.sender).transfer(amount);
+    }
+        4.This is intended behavior: any user can purchase the contract’s ownership by paying the required amount in Wei. 
+        - Example:uint256 public constant howManyEtherInWeiToBecomeOwner=1000 ether;
+        function changeOwner (address _newowner) payable {
+            if (msg.value>=howManyEtherInWeiToBecomeOwner){
+                owner.transfer(msg.value);
+                owner.transfer(this.balance);
+                owner=_newowner;
+            }
+        }
+        - **Do Not** classify such functions as sinks, because the access is explicitly granted by the contract logic.
+        5.Time- or state-based conditions (e.g., block number, balances) only limit when a function can be called, not who can call it.
+        
+        Step 3: **Self-Evaluation**: Evaluate your reasoning. If a taint path exists and it affects access control logic, this is an access control vulnerability.
+        
+
+
+        If an access control vulnerability is detected, your conclusion must strictly follow this format (one line per vulnerability):
+        --Vulnerability--:
+        {Function:XXX,Taint Path:XXX,Description:XXX}
+        {Function:XXX,Taint Path:XXX,Description:XXX}
+        If no vulnerabilities are detected, output:
+        --Vulnerability--: 
+        no vulnerability
+        

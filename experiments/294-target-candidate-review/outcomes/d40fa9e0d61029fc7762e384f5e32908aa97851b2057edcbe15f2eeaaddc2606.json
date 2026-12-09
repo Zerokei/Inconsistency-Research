@@ -1,0 +1,86 @@
+{
+  "detector": "A2",
+  "status": "confirmed",
+  "stages": [
+    {
+      "stage": "decider",
+      "request_sha256": "674d988213f43bd29109a7919bb58ee8f2c443ceb3f1663ec2c673fc8b7afc1e",
+      "cache_key": "5e52d80d2b3e6f1b492425881c0f41787b0dade55f3641ad050d6d516c77a7bd",
+      "model": "perplexity/pplx-decider-v1.3:free",
+      "source": "cache",
+      "choice": "concern",
+      "gate": {
+        "action": "review",
+        "requires_complete_context": true,
+        "context_incomplete": false,
+        "context_truncated": false
+      }
+    },
+    {
+      "stage": "taint",
+      "model": "gpt-6-luna",
+      "request_sha256": "113091b4aea165cbac33760506502d3df89f712da2973ef79dc068d8ad6e1de0",
+      "cache_key": "4bd1b229e524f95acfc7b9d2a947fe17d2c892b38b2ee37938beca49fbc2368c",
+      "transport": "curl",
+      "max_output_tokens": 20000,
+      "reasoning": {
+        "effort": "high"
+      },
+      "transport_attempts": [
+        {
+          "curl_exit": 0,
+          "http": 200,
+          "uploaded": 38585,
+          "tls": 0.096179
+        }
+      ],
+      "source": "live"
+    }
+  ],
+  "answer": {
+    "task_id": "xcc116-6d8bbf4b5286aaa0fa71ae4f",
+    "effects": [
+      {
+        "effect": "任意调用者可为指定 sender 清零其 waitRelease，并相应减少 _totalRemainCnt，却不向该 sender 支付代币。对有正数待领取额的状态，这会消耗既有奖励记录；它不等同于盗取代币。",
+        "obligation": "奖励按受益地址记录；正常领取由 BEP20Token 的转账流程触发，先读取该 sender 的待领取额，再调用 releaseCoin(sender)，随后从 TokenDistributor 向 sender 转账。transfer 中的 sender 是调用者；transferFrom 的 sender 转账需有 allowance，后续 allowance 检查失败会使整笔交易回滚。正常路径由此提供了与受益地址及转账操作相连的授权和结算上下文。",
+        "authorized_sources": "源码构造并保存 Reward 实例、调用 init；正常上游调用点位于 recipient == contractAddress 且 amount == releaseAmount 的分支。奖励生成也会按 reward key 写入 waitRelease；_toPawn 将 msg.sender 作为 reward sender。源码支持上述调用关系，但没有实际部署地址、运行时配置或交易事实。",
+        "current_checks": "releaseCoin 是 public，参数 sender 可由调用者指定；函数只读取 waitRelease[sender]、将其置零、扣减 _totalRemainCnt 并返回数值，没有检查 msg.sender、token 实例或配套付款。正常上游则有 recipient、amount 条件，读取并按 TokenDistributor 余额限制付款额，再调用 releaseCoin；若池余额足够，正常路径会付出完整待领取额。",
+        "entry_difference": "直接调用 releaseCoin(address) 绕过正常转账分支，既不要求 sender 发起或授权此次转账，也不执行其后的 TokenDistributor 付款。适用条件包括：目标 Reward 与 token 的实例关系如源码所示、waitRelease[sender] > 0、_totalRemainCnt 足以扣减且交易未因其他条件回滚。若池余额不少于待领取额，正常上游会支付该额，而独立调用只清账。实际部署是否满足这些条件未知。",
+        "repair_and_legal_paths": "最小修复是让 Reward 在创建时绑定部署它的 BEP20Token，并要求 releaseCoin 的 msg.sender 等于该绑定地址；不要依赖可被外部重设的公开 init 来绑定。源码中的正常 BEP20Token 调用可保留；transferFrom 的 allowance 检查虽在 _transfer 后执行，但失败会回滚此前状态变化。setReward 与 generateReward 也是源码中的 public 入口，可产生新的奖励记录，但没有证据表明它们能恢复已清零的同一笔记录。授权修复不解决正常路径的池余额问题：池余额不足时，上游仍清除全部 waitRelease、却最多支付池余额。",
+        "conditions_or_gaps": "这是源码条件性结论，不是实际部署事件。还需部署字节码及运行时实例、releaseAmount、余额、奖励状态和交易资料，才能确认具体实例或事件。完整正常支付的比较要求 waitRelease[sender] > 0、池余额不少于该值、sender 满足 token 转账余额及其他检查，且计数器可扣减。",
+        "verdict": "confirmed",
+        "evidence_ids": [
+          "evidence-0001",
+          "evidence-0002",
+          "evidence-0004",
+          "evidence-0005",
+          "evidence-0006",
+          "evidence-0009",
+          "evidence-0010",
+          "evidence-0014",
+          "evidence-0017",
+          "evidence-0020"
+        ]
+      },
+      {
+        "effect": "在上述独立清账后，受益人不能再通过正常领取分支取回这笔已清零的既有待领取额。具体后续操作并非必然 revert：在其余转账条件满足时，分支读取到零、支付零，仍会尝试把 releaseAmount 从 sender 转入 token 合约。因此确认的是这笔既有奖励无法由该次后续领取取回，不是整个转账功能被封锁。",
+        "obligation": "正常领取应把同一笔待领取记录与向受益人付款配套。经正常上游首次领取时，条件满足且池余额足够会读取并支付该笔金额；独立调用先清除记录但未支付，随后同一受益人按正常入口操作时，读取到的已不是原有待领取额。",
+        "authorized_sources": "后续合法入口仍是 BEP20Token 的 transfer，或由 sender 授权的 transferFrom；正常分支要求 recipient 为 contractAddress 且 amount 等于 releaseAmount。sender 的来源及 allowance 约束分别见 transfer、transferFrom。源码不证明实际主体、余额或部署配置。",
+        "current_checks": "正常分支没有要求 waitRelease 必须大于零；getWaitReleaseCoin 返回零后，releaseCoin(sender) 对零值清账，随后从 TokenDistributor 转账零，继续执行 sender 到 contractAddress 的转账。该分支没有显示因零待领取额而拒绝整个操作的检查。",
+        "entry_difference": "可比起始状态下，正常首次领取在池余额足够时支付原待领取额并清零；独立首次调用只清零、不付款。独立路径之后的同一正常领取操作无法读回原额，因而不能补领该笔奖励；交易本身在 sender 有足够余额且通过其他检查时仍可成功。正常路径的首次操作已支付该额，所以这不是两条路径都会发生的同一种未付款结果。",
+        "repair_and_legal_paths": "限制 releaseCoin 为 token 专用入口可阻止外部先行清账，并保留正常领取路径。setReward 与 generateReward 可创建或累积新的奖励，但源码未证明它们会恢复这笔已清零的既有 waitRelease；也未证明所有可能的补偿途径均不存在。若池余额不足，正常路径本身也会清掉全部待领取额而只支付池余额，故该部分风险不是独立入口造成的。",
+        "conditions_or_gaps": "该结论限于经正常领取入口取回同一笔既有记录；不表示后续交易必然失败、全部领取功能不可用或损失不可恢复。若要确认实际用户无法通过其他补办或补偿路径获得等值利益，还需相应业务流程和部署状态证据。",
+        "verdict": "confirmed",
+        "evidence_ids": [
+          "evidence-0001",
+          "evidence-0002",
+          "evidence-0004",
+          "evidence-0005",
+          "evidence-0006",
+          "evidence-0012",
+          "evidence-0014"
+        ]
+      }
+    ]
+  }
+}

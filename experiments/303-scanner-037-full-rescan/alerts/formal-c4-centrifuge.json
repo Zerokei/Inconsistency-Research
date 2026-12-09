@@ -1,0 +1,371 @@
+{
+  "job": "formal-c4-centrifuge",
+  "cases": [
+    "test_cases/centrifuge-m4"
+  ],
+  "alerts": [
+    {
+      "id": "c98322508d4efd2b5b4aab9caeca10df4d24d9831f56100da69812f0d8fe1f83",
+      "detector": "A2",
+      "contract": "UserEscrow",
+      "entry": "transferOut(address,address,address,uint256)",
+      "line": 36,
+      "path": "src/UserEscrow.sol",
+      "source_sha256": "50d7f94a277c509c9cc1adc895e4b82682d457ee6280fc2ad325afd485170579",
+      "task_id": "d90dd37ecb9e96a55129d97030a22fe004794e2fc895c05fc7b7552b035a3a7d",
+      "answer": {
+        "task_id": "xcc116-5f8c4827c0ab202b280d99f0",
+        "effects": [
+          {
+            "effect": "绕过用户发起的 redeem/withdraw 请求，直接从某 destination 的 UserEscrow 额度向 receiver 转账并减少该额度。该结论针对缺少交易级用户授权的出账，不表示任意未授权地址都能调用。",
+            "obligation": "正常 Pool 路径要求调用者就是 owner（withApproval），再由 InvestmentManager 校验用户在该池的 maxRedeem/maxWithdraw、计算金额，并在转账前扣减对应限额。独立调用缺少这项绑定本次兑换的用户请求；也不执行 Manager 的兑换限额和金额计算。UserEscrow 的 ward 权限是另一项授权，不能从所给源码证明它等同于 owner 对本次兑换的授权。",
+            "authorized_sources": "正常路径是 owner 调用 LiquidityPool.redeem/withdraw；Pool 调用带 auth 的 InvestmentManager，后者调用配置的 UserEscrow。UserEscrow 本身只要求 caller 是 wards 中的地址。源码未给出 UserEscrow 的实际 ward 配置；InvestmentManager 的构造函数只显示其自身初始 ward 设置，不证明 Pool 是 InvestmentManager 的 ward，也不证明 InvestmentManager 是 UserEscrow 的 ward。",
+            "current_checks": "入口要求 wards[msg.sender] == 1、destinations[token][destination] >= amount；receiver != destination 时还要求 token.allowance(destination, receiver) == type(uint256).max。receiver == destination 时无需该 allowance。安全转账失败会 revert。正常上游另有 Pool 的 owner 检查、Manager 的 auth、订单限额和金额/价格计算；这些没有在 UserEscrow 入口重验。",
+            "entry_difference": "有 UserEscrow ward 权限的 caller 可直接选择 token、destination、receiver 和不超过已记账额度的 amount；源码没有要求 caller 是 InvestmentManager、destination 或本次兑换的 owner，也不把参数与 orderbook 或 owner 请求绑定。因此在相容配置下，ward 可在没有本次 owner 请求或 Manager 兑换限额校验的情况下提交出账；若 receiver 是 destination，不需要 allowance 凭据。普通非 ward caller 仍会被 auth 拒绝。",
+            "repair_and_legal_paths": "可将普通出账限制为来自已配置 InvestmentManager 的调用，并让 Manager 仅在受信任 Pool 的 owner 检查和限额路径之后调用；若需保留管理性转账，应单独定义并约束该路径，而非让它冒充 owner 发起的 redeem。只限制 UserEscrow caller 尚不能证明其他 Manager 入口或实际 Pool/ward 配置都遵守同一请求约束，部署关系及其他入口仍需核查。",
+            "conditions_or_gaps": "确认是源码支持的条件性结论：须存在可调用入口的 UserEscrow ward，destination 额度足够，且 receiver 为 destination 或存在所述最大 allowance。实际 ward 授予、InvestmentManager.userEscrow 指向的部署实例、Pool 与 Manager 的 ward 关系均未知。源码注释提及 destination 或 authorized admin，但不说明部署中的 admin 授权是否替代用户对某次兑换的授权；本结论仅确认独立入口允许缺少 Pool 路径的交易级用户请求。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0004",
+              "evidence-0005",
+              "evidence-0006",
+              "evidence-0007",
+              "evidence-0008",
+              "evidence-0009",
+              "evidence-0012",
+              "evidence-0013",
+              "evidence-0015",
+              "evidence-0017",
+              "evidence-0020",
+              "evidence-0021",
+              "evidence-0022"
+            ]
+          },
+          {
+            "effect": "在特定余额和订单状态下，独立出账可使同一 owner 随后一次本来满足 orderbook 条件的 redeem 因 UserEscrow destination 余额不足而失败。范围仅是该次后续调用失败，不是整个功能永久不可用。",
+            "obligation": "后续合法操作由 owner 调用 Pool.redeem；Pool 检查 owner 身份，Manager 按 orderbook 和价格计算金额，UserEscrow 再要求 destination 额度足够。正常首次 redeem 会扣减 Manager 的限额并支出其计算金额。直接 transferOut 只扣减 UserEscrow 的 destination 额度，不更新该 orderbook。",
+            "authorized_sources": "正常后续调用的主体是 Pool.redeem 参数中的 owner，且该地址须实际作为 msg.sender；Pool 随后调用带 auth 的 Manager。可用额度、非零价格及出账由 Manager 和 UserEscrow 分别检查。transferIn 能增加 destination 记账额度并转入资产，但它本身也要求 auth，且其实际授权与资金条件未知。",
+            "current_checks": "直接出账仍受 ward、destination 余额和 receiver/allowance 检查。后续 redeem 仍受 Pool owner 检查、Manager 的 maxRedeem、价格和金额条件，以及 UserEscrow 的 destination 余额检查。若后续 UserEscrow 检查失败，该交易 revert；因此 Manager 在该次交易中先做的限额扣减不会持久化。",
+            "entry_difference": "在同一初始状态下，若存在可行的正值订单及价格，正常 owner redeem 可完成一笔按 Manager 计算的较小 payout，并保留足以支付下一笔合法 redeem 的额度；独立 ward 则可选择更大的 amount（仍不超过 destinations 余额），且不扣减 orderbook。若该独立出账使余额低于下一笔 redeem 的计算金额，而剩余 orderbook 仍允许该请求，则 owner 随后调用同一 Pool/owner 的 redeem 会通过前置授权和额度分支，但在 UserEscrow 的 destinations[token][destination] >= amount 检查处失败。此处的独立首笔出账可能大于正常首次请求对应的 payout，结论不扩展到与正常兑换完全同额的首笔转账。",
+            "repair_and_legal_paths": "将普通出账限制为经 Manager 的订单与结算路径，可避免该入口单独消耗额度而不更新 orderbook；合法的后续 redeem 仍走 Pool 的 owner 检查及 Manager 结算。经 auth 的 transferIn 可在有资金和相应授权时补回额度，但源码不能保证其可用或必然成功；失败只证明该次调用无法完成，不证明永久或不可恢复损失。",
+            "conditions_or_gaps": "条件性确认：须有正的剩余 maxRedeem、后续价格与计算金额非零、正常首次 redeem 后余额足以支付后续金额，并存在一个通过入口条件但会使余额低于该金额的独立 ward 出账。orderbook 的建立过程、精确的价格状态、资产余额、实际 ward/实例关系和部署中的补资能力均未提供；因此不表示实际部署已发生此失败。若独立出账与正常首笔 payout 等额，单凭所给代码不能据此证明后续操作会比正常路径更差。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0004",
+              "evidence-0006",
+              "evidence-0008",
+              "evidence-0010",
+              "evidence-0011",
+              "evidence-0017",
+              "evidence-0020",
+              "evidence-0021",
+              "evidence-0022"
+            ]
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/centrifuge-m4": {
+          "basis": "这是 UserEscrow 管理角色直接出账与赎回校验的关系，冻结 M-04 涉及 LiquidityPool 中第三方提交已结算份额的领取。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          42
+        ]
+      ]
+    },
+    {
+      "id": "07d7f21c36c77ccb5d71a250d114df2a71148561bdd2410723adff7e93612277",
+      "detector": "A2",
+      "contract": "TrancheTokenFactory",
+      "entry": "newTrancheToken(uint64,bytes16,string,string,uint8,address[],address[])",
+      "line": 81,
+      "path": "src/util/Factory.sol",
+      "source_sha256": "4126a60a6bed9154839b2753d7de46e677f9b69924b7f6d277df268307f551bb",
+      "task_id": "4df500c1bb6b409659caaa8f82a149e072b815bb0c7ad329580ee8135295d80c",
+      "answer": {
+        "task_id": "xcc116-22737493597f0687b60aab94",
+        "effects": [
+          {
+            "effect": "非 wards 直接调用 TrancheTokenFactory，创建 TrancheToken、RestrictionManager 并设置其参数和 wards。",
+            "obligation": "Factory 的入口要求调用者具有 factory 的 ward 权限；本项只判断缺少该权限的独立调用能否提交，不推定只有 PoolManager 才能决定创建。",
+            "authorized_sources": "正常业务中，外部发起者可调用公开的 PoolManager.deployTranche；实际调用 factory 的是 PoolManager。PoolManager 从已存 tranche 读取参数，并检查该 tranche 已添加且尚未部署。factory 本身由 Auth 保护。证据：evidence-0001、evidence-0002、evidence-0003。",
+            "current_checks": "newTrancheToken 的 auth 要求 wards[msg.sender] == 1；factory 构造时只把部署调用者设为 ward，Auth 的 rely/deny 也受 auth 保护。直接调用者不会因外部用户触发了 PoolManager 调用而继承 PoolManager 的身份。证据：evidence-0004、evidence-0006、evidence-0008、evidence-0017、evidence-0018。",
+            "entry_difference": "正常路径中，factory 收到的 msg.sender 是 PoolManager；独立路径中，msg.sender 是直接调用者。无 ward 的独立调用在 factory 入口即失败，后续部署及配置步骤不能提交。",
+            "repair_and_legal_paths": "现有入口的 ward 检查已阻止此项无授权效果；若要保持正常路径，仍须确保 PoolManager 在 factory 的 wards 中。源码没有显示该授权在实际部署中的配置。",
+            "conditions_or_gaps": "这是源码条件结论，不表示发生过独立调用。实际 factory 部署者身份及后续 wards 配置未知；但在调用者不具 ward 权限这一条件下，入口检查明确阻止效果。",
+            "verdict": "excluded",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0004",
+              "evidence-0006",
+              "evidence-0008"
+            ]
+          },
+          {
+            "effect": "factory 的 ward 绕过 PoolManager 的 tranche 状态检查，按其自行提供的 poolId、trancheId、元数据和 ward 列表创建 token 及 restriction manager。",
+            "obligation": "PoolManager 的路径将创建限定为已有且尚未部署的 tranche，并从已存记录取参数；这支持存在受约束的正常业务路径。但输入未证明 factory 的 wards 必须仅由 PoolManager 组成，或其他 wards 不得独立行使 factory 创建权限，故不能据此认定该 ward 的独立调用违反排他授权义务。",
+            "authorized_sources": "PoolManager.deployTranche 是生产调用点：检查 tranche.token == 0 和 tranche.createdAt != 0，使用存储的名称、符号、精度及固定的 ward 列表调用 factory。factory 入口只依据调用者 ward 身份授权，参数来自调用者。证据：evidence-0001、evidence-0002、evidence-0004。",
+            "current_checks": "factory 检查 ward 身份，但未显示对 PoolManager 的 tranche 记录、tranche.token、元数据来源或本次调用参数作校验。PoolManager 上游则有上述状态检查。factory 构造只明确授权部署调用者；实际 wards 配置未提供。证据：evidence-0001、evidence-0002、evidence-0006、evidence-0008。",
+            "entry_difference": "正常路径的对象和参数由 PoolManager 的记录及状态检查决定；独立 ward 路径可以传入自己的对象标识和参数。两条路径的调用者凭据都不是绑定到某个 poolId、trancheId 或参数集合的操作凭据；但 ward 是否被允许广泛决定这些内容，源码没有定论。",
+            "repair_and_legal_paths": "若协议要求只有 PoolManager 可创建，应将 factory 的最小权限配置限制为 PoolManager，同时保留 PoolManager 的 ward 权限和正常 deployTranche 路径。若允许其他 factory wards 创建，则需有相应业务规则或等价校验说明这种独立创建是合法路径；不能仅凭单一调用点推断排他政策。",
+            "conditions_or_gaps": "源码支持 ward 可绕过上游状态及参数来源校验的能力，但缺少 factory wards 的实际配置，以及规定这些 wards 只能经 PoolManager 行事的协议或配置证据。因此无法建立独立 ward 缺少业务授权这一关键结论；也不能据源码认定实际部署中存在可行的非 PoolManager ward。",
+            "verdict": "unresolved",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0004",
+              "evidence-0006",
+              "evidence-0008"
+            ]
+          },
+          {
+            "effect": "独立 factory 部署后，合法的 PoolManager.deployTranche 对同一 tranche 的后续部署调用失败。",
+            "obligation": "PoolManager 为已添加且尚未部署的 tranche 提供 deployTranche 路径；该操作应能将新 token 地址写入 tranche.token。这里裁决的是该具体后续操作能否成功，不将其扩大为整个功能不可用或不可恢复的损失。",
+            "authorized_sources": "PoolManager 检查 tranche.token == 0、tranche.createdAt != 0 后调用 factory；factory 的 token 地址 salt 由 poolId 和 trancheId 决定。正常路径在 factory 返回后才写入 tranche.token。证据：evidence-0001、evidence-0002。",
+            "current_checks": "如果有 factory ward 先以相同 poolId、trancheId 成功独立创建 token，该调用不会经过 PoolManager，也不会执行其 tranche.token 写入。之后 PoolManager 的检查仍可通过，但会再次以相同 salt 执行 TrancheToken 的 CREATE2 部署；该地址已被占用时，该次部署及其外层交易失败回滚。证据：evidence-0001、evidence-0002。",
+            "entry_difference": "在可比起始状态下，正常路径一次创建 token 并更新 PoolManager 的 tranche.token；独立路径只创建 factory 侧的 token 和 restriction manager，不更新 PoolManager 的 tranche 记录。其后由 PoolManager 对同一对象执行 deployTranche 时，重复 salt 的部署决定失败。",
+            "repair_and_legal_paths": "若仅 PoolManager 应能创建，最小授权修复是只保留 PoolManager 为 factory ward，并保持其正常部署权限。若其他 wards 也须合法创建，则需提供能避免占用后正常 deployTranche 失败的协调或登记路径；输入未显示此类路径。",
+            "conditions_or_gaps": "确认条件：相容配置中 PoolManager 本身获准调用 factory；存在 createdAt != 0 且 token == 0 的 tranche；另一个可实际调用的 factory ward 先对相同 poolId、trancheId 成功创建 token；随后执行 PoolManager.deployTranche。实际 wards、tranche 状态及是否发生过这些调用均未知。能确认的范围仅是该 tranche 的这一次后续 deployTranche 会失败；未证明整个功能不可用、无法恢复或发生实际部署事件。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0004",
+              "evidence-0006",
+              "evidence-0008"
+            ]
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/centrifuge-m4": {
+          "basis": "报警涉及分层份额代币的创建与 PoolManager 记录，冻结 M-04 的操作是领取已结算份额。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          44
+        ]
+      ]
+    },
+    {
+      "id": "aa2f2498d930272a8f0cd543042c91b6526f8ee8b77986bab27a51199d2a3353",
+      "detector": "A3",
+      "contract": "LiquidityPool",
+      "entry": "mint(uint256,address)",
+      "line": 148,
+      "path": "src/LiquidityPool.sol",
+      "source_sha256": "481ed08419d60379c4c8ce17fdf33cc44401388bc02d6b7009decb520444366c",
+      "task_id": "6fbed83204216b5e284cd68bca1294ecb1541a2bb465863d6e1b7f9c2b4357fc",
+      "answer": {
+        "implementation": {
+          "status": "different",
+          "reason": "A 的公开 mint 将 receiver 作为 processMint 的用户，但没有检查外部调用者是否等于 receiver；第149行显示原拟有的该项检查已注释。B 的 redeem 则通过 withApproval 要求 msg.sender 等于 owner。对有效的流动性池调用，A 可由他人触发：manager 按 receiver 的 maxMint 检查并扣减额度，再将 escrow 中的份额转给 receiver；B 的 owner 检查在同一调用链中生效。",
+          "missing": "判断以有效 LiquidityPool、receiver 存在可用额度且转账限制通过为条件；未核实部署实例绑定，也未提供 auth 和 transfer restriction 的实现。后续检查或转账失败会使整笔调用回滚。",
+          "evidence": [
+            {
+              "side": "A",
+              "unit": "u003",
+              "line": 148
+            },
+            {
+              "side": "A",
+              "unit": "u003",
+              "line": 149
+            },
+            {
+              "side": "A",
+              "unit": "u003",
+              "line": 150
+            },
+            {
+              "side": "A",
+              "unit": "u002",
+              "line": 455
+            },
+            {
+              "side": "A",
+              "unit": "u002",
+              "line": 472
+            },
+            {
+              "side": "A",
+              "unit": "u002",
+              "line": 473
+            },
+            {
+              "side": "A",
+              "unit": "u002",
+              "line": 475
+            },
+            {
+              "side": "A",
+              "unit": "u002",
+              "line": 247
+            },
+            {
+              "side": "A",
+              "unit": "u002",
+              "line": 251
+            },
+            {
+              "side": "B",
+              "unit": "u003",
+              "line": 98
+            },
+            {
+              "side": "B",
+              "unit": "u003",
+              "line": 202
+            },
+            {
+              "side": "B",
+              "unit": "u002",
+              "line": 497
+            },
+            {
+              "side": "B",
+              "unit": "u002",
+              "line": 544
+            },
+            {
+              "side": "B",
+              "unit": "u002",
+              "line": 545
+            }
+          ]
+        },
+        "reportability": {
+          "status": "report",
+          "reason": "任何外部调用者都可在条件满足时替另一账户完成其已分配的份额领取，消耗该账户的 maxMint/maxDeposit 额度并使份额进入其钱包，改变其领取时点和后续操作状态；调用者不会因此收到份额。B 是有意义的参照：redeem 同样操作账户专属的结算额度，并将 escrow 资产支付给指定 receiver，却明确要求账户 owner 授权。两者操作方向不同，B 的检查本身不能证明 mint 必须授权；但 A 注释掉的检查明确将其标为 not-authorized-to-mint，支持将此差异交维护者确认，而非仅凭源码没有例外规定作判断。",
+          "missing": "尚需维护者确认 mint 允许第三方强制领取是否为设计选择，以及注释掉 receiver 检查的原因；部署实例绑定亦未核实。",
+          "evidence": [
+            {
+              "side": "A",
+              "unit": "u003",
+              "line": 149
+            },
+            {
+              "side": "A",
+              "unit": "u002",
+              "line": 455
+            },
+            {
+              "side": "A",
+              "unit": "u002",
+              "line": 624
+            },
+            {
+              "side": "A",
+              "unit": "u002",
+              "line": 247
+            },
+            {
+              "side": "A",
+              "unit": "u002",
+              "line": 251
+            },
+            {
+              "side": "B",
+              "unit": "u003",
+              "line": 197
+            },
+            {
+              "side": "B",
+              "unit": "u003",
+              "line": 202
+            },
+            {
+              "side": "B",
+              "unit": "u002",
+              "line": 497
+            },
+            {
+              "side": "B",
+              "unit": "u002",
+              "line": 545
+            }
+          ]
+        },
+        "severity": {
+          "level": "low",
+          "reason": "影响限于已有结算额度、且通过转账限制的领取；份额仍发给预定 receiver，现有证据不显示调用者可夺取资产。可确认的影响是 receiver 无法控制领取时点及相关额度状态；是否造成更广泛或不可恢复的后果，源码材料不足以证明。"
+        }
+      },
+      "historical_matches": {
+        "test_cases/centrifuge-m4": {
+          "basis": "正式报告 M-04 同时说明 mint 与 deposit。两条入口都使用未绑定调用者的 receiver，经 processMint 或 processDeposit 进入同一 InvestmentManager._deposit，消耗同一 receiver 的结算额度并向其付款。",
+          "roots": [
+            "7"
+          ]
+        }
+      },
+      "locations": [
+        [
+          1,
+          3
+        ]
+      ]
+    },
+    {
+      "id": "f25203ff41ac24a8fac34b9aebc035ed9ebf64999fb94c929795965a61390796",
+      "detector": "C2",
+      "contract": "UserEscrow",
+      "entry": "transferOut",
+      "line": 36,
+      "path": "src/UserEscrow.sol",
+      "source_sha256": "50d7f94a277c509c9cc1adc895e4b82682d457ee6280fc2ad325afd485170579",
+      "task_id": "64c13b095885ace8e561185055b3db646b24f38dc28185b42fd93aaa1384915b",
+      "answer": {
+        "decisions": [
+          {
+            "id": "p1",
+            "verdict": "confirmed",
+            "reason": "`token` 是调用者传入的地址。若 `receiver != destination`，代码以该地址返回的 `allowance(destination, receiver) == max` 作为放款条件；因此 token 合约成了 destination 是否授权 receiver 的证明人。成功后，代码扣减记在 destination 名下的额度，并把 token 资产转给 receiver。这里受影响的是 destination 对该额度的受益权，收款人是 receiver；可见代码没有独立核验 token 地址或该授权。`auth` 约束调用者，但不改变这项对 token 返回值的依赖。",
+            "source_refs": [
+              {
+                "file": "50d7f94a27",
+                "line": 36
+              },
+              {
+                "file": "50d7f94a27",
+                "line": 43
+              },
+              {
+                "file": "50d7f94a27",
+                "line": 46
+              },
+              {
+                "file": "50d7f94a27",
+                "line": 48
+              }
+            ]
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/centrifuge-m4": {
+          "basis": "报警涉及 UserEscrow 出账时对 token 返回的 allowance 的信任，冻结 M-04 涉及已结算份额领取的 receiver 授权。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          10
+        ]
+      ]
+    }
+  ]
+}

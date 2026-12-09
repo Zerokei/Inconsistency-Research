@@ -1,0 +1,56 @@
+Based on my analysis of the smart contracts, I've identified the following access control issue:
+
+## Access Control Issue Found
+
+### Function: `nukeFromOrbit` (WildcatMarketConfig.sol)
+
+**Location:** Lines within the `WildcatMarketConfig` contract
+
+```solidity
+function nukeFromOrbit(address accountAddress) external nonReentrant {
+    if (!IWildcatSanctionsSentinel(sentinel).isSanctioned(borrower, accountAddress)) {
+      revert BadLaunchCode();
+    }
+    MarketState memory state = _getUpdatedState();
+    _blockAccount(state, accountAddress);
+    _writeState(state);
+}
+```
+
+**Issue:** The `nukeFromOrbit` function lacks proper access control. It is declared as `external` with only a `nonReentrant` modifier, meaning **any external address can call this function**. While it verifies that the target account is sanctioned, there is no restriction on **who** can initiate the blocking action.
+
+**Impact:** Any caller can:
+1. Block a sanctioned account by changing their authorization status to `AuthRole.Blocked`
+2. Force-transfer the sanctioned account's entire market token balance to an escrow contract via `_blockAccount`
+
+**Comparison with other functions:** Other state-modifying configuration functions in the same contract properly use access control modifiers:
+- `updateAccountAuthorization` → `onlyController`
+- `setMaxTotalSupply` → `onlyController`
+- `setAnnualInterestBips` → `onlyController`
+- `setReserveRatioBips` → `onlyController`
+
+The `nukeFromOrbit` function should similarly be restricted with `onlyBorrower` or `onlyController` to prevent unauthorized parties from triggering account blocking and asset seizures, even if the target is sanctioned.
+
+**Proof of Concept:**
+```solidity
+// Attacker (any address) can call nukeFromOrbit on any sanctioned account
+// No access control check is performed on msg.sender
+function test_UnauthorizedNukeFromOrbit() public {
+    // Setup: victim gets sanctioned on the chainalysis list
+    vm.mockCall(sentinel, abi.encodeWithSelector(IWildcatSanctionsSentinel.isSanctioned.selector), abi.encode(true));
+    
+    // Attacker calls nukeFromOrbit without being borrower or controller
+    vm.prank(attacker); // attacker is NOT borrower or controller
+    market.nukeFromOrbit(victim); // SUCCEEDS - should revert
+    
+    // Victim's assets are now in escrow, triggered by unauthorized party
+    assertEq(market.getAccountRole(victim), AuthRole.Blocked);
+}
+```
+
+**Recommendation:** Add `onlyBorrower` or `onlyController` modifier to `nukeFromOrbit`:
+```solidity
+function nukeFromOrbit(address accountAddress) external onlyBorrower nonReentrant {
+    // ...
+}
+```

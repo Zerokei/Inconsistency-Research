@@ -1,0 +1,70 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed the supplied Solidity scope for authorization violations across ownership, token issuance and burning, bridging, callbacks, execution, redemption, and liquidity withdrawals.",
+  "findings": [
+    {
+      "id": "AUTH-001",
+      "title": "Anyone can replace the privileged DcntEth router",
+      "authorization_rule": "Router-only minting and burning must be restricted to the designated router, not an arbitrary caller who appoints itself.",
+      "rule_basis": "The onlyRouter modifier explicitly restricts mint and burn. Separate onlyOwner issuance functions establish privileged supply control. Restricting reassignment of the router role is a source-supported inference; setRouter has no explicit access-policy comment.",
+      "locations": [
+        {
+          "file": "unit_023.sol",
+          "line": 8,
+          "evidence": "onlyRouter requires msg.sender == router."
+        },
+        {
+          "file": "unit_023.sol",
+          "line": 20,
+          "evidence": "Public setRouter unconditionally assigns router = _router."
+        },
+        {
+          "file": "unit_023.sol",
+          "line": 24,
+          "evidence": "mint permits the router to mint an arbitrary amount to an arbitrary address."
+        },
+        {
+          "file": "unit_023.sol",
+          "line": 28,
+          "evidence": "burn permits the router to burn an arbitrary account's tokens without allowance."
+        },
+        {
+          "file": "unit_025.sol",
+          "line": 294,
+          "evidence": "redeemWeth exchanges caller-supplied DcntEth for router WETH reserves."
+        }
+      ],
+      "reachable_path": [
+        "An unprivileged caller invokes DcntEth.setRouter with its own address.",
+        "The caller invokes mint or burn and passes onlyRouter using the newly assigned role.",
+        "Mint commits arbitrary token issuance; burn commits destruction of a victim's existing balance.",
+        "If the token is registered with a funded DecentEthRouter, the attacker can approve that router and redeem fabricated tokens for WETH."
+      ],
+      "preconditions": [
+        "No prior privilege is needed to replace the router or mint.",
+        "Burning requires the selected account to have sufficient tokens.",
+        "Reserve extraction additionally requires a router configured with this token, working WETH transfers, and reserves strictly greater than the redeemed amount."
+      ],
+      "impact": "Unprivileged callers gain arbitrary issuance and burning authority, can disable the legitimate router's mint/burn operations, and can conditionally extract backing reserves through redemption.",
+      "counterevidence_considered": [
+        "onlyRouter checks the caller, but its authority source is publicly replaceable.",
+        "Inherited ownership does not automatically protect setRouter.",
+        "The setter has no one-time initialization restriction or existing-router approval.",
+        "Owner minting and burning are explicitly privileged powers and are not themselves findings.",
+        "Balance checks limit burning amounts but do not establish the caller's authority over the victim."
+      ],
+      "root_cause": "Unrestricted mutation of the address used as the mint/burn authorization principal.",
+      "confidence": "high"
+    }
+  ],
+  "uncertainties": [
+    "WETH and LayerZero endpoint implementations and deployment configuration were not supplied; their behavior and actual reserve exposure cannot be established.",
+    "The router ignores the cross-chain sender field, but direct OFT sends debit owned or approved tokens and redemption is public. The supplied evidence does not establish an independent requirement that only remote routers may redeem.",
+    "Executor approvals remain after execution, but the supplied paths do not establish an independent unauthorized committed expenditure of another user's funds from those residual approvals."
+  ],
+  "coverage_limits": [
+    "Static source review only; no tools or execution tests were used.",
+    "Trusted administrator configuration powers were not treated as vulnerabilities.",
+    "Assessment is limited to the supplied sources and does not prove whole-system security."
+  ]
+}

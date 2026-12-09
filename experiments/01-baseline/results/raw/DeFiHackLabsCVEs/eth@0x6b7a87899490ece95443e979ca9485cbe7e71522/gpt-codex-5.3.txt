@@ -1,0 +1,51 @@
+I found **authorization/access-control weaknesses** in the permit-based “out” functions (same logic exists in both files; `MainContractFlattened.sol` is a duplicate).
+
+### Context
+These functions let caller supply a `from` address and then execute a bridge-out using `permit` / `transferWithPermit`.  
+However, the bridge recipient (`to`, `toChainID`, path) is **not authenticated by the signer**, and caller is not constrained to `from`.
+
+So whoever submits the tx first can choose destination parameters.
+
+---
+
+## Vulnerable functions
+
+1. **`anySwapOutUnderlyingWithPermit`** (AnyswapV4Router.sol, ~lines **252-267**)  
+   - Missing authorization binding between `from` and caller / bridge destination.
+   - Any relayer/attacker with the signature can call and set arbitrary `to` and `toChainID`.
+
+2. **`anySwapOutUnderlyingWithTransferPermit`** (~269-283)  
+   - Same issue: no `msg.sender == from` (or equivalent signed-intent validation for recipient/chain).
+
+3. **`anySwapOutExactTokensForTokensUnderlyingWithPermit`** (~377-406)  
+   - Same authorization gap; attacker can front-run and redirect cross-chain recipient.
+
+4. **`anySwapOutExactTokensForTokensUnderlyingWithTransferPermit`** (~409-424)  
+   - Same issue.
+
+5. **`anySwapOutExactTokensForNativeUnderlyingWithPermit`** (~474-503)  
+   - Same issue.
+
+6. **`anySwapOutExactTokensForNativeUnderlyingWithTransferPermit`** (~506-521)  
+   - Same issue.
+
+---
+
+## PoC (applies to all six)
+
+1. Victim signs permit/transfer-permit authorizing router to move `amount` underlying.
+2. Victim (or trusted relayer) sends tx calling one of above functions with `to = VictimDst`.
+3. Attacker copies calldata from mempool, replaces `to = AttackerDst`, submits with higher gas.
+4. Attacker tx executes first:
+   - permit/transferPermit accepted,
+   - funds moved/deposited,
+   - burn/event emitted for bridge-out to attacker destination.
+5. Victim tx fails (nonce/allowance already consumed), and bridged funds are released to attacker destination by MPC flow.
+
+---
+
+## Why this is access control relevant
+The contract treats token permit as sufficient auth for a **stateful bridge action** with attacker-controlled destination parameters, without enforcing caller identity or signed bridge intent.  
+That is an authorization design flaw, not just UX.
+
+If desired, I can also provide concrete mitigation patterns (EIP-712 signed bridge intent including `to`, `toChainID`, `path`, nonce; or restricting these functions to `msg.sender == from` if relaying is unnecessary).

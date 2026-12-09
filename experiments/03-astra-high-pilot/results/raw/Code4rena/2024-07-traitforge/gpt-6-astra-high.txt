@@ -1,0 +1,57 @@
+*Line references below are contract-relative: the relevant `contract ...` declaration is line 1. Both flattened files contain the same implementations; findings are reported once. PoCs are source-derived and were not executed.*
+
+### 1. Unrestricted entropy initialization
+
+**Functions:** `EntropyGenerator.writeEntropyBatch1` (lines 39–53), `writeEntropyBatch2` (56–73), and `writeEntropyBatch3` (76–90).
+
+**Reason:** These public functions modify `entropySlots` and `lastInitializedIndex` without checking the caller. Their guards enforce initialization order, not authorization. Any address can initialize outstanding batches before the administrator, controlling when the block-number-dependent entropy is committed. This affects subsequent NFT traits and their financial value.
+
+Initialization is one-time: the attacker cannot overwrite completed batches.
+
+**PoC — Foundry-style test:**
+```solidity
+EntropyGenerator e = new EntropyGenerator(address(0xBEEF));
+address attacker = address(0xBAD);
+
+assertTrue(e.owner() != attacker);
+assertTrue(e.getAllowedCaller() != attacker);
+
+vm.startPrank(attacker);
+e.writeEntropyBatch1();
+assertEq(e.getLastInitializedIndex(), 256);
+e.writeEntropyBatch2();
+assertEq(e.getLastInitializedIndex(), 512);
+e.writeEntropyBatch3();
+assertEq(e.getLastInitializedIndex(), 770);
+vm.stopPrank();
+```
+
+**Fix:** Restrict all three functions to an authorized initializer. Separately, replace predictable block-number-based randomness.
+
+### 2. Approved operators can redeem another owner's NFT to themselves
+
+**Function:** `NukeFund.nuke` (lines 143–172), particularly the authorization at lines 144–152 and payment at line 167.
+
+**Reason:** The function accepts an approved operator, but sends the redemption proceeds to `msg.sender`, not the NFT owner. Consequently, an operator can burn an owner's mature NFT and receive its fund entitlement without transferring the NFT first—which would reset its holding timestamp.
+
+Additionally, `isApprovedForAll(msg.sender, address(this))` checks approvals belonging to the caller rather than the NFT owner. It should use `ownerOf(tokenId)`. The downstream `burn` still checks NukeFund's actual authorization, so this incorrect check alone does **not** allow an entirely unauthorized caller to burn a token.
+
+**PoC — with an existing mature NFT and funded, configured NukeFund:**
+```solidity
+// Alice owns tokenId.
+vm.startPrank(alice);
+nft.setApprovalForAll(operator, true);
+nft.approve(address(nukeFund), tokenId);
+vm.stopPrank();
+
+uint256 beforeBalance = operator.balance;
+
+vm.prank(operator);
+nukeFund.nuke(tokenId);
+
+assertGt(operator.balance, beforeBalance);
+vm.expectRevert();
+nft.ownerOf(tokenId); // Alice's NFT was burned.
+```
+
+**Fix:** If redemption belongs exclusively to the holder, require `msg.sender == ownerOf(tokenId)`. If operator-assisted redemption is intended, pay the recorded owner and check NukeFund's approval against that owner. Otherwise, explicitly document that NFT operator approval also authorizes taking redemption proceeds.

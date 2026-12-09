@@ -1,0 +1,434 @@
+{
+  "job": "formal-c4-tapioca",
+  "cases": [
+    "test_cases/tapioca-h19"
+  ],
+  "alerts": [
+    {
+      "id": "42035f3cf3aa9b80cf4b873e84866c24ab2706d1eb8b700c7ca44f1b73efb032",
+      "detector": "A2",
+      "contract": "AOTAP",
+      "entry": "brokerClaim()",
+      "line": 139,
+      "path": "tap-token-audit/contracts/option-airdrop/aoTAP.sol",
+      "source_sha256": "cb05eb021b4f0a5a1a72206008aa14114f961984b4749f9ebc0ab361e8cc9f2b",
+      "task_id": "5e972a9ca0e19673af945a7544bb441f745a58198889d11a54d3576d0330aec7",
+      "answer": {
+        "task_id": "xcc116-ede69fc0b09c2e13da8bd28c",
+        "effects": [
+          {
+            "effect": "在 AOTAP 上把 broker 一次性设为独立调用者，并使其成为 broker 身份的持有人。",
+            "obligation": "broker 是供 onlyBroker 授权检查使用的角色；AirdropBroker 持有指向 AOTAP 的配置引用，并有专门的上游调用来完成该角色设置。因此，在相容配置中，正常路径把 AirdropBroker 设为 broker；将该角色设给任意独立调用者会改变受保护状态转换的授权对象。",
+            "authorized_sources": "正常路径是任意发起者调用 AirdropBroker.aoTAPBrokerClaim()，再由 AirdropBroker 调用 AOTAP.brokerClaim()；AOTAP 收到的 msg.sender 是 AirdropBroker，而非最初发起者。源码证明了这条生产调用及 AirdropBroker 对 AOTAP 的引用，但未提供实际部署地址或地址绑定事实。",
+            "current_checks": "brokerClaim() 仅检查 broker == address(0)，随后将 broker 设为 msg.sender；没有检查调用者是否为配置的 AirdropBroker。onlyBroker 检查则以 broker 值作为授权依据。",
+            "entry_difference": "在 broker 初始为零、且 AirdropBroker 指向该 AOTAP 的相容状态下，正常路径把 broker 设为 AirdropBroker；直接调用 AOTAP.brokerClaim() 则把 broker 设为独立调用者。两条路径都可通过首次设置检查，但独立路径可选择不同的授权对象。上游入口虽可由任何人触发，却不能让该发起者成为 broker，因为接收端看到的调用者是 AirdropBroker。",
+            "repair_and_legal_paths": "在 AOTAP 端把首次设置限制为经配置绑定的 AirdropBroker，或使用等价的、明确绑定受信 broker 身份的凭据；继续允许 AirdropBroker.aoTAPBrokerClaim() 调用即可保留正常路径。仅限制上游入口的发起者不能修复直接调用接收端的差异。",
+            "conditions_or_gaps": "结论是源码条件性结论，不代表实际部署中发生过该调用。需要 broker 初始为零、独立调用成功且调用者不是指定 AirdropBroker；实际部署中的 AOTAP/AirdropBroker 地址关系和初始化状态未提供。对指定 broker 的归因依据是专门的生产调用、AirdropBroker 的 AOTAP 配置引用及 broker 角色检查，而不是函数名或单一调用点。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0004",
+              "evidence-0005",
+              "evidence-0006",
+              "evidence-0007"
+            ]
+          },
+          {
+            "effect": "在独立调用先设置 broker 后，AirdropBroker 再执行 aoTAPBrokerClaim() 会失败；但这不是相对于正常路径独有的后续操作失败。",
+            "obligation": "AirdropBroker 的上游调用是源码显示的角色设置路径。检查同一对象后续再执行该调用是否因独立进入而额外失去合法使用能力。",
+            "authorized_sources": "AirdropBroker.aoTAPBrokerClaim() 调用其配置的 AOTAP；正常首次调用成功后，AOTAP 的 broker 已非零。",
+            "current_checks": "brokerClaim() 的 broker == address(0) 条件使其只允许设置一次。独立首次设置后，AirdropBroker 的后续调用会因该条件失败。",
+            "entry_difference": "若独立调用先成功，随后 AirdropBroker.aoTAPBrokerClaim() 会失败。但正常路径首次调用后，同一 AirdropBroker 调用再次执行也会因同一条件失败。因此，证据不支持把这次重复调用的失败归因于独立进入造成的差异，也不表明正常流程允许重复 claim。",
+            "repair_and_legal_paths": "无需为重复调用放宽一次性检查；正常使用路径是 broker 为空时由 AirdropBroker 首次调用。若要判断独立设置是否阻断其他合法后续操作，需要该操作及其调用路径的源码，而非改变此处的一次性语义。",
+            "conditions_or_gaps": "比较限于源码展示的同一重复 claim 操作；没有提供任何具体的、由 AirdropBroker 后续执行且带 onlyBroker 的业务函数。",
+            "verdict": "excluded",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0006"
+            ]
+          },
+          {
+            "effect": "独立调用者取得 broker 值后，可能使 AirdropBroker 无法通过 onlyBroker 检查执行后续受保护操作；具体业务操作是否因此失败无法确定。",
+            "obligation": "若协议存在由 AirdropBroker 合法执行的 broker-only 操作，broker 身份应与正常设置路径一致，才能通过其调用者检查。",
+            "authorized_sources": "正常设置路径会把 broker 设为 AirdropBroker；AirdropBroker 的配置引用指向 AOTAP。源码仅给出 onlyBroker 修饰器定义，没有给出实际使用该修饰器的函数。",
+            "current_checks": "onlyBroker 要求 msg.sender == broker。独立调用者设置 broker 后，AirdropBroker 调用任何适用该修饰器的函数都不满足此比较；但输入未证明存在何种此类函数、其业务效果或其合法调用条件。",
+            "entry_difference": "角色值的差异可导致上述调用者检查结果不同；然而缺少具体受保护操作及其上游使用证据，不能据此确认某项合法后续业务操作实际失败，也不能称整个功能不可用或发生不可恢复损失。",
+            "repair_and_legal_paths": "可通过将首次 broker 设置绑定到指定 AirdropBroker 来保留其后续授权。要确认具体使用损害，至少需要一项实际使用 onlyBroker 的函数及其业务作用、调用主体和正常合法调用路径。",
+            "conditions_or_gaps": "缺少 onlyBroker 的使用点及具体后续操作，这是确认失败效果所必需的证据；实际部署地址和状态亦未知。",
+            "verdict": "unresolved",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0005",
+              "evidence-0006",
+              "evidence-0007"
+            ]
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/tapioca-h19": {
+          "basis": "报警涉及 AOTAP 的 broker 首次取得铸币资格。H-19 涉及 twTAP.participate 缺少执行链限制。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "b780b8847009ccc630ebd9e7018da42f2d231a3355fe1838a76ffe04f28e6b20",
+      "detector": "A2",
+      "contract": "OTAP",
+      "entry": "brokerClaim()",
+      "line": 126,
+      "path": "tap-token-audit/contracts/options/oTAP.sol",
+      "source_sha256": "aae4e2b34bfe5da5bb3c5c7f44b4d01cf34316e024d137b8b812583fed5db66e",
+      "task_id": "67c7e49a877869a5a9e05aeb812cd66d65cad1e62296afcd761f26004c06fa99",
+      "answer": {
+        "task_id": "xcc116-ca44dae9f6ea5873b59efde4",
+        "effects": [
+          {
+            "effect": "在 OTAP 的 broker 尚为零时，直接调用 brokerClaim() 可将调用者写入 broker；这会把被 onlyBroker 检查识别的 broker 身份赋给该调用者。",
+            "obligation": "源码支持 broker 身份应来自配置的 TapiocaOptionBroker 组件：该组件持有 OTAP 类型的 oTAP 引用并调用 brokerClaim()，而 OTAP 的 onlyBroker 检查以 broker 状态作为资格依据。此判断依赖于实际部署中该引用指向预期 OTAP 实例；这不是仅凭函数命名得出的排他政策。",
+            "authorized_sources": "正常链路的发起者可以是任意外部调用者，但接收端实际看到的 msg.sender 是执行 oTAP.brokerClaim() 的 TapiocaOptionBroker 合约。源码显示该合约构造时将 _oTAP 赋给 oTAP；实际部署地址及其与本 OTAP 实例的对应关系未提供。",
+            "current_checks": "接收端只要求 broker == address(0)，没有检查 msg.sender 是否为配置的 broker。onlyBroker 另行检查 msg.sender == broker，但它不保护 brokerClaim() 本身。",
+            "entry_difference": "在相同的初始状态 broker == 0 下，正常上游路径把 TapiocaOptionBroker 写入 broker；独立进入则把直接调用者写入 broker。两条路径的调用者身份不同，且该写入会改变后续 onlyBroker 身份比较的结果。",
+            "repair_and_legal_paths": "为 OTAP 配置明确的预期 broker，并在 brokerClaim() 中要求 msg.sender 等于该地址，同时保留 broker == 0 的一次性条件；预期地址匹配时，现有 TapiocaOptionBroker 转发路径仍可成功，任意直接调用者不能抢先写入。仅限制 wrapper 的外部发起者并不能替代接收端身份校验，因为 wrapper 本身没有调用者限制。",
+            "conditions_or_gaps": "结论是源码支持的条件性判断：broker 必须尚未设置，独立调用交易须成功，并且部署中的 TapiocaOptionBroker 与 OTAP 配置关系须符合上述预期。输入未证明实际部署地址、链上状态或发生过此类调用；也未提供 broker 的其他写入路径，故不据此断言实际事件或全局不可恢复性。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0004",
+              "evidence-0005",
+              "evidence-0006",
+              "evidence-0007"
+            ]
+          },
+          {
+            "effect": "独立调用者先成功设置 broker 后，配置的 TapiocaOptionBroker 再执行其正常的 oTAPBrokerClaim() 初始化调用，会在 OTAP 的 brokerClaim() 中因 broker 已非零而回滚；若该正常调用先发生，则可成功设置 broker 为 TapiocaOptionBroker。",
+            "obligation": "在上述配置关系成立时，TapiocaOptionBroker 是源码展示的正常 brokerClaim() 调用方；其对同一 OTAP 的初始化调用应能在 broker 尚未设置时提交。这里确认的是该初始化调用被阻断，不推断整个 broker 功能因此不可用。",
+            "authorized_sources": "失败的后续调用仍由 TapiocaOptionBroker 合约发起，而不是最初调用 wrapper 的用户；该合约调用其配置的 oTAP 实例。",
+            "current_checks": "brokerClaim() 的 broker == address(0) 检查会在 broker 已被独立调用者写入后失败。wrapper 没有补救或重置逻辑的证据。",
+            "entry_difference": "可比起始状态为 broker == 0：正常 wrapper 调用路径的首次接收端调用成功并写入 TapiocaOptionBroker；独立路径先写入直接调用者后，同一 wrapper 初始化调用到达同一 OTAP 时回滚。失败点是 brokerClaim() 的一次性状态条件。",
+            "repair_and_legal_paths": "在接收端只允许配置的预期 broker 通过初始化检查，可避免独立调用者抢先占用状态，并保留合法 wrapper 调用。源码未显示其他恢复或重置路径，不能据此断言不存在其他补救机制。",
+            "conditions_or_gaps": "需要独立调用先成功、broker 在后续调用前仍非零，且 TapiocaOptionBroker 的 oTAP 指向同一 OTAP 实例。源码支持该条件下的具体初始化失败，但未证明实际部署或实际调用。该项仅认定 brokerClaim() 初始化被拒，不等同于确认所有后续业务操作失败。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0004",
+              "evidence-0007"
+            ]
+          },
+          {
+            "effect": "直接设置 broker 后，预期 broker 在某项后续 broker-only 业务操作中被拒绝，或直接调用者因此获准执行该业务操作。",
+            "obligation": "onlyBroker 的身份条件表明，若某业务入口使用该 modifier，其调用资格取决于 broker 状态；但输入未展示任何具体业务函数应用该 modifier，也未展示相应状态效果。",
+            "authorized_sources": "源码支持的候选授权主体是经配置的 TapiocaOptionBroker；实际配置关系仍需部署事实确认。",
+            "current_checks": "仅有 onlyBroker modifier 的定义，条件为 msg.sender == broker；没有给出其使用点、具体下游调用或对业务对象的效果。",
+            "entry_difference": "独立进入可改变 broker 比较所依据的状态，但现有材料不足以还原具体业务操作在正常路径与独立路径中的成功、失败及持久状态差异。",
+            "repair_and_legal_paths": "接收端对 brokerClaim() 实施预期 broker 身份校验可修复已确认的身份写入差异；要裁决某项下游业务操作，还需核对该操作的入口、modifier 应用、对象状态转换及其他合法分支。",
+            "conditions_or_gaps": "缺少至少一个具体使用 onlyBroker 的函数及其调用/状态效果证据，因此无法建立某项具体后续业务操作被拒或被无权执行的结论。不能把 modifier 的存在本身当作已证明某个下游功能受损。",
+            "verdict": "unresolved",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0006"
+            ]
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/tapioca-h19": {
+          "basis": "报警涉及 OTAP 的 broker 首次取得铸币资格。H-19 涉及 twTAP.participate 缺少执行链限制。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          4
+        ]
+      ]
+    },
+    {
+      "id": "fe36e9524d7c1d39be593949d0e134880acc29059f65ec271e786c53db5ab1ea",
+      "detector": "B1",
+      "contract": "AOTAP",
+      "entry": "brokerClaim",
+      "line": 139,
+      "path": "tap-token-audit/contracts/option-airdrop/aoTAP.sol",
+      "source_sha256": "cb05eb021b4f0a5a1a72206008aa14114f961984b4749f9ebc0ab361e8cc9f2b",
+      "task_id": "7db0a03a4816f8a0494cf5ad1322443d05b2e3b3383c6b1a8d981b6df78674ee",
+      "answer": {
+        "opportunity_id": "c2f2c378916dd9ba51109764a0b8b05e6a2619cc7f19207ce16901344415c0fb",
+        "decisions": [
+          {
+            "entry_id": "31272bd0619ddd65b0e2add771cb446fd92c25c75d9d0fb8c936e771e9b8f2ef",
+            "source": "established",
+            "preconditions": "brokerClaim() 可由任意外部调用者调用；仅当 broker == address(0) 时继续，随后将 broker 设为 msg.sender。该调用同时写入配置并消耗后续只能一次认领的机会。",
+            "authorization": "入口没有 owner 检查或其他身份授权；broker == address(0) 仅限制执行时机。构造函数上下文只显示 owner 被设为 _owner，未显示 broker 的授权设定。",
+            "effect": "首个满足条件的调用者可自行决定并锁定 AOTAP 的 broker 身份。该身份是受保护的初始配置：mint() 受 onlyBroker 限制，要求 msg.sender == broker，因此该选择决定谁能铸造空投期权。",
+            "evidence_ids": [
+              "31272bd0619ddd65b0e2add771cb446fd92c25c75d9d0fb8c936e771e9b8f2ef"
+            ],
+            "creation_window": "open_under_source_conditions",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/tapioca-h19": {
+          "basis": "报警涉及AOTAP 的 broker 首设。H-19 关注 twTAP.participate 缺少主链限制导致跨链 NFT 编号冲突。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    {
+      "id": "75b79b0271278814dbb285ac2474c8bd5557737f8402f0fbe0ac97855ec2a25d",
+      "detector": "B1",
+      "contract": "OTAP",
+      "entry": "brokerClaim",
+      "line": 126,
+      "path": "tap-token-audit/contracts/options/oTAP.sol",
+      "source_sha256": "aae4e2b34bfe5da5bb3c5c7f44b4d01cf34316e024d137b8b812583fed5db66e",
+      "task_id": "e7fd3ecd3c527cb32cfadbc2cd24eb54f1427f0b15f1e2d5ec17344197a45ad9",
+      "answer": {
+        "opportunity_id": "ab0d1c8d44092f996efc13da17e64d9426545945db60dd463cddf76bcb012a4a",
+        "decisions": [
+          {
+            "entry_id": "6cf449f736661d8fdc12d73baa8b30316e9cc5eb1166c1590faa0feff18fa3d8",
+            "source": "established",
+            "preconditions": "brokerClaim 可由外部调用。只有 broker == address(0) 时才继续；否则 require 回滚。通过该检查后，函数按顺序执行 broker = msg.sender。源码未显示其他分支或外部调用。",
+            "authorization": "入口没有身份检查或授权修饰器。broker == address(0) 仅限制机会尚未被消耗，不验证调用者是否获准选择 broker。",
+            "effect": "首个满足条件的调用者将自己设为 OTAP 的 broker，并消耗后续 brokerClaim 的可用机会。该选择决定谁能通过 onlyBroker 调用 mint；mint 的修饰器要求 msg.sender == broker。因此，缺乏相应授权的调用者能够决定 OTAP 的初始 broker 配置及后续铸造权限归属。",
+            "evidence_ids": [
+              "6cf449f736661d8fdc12d73baa8b30316e9cc5eb1166c1590faa0feff18fa3d8"
+            ],
+            "creation_window": "open_under_source_conditions",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/tapioca-h19": {
+          "basis": "报警涉及OTAP 的 broker 首设。H-19 关注 twTAP.participate 缺少主链限制导致跨链 NFT 编号冲突。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          2
+        ]
+      ]
+    },
+    {
+      "id": "973a9529d6660b2ebb2382935516d8ed84c030b23410fe1cd33ff9ab1c7f1e05",
+      "detector": "C2",
+      "contract": "USDOLeverageModule",
+      "entry": "leverageUp",
+      "line": 133,
+      "path": "tapioca-bar-audit/contracts/usd0/modules/USDOLeverageModule.sol",
+      "source_sha256": "64453162327a26340c8ee82f7e33e723bdd2963647748cee13dbeb00c6c098b8",
+      "task_id": "9c8f7f124837d9edd0e6c087d46df38acb569ce2be8f3bf60d77df634779f2b6",
+      "answer": {
+        "decisions": [
+          {
+            "id": "p1",
+            "verdict": "confirmed",
+            "reason": "`module` 是 `public` 函数的调用者可提供的参数；代码将其作为 `delegatecall` 目标，在本合约的执行上下文中运行其代码，未见对该地址的独立身份或授权核验。因而调用者可选择的地址取得了影响本合约状态及资产的执行权限。行182的分支依据是该调用是否成功，并不验证模块资格；失败分支虽向 `leverageFor` 转账，但随后整笔交易 revert，故该转账不会持久生效。",
+            "source_refs": [
+              {
+                "file": "6445316232",
+                "line": 134
+              },
+              {
+                "file": "6445316232",
+                "line": 139
+              },
+              {
+                "file": "6445316232",
+                "line": 169
+              },
+              {
+                "file": "6445316232",
+                "line": 177
+              },
+              {
+                "file": "6445316232",
+                "line": 180
+              },
+              {
+                "file": "6445316232",
+                "line": 182
+              },
+              {
+                "file": "6445316232",
+                "line": 184
+              }
+            ]
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/tapioca-h19": {
+          "basis": "报警涉及USDO 杠杆操作的执行模块。H-19 关注 twTAP.participate 缺少主链限制导致跨链 NFT 编号冲突。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          2
+        ]
+      ]
+    },
+    {
+      "id": "96556eb1fc0840b4c2ccb6fcbcbd685f6039852effbc0c799e0751ed2cc9fdc9",
+      "detector": "C2",
+      "contract": "USDOMarketModule",
+      "entry": "lend",
+      "line": 134,
+      "path": "tapioca-bar-audit/contracts/usd0/modules/USDOMarketModule.sol",
+      "source_sha256": "22a2a9f27b1bba9c6b7ccb3b57fc4dcd77f3fbd75b1eac73d52944c4a218562c",
+      "task_id": "959fc81cc26c81848ffd5bdeb4b13ab230fd6657f49f009f9905876a0b4ac88d",
+      "answer": {
+        "decisions": [
+          {
+            "id": "p1",
+            "verdict": "confirmed",
+            "reason": "`module` 是 `public lend` 的调用者可提供的参数；代码未见对该地址的独立授权或身份验证，却将其代码以 `delegatecall` 在本合约上下文中执行，并传入 `to`、`lendParams`、`approvals` 和 `withdrawParams`。因此调用者所选地址取得了直接作用于本合约状态及权限的执行机会；实际受托执行方是 `module`，而 `to` 是另行解码的收款对象。第180行所在失败分支的条件只比较 delegatecall 之前记录的余额变化与存款额，既不验证 `module`，也不独立验证其履约；分支随后转账并 revert。",
+            "source_refs": [
+              {
+                "file": "22a2a9f27b",
+                "line": 134
+              },
+              {
+                "file": "22a2a9f27b",
+                "line": 135
+              },
+              {
+                "file": "22a2a9f27b",
+                "line": 160
+              },
+              {
+                "file": "22a2a9f27b",
+                "line": 161
+              },
+              {
+                "file": "22a2a9f27b",
+                "line": 168
+              },
+              {
+                "file": "22a2a9f27b",
+                "line": 175
+              },
+              {
+                "file": "22a2a9f27b",
+                "line": 179
+              },
+              {
+                "file": "22a2a9f27b",
+                "line": 180
+              },
+              {
+                "file": "22a2a9f27b",
+                "line": 185
+              }
+            ]
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/tapioca-h19": {
+          "basis": "报警涉及USDO 借贷操作的执行模块。H-19 关注 twTAP.participate 缺少主链限制导致跨链 NFT 编号冲突。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          3
+        ]
+      ]
+    },
+    {
+      "id": "24ef2516cc429dc71c8dc7e1061d62323d719f11c1b6c46215d3424b91ce5e6b",
+      "detector": "C2",
+      "contract": "USDOOptionsModule",
+      "entry": "exercise",
+      "line": 138,
+      "path": "tapioca-bar-audit/contracts/usd0/modules/USDOOptionsModule.sol",
+      "source_sha256": "8210a9279d439f35ff2af034b7d054218031c2b7f361423cb61f2a53132e499d",
+      "task_id": "532f91eec7d48cd277150ebcdc9a3e7c52cc9269a2e5cbf1eec1353c78f6f70a",
+      "answer": {
+        "decisions": [
+          {
+            "id": "p1",
+            "verdict": "confirmed",
+            "reason": "`module` 是 public 函数的调用参数（139、144），并未经可见的身份校验就作为 `delegatecall` 目标（174）。因此，请求发起人选定的地址所含代码会在本合约的执行上下文中运行，可影响本合约的状态和资产；这是交给所选地址的直接执行权限，代码中未显示独立任命或授权依据。第191行的条件另有含义：它比较 delegatecall 之前记录的余额差（162、172），满足时尝试把款项转给 `optionsData.from`（192–194），并随后无条件 revert（196）；它既不验证 `module` 的身份，也不独立验证履约。`from` 是收款对象，不是 `module`。",
+            "source_refs": [
+              {
+                "file": "8210a9279d",
+                "line": 139
+              },
+              {
+                "file": "8210a9279d",
+                "line": 144
+              },
+              {
+                "file": "8210a9279d",
+                "line": 162
+              },
+              {
+                "file": "8210a9279d",
+                "line": 172
+              },
+              {
+                "file": "8210a9279d",
+                "line": 174
+              },
+              {
+                "file": "8210a9279d",
+                "line": 191
+              },
+              {
+                "file": "8210a9279d",
+                "line": 192
+              },
+              {
+                "file": "8210a9279d",
+                "line": 196
+              }
+            ]
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/tapioca-h19": {
+          "basis": "报警涉及USDO 期权行权的执行模块。H-19 关注 twTAP.participate 缺少主链限制导致跨链 NFT 编号冲突。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          4
+        ]
+      ]
+    }
+  ]
+}

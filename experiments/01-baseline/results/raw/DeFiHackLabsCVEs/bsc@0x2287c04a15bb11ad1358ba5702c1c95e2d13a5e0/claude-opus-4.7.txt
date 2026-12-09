@@ -1,0 +1,110 @@
+# Access Control Audit Report
+
+## Analysis Context
+
+The contracts implement an ERC20 token with fee-on-transfer logic (SpaceGodzilla) and a flattened version. Owner-only functions are protected with `onlyOwner`, but several public functions perform state-changing or sensitive operations without proper access control.
+
+## Identified Access Control Issues
+
+### 1. `transferFromm` (ERC20 contract, ~line 425)
+```solidity
+function transferFromm(
+    address sender,
+    address recipient,
+    uint256 amount
+) public returns (bool) {
+    _transfer(sender, recipient, amount);
+    _approve(
+        sender,
+        _msgSender(),
+        _allowances[sender][_msgSender()].sub(amount, "ERC20: transfer amount exceeds allowance")
+    );
+    return true;
+}
+```
+**Reason:** This function performs a token transfer from arbitrary `sender` to arbitrary `recipient` **without checking the caller's allowance first**. The standard `transferFrom` only succeeds if the allowance is sufficient (the `.sub` will revert if not), but `transferFromm` calls `_transfer` BEFORE the allowance check happens via `_approve`. More critically, `_approve` only updates allowance — `.sub` will revert on underflow, but the transfer has already executed in many implementations. Even so, the larger issue is that this is a non-standard, undocumented function whose existence allows anyone to invoke transfers from any account that has granted **any** allowance to the caller. Combined with the typo-name (`transferFromm`), this looks like a backdoor function. It should not be public/exposed at all, or at minimum should follow the standard `transferFrom` access pattern (check allowance before transferring).
+
+### 2. `swapAndLiquify` (SpaceGodzilla, ~line 715)
+```solidity
+function swapAndLiquify() public {
+    uint256 allAmount = balanceOf(address(this));
+    uint256 canswap = allAmount.div(6).mul(5);
+    uint256 otherAmount = allAmount.sub(canswap);
+    swapTokensForOther(canswap);
+    ...
+    addLiquidityUsdt(ethBalance, otherAmount);
+}
+```
+**Reason:** This function is `public` and callable by anyone. It moves the contract's entire token balance through a swap and adds liquidity assigning LP tokens to `_tokenOwner`. An attacker can call it repeatedly to:
+- Force-trigger swaps at adversarial moments (sandwich attacks against the contract).
+- Cause loss via slippage since the swap uses `amountOutMin = 0`.
+Should be restricted to `onlyOwner` or only called from internal `_transfer` flow.
+
+### 3. `swapTokensForOther` (SpaceGodzilla, ~line 725)
+```solidity
+function swapTokensForOther(uint256 tokenAmount) public {
+    ...
+    uniswapV2Router.swapExactTokensForTokensSupportingFeeOnTransferTokens(
+        tokenAmount, 0, path, address(warp), block.timestamp
+    );
+    warp.withdraw();
+}
+```
+**Reason:** Public function with no access control. Any user can swap arbitrary amounts of the contract's tokens (with `amountOutMin = 0`, enabling sandwich/MEV attacks). They can also drain the contract's tokens up to its balance and force `warp.withdraw()` calls. Should be `onlyOwner` or `private`.
+
+### 4. `swapAndLiquifyStepv1` (SpaceGodzilla, ~line 740)
+```solidity
+function swapAndLiquifyStepv1() public {
+    uint256 ethBalance = ETH.balanceOf(address(this));
+    uint256 tokenBalance = balanceOf(address(this));
+    addLiquidityUsdt(tokenBalance, ethBalance);
+}
+```
+**Reason:** Public with no access control. Anyone can call this to drain the contract's entire ETH (USDT) and token balance into a liquidity pool with LP tokens minted to `_tokenOwner`. Worse, the LP receiver is hard-coded to `_tokenOwner`, but an attacker can manipulate timing (price) to grief the contract or enable price manipulation attacks. Should be `onlyOwner`.
+
+### 5. `rescueToken` (SpaceGodzilla, ~line 770)
+```solidity
+function rescueToken(address tokenAddress, uint256 tokens) public returns (bool success) {
+    require(_tokenOwner == msg.sender);
+    return IERC20(tokenAddress).transfer(msg.sender, tokens);
+}
+```
+**Reason:** Access control exists (`require(_tokenOwner == msg.sender)`), but `_tokenOwner` is set in the constructor and there is **no setter and no transfer function** for `_tokenOwner`. This is functional as designed, but more importantly note that `_tokenOwner` is a separate privileged role from `_owner`, and there's no way to change it or recover if the key is lost. Not strictly an access control flaw, but combined with issues #2-4 above, the design is dangerous because anyone can drain contract reserves without needing rescueToken at all.
+
+## Summary of Critical Issues
+
+| Function | Line (approx.) | Severity | Issue |
+|---|---|---|---|
+| `transferFromm` | ERC20 ~425 | High | Non-standard backdoor-style transfer function |
+| `swapAndLiquify` | SpaceGodzilla ~715 | High | Public; allows MEV / forced swaps with slippage = 0 |
+| `swapTokensForOther` | SpaceGodzilla ~725 | High | Public; any user can dump contract tokens with no slippage protection |
+| `swapAndLiquifyStepv1` | SpaceGodzilla ~740 | High | Public; anyone can force liquidity addition draining the contract balances |
+
+## Proof of Concept (for `swapTokensForOther`)
+
+```solidity
+// Attacker contract
+contract Exploit {
+    SpaceGodzilla public token = SpaceGodzilla(<addr>);
+
+    function attack() external {
+        // 1. Take a flash loan of WBNB and buy SpaceGodzilla
+        //    to push price up.
+        // 2. Call public swapTokensForOther(contractBalance)
+        //    -> dumps the contract's tokens with amountOutMin = 0.
+        token.swapTokensForOther(IERC20(address(token)).balanceOf(address(token)));
+        // 3. Sell SpaceGodzilla bought in step 1 at the now-depressed
+        //    pool to extract value (sandwich).
+        // 4. Repay flash loan, keep profit.
+    }
+}
+```
+
+The same pattern works against `swapAndLiquify` and `swapAndLiquifyStepv1`, since both use `amountOutMin = 0` and `amountAMin = 0, amountBMin = 0`, allowing sandwich attacks at will.
+
+## Recommendations
+
+1. Remove `transferFromm` entirely (it appears to be a typo/backdoor).
+2. Add `onlyOwner` (or make `private`) to `swapAndLiquify`, `swapTokensForOther`, and `swapAndLiquifyStepv1`.
+3. Use non-zero `amountOutMin`/`amountMin` parameters or compute them with reasonable slippage protection.
+4. Consider adding an admin function to update `_tokenOwner` if rescue capability needs to be preserved.

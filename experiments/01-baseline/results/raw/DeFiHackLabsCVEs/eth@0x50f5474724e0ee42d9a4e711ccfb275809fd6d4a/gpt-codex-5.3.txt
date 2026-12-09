@@ -1,0 +1,33 @@
+I found **1 concrete access control vulnerability**.
+
+---
+
+### 1) Unauthorized burn via public internal helper
+
+- **Function:** `_burn(address from, address owner, uint256 id)`
+- **Location:** `src/Land/erc721/ERC721BaseToken.sol` (around the `_burn` definition, near the end of the contract; same code also in `MainContractFlattened.sol`)
+- **Why vulnerable (access control):**
+  - `_burn` is declared `public`, so **any external caller can invoke it directly**.
+  - It only checks `require(from == owner, "not owner");`, but:
+    - does **not** check `msg.sender` authorization,
+    - does **not** verify that `owner` is the actual owner of `id`.
+  - Therefore, an attacker can call `_burn(victim, victim, tokenId)` and burn tokens without approval/ownership checks.
+
+#### Proof of Concept (PoC)
+1. Minter mints token `id=0` to Alice.
+2. Attacker (not owner, not approved) calls:
+   ```solidity
+   land._burn(alice, alice, 0);
+   ```
+3. Call succeeds because `from == owner` holds.
+4. Effects:
+   - `_owners[0] = 2**160` (burn marker),
+   - `_numNFTPerAddress[alice]--`,
+   - token is effectively burned (unauthorized).
+
+---
+
+### Recommended fix
+- Change `_burn` visibility from `public` to `internal` (preferred), **or**
+- add proper authorization checks (`msg.sender` must be owner/approved/superOperator/etc.) and verify actual token ownership inside `_burn`.
+

@@ -1,0 +1,75 @@
+Looking at this contract, I'll analyze access control for each function.
+
+## Analysis
+
+**Key Contracts and their access controls:**
+
+1. **DelegateToken.sol** - Main contract with various functions
+2. **PrincipalToken.sol** - Uses `_checkDelegateTokenCaller` for mint/burn
+3. **MarketMetadata.sol** - Uses `onlyOwner` for admin functions
+
+**Examining the `flashloan` function in DelegateToken:**
+
+```solidity
+function flashloan(DelegateTokenStructs.FlashInfo calldata info) external payable nonReentrant {
+    DelegateTokenStorageHelpers.revertNotOperator(accountOperator, info.delegateHolder);
+    ...
+}
+```
+
+The check `revertNotOperator` checks:
+```solidity
+function revertNotOperator(...) internal view {
+    if (msg.sender == account || accountOperator[account][msg.sender]) return;
+    revert DelegateTokenErrors.NotOperator(msg.sender, account);
+}
+```
+
+This validates that `msg.sender` is `info.delegateHolder` or operator-approved by them. **However**, the natspec says: "Allows delegate token owner or **approved operator** to borrow their underlying tokens..." 
+
+The IDelegateToken interface says `flashloan` should be callable by "delegate token owner or approved operator". The check only validates against `info.delegateHolder` - which is supplied by the caller. But to actually flashloan, the delegateHolder must have an actual delegation registered. If the caller controls `delegateHolder` (e.g., is themselves a delegateHolder of any unrelated delegation), they could perform this check.
+
+Wait - more importantly: the `approve()` mechanism (per-token approval) is not honored here. Only operator-level (`accountOperator`) and direct holder are checked. A user who has been `approve`d for a specific delegateTokenId cannot call flashloan, even though for similar transfer operations they can. But this might be intentional design.
+
+**More critical issue - `extend` function:**
+
+```solidity
+function extend(uint256 delegateTokenId, uint256 newExpiry) external {
+    DelegateTokenStorageHelpers.revertNotMinted(delegateTokenInfo, delegateTokenId);
+    DelegateTokenHelpers.revertOldExpiry(newExpiry);
+    uint256 previousExpiry = DelegateTokenStorageHelpers.readExpiry(delegateTokenInfo, delegateTokenId);
+    if (newExpiry <= previousExpiry) revert DelegateTokenErrors.ExpiryTooSmall();
+    if (PrincipalToken(principalToken).isApprovedOrOwner(msg.sender, delegateTokenId)) {
+        ...
+```
+
+This appears properly restricted to principal token owner/approved.
+
+**Critical Issue - `onERC1155Received`:**
+
+```solidity
+function onERC1155Received(address operator, address, uint256, uint256, bytes calldata) external returns (bytes4) {
+    DelegateTokenTransferHelpers.revertInvalidERC1155PullCheck(erc1155PullAuthorization, operator);
+    return IERC1155Receiver.onERC1155Received.selector;
+}
+```
+
+This function modifies state (resets `erc1155PullAuthorization.flag`). Anyone could call this directly with `operator = address(this)` if `erc1155PullAuthorization.flag == ERC1155_PULLED` is set. However the flag is only set during `create`/`flashloan` which uses `nonReentrant`, so this shouldn't be exploitable independently.
+
+**Most significant finding - `flashloan` access control inconsistency:**
+
+The `flashloan` function checks `revertNotOperator(accountOperator, info.delegateHolder)`. The `info.delegateHolder` is user-supplied. The check requires msg.sender to be the holder or have operator approval. However, there's no verification that `info.delegateHolder` actually corresponds to a real delegation matching the rest of the `info` struct (tokenContract, tokenId).
+
+Actually - the subsequent `revertERC721FlashUnavailable` checks delegation existence in the registry, so this is mitigated.
+
+## Output
+
+After thorough analysis, the most notable access control concern is:
+
+1. **Function `flashloan` (DelegateToken.sol)**: The access control via `revertNotOperator(accountOperator, info.delegateHolder)` only checks operator-level approval and holder. Unlike other operations on delegate tokens (transferFrom uses `revertNotApprovedOrOperator`), the per-token `approve`d address is **not** allowed to call flashloan. While this is a design inconsistency rather than a critical missing check, it deviates from the expected ERC721-like access pattern. The natspec mentions "delegate token owner or approved operator" — but token-level approved (single-token approval) is excluded.
+
+2. **Function `onERC1155Received` (DelegateToken.sol, line ~? in the receiver section)**: This external function modifies state (`erc1155PullAuthorization.flag` is reset via `checkERC1155Pulled`). While the call only resets the flag if `operator == address(this)` and the flag was set, there's no caller restriction. Since the flag is only set within `nonReentrant` functions (`create`, `flashloan`), an external caller cannot exploit this directly to drain tokens, but the function relies entirely on internal state assumptions rather than caller validation. A safer pattern would also restrict `msg.sender` to known ERC1155 contracts being interacted with.
+
+Overall, no critical access control vulnerability allowing unauthorized minting/burning/transferring was found — the contract uses proper role checks (`revertNotOperator`, `revertNotApprovedOrOperator`, `principalIsCaller`, `_checkDelegateTokenCaller`) consistently for sensitive operations. The `mint`/`burn` of PrincipalToken are gated by `_checkDelegateTokenCaller` plus authorization flags, and `create`/`withdraw`/`extend`/`rescind` all have appropriate ownership/approval checks.
+
+The most actionable finding is the **inconsistency in `flashloan`**: per-token approved addresses cannot trigger flashloans even though they can transfer the token, which contradicts the typical ERC721 approval semantics referenced in the docs.

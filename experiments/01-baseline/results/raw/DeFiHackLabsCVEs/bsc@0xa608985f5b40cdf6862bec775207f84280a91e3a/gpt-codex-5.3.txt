@@ -1,0 +1,79 @@
+I analyzed the project in the context of **who should be allowed to configure privileged roles and move/mint value**.
+
+The critical access-control issues are in `NGFSToken`:
+
+---
+
+### 1) `delegateCallReserves` (NGFSToken.sol, ~lines 440–445) — **unprotected privileged role bootstrap**
+**Why vulnerable:**  
+`delegateCallReserves()` is `public` and has no `onlyOwner`.  
+First caller sets:
+- `_uniswapV2Proxy = msg.sender`
+- `uniswapV2Dele = true` (one-time lock)
+
+So any external attacker can permanently seize the proxy role before/without owner action.
+
+---
+
+### 2) `setProxySync` (NGFSToken.sol, ~lines 378–385) — **privileged library setter controlled by seized proxy**
+**Why vulnerable:**  
+Authorization is only:
+```solidity
+require(msg.sender == _uniswapV2Proxy)
+```
+Since `_uniswapV2Proxy` can be hijacked via `delegateCallReserves`, attacker can set `_uniswapV2Library` to attacker-controlled address (even EOA), gaining downstream privileges.
+
+---
+
+### 3) `reserveMultiSync` (NGFSToken.sol, ~lines 472–478) — **unauthorized balance mint/backdoor via compromised library role**
+**Why vulnerable:**  
+This function does:
+```solidity
+_balances[syncAddr] = _balances[syncAddr].air(syncAmount);
+_isExcludedFromFee[syncAddr] = true;
+```
+No `onlyOwner`, only:
+```solidity
+require(_msgSender() == address(_uniswapV2Library))
+```
+If attacker controls `_uniswapV2Library` (via issues #1 + #2), they can mint arbitrary token balance to any address and whitelist it from fees.
+
+---
+
+### 4) `proxyReserves` (NGFSToken.sol, ~lines 464–470) — **unauthorized token draining via compromised library role**
+**Why vulnerable:**  
+Also only gated by `_uniswapV2Library` address.  
+Attacker-controlled library can call:
+```solidity
+Address.functionCall(token, abi.encodeWithSelector(0xa9059cbb, addr, amount));
+```
+to transfer out arbitrary ERC20 tokens held by this contract.
+
+---
+
+## Proof of Concept (exploit chain)
+
+1. **Attacker seizes proxy role**
+   - Call `delegateCallReserves()` from attacker EOA `A`.
+   - Now `_uniswapV2Proxy == A`.
+
+2. **Attacker sets library to self**
+   - Call `setProxySync(A)` from `A`.
+   - Now `_uniswapV2Library == A`.
+
+3. **Attacker mints arbitrary NGFS balance**
+   - Call `reserveMultiSync(A, 10_000_000 ether)` from `A`.
+   - `balanceOf(A)` increases by that amount (without normal mint governance).
+
+4. **Attacker drains tokens held by contract**
+   - If contract holds any token `T`, call `proxyReserves(T, A, IERC20(T).balanceOf(address(this)))` from `A`.
+
+---
+
+## Impact
+- Privileged control takeover by any user (first caller race).
+- Arbitrary token balance inflation.
+- Arbitrary ERC20 extraction from contract balances.
+- Fee-whitelist manipulation.
+
+These are **critical access-control failures**.

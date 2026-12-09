@@ -1,0 +1,157 @@
+{
+  "job": "formal-c4-mimo",
+  "cases": [
+    "test_cases/mimo-h2",
+    "test_cases/mimo-h4"
+  ],
+  "alerts": [
+    {
+      "id": "2a0be885eeaa3e452ecf86a33514919daee4d34a1b110437848a9e8aaac5e64a",
+      "detector": "A2",
+      "contract": "MIMOProxyFactory",
+      "entry": "deployFor(address)",
+      "line": 45,
+      "path": "contracts/proxy/MIMOProxyFactory.sol",
+      "source_sha256": "9209be8b572f8023e115f04b46c1d00f94608ba43638fb56e437fb63546fbfbe",
+      "task_id": "c61665c6e898468ab97cc23fbe1e58d45d6db43bf5a35b0a68fb358869ebda88",
+      "answer": {
+        "task_id": "xcc116-4de73b408b82030028af53b1",
+        "effects": [
+          {
+            "effect": "对一个已有 Registry current proxy 且该 proxy.owner() 等于 owner 的账户，独立调用 Factory.deployFor(owner) 可再部署一份归该 owner 所有的 proxy；这是绕过 Registry 同 owner 重复部署保护的效果。",
+            "obligation": "Registry 是 current proxy 的维护者：其 deployFor 在发现 currentProxy 非零且 owner() 等于参数 owner 时明确回滚，并仅在 Factory 返回后更新 _currentProxies。该约束支持“不得通过业务部署流程重复为该 owner 部署”的义务；它不证明 owner 对每次部署另有同意权。",
+            "authorized_sources": "正常路径由 Registry.deploy() 将 msg.sender 作为 owner，再进入 Registry.deployFor；无同 owner current proxy 时，Registry 调 Factory.deployFor(owner)，之后登记返回的 proxy。",
+            "current_checks": "Registry 检查同 owner 的 current proxy；Factory.deployFor 本身没有检查调用者、Registry 状态或该 owner 是否已有 current proxy。Factory 克隆、初始化、把所有权转给参数 owner，并标记自己的 _proxies。初始化只限制重复初始化；transferOwnership 的 owner 检查此处允许 Factory 转交，不替代 Registry 的重复检查。",
+            "entry_difference": "若 Registry 已有同 owner current proxy，正常 Registry.deployFor 会在调用 Factory 前回滚；独立进入 Factory 则不读取 Registry 的 current proxy，也不更新 Registry 的 _currentProxies，仍能创建并标记另一份 proxy。条件相同且克隆及初始化成功时，两条路径结果不同。",
+            "repair_and_legal_paths": "可在 Factory 限定只有负责该 current-proxy 状态的 Registry（或经明确配置的授权 Registry 集合）可调用 deployFor；这保留 Registry.deployFor 的正常创建路径，并阻止直接绕过重复检查。源码中的 Factory 构造函数只配置 mimoProxyBase，未显示 Registry 授权配置，修复需补上并核实部署绑定。",
+            "conditions_or_gaps": "这是源码条件性结论，不证明实际部署或事件：需确认 Registry.factory 指向该 Factory、Factory 的 mimoProxyBase 可成功克隆和初始化，且调用时 Registry 对该 owner 的 currentProxy 非零且 owner() 等于参数 owner。实际部署地址、配置及发生情况均未提供。",
+            "verdict": "confirmed",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0004",
+              "evidence-0005",
+              "evidence-0006",
+              "evidence-0007",
+              "evidence-0010",
+              "evidence-0012",
+              "evidence-0013"
+            ]
+          },
+          {
+            "effect": "仅因独立调用者可将新 proxy 的 owner 参数指定为另一地址（包括 caller 不是该 owner），而主张其取得了正常上游没有的代他人部署权限。",
+            "obligation": "输入源码没有要求部署调用者必须是 owner，也没有显示目标 owner 必须预先授权；不能仅凭 owner 参数或调用入口推定这种授权义务。",
+            "authorized_sources": "Registry.deployFor 是 public，直接接受任意 owner 参数，且其所示逻辑没有 caller 与 owner 相等或 owner 同意检查；Registry.deploy() 的 msg.sender 绑定只适用于该入口。",
+            "current_checks": "Factory 将 clone 初始化后由自身调用 transferOwnership(owner)；transferOwnership 要求调用者是当前 owner，此处初始化后的当前 owner 为 Factory。该检查保证转交由 Factory 执行，不验证外部请求者是否获目标 owner 授权。",
+            "entry_difference": "Factory 直接入口与 Registry.deployFor 都可由 caller 选择 owner；两者在同 owner current proxy 存在时的重复检查不同，但“代非 caller 部署”本身并非独立入口特有。",
+            "repair_and_legal_paths": "不应仅为此主张加入 caller == owner 检查：这会改变源码已允许的 Registry.deployFor(owner) 代部署路径。若要证明必须取得目标 owner 同意，尚需独立协议规则或凭据约束；现有输入不支持该要求。",
+            "conditions_or_gaps": "结论限于输入展示的入口；不排除未提供的协议规则，但不能据此假设其存在。重复部署问题另列，不由本项排除。",
+            "verdict": "excluded",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0004",
+              "evidence-0012",
+              "evidence-0013"
+            ]
+          },
+          {
+            "effect": "主张 owner 在 Factory-only 部署后，随后调用 Registry.deployFor(owner) 会因该次 Factory-only 部署而失败。",
+            "obligation": "此处裁决的是该具体后续调用是否会被拒绝，不推断其他未提供的 proxy 使用功能。",
+            "authorized_sources": "Registry.deployFor 读取自己的 _currentProxies[owner]；只有该值非零且其 owner() 等于 owner 时才回滚。",
+            "current_checks": "Factory-only 调用不写 Registry 的 _currentProxies。若调用前该槽为空，随后 Registry.deployFor 会通过重复检查、再部署一份 proxy 并写入该槽；若该槽已有同 owner proxy，后续调用会按原有检查回滚，无论此前是否另有 Factory-only 部署。",
+            "entry_difference": "Factory-only 首次部署留下 Factory 的 _proxies 标记和 owner 所有权，但不登记 Registry current proxy。因而在原 Registry 槽为空的可比状态下，具体后续 Registry.deployFor 不会因该遗漏而失败；它会部署另一份并登记。",
+            "repair_and_legal_paths": "若目标是保持每 owner 仅一份 proxy，应由 Factory 的授权边界或共享的唯一性检查阻止绕过；Registry 原有入口仍可依其检查部署并登记。",
+            "conditions_or_gaps": "这是状态条件判断；实际 Factory、Registry 绑定及交易状态未知。该结论只涵盖 Registry.deployFor，不说明调用者能否经其他下游功能使用 Factory-only 创建的那一份 proxy。",
+            "verdict": "excluded",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0004",
+              "evidence-0007",
+              "evidence-0010"
+            ]
+          },
+          {
+            "effect": "owner 后续能否通过协议的其他合法操作复用这份仅由 Factory 创建、未登记为 Registry current proxy 的同一 proxy，以及是否会因此有具体操作失败。",
+            "obligation": "要判断后续使用受损，需有证据表明合法主体可执行的具体操作会读取 Registry current proxy 或 Factory 的 _proxies，并说明该分支如何决定成功或失败。",
+            "authorized_sources": "现有源码证明 Registry.deployFor 使用 _currentProxies，并证明 Factory 维护 _proxies；没有提供其他消费这些状态的操作或下游调用。",
+            "current_checks": "Factory-only 路径不更新 Registry 的 _currentProxies；证据中唯一可比较的后续操作 Registry.deployFor 在 Registry 槽为空时会成功并创建另一份 proxy。没有证据证明该调用会复用原 proxy，或存在对原 proxy 的其他合法使用入口。",
+            "entry_difference": "已能确认 Factory-only 与 Registry 正常路径留下不同的 Registry 状态，但现有材料不能把该差异连接到某个具体后续使用失败；也不能据此断言整项功能不可用或存在不可恢复损失。",
+            "repair_and_legal_paths": "需补充读取该 proxy 的消费者、Registry 的相关读取/查询接口及具体操作分支，再比较 Factory-only 与正常路径；在此之前不能以状态差异单独归因后续使用损害。",
+            "conditions_or_gaps": "缺少具体后续操作、主体资格依据及读取/失败分支源码；因此不能建立同一合法主体的后续失败结论。",
+            "verdict": "unresolved",
+            "evidence_ids": [
+              "evidence-0001",
+              "evidence-0002",
+              "evidence-0007",
+              "evidence-0008",
+              "evidence-0009"
+            ]
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/mimo-h2": {
+          "basis": "报警涉及直接调用 Factory 脱离 Registry 的创建和登记流程。H-02 涉及两项金库配置在地址为零时的授权误放，H-04 和其补录项涉及 Proxy 的 selector 校验与首设 owner。",
+          "roots": []
+        },
+        "test_cases/mimo-h4": {
+          "basis": "报警涉及直接调用 Factory 脱离 Registry 的创建和登记流程。H-02 涉及两项金库配置在地址为零时的授权误放，H-04 和其补录项涉及 Proxy 的 selector 校验与首设 owner。",
+          "roots": []
+        }
+      },
+      "locations": [
+        [
+          1,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "653ed98008d752716f9e8b3fa3d85b04bb7d41d6731505cd6edf6abc76c6dfba",
+      "detector": "B1",
+      "contract": "MIMOProxy",
+      "entry": "initialize",
+      "line": 29,
+      "path": "contracts/proxy/MIMOProxy.sol",
+      "source_sha256": "89a6f7e672eba0b5038d2fa978eff9e5a127da9ace57b31007c4c6c0eded79fc",
+      "task_id": "2390fb0e4f9c64b0a233986dc30611a2297d34febe44ed5de8c2c2c869d770c3",
+      "answer": {
+        "opportunity_id": "6f73cec52fef5205c1c54d22d668c4bd083d5279198cc4aa05b07f9a98ff23c5",
+        "decisions": [
+          {
+            "entry_id": "a01410010f353c2271354ea11daf63ee493aab4718cce65cdd39ea3ce9cd598e",
+            "source": "established",
+            "preconditions": "针对同一 MIMOProxy 存储实例，调用时该实例尚未完成版本 1 初始化，且调用者不是已获授权的初始所有者。普通外部调用路径要求 _initialized < 1；初始化版本在函数体执行前写入，随后依次执行 minGasReserve = 5_000、owner = msg.sender 并发出所有权转移事件。若函数调用回滚，初始化状态和函数体写入一并回滚。若处于初始化中的构造上下文，则源码另要求 version == 1 且 address(this) 尚无代码；该构造上下文也未显示额外身份校验。初始化完成后，后续普通调用因版本条件而不能再次初始化。",
+            "authorization": "入口没有 owner、调用者身份或权限检查。initializer 修饰器只限制初始化版本，并处理构造期间的嵌套初始化；这些条件本身不证明首次调用者获准成为初始所有者。提供的证据未包含可将调用者绑定到获授权创建者的同实例创建路径。",
+            "effect": "首次成功调用者通过 msg.sender 将自己设为该实例的 owner，从而决定该项受保护的初始所有者配置，并消耗其他主体首次设置 owner 的机会。该调用还将 minGasReserve 固定写为 5_000；源码未显示调用者可选择该值。后续 execute、setPermission 和 multicall 对 owner 的检查使该 owner 写入影响后续权限。裁决缺口在于无授权调用者可抢先取得初始 owner 配置，而不是其能够选择 minGasReserve 的其他值。",
+            "evidence_ids": [
+              "a01410010f353c2271354ea11daf63ee493aab4718cce65cdd39ea3ce9cd598e"
+            ],
+            "creation_window": "unknown",
+            "historical": "unknown"
+          }
+        ]
+      },
+      "historical_matches": {
+        "test_cases/mimo-h2": {
+          "basis": "报警涉及 Proxy 的 owner 首设。H-02 是零值授权比较，M-06 是 Factory 直接部署跳过 Registry 创建和登记。",
+          "roots": []
+        },
+        "test_cases/mimo-h4": {
+          "basis": "未初始化业务代理的公开 initialize 未认证首位调用者，直接用其身份设置 owner，并消耗初始化机会，匹配已登记的 AC-INIT-01。",
+          "roots": [
+            "108"
+          ]
+        }
+      },
+      "locations": [
+        [
+          1,
+          0
+        ]
+      ]
+    }
+  ]
+}

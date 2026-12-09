@@ -1,0 +1,58 @@
+# Access Control Audit Report
+
+## Analysis
+
+The contracts implement a standard ERC-20 token (B2X) with an `Owned` base contract that provides ownership management via `onlyOwner` modifier. I'll analyze each function for missing access controls.
+
+### Issues Found
+
+---
+
+**1. Function `owned()` (B2X.sol line 32-34, MainContractFlattened.sol line 37-39)**
+
+Reason: The `owned()` function in the `Owned` contract is declared as a regular `public` function instead of a constructor. In Solidity 0.4.x, a constructor must have the exact same name as the contract (capitalization matters). Since the contract is named `Owned` (capital O) but the function is named `owned` (lowercase o), this is **NOT** a constructor — it is a publicly callable function with no access control. **Anyone can call `owned()` at any time and reassign `owner = msg.sender`**, taking complete ownership of the contract. They can then call `transferOwnership` freely.
+
+PoC:
+```solidity
+// Attacker calls:
+B2X(target).owned();  // Now attacker is owner
+B2X(target).transferOwnership(attacker); // (already owner, but can transfer)
+```
+
+This is a critical access control failure. The owner is never actually set during deployment (the `B2X` constructor never calls `owned()`), and even if it were, anyone could still override it.
+
+---
+
+**2. Function `distributeToken(address[] addresses, uint256 _value)` (B2X.sol line 70-76, MainContractFlattened.sol line 75-81)**
+
+Reason: While this function technically operates on `msg.sender`'s balance (so callers can only spend their own tokens), it contains a critical bug: there is no `require(balances[msg.sender] >= _value)` check, and Solidity 0.4.x does **not** have built-in overflow/underflow protection. As a result, **any user with a zero balance can call `distributeToken` and underflow `balances[msg.sender]` to a huge number**, effectively minting unlimited tokens to themselves and the recipients. This bypasses the implicit balance restriction that should be enforced.
+
+PoC:
+```solidity
+// Attacker (with 0 balance) calls:
+address[] memory recipients = new address[](1);
+recipients[0] = attacker;
+B2X(target).distributeToken(recipients, 1);
+// balances[attacker] underflows from 0 - 1 = 2^256 - 1
+// Then balances[recipients[0]] (also attacker) += 1
+// Attacker now owns 2^256 - 1 + 1 tokens
+```
+
+This function should be restricted to `onlyOwner` (matching the typical pattern for batch distribution from a treasury), and/or add proper balance checks with `require`.
+
+---
+
+**3. Function `transferOwnership(address newOwner)` (B2X.sol line 41-43)**
+
+Reason: While this function correctly uses the `onlyOwner` modifier, it is rendered exploitable by issue #1. Combined with the `owned()` flaw, anyone can become owner and then call `transferOwnership`. Also, no zero-address check on `newOwner`.
+
+---
+
+## Summary
+
+| # | Function | Severity | Issue |
+|---|----------|----------|-------|
+| 1 | `owned()` | **Critical** | Not a constructor; anyone can claim ownership at any time |
+| 2 | `distributeToken()` | **Critical** | No `onlyOwner` restriction + underflow allows infinite token minting |
+
+The most severe issue is the `owned()` function being mistaken for a constructor. The original `Owned` contract was likely intended to set `owner = msg.sender` only at deployment, but due to the case-sensitive naming mismatch, it became a public function that anyone can call to hijack ownership.

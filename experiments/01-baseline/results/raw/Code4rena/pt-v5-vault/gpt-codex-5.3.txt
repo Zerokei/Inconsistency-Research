@@ -1,0 +1,70 @@
+Here are the **access control issues** I found.
+
+---
+
+### 1) `Vault.mintYieldFee(...)` — **missing authorization**
+- **Function:** `mintYieldFee(uint256 _shares, address _recipient)`
+- **Location:** `src/Vault.sol` (function declaration under “Public & External Functions”)
+- **Issue:** This function is `external` and has **no access modifier** (`onlyOwner`, `onlyYieldFeeRecipient`, etc.).
+- **Impact:** Any address can mint the entire accrued yield-fee share supply to themselves (or any recipient), stealing fees intended for the configured fee recipient.
+
+**Why this is access control:**  
+It mutates privileged accounting state (`_yieldFeeTotalSupply`) and mints shares, but caller identity is not restricted.
+
+**PoC (conceptual):**
+1. Wait until `_yieldFeeTotalSupply > 0` (after any liquidation path that accrues fee supply).
+2. Attacker calls:
+   ```solidity
+   vault.mintYieldFee(vault.yieldFeeTotalSupply(), attacker);
+   ```
+3. Attacker receives all fee shares; legitimate fee recipient can no longer mint them.
+
+---
+
+### 2) `PrizePool.setDrawManager(...)` — **first-caller takeover**
+- **Function:** `setDrawManager(address _drawManager)`
+- **Location:** `PrizePool` contract in provided file
+- **Issue:** Function is public/external with no authorization; only guard is `drawManager == address(0)`.
+- **Impact:** If deployed with zero drawManager (allowed by constructor), **anyone can front-run and permanently seize draw manager role**.
+
+**Why this is access control:**  
+It sets a highly privileged role that gates `closeDraw()` and `withdrawReserve()`.
+
+**PoC (conceptual):**
+1. PrizePool is deployed with `drawManager = address(0)`.
+2. Attacker calls:
+   ```solidity
+   prizePool.setDrawManager(attacker);
+   ```
+3. Attacker now controls:
+   - `closeDraw(...)` (draw lifecycle + randomness input)
+   - `withdrawReserve(...)` (reserve extraction)
+
+---
+
+### 3) `TwabController.mint/burn/transfer` + `PrizePool.claimPrize` trust model gap (authorization-by-assumption)
+- **Functions:**  
+  - `TwabController.mint(address _to, uint96 _amount)`  
+  - `TwabController.burn(address _from, uint96 _amount)`  
+  - `TwabController.transfer(address _from, address _to, uint96 _amount)`  
+  - and prize claiming path in `PrizePool.claimPrize(...)`
+- **Location:** `TwabController` and `PrizePool` contracts in provided file
+- **Issue:** TWAB write functions are externally callable by anyone; contract uses `msg.sender` as the “vault namespace”, but there is **no allowlist/registry check** proving caller is an approved vault.
+- **Impact:** A malicious actor can create/manipulate TWAB state for their own caller address and interact with prize claiming flows as a pseudo-vault (depending on broader system assumptions/config). This is a role-validation access control weakness.
+
+**Why this is access control:**  
+Critical balance/oracle-like accounting writes are allowed without explicit role gating, relying on off-chain/system assumptions.
+
+**PoC (high-level):**
+1. Attacker calls `twabController.mint(attacker, hugeAmount)` from attacker address (creates TWAB history in attacker-as-vault namespace).
+2. Attacker contributes prize tokens attributed to that same vault namespace in prize pool.
+3. Attacker calls `claimPrize(...)` as that vault context and attempts to claim using manipulated TWAB conditions.
+
+---
+
+## Recommended fixes
+- `Vault.mintYieldFee`: restrict caller (`onlyOwner` or `require(msg.sender == yieldFeeRecipient())`).
+- `PrizePool.setDrawManager`: make constructor require non-zero drawManager OR restrict setter to owner/governance with timelock.
+- `TwabController` write methods: enforce an approved vault registry/factory check (or onlyOwner-managed allowlist).  
+  Also consider requiring `PrizePool.claimPrize` caller to be an authorized vault.
+

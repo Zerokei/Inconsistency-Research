@@ -1,0 +1,482 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{max-width:1100px;margin:2rem auto;padding:0 1.2rem;font:16px/1.65 system-ui,sans-serif;color:#20242a}h1,h2,h3{line-height:1.25}section{margin:2rem 0;padding:1rem;border:1px solid #d8dee7;border-radius:8px}code,pre{font-family:ui-monospace,SFMono-Regular,monospace}code{background:#f0f2f5;padding:.1em .25em;border-radius:3px}pre{overflow:auto;background:#f6f8fa;padding:1rem;border-radius:6px;max-width:100%}.source-line{display:block;white-space:pre;min-width:max-content}.line-no{display:inline-block;width:4.5em;color:#778196;text-align:right;margin-right:1em;user-select:none}table{border-collapse:collapse;width:100%;display:block;overflow-x:auto}th,td{border:1px solid #ccd3dd;padding:.55rem;vertical-align:top}th{background:#f3f5f8}aside{margin:.5rem 0 1rem 1rem;padding:.5rem .8rem;border-left:3px solid #8aa4c7;background:#f8faff}dl{display:grid;grid-template-columns:minmax(8rem,20%) 1fr;gap:.3rem 1rem}dt{font-weight:700}dd{margin:0}details{margin:.5rem 0}a{overflow-wrap:anywhere}</style>
+<title>公开迁移接收子步骤可伪造锁仓历史并重复计奖</title><body>
+<article id="case" data-record-type="case" data-case-id="dc-bsc-0x129f4ac88b0446f9b46b176c93531e6cf4687657-01-report" data-status="classified" data-legacy-id="dc-bsc-0x129f4ac88b0446f9b46b176c93531e6cf4687657-01-report">
+<h1>公开迁移接收子步骤可伪造锁仓历史并重复计奖</h1>
+<p data-field="shortDescription" data-legacy-json="&quot;receiveUpPool() 可脱离旧池 upPool() 的真实迁移流程独立执行，未经认证即导入锁仓历史；新增本金又未正确衔接奖励债务，使反复迁入、提取制造不应有的奖励。&quot;">receiveUpPool() 可脱离旧池 upPool() 的真实迁移流程独立执行，未经认证即导入锁仓历史；新增本金又未正确衔接奖励债务，使反复迁入、提取制造不应有的奖励。</p>
+<section data-record-type="background" data-field="background"><h2>背景</h2><div data-field="background" data-legacy-json="[&quot;TrustPad 的 LaunchpadLockableStaking 支持将用户本金从旧池迁至目标池，并处理适用的锁仓起点。正常迁移由用户调用旧池 upPool()，旧池依据真实仓位批准扣款、调用目标池 receiveUpPool()，并清理自身本金与锁仓记录。&quot;,&quot;目标池按本金与锁仓起点计算固定 APR 收益，最多计入一个锁仓期。迁移来源既提供本金，也提供影响锁定状态及奖励的历史事实；真实交付本金不能证明其此前已经质押过相应时间。&quot;]"><ul><li><span data-field="background" data-legacy-json="&quot;TrustPad 的 LaunchpadLockableStaking 支持将用户本金从旧池迁至目标池，并处理适用的锁仓起点。正常迁移由用户调用旧池 upPool()，旧池依据真实仓位批准扣款、调用目标池 receiveUpPool()，并清理自身本金与锁仓记录。&quot;">TrustPad 的 LaunchpadLockableStaking 支持将用户本金从旧池迁至目标池，并处理适用的锁仓起点。正常迁移由用户调用旧池 upPool()，旧池依据真实仓位批准扣款、调用目标池 receiveUpPool()，并清理自身本金与锁仓记录。</span></li><li><span data-field="background" data-legacy-json="&quot;目标池按本金与锁仓起点计算固定 APR 收益，最多计入一个锁仓期。迁移来源既提供本金，也提供影响锁定状态及奖励的历史事实；真实交付本金不能证明其此前已经质押过相应时间。&quot;">目标池按本金与锁仓起点计算固定 APR 收益，最多计入一个锁仓期。迁移来源既提供本金，也提供影响锁定状态及奖励的历史事实；真实交付本金不能证明其此前已经质押过相应时间。</span></li></ul></div></section>
+<section data-record-type="roles" data-field="roles"><h2>角色</h2><div data-field="roles" data-legacy-json="[{&quot;actor&quot;:&quot;用户&quot;,&quot;role&quot;:&quot;以真实本金和锁仓历史获得奖励。&quot;},{&quot;actor&quot;:&quot;旧质押池&quot;,&quot;role&quot;:&quot;证明迁入账户的锁仓状态和起点。&quot;},{&quot;actor&quot;:&quot;目标池&quot;,&quot;role&quot;:&quot;接收本金，更新奖励和债务记录。&quot;}]"><ul><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;用户&quot;,&quot;role&quot;:&quot;以真实本金和锁仓历史获得奖励。&quot;}"><dt>用户</dt><dd>以真实本金和锁仓历史获得奖励。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;旧质押池&quot;,&quot;role&quot;:&quot;证明迁入账户的锁仓状态和起点。&quot;}"><dt>旧质押池</dt><dd>证明迁入账户的锁仓状态和起点。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;目标池&quot;,&quot;role&quot;:&quot;接收本金，更新奖励和债务记录。&quot;}"><dt>目标池</dt><dd>接收本金，更新奖励和债务记录。</dd></dl></li></ul></div></section>
+<section data-record-type="description" data-field="description"><h2>问题说明</h2><div data-field="description" data-legacy-json="[&quot;Public Substep Workflow Bypass 视角：receiveUpPool() 是完整 upPool() 迁移中的接收子步骤，却可被外部独立调用。正常旧池入口将账户绑定为用户，要求真实仓位存在，以账本余额作为迁移金额，结算旧池奖励并在接收返回后清理旧池本金及锁仓记录；接收端没有核实这些真实迁移依据。&quot;,&quot;当目标账户当前未锁定时，receiveUpPool() 直接向 msg.sender 查询 isLocked(account) 和 depositLockStart(account)，把调用者当成旧池并采用其提供的历史。LaunchpadLockableStaking(msg.sender) 仅是接口调用，不证明它是可信池。恶意合约实现相同接口即可自报过去的起点，无需存在真实旧池仓位或完成旧池退出。&quot;,&quot;Economic Input Manipulation 视角：receiveUpPool() 先通过 updateDepositLockStart() 按迁入前的 user.amount 更新 rewardDebt，随后接收本金并增加 user.amount，且没有同步新增本金对应的债务。新增本金因而可以按所采用的旧起点追溯计奖，反复迁入及提取使计算结果脱离真实质押经历。&quot;,&quot;奖励债务衔接错误不只存在于绕过流程时：正常 upPool() 也会调用同一目标池代码。旧池在接收调用返回后执行的 updateUserDebt() 修改的是旧池自己的账本，不会补齐目标池增加本金后的债务。普通 deposit() 则在增加本金后同步债务，可作为记账顺序的对照。&quot;,&quot;公开 PoC 直接反复调用 receiveUpPool() 与 withdraw()，并调整自报锁仓起点，最后通过 stakePendingRewards() 将累计奖励计入本金再提取。每次迁入仍需真实转入指定本金；本例不等于无成本生成本金，也不以证明旧池本金被重复记账为前提。&quot;,&quot;两个标签对应同一攻击链的不同检测视角：接收子步骤脱离真实迁移流程仍可导入状态，以及历史来源/奖励债务未与真实质押事实保持对应。upPool() 的 higherPools 校验的是出站目标，不能直接视为接收端来源认证。管理员更新时间的权限也不能照搬为迁移回调的 onlyOwnerOrAdmin。&quot;]"><ul><li><span data-field="description" data-legacy-json="&quot;Public Substep Workflow Bypass 视角：receiveUpPool() 是完整 upPool() 迁移中的接收子步骤，却可被外部独立调用。正常旧池入口将账户绑定为用户，要求真实仓位存在，以账本余额作为迁移金额，结算旧池奖励并在接收返回后清理旧池本金及锁仓记录；接收端没有核实这些真实迁移依据。&quot;">Public Substep Workflow Bypass 视角：receiveUpPool() 是完整 upPool() 迁移中的接收子步骤，却可被外部独立调用。正常旧池入口将账户绑定为用户，要求真实仓位存在，以账本余额作为迁移金额，结算旧池奖励并在接收返回后清理旧池本金及锁仓记录；接收端没有核实这些真实迁移依据。</span></li><li><span data-field="description" data-legacy-json="&quot;当目标账户当前未锁定时，receiveUpPool() 直接向 msg.sender 查询 isLocked(account) 和 depositLockStart(account)，把调用者当成旧池并采用其提供的历史。LaunchpadLockableStaking(msg.sender) 仅是接口调用，不证明它是可信池。恶意合约实现相同接口即可自报过去的起点，无需存在真实旧池仓位或完成旧池退出。&quot;">当目标账户当前未锁定时，receiveUpPool() 直接向 msg.sender 查询 isLocked(account) 和 depositLockStart(account)，把调用者当成旧池并采用其提供的历史。LaunchpadLockableStaking(msg.sender) 仅是接口调用，不证明它是可信池。恶意合约实现相同接口即可自报过去的起点，无需存在真实旧池仓位或完成旧池退出。</span></li><li><span data-field="description" data-legacy-json="&quot;Economic Input Manipulation 视角：receiveUpPool() 先通过 updateDepositLockStart() 按迁入前的 user.amount 更新 rewardDebt，随后接收本金并增加 user.amount，且没有同步新增本金对应的债务。新增本金因而可以按所采用的旧起点追溯计奖，反复迁入及提取使计算结果脱离真实质押经历。&quot;">Economic Input Manipulation 视角：receiveUpPool() 先通过 updateDepositLockStart() 按迁入前的 user.amount 更新 rewardDebt，随后接收本金并增加 user.amount，且没有同步新增本金对应的债务。新增本金因而可以按所采用的旧起点追溯计奖，反复迁入及提取使计算结果脱离真实质押经历。</span></li><li><span data-field="description" data-legacy-json="&quot;奖励债务衔接错误不只存在于绕过流程时：正常 upPool() 也会调用同一目标池代码。旧池在接收调用返回后执行的 updateUserDebt() 修改的是旧池自己的账本，不会补齐目标池增加本金后的债务。普通 deposit() 则在增加本金后同步债务，可作为记账顺序的对照。&quot;">奖励债务衔接错误不只存在于绕过流程时：正常 upPool() 也会调用同一目标池代码。旧池在接收调用返回后执行的 updateUserDebt() 修改的是旧池自己的账本，不会补齐目标池增加本金后的债务。普通 deposit() 则在增加本金后同步债务，可作为记账顺序的对照。</span></li><li><span data-field="description" data-legacy-json="&quot;公开 PoC 直接反复调用 receiveUpPool() 与 withdraw()，并调整自报锁仓起点，最后通过 stakePendingRewards() 将累计奖励计入本金再提取。每次迁入仍需真实转入指定本金；本例不等于无成本生成本金，也不以证明旧池本金被重复记账为前提。&quot;">公开 PoC 直接反复调用 receiveUpPool() 与 withdraw()，并调整自报锁仓起点，最后通过 stakePendingRewards() 将累计奖励计入本金再提取。每次迁入仍需真实转入指定本金；本例不等于无成本生成本金，也不以证明旧池本金被重复记账为前提。</span></li><li><span data-field="description" data-legacy-json="&quot;两个标签对应同一攻击链的不同检测视角：接收子步骤脱离真实迁移流程仍可导入状态，以及历史来源/奖励债务未与真实质押事实保持对应。upPool() 的 higherPools 校验的是出站目标，不能直接视为接收端来源认证。管理员更新时间的权限也不能照搬为迁移回调的 onlyOwnerOrAdmin。&quot;">两个标签对应同一攻击链的不同检测视角：接收子步骤脱离真实迁移流程仍可导入状态，以及历史来源/奖励债务未与真实质押事实保持对应。upPool() 的 higherPools 校验的是出站目标，不能直接视为接收端来源认证。管理员更新时间的权限也不能照搬为迁移回调的 onlyOwnerOrAdmin。</span></li></ul></div></section>
+<section data-record-type="steps" data-field="steps"><h2>触发步骤</h2><div data-field="steps" data-legacy-json="[&quot;攻击合约取得并授权真实质押币，实现可操控的 isLocked() 与 depositLockStart()，但不建立真实旧池仓位。&quot;,&quot;直接调用目标池 receiveUpPool()，实际交付本金，同时让目标池采用自报的过去锁仓起点，脱离真实旧池迁移与退出流程建立目标池记录。&quot;,&quot;利用新增本金未同步奖励债务的衔接错误，调用 withdraw() 收回本金并积累历史奖励，反复执行迁入和提取。&quot;,&quot;按公开 PoC 路径调整历史起点，将累计奖励通过 stakePendingRewards() 计入本金，再在条件允许时提取额外资产。&quot;]"><ol><li><span data-field="steps" data-legacy-json="&quot;攻击合约取得并授权真实质押币，实现可操控的 isLocked() 与 depositLockStart()，但不建立真实旧池仓位。&quot;">攻击合约取得并授权真实质押币，实现可操控的 isLocked() 与 depositLockStart()，但不建立真实旧池仓位。</span></li><li><span data-field="steps" data-legacy-json="&quot;直接调用目标池 receiveUpPool()，实际交付本金，同时让目标池采用自报的过去锁仓起点，脱离真实旧池迁移与退出流程建立目标池记录。&quot;">直接调用目标池 receiveUpPool()，实际交付本金，同时让目标池采用自报的过去锁仓起点，脱离真实旧池迁移与退出流程建立目标池记录。</span></li><li><span data-field="steps" data-legacy-json="&quot;利用新增本金未同步奖励债务的衔接错误，调用 withdraw() 收回本金并积累历史奖励，反复执行迁入和提取。&quot;">利用新增本金未同步奖励债务的衔接错误，调用 withdraw() 收回本金并积累历史奖励，反复执行迁入和提取。</span></li><li><span data-field="steps" data-legacy-json="&quot;按公开 PoC 路径调整历史起点，将累计奖励通过 stakePendingRewards() 计入本金，再在条件允许时提取额外资产。&quot;">按公开 PoC 路径调整历史起点，将累计奖励通过 stakePendingRewards() 计入本金，再在条件允许时提取额外资产。</span></li></ol></div></section>
+<section data-record-type="fix" data-field="fix"><h2>修复与边界</h2><div data-field="fix" data-legacy-json="[&quot;认证来源池或验证真实迁移凭证，并绑定账户、金额、锁仓起点及对应迁移记录。可信来源注册表或白名单是可选实现，allowedSourcePools 并非原源码已有字段；不能仅验证接口存在或直接给回调加 onlyOwnerOrAdmin。&quot;,&quot;明确旧池与新池的奖励结算边界，保留已经产生的合法收益；在增加本金后正确同步对应奖励债务，避免新增本金因继承起点追溯获得不应有的收益。正常迁移同样需要这一修正。&quot;,&quot;使同一迁移记录仅导入一次，协调旧池退出与目标池接收，并验证反复迁入、提取及奖励复投时的本金和债务连续性。来源认证和奖励记账应分别修复。&quot;]"><ul><li><span data-field="fix" data-legacy-json="&quot;认证来源池或验证真实迁移凭证，并绑定账户、金额、锁仓起点及对应迁移记录。可信来源注册表或白名单是可选实现，allowedSourcePools 并非原源码已有字段；不能仅验证接口存在或直接给回调加 onlyOwnerOrAdmin。&quot;">认证来源池或验证真实迁移凭证，并绑定账户、金额、锁仓起点及对应迁移记录。可信来源注册表或白名单是可选实现，allowedSourcePools 并非原源码已有字段；不能仅验证接口存在或直接给回调加 onlyOwnerOrAdmin。</span></li><li><span data-field="fix" data-legacy-json="&quot;明确旧池与新池的奖励结算边界，保留已经产生的合法收益；在增加本金后正确同步对应奖励债务，避免新增本金因继承起点追溯获得不应有的收益。正常迁移同样需要这一修正。&quot;">明确旧池与新池的奖励结算边界，保留已经产生的合法收益；在增加本金后正确同步对应奖励债务，避免新增本金因继承起点追溯获得不应有的收益。正常迁移同样需要这一修正。</span></li><li><span data-field="fix" data-legacy-json="&quot;使同一迁移记录仅导入一次，协调旧池退出与目标池接收，并验证反复迁入、提取及奖励复投时的本金和债务连续性。来源认证和奖励记账应分别修复。&quot;">使同一迁移记录仅导入一次，协调旧池退出与目标池接收，并验证反复迁入、提取及奖励复投时的本金和债务连续性。来源认证和奖励记账应分别修复。</span></li></ul></div></section>
+<section data-record-type="classification" data-status="classified" data-pattern-ids="[&quot;economic-input-manipulation&quot;,&quot;public-substep-workflow-bypass&quot;,&quot;first-call-initialization-hijacking&quot;]">
+<h2>分类与排除理由</h2>
+<div data-field="summary" data-legacy-json="&quot;receiveUpPool() 可脱离旧池 upPool() 的真实迁移流程独立执行，未经认证即导入锁仓历史；新增本金又未正确衔接奖励债务，使反复迁入、提取制造不应有的奖励。&quot;"><h3>案例总结</h3><p>receiveUpPool() 可脱离旧池 upPool() 的真实迁移流程独立执行，未经认证即导入锁仓历史；新增本金又未正确衔接奖励债务，使反复迁入、提取制造不应有的奖励。</p></div>
+<div data-field="reason" data-legacy-json="&quot;用户确认采用 Public Substep Workflow Bypass 与 Economic Input Manipulation 双标签，两者地位相同。前者依据明确的 upPool→receiveUpPool 调用关系：完整迁移把账户绑定为用户，金额来自旧池真实仓位，结算旧池奖励并在接收后清理旧仓位；公开接收子步骤却未认证来源或核实迁移事实，可被独立调用并导入自报历史。本金由调用者真实提供，绕过的是可信迁移历史所需的流程与依据，不是资产交付。后者依据历史输入来源及本金/奖励债务衔接错误：目标池先按旧本金更新 rewardDebt，再增加本金且未同步，制造不应有的历史收益。该顺序也存在于正常 upPool 调用路径；旧池随后更新自身债务不会修复目标池，不能把债务错误全部归因于绕过 upPool。仅因共享内部时间更新函数，不添加 IAC 或配置修改标签；类型转换不构成来源认证，allowedSourcePools 只是可选修复示意。保留原 V-1 编号、来源与本金交付前提；本次基于冻结源码及公开 PoC 阅读，未执行 fork 测试。\n\nLaunchpadLockableStaking 继承的公开 __Adminable_init() 可在未初始化的实例上向首次调用者授予 owner 和默认管理员。外层 initialize(...) 的嵌套 initializer 在部署后回滚，仅作为上下文。实际部署窗口未知。&quot;"><h3>纳入或排除理由</h3><p>用户确认采用 Public Substep Workflow Bypass 与 Economic Input Manipulation 双标签，两者地位相同。前者依据明确的 upPool→receiveUpPool 调用关系：完整迁移把账户绑定为用户，金额来自旧池真实仓位，结算旧池奖励并在接收后清理旧仓位；公开接收子步骤却未认证来源或核实迁移事实，可被独立调用并导入自报历史。本金由调用者真实提供，绕过的是可信迁移历史所需的流程与依据，不是资产交付。后者依据历史输入来源及本金/奖励债务衔接错误：目标池先按旧本金更新 rewardDebt，再增加本金且未同步，制造不应有的历史收益。该顺序也存在于正常 upPool 调用路径；旧池随后更新自身债务不会修复目标池，不能把债务错误全部归因于绕过 upPool。仅因共享内部时间更新函数，不添加 IAC 或配置修改标签；类型转换不构成来源认证，allowedSourcePools 只是可选修复示意。保留原 V-1 编号、来源与本金交付前提；本次基于冻结源码及公开 PoC 阅读，未执行 fork 测试。
+
+LaunchpadLockableStaking 继承的公开 __Adminable_init() 可在未初始化的实例上向首次调用者授予 owner 和默认管理员。外层 initialize(...) 的嵌套 initializer 在部署后回滚，仅作为上下文。实际部署窗口未知。</p></div>
+
+
+<div data-record-type="pattern-summary" data-pattern-id="economic-input-manipulation" data-legacy-json="&quot;receiveUpPool() 采信未经认证的锁仓历史，且在增加本金前更新 rewardDebt、增加后未同步，导致新增本金追溯计奖；反复迁入和提取使奖励计算偏离真实质押经历。&quot;"><h3>Economic Input Manipulation</h3><p>receiveUpPool() 采信未经认证的锁仓历史，且在增加本金前更新 rewardDebt、增加后未同步，导致新增本金追溯计奖；反复迁入和提取使奖励计算偏离真实质押经历。</p></div><div data-record-type="pattern-summary" data-pattern-id="public-substep-workflow-bypass" data-legacy-json="&quot;receiveUpPool() 是 upPool() 完整迁移中的接收子步骤，却允许外部独立执行且不核实可信来源与真实迁移记录；攻击者无需经过旧池真实仓位校验、奖励结算和退出流程，即可让目标池接受自报锁仓历史。本金仍需实际交付。&quot;"><h3>Public Substep Workflow Bypass</h3><p>receiveUpPool() 是 upPool() 完整迁移中的接收子步骤，却允许外部独立执行且不核实可信来源与真实迁移记录；攻击者无需经过旧池真实仓位校验、奖励结算和退出流程，即可让目标池接受自报锁仓历史。本金仍需实际交付。</p></div><div data-record-type="pattern-summary" data-pattern-id="first-call-initialization-hijacking" data-legacy-json="&quot;AC-INIT-TRUSTPAD-01。LaunchpadLockableStaking 继承的公开 __Adminable_init() 可在未初始化的实例上向首次调用者授予 owner 和默认管理员。外层 initialize(...) 的嵌套 initializer 在部署后回滚，仅作为上下文。实际部署窗口未知。&quot;"><h3>首次配置抢占</h3><p>AC-INIT-TRUSTPAD-01。LaunchpadLockableStaking 继承的公开 __Adminable_init() 可在未初始化的实例上向首次调用者授予 owner 和默认管理员。外层 initialize(...) 的嵌套 initializer 在部署后回滚，仅作为上下文。实际部署窗口未知。</p></div></section>
+<details data-record-type="confirmation" data-legacy-json="{&quot;verification&quot;:&quot;分类与代码注释依据本页登记地址的冻结源码，公开 PoC 用于同类调用路径参考；未执行 fork 测试。&quot;,&quot;registeredSourceAddress&quot;:&quot;0x129f4ac88b0446f9b46b176c93531e6cf4687657&quot;,&quot;publicPocTarget&quot;:&quot;0xE613c058701C768E0d04D1bf8e6a6dc1a0C6d48A&quot;,&quot;deploymentRelationship&quot;:&quot;公开 PoC 目标与本页登记地址在攻击时的部署对应关系尚未独立核实。&quot;,&quot;date&quot;:&quot;2026-11-23&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;reason&quot;:&quot;用户确认采用 Public Substep Workflow Bypass 与 Economic Input Manipulation 双标签，两者地位相同。前者依据明确的 upPool→receiveUpPool 调用关系：完整迁移把账户绑定为用户，金额来自旧池真实仓位，结算旧池奖励并在接收后清理旧仓位；公开接收子步骤却未认证来源或核实迁移事实，可被独立调用并导入自报历史。本金由调用者真实提供，绕过的是可信迁移历史所需的流程与依据，不是资产交付。后者依据历史输入来源及本金/奖励债务衔接错误：目标池先按旧本金更新 rewardDebt，再增加本金且未同步，制造不应有的历史收益。该顺序也存在于正常 upPool 调用路径；旧池随后更新自身债务不会修复目标池，不能把债务错误全部归因于绕过 upPool。仅因共享内部时间更新函数，不添加 IAC 或配置修改标签；类型转换不构成来源认证，allowedSourcePools 只是可选修复示意。保留原 V-1 编号、来源与本金交付前提；本次基于冻结源码及公开 PoC 阅读，未执行 fork 测试。\n\nLaunchpadLockableStaking 继承的公开 __Adminable_init() 可在未初始化的实例上向首次调用者授予 owner 和默认管理员。外层 initialize(...) 的嵌套 initializer 在部署后回滚，仅作为上下文。实际部署窗口未知。&quot;,&quot;mechanism&quot;:&quot;receiveUpPool() 可脱离旧池 upPool() 的真实迁移流程独立执行，未经认证即导入锁仓历史；新增本金又未正确衔接奖励债务，使反复迁入、提取制造不应有的奖励。&quot;,&quot;scope&quot;:&quot;那就把 TrustPad 继承的公开入口 `__Adminable_init()` 补进初始化抢跑 GT，部署窗口记为未知。外层 `initialize()` 的嵌套回滚也在描述里说清楚，抢跑入口只记前者。\nLaunchpadLockableStaking 继承的公开 __Adminable_init() 可在未初始化的实例上向首次调用者授予 owner 和默认管理员。外层 initialize(...) 的嵌套 initializer 在部署后回滚，仅作为上下文。实际部署窗口未知。&quot;}"><summary>确认记录</summary><div data-field="confirmation" data-legacy-json="{&quot;verification&quot;:&quot;分类与代码注释依据本页登记地址的冻结源码，公开 PoC 用于同类调用路径参考；未执行 fork 测试。&quot;,&quot;registeredSourceAddress&quot;:&quot;0x129f4ac88b0446f9b46b176c93531e6cf4687657&quot;,&quot;publicPocTarget&quot;:&quot;0xE613c058701C768E0d04D1bf8e6a6dc1a0C6d48A&quot;,&quot;deploymentRelationship&quot;:&quot;公开 PoC 目标与本页登记地址在攻击时的部署对应关系尚未独立核实。&quot;,&quot;date&quot;:&quot;2026-11-23&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;reason&quot;:&quot;用户确认采用 Public Substep Workflow Bypass 与 Economic Input Manipulation 双标签，两者地位相同。前者依据明确的 upPool→receiveUpPool 调用关系：完整迁移把账户绑定为用户，金额来自旧池真实仓位，结算旧池奖励并在接收后清理旧仓位；公开接收子步骤却未认证来源或核实迁移事实，可被独立调用并导入自报历史。本金由调用者真实提供，绕过的是可信迁移历史所需的流程与依据，不是资产交付。后者依据历史输入来源及本金/奖励债务衔接错误：目标池先按旧本金更新 rewardDebt，再增加本金且未同步，制造不应有的历史收益。该顺序也存在于正常 upPool 调用路径；旧池随后更新自身债务不会修复目标池，不能把债务错误全部归因于绕过 upPool。仅因共享内部时间更新函数，不添加 IAC 或配置修改标签；类型转换不构成来源认证，allowedSourcePools 只是可选修复示意。保留原 V-1 编号、来源与本金交付前提；本次基于冻结源码及公开 PoC 阅读，未执行 fork 测试。\n\nLaunchpadLockableStaking 继承的公开 __Adminable_init() 可在未初始化的实例上向首次调用者授予 owner 和默认管理员。外层 initialize(...) 的嵌套 initializer 在部署后回滚，仅作为上下文。实际部署窗口未知。&quot;,&quot;mechanism&quot;:&quot;receiveUpPool() 可脱离旧池 upPool() 的真实迁移流程独立执行，未经认证即导入锁仓历史；新增本金又未正确衔接奖励债务，使反复迁入、提取制造不应有的奖励。&quot;,&quot;scope&quot;:&quot;那就把 TrustPad 继承的公开入口 `__Adminable_init()` 补进初始化抢跑 GT，部署窗口记为未知。外层 `initialize()` 的嵌套回滚也在描述里说清楚，抢跑入口只记前者。\nLaunchpadLockableStaking 继承的公开 __Adminable_init() 可在未初始化的实例上向首次调用者授予 owner 和默认管理员。外层 initialize(...) 的嵌套 initializer 在部署后回滚，仅作为上下文。实际部署窗口未知。&quot;}"><div data-key="verification"><strong>verification</strong><span data-field="confirmation" data-legacy-json="&quot;分类与代码注释依据本页登记地址的冻结源码，公开 PoC 用于同类调用路径参考；未执行 fork 测试。&quot;">分类与代码注释依据本页登记地址的冻结源码，公开 PoC 用于同类调用路径参考；未执行 fork 测试。</span></div><div data-key="registeredSourceAddress"><strong>registeredSourceAddress</strong><span data-field="confirmation" data-legacy-json="&quot;0x129f4ac88b0446f9b46b176c93531e6cf4687657&quot;">0x129f4ac88b0446f9b46b176c93531e6cf4687657</span></div><div data-key="publicPocTarget"><strong>publicPocTarget</strong><span data-field="confirmation" data-legacy-json="&quot;0xE613c058701C768E0d04D1bf8e6a6dc1a0C6d48A&quot;">0xE613c058701C768E0d04D1bf8e6a6dc1a0C6d48A</span></div><div data-key="deploymentRelationship"><strong>deploymentRelationship</strong><span data-field="confirmation" data-legacy-json="&quot;公开 PoC 目标与本页登记地址在攻击时的部署对应关系尚未独立核实。&quot;">公开 PoC 目标与本页登记地址在攻击时的部署对应关系尚未独立核实。</span></div><div data-key="date"><strong>date</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;2026-11-23&quot;}">2026-11-23</span></div><div data-key="basis"><strong>basis</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;user-decision&quot;}">user-decision</span></div><div data-key="classification"><strong>classification</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;classified&quot;}">classified</span></div><div data-key="reason"><strong>reason</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;用户确认采用 Public Substep Workflow Bypass 与 Economic Input Manipulation 双标签，两者地位相同。前者依据明确的 upPool→receiveUpPool 调用关系：完整迁移把账户绑定为用户，金额来自旧池真实仓位，结算旧池奖励并在接收后清理旧仓位；公开接收子步骤却未认证来源或核实迁移事实，可被独立调用并导入自报历史。本金由调用者真实提供，绕过的是可信迁移历史所需的流程与依据，不是资产交付。后者依据历史输入来源及本金/奖励债务衔接错误：目标池先按旧本金更新 rewardDebt，再增加本金且未同步，制造不应有的历史收益。该顺序也存在于正常 upPool 调用路径；旧池随后更新自身债务不会修复目标池，不能把债务错误全部归因于绕过 upPool。仅因共享内部时间更新函数，不添加 IAC 或配置修改标签；类型转换不构成来源认证，allowedSourcePools 只是可选修复示意。保留原 V-1 编号、来源与本金交付前提；本次基于冻结源码及公开 PoC 阅读，未执行 fork 测试。\n\nLaunchpadLockableStaking 继承的公开 __Adminable_init() 可在未初始化的实例上向首次调用者授予 owner 和默认管理员。外层 initialize(...) 的嵌套 initializer 在部署后回滚，仅作为上下文。实际部署窗口未知。&quot;}">用户确认采用 Public Substep Workflow Bypass 与 Economic Input Manipulation 双标签，两者地位相同。前者依据明确的 upPool→receiveUpPool 调用关系：完整迁移把账户绑定为用户，金额来自旧池真实仓位，结算旧池奖励并在接收后清理旧仓位；公开接收子步骤却未认证来源或核实迁移事实，可被独立调用并导入自报历史。本金由调用者真实提供，绕过的是可信迁移历史所需的流程与依据，不是资产交付。后者依据历史输入来源及本金/奖励债务衔接错误：目标池先按旧本金更新 rewardDebt，再增加本金且未同步，制造不应有的历史收益。该顺序也存在于正常 upPool 调用路径；旧池随后更新自身债务不会修复目标池，不能把债务错误全部归因于绕过 upPool。仅因共享内部时间更新函数，不添加 IAC 或配置修改标签；类型转换不构成来源认证，allowedSourcePools 只是可选修复示意。保留原 V-1 编号、来源与本金交付前提；本次基于冻结源码及公开 PoC 阅读，未执行 fork 测试。
+
+LaunchpadLockableStaking 继承的公开 __Adminable_init() 可在未初始化的实例上向首次调用者授予 owner 和默认管理员。外层 initialize(...) 的嵌套 initializer 在部署后回滚，仅作为上下文。实际部署窗口未知。</span></div></div></details>
+<section data-record-type="primary-sources" data-legacy-json="[{&quot;label&quot;:&quot;DeFiHackLabs · 原始复现源码&quot;,&quot;url&quot;:&quot;https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2023-11/TrustPad_exp.sol&quot;,&quot;detail&quot;:&quot;已阅读公开复现中的直接 receiveUpPool、withdraw 循环及 stakePendingRewards 路径，未执行 fork 测试。该 PoC 直接调用 0xE613c058701C768E0d04D1bf8e6a6dc1a0C6d48A；本页分类依据登记地址 0x129f4ac88b0446f9b46b176c93531e6cf4687657 的冻结源码，不将该 PoC 表述为对本页登记地址的直接复现。&quot;},{&quot;label&quot;:&quot;区块浏览器 · 本页登记地址源码&quot;,&quot;url&quot;:&quot;https://bscscan.com/address/0x129f4ac88b0446f9b46b176c93531e6cf4687657#code&quot;,&quot;detail&quot;:&quot;本页代码注释与分类依据为该地址在数据集中的冻结源码；与公开 PoC 直接目标的攻击时部署对应关系尚未独立核实。&quot;}]"><h2>主要来源</h2><ul><li data-legacy-json="{&quot;label&quot;:&quot;DeFiHackLabs · 原始复现源码&quot;,&quot;url&quot;:&quot;https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2023-11/TrustPad_exp.sol&quot;,&quot;detail&quot;:&quot;已阅读公开复现中的直接 receiveUpPool、withdraw 循环及 stakePendingRewards 路径，未执行 fork 测试。该 PoC 直接调用 0xE613c058701C768E0d04D1bf8e6a6dc1a0C6d48A；本页分类依据登记地址 0x129f4ac88b0446f9b46b176c93531e6cf4687657 的冻结源码，不将该 PoC 表述为对本页登记地址的直接复现。&quot;}"><a href="https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2023-11/TrustPad_exp.sol">DeFiHackLabs · 原始复现源码</a><p>已阅读公开复现中的直接 receiveUpPool、withdraw 循环及 stakePendingRewards 路径，未执行 fork 测试。该 PoC 直接调用 0xE613c058701C768E0d04D1bf8e6a6dc1a0C6d48A；本页分类依据登记地址 0x129f4ac88b0446f9b46b176c93531e6cf4687657 的冻结源码，不将该 PoC 表述为对本页登记地址的直接复现。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;区块浏览器 · 本页登记地址源码&quot;,&quot;url&quot;:&quot;https://bscscan.com/address/0x129f4ac88b0446f9b46b176c93531e6cf4687657#code&quot;,&quot;detail&quot;:&quot;本页代码注释与分类依据为该地址在数据集中的冻结源码；与公开 PoC 直接目标的攻击时部署对应关系尚未独立核实。&quot;}"><a href="https://bscscan.com/address/0x129f4ac88b0446f9b46b176c93531e6cf4687657#code">区块浏览器 · 本页登记地址源码</a><p>本页代码注释与分类依据为该地址在数据集中的冻结源码；与公开 PoC 直接目标的攻击时部署对应关系尚未独立核实。</p></li></ul></section>
+<section data-record-type="source-snippets"><h2>登记源码片段与逐行注释</h2>
+<article id="snippet-0" data-record-type="snippet" data-snippet-index="0" data-source-file="MainContractFlattened.sol" data-start="2491" data-end="2523" data-legacy-json="{&quot;file&quot;:&quot;MainContractFlattened.sol&quot;,&quot;contract&quot;:&quot;LaunchpadLockableStaking&quot;,&quot;start&quot;:2491,&quot;end&quot;:2523,&quot;notes&quot;:[{&quot;contains&quot;:&quot;function receiveUpPool&quot;,&quot;title&quot;:&quot;未认证迁移方&quot;,&quot;text&quot;:&quot;此接收子步骤由正常 upPool 调用，但外部可独立执行，未认证来源或核实真实旧池迁移记录。&quot;,&quot;from&quot;:2491},{&quot;contains&quot;:&quot;LaunchpadLockableStaking(msg.sender).isLocked&quot;,&quot;title&quot;:&quot;把调用者当成旧池&quot;,&quot;text&quot;:&quot;类型转换只表达接口调用，不会证明调用者是协议认可的旧池；实现同名接口的恶意合约可伪造锁仓历史。&quot;,&quot;from&quot;:2503},{&quot;contains&quot;:&quot;? LaunchpadLockableStaking(msg.sender).depositLockStart&quot;,&quot;title&quot;:&quot;接受外部锁仓起点&quot;,&quot;text&quot;:&quot;未经认证的历史影响后续奖励。&quot;,&quot;from&quot;:2504},{&quot;contains&quot;:&quot;safeTransferFrom(msg.sender&quot;,&quot;title&quot;:&quot;本金仍需提供&quot;,&quot;text&quot;:&quot;收到本金不能证明锁仓历史真实。&quot;,&quot;from&quot;:2511},{&quot;contains&quot;:&quot;updateDepositLockStart(account, newLockStartTime)&quot;,&quot;from&quot;:2507,&quot;title&quot;:&quot;先更新旧本金的奖励债务&quot;,&quot;text&quot;:&quot;随后增加 user.amount，却未同步新增本金对应的 rewardDebt，伪造的历史被计入新增本金收益。&quot;},{&quot;from&quot;:2514,&quot;contains&quot;:&quot;user.amount += amount;&quot;,&quot;title&quot;:&quot;增加本金后缺少债务同步&quot;,&quot;text&quot;:&quot;先前的 rewardDebt 基于旧本金；增加本金后未更新，历史起点可使新增本金立即形成额外收益。正常 upPool 调用也会执行此顺序。&quot;}]}"><h3>MainContractFlattened.sol:2491-2523</h3>
+<a href="../buggy/MainContractFlattened.sol#L2491">打开登记源码行 2491–2523</a>
+<span class="source-line" id="snippet-0-L2491"><span class="line-no">2491</span>    function receiveUpPool(address account, uint256 amount) external {</span>
+<span class="source-line" id="snippet-0-L2492"><span class="line-no">2492</span>        require(account != address(0), &#x27;Must specify valid account&#x27;);</span>
+<span class="source-line" id="snippet-0-L2493"><span class="line-no">2493</span>        require(amount &gt; 0, &#x27;Must specify non-zero amount&#x27;);</span>
+<span class="source-line" id="snippet-0-L2494"><span class="line-no">2494</span></span>
+<span class="source-line" id="snippet-0-L2495"><span class="line-no">2495</span>        UserInfo storage user = userInfo[account];</span>
+<span class="source-line" id="snippet-0-L2496"><span class="line-no">2496</span></span>
+<span class="source-line" id="snippet-0-L2497"><span class="line-no">2497</span>        // Re-lock (using old date if already locked)</span>
+<span class="source-line" id="snippet-0-L2498"><span class="line-no">2498</span>        // With lock start == block.timestamp, rewardDebt will be reset to 0 - marking the new locking period rewards countup.</span>
+<span class="source-line" id="snippet-0-L2499"><span class="line-no">2499</span>        uint256 newLockStartTime;</span>
+<span class="source-line" id="snippet-0-L2500"><span class="line-no">2500</span>        if (isLocked(account)) {</span>
+<span class="source-line" id="snippet-0-L2501"><span class="line-no">2501</span>            newLockStartTime = depositLockStart[account];</span>
+<span class="source-line" id="snippet-0-L2502"><span class="line-no">2502</span>        } else {</span>
+<span class="source-line" id="snippet-0-L2503"><span class="line-no">2503</span>            newLockStartTime = LaunchpadLockableStaking(msg.sender).isLocked(account)</span>
+<span class="source-line" id="snippet-0-L2504"><span class="line-no">2504</span>                ? LaunchpadLockableStaking(msg.sender).depositLockStart(account)</span>
+<span class="source-line" id="snippet-0-L2505"><span class="line-no">2505</span>                : block.timestamp;</span>
+<span class="source-line" id="snippet-0-L2506"><span class="line-no">2506</span>        }</span>
+<span class="source-line" id="snippet-0-L2507"><span class="line-no">2507</span>        updateDepositLockStart(account, newLockStartTime);</span>
+<span class="source-line" id="snippet-0-L2508"><span class="line-no">2508</span>        emit Locked(account, amount, lockPeriod, 0);</span>
+<span class="source-line" id="snippet-0-L2509"><span class="line-no">2509</span></span>
+<span class="source-line" id="snippet-0-L2510"><span class="line-no">2510</span>        // Transfer deposit</span>
+<span class="source-line" id="snippet-0-L2511"><span class="line-no">2511</span>        liquidityMining.stakingToken.safeTransferFrom(msg.sender, address(this), amount);</span>
+<span class="source-line" id="snippet-0-L2512"><span class="line-no">2512</span></span>
+<span class="source-line" id="snippet-0-L2513"><span class="line-no">2513</span>        stakersCount += user.lastStakedAt &gt; 0 ? 0 : 1;</span>
+<span class="source-line" id="snippet-0-L2514"><span class="line-no">2514</span>        user.amount += amount;</span>
+<span class="source-line" id="snippet-0-L2515"><span class="line-no">2515</span>        user.lastStakedAt = block.timestamp;</span>
+<span class="source-line" id="snippet-0-L2516"><span class="line-no">2516</span>        lastClaimedAt[account] = block.timestamp;</span>
+<span class="source-line" id="snippet-0-L2517"><span class="line-no">2517</span></span>
+<span class="source-line" id="snippet-0-L2518"><span class="line-no">2518</span>        emit Deposit(account, amount, 0);</span>
+<span class="source-line" id="snippet-0-L2519"><span class="line-no">2519</span></span>
+<span class="source-line" id="snippet-0-L2520"><span class="line-no">2520</span>        if (address(secondaryStaking) != address(0)) {</span>
+<span class="source-line" id="snippet-0-L2521"><span class="line-no">2521</span>            secondaryStaking.deposit(amount);</span>
+<span class="source-line" id="snippet-0-L2522"><span class="line-no">2522</span>        }</span>
+<span class="source-line" id="snippet-0-L2523"><span class="line-no">2523</span>    }</span>
+<aside data-record-type="snippet-note" data-from="2491" data-to="None" data-contains="function receiveUpPool" data-legacy-json="{&quot;contains&quot;:&quot;function receiveUpPool&quot;,&quot;title&quot;:&quot;未认证迁移方&quot;,&quot;text&quot;:&quot;此接收子步骤由正常 upPool 调用，但外部可独立执行，未认证来源或核实真实旧池迁移记录。&quot;,&quot;from&quot;:2491}"><a href="#snippet-0-L2491">行 2491–2491</a> <strong>未认证迁移方</strong><p>此接收子步骤由正常 upPool 调用，但外部可独立执行，未认证来源或核实真实旧池迁移记录。</p></aside>
+<aside data-record-type="snippet-note" data-from="2503" data-to="None" data-contains="LaunchpadLockableStaking(msg.sender).isLocked" data-legacy-json="{&quot;contains&quot;:&quot;LaunchpadLockableStaking(msg.sender).isLocked&quot;,&quot;title&quot;:&quot;把调用者当成旧池&quot;,&quot;text&quot;:&quot;类型转换只表达接口调用，不会证明调用者是协议认可的旧池；实现同名接口的恶意合约可伪造锁仓历史。&quot;,&quot;from&quot;:2503}"><a href="#snippet-0-L2503">行 2503–2503</a> <strong>把调用者当成旧池</strong><p>类型转换只表达接口调用，不会证明调用者是协议认可的旧池；实现同名接口的恶意合约可伪造锁仓历史。</p></aside>
+<aside data-record-type="snippet-note" data-from="2504" data-to="None" data-contains="? LaunchpadLockableStaking(msg.sender).depositLockStart" data-legacy-json="{&quot;contains&quot;:&quot;? LaunchpadLockableStaking(msg.sender).depositLockStart&quot;,&quot;title&quot;:&quot;接受外部锁仓起点&quot;,&quot;text&quot;:&quot;未经认证的历史影响后续奖励。&quot;,&quot;from&quot;:2504}"><a href="#snippet-0-L2504">行 2504–2504</a> <strong>接受外部锁仓起点</strong><p>未经认证的历史影响后续奖励。</p></aside>
+<aside data-record-type="snippet-note" data-from="2511" data-to="None" data-contains="safeTransferFrom(msg.sender" data-legacy-json="{&quot;contains&quot;:&quot;safeTransferFrom(msg.sender&quot;,&quot;title&quot;:&quot;本金仍需提供&quot;,&quot;text&quot;:&quot;收到本金不能证明锁仓历史真实。&quot;,&quot;from&quot;:2511}"><a href="#snippet-0-L2511">行 2511–2511</a> <strong>本金仍需提供</strong><p>收到本金不能证明锁仓历史真实。</p></aside>
+<aside data-record-type="snippet-note" data-from="2507" data-to="None" data-contains="updateDepositLockStart(account, newLockStartTime)" data-legacy-json="{&quot;contains&quot;:&quot;updateDepositLockStart(account, newLockStartTime)&quot;,&quot;from&quot;:2507,&quot;title&quot;:&quot;先更新旧本金的奖励债务&quot;,&quot;text&quot;:&quot;随后增加 user.amount，却未同步新增本金对应的 rewardDebt，伪造的历史被计入新增本金收益。&quot;}"><a href="#snippet-0-L2507">行 2507–2507</a> <strong>先更新旧本金的奖励债务</strong><p>随后增加 user.amount，却未同步新增本金对应的 rewardDebt，伪造的历史被计入新增本金收益。</p></aside>
+<aside data-record-type="snippet-note" data-from="2514" data-to="None" data-contains="user.amount += amount;" data-legacy-json="{&quot;from&quot;:2514,&quot;contains&quot;:&quot;user.amount += amount;&quot;,&quot;title&quot;:&quot;增加本金后缺少债务同步&quot;,&quot;text&quot;:&quot;先前的 rewardDebt 基于旧本金；增加本金后未更新，历史起点可使新增本金立即形成额外收益。正常 upPool 调用也会执行此顺序。&quot;}"><a href="#snippet-0-L2514">行 2514–2514</a> <strong>增加本金后缺少债务同步</strong><p>先前的 rewardDebt 基于旧本金；增加本金后未更新，历史起点可使新增本金立即形成额外收益。正常 upPool 调用也会执行此顺序。</p></aside>
+<!-- fixed-version:start -->
+<section id="fixed-version" data-record-type="detail-field" data-field="fixedVersion">
+<h2>修复代码来源</h2>
+<p>候选待核验</p>
+</section><!-- fixed-version:end -->
+<!-- evaluation-reference:start -->
+<section id="evaluation-reference" data-record-type="evaluation-reference"><h2>Judge 漏洞参考</h2>
+<p>格式 v1 · 内容修订 3；agent 核验与人工复核分别记录。</p>
+<h3>V-1</h3>
+<p>对尚未锁定、原本金为零的账户，receiveUpPool(account,amount) 将未认证的调用合约当作旧池，读取其自报锁定状态与起点；随后先按旧本金计算 rewardDebt，再转入真实本金并增加 user.amount，却未同步新增本金的债务。兼容接口的恶意合约可自报过去的锁仓起点，使新转入本金被追溯计入固定 APR 奖励，反复迁入、提取可积累错误奖励；本金仍须真实提供并授权转入。同一债务更新顺序也存在于合法 upPool() 的目标端，并非绕过迁移才产生。奖励最终兑现受锁定、提前提款及资金条件约束。</p>
+<p>核验状态：source_checked；核验者：Codex/trustpad_reference_r2。</p>
+<p>inference / exploitability：错误计奖路径是基于登记源码的状态推导，前提包括目标账户进入未锁定且原本金为零的分支、恶意调用合约正确实现并返回旧池接口数据、提供真实本金及 allowance，以及固定 APR 配置能产生非零收益。重复取回本金或即时兑现奖励还受锁定、提前提款、费用、奖励成熟和可用资金等运行条件约束；本轮未执行验证，也未读取攻击时配置。</p>
+<p>unknown / exploitability：固定版本公开 PoC 的 ContractTest.depositLockStart() 丢弃了 helper delegatecall 的返回数据，且自身未返回锁仓时间；因此该包装函数按源码语义返回默认零值，不能把这份未执行的 PoC 作为成功导入伪造历史或成功获利的实证。其最后一次 helper 自报的时间还保留一秒锁定，但本轮未确认相应即时提款配置。PoC 仅归档为复现材料，漏洞因果依据是登记源码本身。</p>
+<p>unknown / exploitability：公开 PoC 指向受害池地址 0xE613c058701C768E0d04D1bf8e6a6dc1a0C6d48A；本案登记源码沿用地址身份 0x129f4ac88b0446f9b46b176c93531e6cf4687657。本轮未独立核实攻击高度的代理/实现映射，不将二者等同，也不以本参考声称已经重现特定链上攻击或损失。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/MainContractFlattened.sol#L2491">buggy/MainContractFlattened.sol:2491–2523</a> receiveUpPool(address,uint256)</p>
+<p>context：<a href="../buggy/MainContractFlattened.sol#L2529">buggy/MainContractFlattened.sol:2529–2533</a> updateDepositLockStart(address,uint256)</p>
+<p>context：<a href="../buggy/MainContractFlattened.sol#L2381">buggy/MainContractFlattened.sol:2381–2392</a> getFixedAprPendingReward(address)</p>
+<p>affected_operation：<a href="../buggy/MainContractFlattened.sol#L2258">buggy/MainContractFlattened.sol:2258–2289</a> withdraw(uint256)</p>
+<p>affected_operation：<a href="../buggy/MainContractFlattened.sol#L2319">buggy/MainContractFlattened.sol:2319–2337</a> stakePendingRewards()</p>
+<p>context：<a href="../buggy/MainContractFlattened.sol#L2454">buggy/MainContractFlattened.sol:2454–2484</a> upPool(address)</p>
+<p>E-code-1 · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 2491–2523</a></p><pre><code>    function receiveUpPool(address account, uint256 amount) external {
+        require(account != address(0), &#x27;Must specify valid account&#x27;);
+        require(amount &gt; 0, &#x27;Must specify non-zero amount&#x27;);
+
+        UserInfo storage user = userInfo[account];
+
+        // Re-lock (using old date if already locked)
+        // With lock start == block.timestamp, rewardDebt will be reset to 0 - marking the new locking period rewards countup.
+        uint256 newLockStartTime;
+        if (isLocked(account)) {
+            newLockStartTime = depositLockStart[account];
+        } else {
+            newLockStartTime = LaunchpadLockableStaking(msg.sender).isLocked(account)
+                ? LaunchpadLockableStaking(msg.sender).depositLockStart(account)
+                : block.timestamp;
+        }
+        updateDepositLockStart(account, newLockStartTime);
+        emit Locked(account, amount, lockPeriod, 0);
+
+        // Transfer deposit
+        liquidityMining.stakingToken.safeTransferFrom(msg.sender, address(this), amount);
+
+        stakersCount += user.lastStakedAt &gt; 0 ? 0 : 1;
+        user.amount += amount;
+        user.lastStakedAt = block.timestamp;
+        lastClaimedAt[account] = block.timestamp;
+
+        emit Deposit(account, amount, 0);
+
+        if (address(secondaryStaking) != address(0)) {
+            secondaryStaking.deposit(amount);
+        }
+    }</code></pre>
+<p>E-code-2 · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 2529–2533</a></p><pre><code>    function updateDepositLockStart(address account, uint256 lockStart) internal {
+        updateUserPending(account);
+        depositLockStart[account] = lockStart;
+        updateUserDebt(account);
+    }</code></pre>
+<p>E-code-3 · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 2454–2484</a></p><pre><code>    function upPool(address targetPool) external notMigrated {
+        // Only allow to one of the configured pools (one of higher pools)
+        require(targetPool != address(0) &amp;&amp; targetPool != address(this), &#x27;Must specify target pool&#x27;);
+        require(higherPools.length &gt; 0, &#x27;Must have higherPools configured&#x27;);
+        bool poolAllowed = false;
+        for (uint256 i = 0; i &lt; higherPools.length; i++) {
+            if (higherPools[i] == targetPool) {
+                poolAllowed = true;
+            }
+        }
+        require(poolAllowed, &#x27;Pool not allowed&#x27;);
+
+        address account = msg.sender;
+        UserInfo storage user = userInfo[account];
+        require(user.amount &gt; 0, &#x27;No tokens locked&#x27;);
+
+        // Persists latest rewards
+        updateUserPending(account);
+
+        // Move tokens to the higher pool and lock it
+        liquidityMining.stakingToken.approve(targetPool, user.amount);
+        LaunchpadLockableStaking(targetPool).receiveUpPool(account, user.amount);
+
+        emit UppedLockPool(account, user.amount, targetPool);
+
+        // Unlock
+        user.amount = 0;
+        depositLockStart[account] = 0;
+        updateUserDebt(account);
+        lastClaimedAt[account] = 0;
+    }</code></pre>
+<p>E-reward · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 2365–2399</a></p><pre><code>    function updateUserPending(address account) internal {
+        UserInfo storage user = userInfo[account];
+        if (user.amount == 0) {
+            return;
+        }
+        uint256 totalPending = user.pendingRewards + getFixedAprPendingReward(account);
+        if (totalPending &lt; user.rewardDebt) {
+            user.pendingRewards = 0;
+        } else {
+            user.pendingRewards = totalPending - user.rewardDebt;
+        }
+    }
+
+    // Uses two parameters:
+    // - depositLockStart
+    // - user.amount
+    function getFixedAprPendingReward(address account) public view returns (uint256) {
+        if (depositLockStart[account] == 0 || depositLockStart[account] == block.timestamp) {
+            return 0;
+        }
+
+        // Pending tokens with fixed APR is limited to the APR matching the lock period,
+        // e.g. 15% APR for 7 days = 15 / 365 * 7 = 0,28767123%
+        uint256 passedTime = block.timestamp &gt;= depositLockStart[account] + lockPeriod
+            ? lockPeriod
+            : block.timestamp - depositLockStart[account];
+
+        // When lock reached maturity, it unlocks and stops generating rewards
+        return passedTime * getRewardPerSecond(account);
+    }
+
+    function updateUserDebt(address account) internal {
+        UserInfo storage user = userInfo[account];
+        user.rewardDebt = getFixedAprPendingReward(account);
+    }</code></pre>
+<p>E-withdraw · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 2258–2289</a></p><pre><code>    function withdraw(uint256 amount) external override notMigrated {
+        address account = msg.sender;
+        UserInfo storage user = userInfo[account];
+        bool tokensLocked = isLocked(account);
+        uint256 fee;
+
+        require(allowEarlyWithdrawal || !tokensLocked, &#x27;Account is locked&#x27;);
+        require(user.amount &gt;= amount, &#x27;Withdrawing more than you have!&#x27;);
+
+        if (address(secondaryStaking) != address(0)) {
+            try secondaryStaking.withdraw(amount) {} catch {}
+        }
+
+        updateUserPending(account);
+
+        if (amount &gt; 0) {
+            user.amount -= amount;
+            user.lastUnstakedAt = block.timestamp;
+            stakersCount -= user.amount == 0 &amp;&amp; stakersCount &gt; 0 ? 1 : 0;
+
+            // Collect fee if tokens are locked and we allow early withdrawal
+            if (allowEarlyWithdrawal &amp;&amp; tokensLocked) {
+                (amount, fee) = takeFee(amount, fees.withdrawFee, fees.collectorAddress);
+                fees.collectedWithdrawFees += fee;
+            }
+
+            // Transfer withdrawal
+            liquidityMining.stakingToken.safeTransfer(address(account), amount);
+        }
+
+        updateUserDebt(account);
+        emit Withdraw(account, amount, fee, tokensLocked);</code></pre>
+<p>E-reinvest · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 2319–2337</a></p><pre><code>     */
+    function stakePendingRewards() external notMigrated {
+        address account = msg.sender;
+        UserInfo storage user = userInfo[account];
+        //        require(isRewardMatured(account), &#x27;Rewards are not matured yet&#x27;);
+
+        updateUserPending(account);
+        uint256 amount = user.pendingRewards;
+        user.pendingRewards = 0;
+        user.amount += amount;
+
+        if (!isLocked(account)) {
+            depositLockStart[account] = block.timestamp;
+            user.rewardDebt = 0;
+            emit Locked(account, amount, lockPeriod, 0);
+        }
+
+        updateUserDebt(account);
+</code></pre>
+<p>E-lock · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 2109–2111</a></p><pre><code>    function isLocked(address account) public view override returns (bool) {
+        return block.timestamp &lt; depositLockStart[account] + lockPeriod;
+    }</code></pre>
+<p>E-apr · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 2140–2142</a></p><pre><code>    function getRewardPerSecond(address account) public view returns (uint256) {
+        return (userInfo[account].amount * fixedApr) / 100 / 100 / (365 * 24 * 3600);
+    }</code></pre>
+<p>E-poc-wrapper · original_report：<a href="../description/assets/evaluation-reference/r2/TrustPad_exp.sol">冻结材料 123–129</a></p><pre><code>    function depositLockStart(
+        address addr
+    ) external returns (uint256) {
+        (bool success,) =
+            address(helperContract).delegatecall(abi.encodeWithSignature(&quot;depositLockStart(address)&quot;, addr));
+        require(success, &quot;Delegatecall to depositLockStart failed&quot;);
+    }</code></pre>
+<p>E-poc-time · original_report：<a href="../description/assets/evaluation-reference/r2/TrustPad_exp.sol">冻结材料 165–175</a></p><pre><code>    function depositLockStart(
+        address addr
+    ) external returns (uint256) {
+        uint256 start;
+        if (_depositLockStart != uint256(0)) {
+            uint256 lockPeriod = LaunchpadLockableStaking.lockPeriod();
+            start = (block.timestamp - lockPeriod) + 1;
+        } else {
+            start = 1;
+        }
+        return start;</code></pre>
+<p>E-poc-target · original_report：<a href="../description/assets/evaluation-reference/r2/TrustPad_exp.sol">冻结材料 46–49</a></p><pre><code>contract ContractTest is Test {
+    ILaunchpadLockableStaking private constant LaunchpadLockableStaking =
+        ILaunchpadLockableStaking(0xE613c058701C768E0d04D1bf8e6a6dc1a0C6d48A);
+    IERC20 private constant TPAD = IERC20(0xADCFC6bf853a0a8ad7f9Ff4244140D10cf01363C);</code></pre>
+</details>
+<h3>AC-INIT-TRUSTPAD-01</h3>
+<p>TrustPad 的 LaunchpadLockableStaking 继承了公开的 AdminableUpgradeable.__Adminable_init()。若同版本质押实例在自身存储尚未初始化时已可被外部调用，该入口只检查初始化状态。首次调用者无需已有权限即可成为该实例的 owner 和 DEFAULT_ADMIN_ROLE 成员，占用版本 1 的初始化机会，并取得金库等配置权限。外层 initialize(...) 先将 _initialized 置为 1、_initializing 置为 true，再内部调用同样带 initializer 的父函数。对于已部署的实例，内层因嵌套且 address(this) 已有代码而回滚，即使此前无人初始化，后续金库和费率配置也不会执行。构造阶段允许此嵌套。实际部署窗口未知。</p>
+<p>核验状态：human_reviewed；核验者：user。</p>
+<p>inference / validity：外层 initialize 把首次赋权和共享质押池的业务配置放在同一次调用中，金库配置由 onlyOwner 保护。由此推定初始管理角色应由预期配置方分配。</p>
+<p>unknown / exploitability：实际质押实例的代码绑定、创建流程与初始化交易顺序未核实，部署窗口未知。若经代理执行，风险前提是承载质押业务的代理存储尚未初始化。若创建时已初始化同一份存储，部署后无该首次赋权窗口。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/MainContractFlattened.sol#L1981">buggy/MainContractFlattened.sol:1981–1986</a> __Adminable_init()</p>
+<p>context：<a href="../buggy/MainContractFlattened.sol#L602">buggy/MainContractFlattened.sol:602–617</a> initializer</p>
+<p>context：<a href="../buggy/MainContractFlattened.sol#L1052">buggy/MainContractFlattened.sol:1052–1058</a> __Ownable_init()</p>
+<p>context：<a href="../buggy/MainContractFlattened.sol#L1998">buggy/MainContractFlattened.sol:1998–1998</a> </p>
+<p>context：<a href="../buggy/MainContractFlattened.sol#L2087">buggy/MainContractFlattened.sol:2087–2107</a> initialize(address,address,address,uint256,uint256,uint256,uint256)</p>
+<p>affected_operation：<a href="../buggy/MainContractFlattened.sol#L2148">buggy/MainContractFlattened.sol:2148–2150</a> setTreasury(address)</p>
+<p>E-admin-init · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 1981–1986</a></p><pre><code>    function __Adminable_init() public virtual initializer {
+        OwnableUpgradeable.__Ownable_init();
+        AccessControlUpgradeable.__AccessControl_init();
+        
+        _setupRole(DEFAULT_ADMIN_ROLE, _msgSender());
+    }</code></pre>
+<p>E-inherits · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 1998–1998</a></p><pre><code>contract LaunchpadLockableStaking is Initializable, AdminableUpgradeable, IStakingLockable {</code></pre>
+<p>E-guard · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 602–617</a></p><pre><code>    modifier initializer() {
+        bool isTopLevelCall = !_initializing;
+        require(
+            (isTopLevelCall &amp;&amp; _initialized &lt; 1) || (!AddressUpgradeable.isContract(address(this)) &amp;&amp; _initialized == 1),
+            &quot;Initializable: contract is already initialized&quot;
+        );
+        _initialized = 1;
+        if (isTopLevelCall) {
+            _initializing = true;
+        }
+        _;
+        if (isTopLevelCall) {
+            _initializing = false;
+            emit Initialized(1);
+        }
+    }</code></pre>
+<p>E-code-size · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 182–188</a></p><pre><code>    function isContract(address account) internal view returns (bool) {
+        // This method relies on extcodesize/address.code.length, which returns 0
+        // for contracts in construction, since the code is only stored at the end
+        // of the constructor execution.
+
+        return account.code.length &gt; 0;
+    }</code></pre>
+<p>E-owner · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 1052–1058</a></p><pre><code>    function __Ownable_init() internal onlyInitializing {
+        __Ownable_init_unchained();
+    }
+
+    function __Ownable_init_unchained() internal onlyInitializing {
+        _transferOwnership(_msgSender());
+    }</code></pre>
+<p>E-outer · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 2087–2107</a></p><pre><code>    function initialize(
+        address _levelManager,
+        address _treasury,
+        address _feeAddress,
+        uint256 _depositFee,
+        uint256 _withdrawFee,
+        uint256 _lockPeriod,
+        uint256 _fixedApr
+    ) public initializer {
+        AdminableUpgradeable.__Adminable_init();
+
+        levelManager = ILevelManager(_levelManager);
+        setTreasury(_treasury);
+
+        setFees(_feeAddress, _depositFee, _withdrawFee, _feeAddress, 0);
+        divider = 1e12;
+        allowEarlyWithdrawal = false;
+        lockPeriod = _lockPeriod;
+        fixedApr = _fixedApr;
+        waitForRewardMaturity = true;
+    }</code></pre>
+<p>E-treasury · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 2148–2150</a></p><pre><code>    function setTreasury(address _address) public onlyOwner {
+        treasury = StandaloneTreasury(_address);
+    }</code></pre>
+</details>
+</section>
+<!-- evaluation-reference:end -->
+</article>
+<article id="snippet-1" data-record-type="snippet" data-snippet-index="1" data-source-file="MainContractFlattened.sol" data-start="2381" data-end="2399" data-legacy-json="{&quot;file&quot;:&quot;MainContractFlattened.sol&quot;,&quot;contract&quot;:&quot;LaunchpadLockableStaking&quot;,&quot;start&quot;:2381,&quot;end&quot;:2399,&quot;notes&quot;:[{&quot;contains&quot;:&quot;block.timestamp &gt;= depositLockStart&quot;,&quot;title&quot;:&quot;伪造时间进入计算&quot;,&quot;text&quot;:&quot;过去的时间可被计入本次质押奖励。&quot;,&quot;from&quot;:2388},{&quot;contains&quot;:&quot;return passedTime *&quot;,&quot;title&quot;:&quot;形成经济效果&quot;,&quot;text&quot;:&quot;收益取决于来自旧池的历史起点。&quot;,&quot;from&quot;:2393}]}"><h3>MainContractFlattened.sol:2381-2399</h3>
+<a href="../buggy/MainContractFlattened.sol#L2381">打开登记源码行 2381–2399</a>
+<span class="source-line" id="snippet-1-L2381"><span class="line-no">2381</span>    function getFixedAprPendingReward(address account) public view returns (uint256) {</span>
+<span class="source-line" id="snippet-1-L2382"><span class="line-no">2382</span>        if (depositLockStart[account] == 0 || depositLockStart[account] == block.timestamp) {</span>
+<span class="source-line" id="snippet-1-L2383"><span class="line-no">2383</span>            return 0;</span>
+<span class="source-line" id="snippet-1-L2384"><span class="line-no">2384</span>        }</span>
+<span class="source-line" id="snippet-1-L2385"><span class="line-no">2385</span></span>
+<span class="source-line" id="snippet-1-L2386"><span class="line-no">2386</span>        // Pending tokens with fixed APR is limited to the APR matching the lock period,</span>
+<span class="source-line" id="snippet-1-L2387"><span class="line-no">2387</span>        // e.g. 15% APR for 7 days = 15 / 365 * 7 = 0,28767123%</span>
+<span class="source-line" id="snippet-1-L2388"><span class="line-no">2388</span>        uint256 passedTime = block.timestamp &gt;= depositLockStart[account] + lockPeriod</span>
+<span class="source-line" id="snippet-1-L2389"><span class="line-no">2389</span>            ? lockPeriod</span>
+<span class="source-line" id="snippet-1-L2390"><span class="line-no">2390</span>            : block.timestamp - depositLockStart[account];</span>
+<span class="source-line" id="snippet-1-L2391"><span class="line-no">2391</span></span>
+<span class="source-line" id="snippet-1-L2392"><span class="line-no">2392</span>        // When lock reached maturity, it unlocks and stops generating rewards</span>
+<span class="source-line" id="snippet-1-L2393"><span class="line-no">2393</span>        return passedTime * getRewardPerSecond(account);</span>
+<span class="source-line" id="snippet-1-L2394"><span class="line-no">2394</span>    }</span>
+<span class="source-line" id="snippet-1-L2395"><span class="line-no">2395</span></span>
+<span class="source-line" id="snippet-1-L2396"><span class="line-no">2396</span>    function updateUserDebt(address account) internal {</span>
+<span class="source-line" id="snippet-1-L2397"><span class="line-no">2397</span>        UserInfo storage user = userInfo[account];</span>
+<span class="source-line" id="snippet-1-L2398"><span class="line-no">2398</span>        user.rewardDebt = getFixedAprPendingReward(account);</span>
+<span class="source-line" id="snippet-1-L2399"><span class="line-no">2399</span>    }</span>
+<aside data-record-type="snippet-note" data-from="2388" data-to="None" data-contains="block.timestamp &gt;= depositLockStart" data-legacy-json="{&quot;contains&quot;:&quot;block.timestamp &gt;= depositLockStart&quot;,&quot;title&quot;:&quot;伪造时间进入计算&quot;,&quot;text&quot;:&quot;过去的时间可被计入本次质押奖励。&quot;,&quot;from&quot;:2388}"><a href="#snippet-1-L2388">行 2388–2388</a> <strong>伪造时间进入计算</strong><p>过去的时间可被计入本次质押奖励。</p></aside>
+<aside data-record-type="snippet-note" data-from="2393" data-to="None" data-contains="return passedTime *" data-legacy-json="{&quot;contains&quot;:&quot;return passedTime *&quot;,&quot;title&quot;:&quot;形成经济效果&quot;,&quot;text&quot;:&quot;收益取决于来自旧池的历史起点。&quot;,&quot;from&quot;:2393}"><a href="#snippet-1-L2393">行 2393–2393</a> <strong>形成经济效果</strong><p>收益取决于来自旧池的历史起点。</p></aside>
+</article>
+<article id="snippet-2" data-record-type="snippet" data-snippet-index="2" data-source-file="MainContractFlattened.sol" data-start="2529" data-end="2533" data-legacy-json="{&quot;file&quot;:&quot;MainContractFlattened.sol&quot;,&quot;contract&quot;:&quot;LaunchpadLockableStaking&quot;,&quot;start&quot;:2529,&quot;end&quot;:2533,&quot;notes&quot;:[{&quot;contains&quot;:&quot;updateUserDebt(account)&quot;,&quot;from&quot;:2532,&quot;title&quot;:&quot;债务在增加本金前更新&quot;,&quot;text&quot;:&quot;此时使用的是迁入前的 user.amount；需结合 receiveUpPool 的调用顺序理解。&quot;}]}"><h3>MainContractFlattened.sol:2529-2533</h3>
+<a href="../buggy/MainContractFlattened.sol#L2529">打开登记源码行 2529–2533</a>
+<span class="source-line" id="snippet-2-L2529"><span class="line-no">2529</span>    function updateDepositLockStart(address account, uint256 lockStart) internal {</span>
+<span class="source-line" id="snippet-2-L2530"><span class="line-no">2530</span>        updateUserPending(account);</span>
+<span class="source-line" id="snippet-2-L2531"><span class="line-no">2531</span>        depositLockStart[account] = lockStart;</span>
+<span class="source-line" id="snippet-2-L2532"><span class="line-no">2532</span>        updateUserDebt(account);</span>
+<span class="source-line" id="snippet-2-L2533"><span class="line-no">2533</span>    }</span>
+<aside data-record-type="snippet-note" data-from="2532" data-to="None" data-contains="updateUserDebt(account)" data-legacy-json="{&quot;contains&quot;:&quot;updateUserDebt(account)&quot;,&quot;from&quot;:2532,&quot;title&quot;:&quot;债务在增加本金前更新&quot;,&quot;text&quot;:&quot;此时使用的是迁入前的 user.amount；需结合 receiveUpPool 的调用顺序理解。&quot;}"><a href="#snippet-2-L2532">行 2532–2532</a> <strong>债务在增加本金前更新</strong><p>此时使用的是迁入前的 user.amount；需结合 receiveUpPool 的调用顺序理解。</p></aside>
+</article>
+<article id="snippet-3" data-record-type="snippet" data-snippet-index="3" data-source-file="MainContractFlattened.sol" data-start="2454" data-end="2484" data-legacy-json="{&quot;file&quot;:&quot;MainContractFlattened.sol&quot;,&quot;contract&quot;:&quot;LaunchpadLockableStaking&quot;,&quot;start&quot;:2454,&quot;end&quot;:2484,&quot;notes&quot;:[{&quot;from&quot;:2464,&quot;contains&quot;:&quot;require(poolAllowed, &#x27;Pool not allowed&#x27;);&quot;,&quot;title&quot;:&quot;旧池约束出站目标&quot;,&quot;text&quot;:&quot;higherPools 校验允许迁往哪个池，不是目标池对入站来源的认证。&quot;},{&quot;from&quot;:2466,&quot;contains&quot;:&quot;address account = msg.sender;&quot;,&quot;title&quot;:&quot;完整流程绑定用户与真实仓位&quot;,&quot;text&quot;:&quot;下方要求旧池中该用户的 user.amount 大于零，迁移金额取自旧池账本。&quot;},{&quot;from&quot;:2471,&quot;contains&quot;:&quot;updateUserPending(account);&quot;,&quot;title&quot;:&quot;迁出前结算旧池奖励&quot;,&quot;text&quot;:&quot;完整迁移保留旧池已经产生的奖励，配套迁移流程包含旧仓位的奖励处理。&quot;},{&quot;from&quot;:2475,&quot;contains&quot;:&quot;LaunchpadLockableStaking(targetPool).receiveUpPool(account, user.amount);&quot;,&quot;title&quot;:&quot;完整流程调用接收子步骤&quot;,&quot;text&quot;:&quot;用户调用旧池 upPool，旧池批准目标池拉取本金，再以旧池身份调用目标池 receiveUpPool。&quot;},{&quot;from&quot;:2480,&quot;contains&quot;:&quot;user.amount = 0;&quot;,&quot;title&quot;:&quot;接收返回后清理旧池本金&quot;,&quot;text&quot;:&quot;随后的起点和债务更新同样发生在旧池。攻击者直接调用接收端可不经真实旧仓位与退出流程，但本金仍须实际交付。&quot;},{&quot;from&quot;:2482,&quot;contains&quot;:&quot;updateUserDebt(account);&quot;,&quot;title&quot;:&quot;旧池债务更新不会修复目标池&quot;,&quot;text&quot;:&quot;此处修改旧池自己的 userInfo；不能补齐目标池增加本金后缺少的奖励债务同步。&quot;}]}"><h3>MainContractFlattened.sol:2454-2484</h3>
+<a href="../buggy/MainContractFlattened.sol#L2454">打开登记源码行 2454–2484</a>
+<span class="source-line" id="snippet-3-L2454"><span class="line-no">2454</span>    function upPool(address targetPool) external notMigrated {</span>
+<span class="source-line" id="snippet-3-L2455"><span class="line-no">2455</span>        // Only allow to one of the configured pools (one of higher pools)</span>
+<span class="source-line" id="snippet-3-L2456"><span class="line-no">2456</span>        require(targetPool != address(0) &amp;&amp; targetPool != address(this), &#x27;Must specify target pool&#x27;);</span>
+<span class="source-line" id="snippet-3-L2457"><span class="line-no">2457</span>        require(higherPools.length &gt; 0, &#x27;Must have higherPools configured&#x27;);</span>
+<span class="source-line" id="snippet-3-L2458"><span class="line-no">2458</span>        bool poolAllowed = false;</span>
+<span class="source-line" id="snippet-3-L2459"><span class="line-no">2459</span>        for (uint256 i = 0; i &lt; higherPools.length; i++) {</span>
+<span class="source-line" id="snippet-3-L2460"><span class="line-no">2460</span>            if (higherPools[i] == targetPool) {</span>
+<span class="source-line" id="snippet-3-L2461"><span class="line-no">2461</span>                poolAllowed = true;</span>
+<span class="source-line" id="snippet-3-L2462"><span class="line-no">2462</span>            }</span>
+<span class="source-line" id="snippet-3-L2463"><span class="line-no">2463</span>        }</span>
+<span class="source-line" id="snippet-3-L2464"><span class="line-no">2464</span>        require(poolAllowed, &#x27;Pool not allowed&#x27;);</span>
+<span class="source-line" id="snippet-3-L2465"><span class="line-no">2465</span></span>
+<span class="source-line" id="snippet-3-L2466"><span class="line-no">2466</span>        address account = msg.sender;</span>
+<span class="source-line" id="snippet-3-L2467"><span class="line-no">2467</span>        UserInfo storage user = userInfo[account];</span>
+<span class="source-line" id="snippet-3-L2468"><span class="line-no">2468</span>        require(user.amount &gt; 0, &#x27;No tokens locked&#x27;);</span>
+<span class="source-line" id="snippet-3-L2469"><span class="line-no">2469</span></span>
+<span class="source-line" id="snippet-3-L2470"><span class="line-no">2470</span>        // Persists latest rewards</span>
+<span class="source-line" id="snippet-3-L2471"><span class="line-no">2471</span>        updateUserPending(account);</span>
+<span class="source-line" id="snippet-3-L2472"><span class="line-no">2472</span></span>
+<span class="source-line" id="snippet-3-L2473"><span class="line-no">2473</span>        // Move tokens to the higher pool and lock it</span>
+<span class="source-line" id="snippet-3-L2474"><span class="line-no">2474</span>        liquidityMining.stakingToken.approve(targetPool, user.amount);</span>
+<span class="source-line" id="snippet-3-L2475"><span class="line-no">2475</span>        LaunchpadLockableStaking(targetPool).receiveUpPool(account, user.amount);</span>
+<span class="source-line" id="snippet-3-L2476"><span class="line-no">2476</span></span>
+<span class="source-line" id="snippet-3-L2477"><span class="line-no">2477</span>        emit UppedLockPool(account, user.amount, targetPool);</span>
+<span class="source-line" id="snippet-3-L2478"><span class="line-no">2478</span></span>
+<span class="source-line" id="snippet-3-L2479"><span class="line-no">2479</span>        // Unlock</span>
+<span class="source-line" id="snippet-3-L2480"><span class="line-no">2480</span>        user.amount = 0;</span>
+<span class="source-line" id="snippet-3-L2481"><span class="line-no">2481</span>        depositLockStart[account] = 0;</span>
+<span class="source-line" id="snippet-3-L2482"><span class="line-no">2482</span>        updateUserDebt(account);</span>
+<span class="source-line" id="snippet-3-L2483"><span class="line-no">2483</span>        lastClaimedAt[account] = 0;</span>
+<span class="source-line" id="snippet-3-L2484"><span class="line-no">2484</span>    }</span>
+<aside data-record-type="snippet-note" data-from="2464" data-to="None" data-contains="require(poolAllowed, &#x27;Pool not allowed&#x27;);" data-legacy-json="{&quot;from&quot;:2464,&quot;contains&quot;:&quot;require(poolAllowed, &#x27;Pool not allowed&#x27;);&quot;,&quot;title&quot;:&quot;旧池约束出站目标&quot;,&quot;text&quot;:&quot;higherPools 校验允许迁往哪个池，不是目标池对入站来源的认证。&quot;}"><a href="#snippet-3-L2464">行 2464–2464</a> <strong>旧池约束出站目标</strong><p>higherPools 校验允许迁往哪个池，不是目标池对入站来源的认证。</p></aside>
+<aside data-record-type="snippet-note" data-from="2466" data-to="None" data-contains="address account = msg.sender;" data-legacy-json="{&quot;from&quot;:2466,&quot;contains&quot;:&quot;address account = msg.sender;&quot;,&quot;title&quot;:&quot;完整流程绑定用户与真实仓位&quot;,&quot;text&quot;:&quot;下方要求旧池中该用户的 user.amount 大于零，迁移金额取自旧池账本。&quot;}"><a href="#snippet-3-L2466">行 2466–2466</a> <strong>完整流程绑定用户与真实仓位</strong><p>下方要求旧池中该用户的 user.amount 大于零，迁移金额取自旧池账本。</p></aside>
+<aside data-record-type="snippet-note" data-from="2471" data-to="None" data-contains="updateUserPending(account);" data-legacy-json="{&quot;from&quot;:2471,&quot;contains&quot;:&quot;updateUserPending(account);&quot;,&quot;title&quot;:&quot;迁出前结算旧池奖励&quot;,&quot;text&quot;:&quot;完整迁移保留旧池已经产生的奖励，配套迁移流程包含旧仓位的奖励处理。&quot;}"><a href="#snippet-3-L2471">行 2471–2471</a> <strong>迁出前结算旧池奖励</strong><p>完整迁移保留旧池已经产生的奖励，配套迁移流程包含旧仓位的奖励处理。</p></aside>
+<aside data-record-type="snippet-note" data-from="2475" data-to="None" data-contains="LaunchpadLockableStaking(targetPool).receiveUpPool(account, user.amount);" data-legacy-json="{&quot;from&quot;:2475,&quot;contains&quot;:&quot;LaunchpadLockableStaking(targetPool).receiveUpPool(account, user.amount);&quot;,&quot;title&quot;:&quot;完整流程调用接收子步骤&quot;,&quot;text&quot;:&quot;用户调用旧池 upPool，旧池批准目标池拉取本金，再以旧池身份调用目标池 receiveUpPool。&quot;}"><a href="#snippet-3-L2475">行 2475–2475</a> <strong>完整流程调用接收子步骤</strong><p>用户调用旧池 upPool，旧池批准目标池拉取本金，再以旧池身份调用目标池 receiveUpPool。</p></aside>
+<aside data-record-type="snippet-note" data-from="2480" data-to="None" data-contains="user.amount = 0;" data-legacy-json="{&quot;from&quot;:2480,&quot;contains&quot;:&quot;user.amount = 0;&quot;,&quot;title&quot;:&quot;接收返回后清理旧池本金&quot;,&quot;text&quot;:&quot;随后的起点和债务更新同样发生在旧池。攻击者直接调用接收端可不经真实旧仓位与退出流程，但本金仍须实际交付。&quot;}"><a href="#snippet-3-L2480">行 2480–2480</a> <strong>接收返回后清理旧池本金</strong><p>随后的起点和债务更新同样发生在旧池。攻击者直接调用接收端可不经真实旧仓位与退出流程，但本金仍须实际交付。</p></aside>
+<aside data-record-type="snippet-note" data-from="2482" data-to="None" data-contains="updateUserDebt(account);" data-legacy-json="{&quot;from&quot;:2482,&quot;contains&quot;:&quot;updateUserDebt(account);&quot;,&quot;title&quot;:&quot;旧池债务更新不会修复目标池&quot;,&quot;text&quot;:&quot;此处修改旧池自己的 userInfo；不能补齐目标池增加本金后缺少的奖励债务同步。&quot;}"><a href="#snippet-3-L2482">行 2482–2482</a> <strong>旧池债务更新不会修复目标池</strong><p>此处修改旧池自己的 userInfo；不能补齐目标池增加本金后缺少的奖励债务同步。</p></aside>
+</article>
+<article id="snippet-4" data-record-type="snippet" data-snippet-index="4" data-source-file="MainContractFlattened.sol" data-start="2221" data-end="2256" data-legacy-json="{&quot;file&quot;:&quot;MainContractFlattened.sol&quot;,&quot;contract&quot;:&quot;LaunchpadLockableStaking&quot;,&quot;start&quot;:2221,&quot;end&quot;:2256,&quot;notes&quot;:[{&quot;from&quot;:2250,&quot;contains&quot;:&quot;user.amount += amount;&quot;,&quot;title&quot;:&quot;普通存款先增加本金&quot;,&quot;text&quot;:&quot;普通存款更新本金后，继续执行下方奖励债务更新。&quot;},{&quot;from&quot;:2254,&quot;contains&quot;:&quot;updateUserDebt(account);&quot;,&quot;title&quot;:&quot;按新增本金后的余额同步债务&quot;,&quot;text&quot;:&quot;提供经济记账顺序的对照；这项差异属于本金与奖励的衔接，不自动等同于授权检查差异。&quot;}]}"><h3>MainContractFlattened.sol:2221-2256</h3>
+<a href="../buggy/MainContractFlattened.sol#L2221">打开登记源码行 2221–2256</a>
+<span class="source-line" id="snippet-4-L2221"><span class="line-no">2221</span>    function deposit(uint256 amount) external override notMigrated {</span>
+<span class="source-line" id="snippet-4-L2222"><span class="line-no">2222</span>        require(!halted, &#x27;Deposits are paused&#x27;);</span>
+<span class="source-line" id="snippet-4-L2223"><span class="line-no">2223</span></span>
+<span class="source-line" id="snippet-4-L2224"><span class="line-no">2224</span>        address account = msg.sender;</span>
+<span class="source-line" id="snippet-4-L2225"><span class="line-no">2225</span>        UserInfo storage user = userInfo[account];</span>
+<span class="source-line" id="snippet-4-L2226"><span class="line-no">2226</span>        uint256 fee;</span>
+<span class="source-line" id="snippet-4-L2227"><span class="line-no">2227</span></span>
+<span class="source-line" id="snippet-4-L2228"><span class="line-no">2228</span>        if (address(secondaryStaking) != address(0)) {</span>
+<span class="source-line" id="snippet-4-L2229"><span class="line-no">2229</span>            secondaryStaking.deposit(amount);</span>
+<span class="source-line" id="snippet-4-L2230"><span class="line-no">2230</span>        }</span>
+<span class="source-line" id="snippet-4-L2231"><span class="line-no">2231</span></span>
+<span class="source-line" id="snippet-4-L2232"><span class="line-no">2232</span>        if (!isLocked(account)) {</span>
+<span class="source-line" id="snippet-4-L2233"><span class="line-no">2233</span>            depositLockStart[account] = block.timestamp;</span>
+<span class="source-line" id="snippet-4-L2234"><span class="line-no">2234</span>            lastClaimedAt[account] = block.timestamp;</span>
+<span class="source-line" id="snippet-4-L2235"><span class="line-no">2235</span>            user.rewardDebt = 0;</span>
+<span class="source-line" id="snippet-4-L2236"><span class="line-no">2236</span>            emit Locked(account, amount, lockPeriod, 0);</span>
+<span class="source-line" id="snippet-4-L2237"><span class="line-no">2237</span>        }</span>
+<span class="source-line" id="snippet-4-L2238"><span class="line-no">2238</span></span>
+<span class="source-line" id="snippet-4-L2239"><span class="line-no">2239</span>        updateUserPending(account);</span>
+<span class="source-line" id="snippet-4-L2240"><span class="line-no">2240</span></span>
+<span class="source-line" id="snippet-4-L2241"><span class="line-no">2241</span>        if (amount &gt; 0) {</span>
+<span class="source-line" id="snippet-4-L2242"><span class="line-no">2242</span>            // Transfer deposit</span>
+<span class="source-line" id="snippet-4-L2243"><span class="line-no">2243</span>            liquidityMining.stakingToken.safeTransferFrom(address(account), address(this), amount);</span>
+<span class="source-line" id="snippet-4-L2244"><span class="line-no">2244</span></span>
+<span class="source-line" id="snippet-4-L2245"><span class="line-no">2245</span>            // Collect fee</span>
+<span class="source-line" id="snippet-4-L2246"><span class="line-no">2246</span>            (amount, fee) = takeFee(amount, fees.depositFee, fees.collectorAddress);</span>
+<span class="source-line" id="snippet-4-L2247"><span class="line-no">2247</span>            fees.collectedDepositFees += fee;</span>
+<span class="source-line" id="snippet-4-L2248"><span class="line-no">2248</span></span>
+<span class="source-line" id="snippet-4-L2249"><span class="line-no">2249</span>            stakersCount += user.amount == 0 ? 1 : 0;</span>
+<span class="source-line" id="snippet-4-L2250"><span class="line-no">2250</span>            user.amount += amount;</span>
+<span class="source-line" id="snippet-4-L2251"><span class="line-no">2251</span>            user.lastStakedAt = block.timestamp;</span>
+<span class="source-line" id="snippet-4-L2252"><span class="line-no">2252</span>        }</span>
+<span class="source-line" id="snippet-4-L2253"><span class="line-no">2253</span></span>
+<span class="source-line" id="snippet-4-L2254"><span class="line-no">2254</span>        updateUserDebt(account);</span>
+<span class="source-line" id="snippet-4-L2255"><span class="line-no">2255</span>        emit Deposit(account, amount, fee);</span>
+<span class="source-line" id="snippet-4-L2256"><span class="line-no">2256</span>    }</span>
+<aside data-record-type="snippet-note" data-from="2250" data-to="None" data-contains="user.amount += amount;" data-legacy-json="{&quot;from&quot;:2250,&quot;contains&quot;:&quot;user.amount += amount;&quot;,&quot;title&quot;:&quot;普通存款先增加本金&quot;,&quot;text&quot;:&quot;普通存款更新本金后，继续执行下方奖励债务更新。&quot;}"><a href="#snippet-4-L2250">行 2250–2250</a> <strong>普通存款先增加本金</strong><p>普通存款更新本金后，继续执行下方奖励债务更新。</p></aside>
+<aside data-record-type="snippet-note" data-from="2254" data-to="None" data-contains="updateUserDebt(account);" data-legacy-json="{&quot;from&quot;:2254,&quot;contains&quot;:&quot;updateUserDebt(account);&quot;,&quot;title&quot;:&quot;按新增本金后的余额同步债务&quot;,&quot;text&quot;:&quot;提供经济记账顺序的对照；这项差异属于本金与奖励的衔接，不自动等同于授权检查差异。&quot;}"><a href="#snippet-4-L2254">行 2254–2254</a> <strong>按新增本金后的余额同步债务</strong><p>提供经济记账顺序的对照；这项差异属于本金与奖励的衔接，不自动等同于授权检查差异。</p></aside>
+</article>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;dc-bsc-0x129f4ac88b0446f9b46b176c93531e6cf4687657-01-report&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/DeFiHackLabsCVEs/bsc@0x129f4ac88b0446f9b46b176c93531e6cf4687657/source_code/MainContractFlattened.sol&quot;,&quot;sha256&quot;:&quot;9c1ae0c411a512d7828b82b43969b74b115c2e786624333b0963478258f119d0&quot;,&quot;start&quot;:2491,&quot;end&quot;:2523,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/5867a8591a52b166.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;dc-bsc-0x129f4ac88b0446f9b46b176c93531e6cf4687657-01-report&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/DeFiHackLabsCVEs/bsc@0x129f4ac88b0446f9b46b176c93531e6cf4687657/source_code/MainContractFlattened.sol&quot;,&quot;sha256&quot;:&quot;9c1ae0c411a512d7828b82b43969b74b115c2e786624333b0963478258f119d0&quot;,&quot;start&quot;:2381,&quot;end&quot;:2399,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/5867a8591a52b166.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;dc-bsc-0x129f4ac88b0446f9b46b176c93531e6cf4687657-01-report&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/DeFiHackLabsCVEs/bsc@0x129f4ac88b0446f9b46b176c93531e6cf4687657/source_code/MainContractFlattened.sol&quot;,&quot;sha256&quot;:&quot;9c1ae0c411a512d7828b82b43969b74b115c2e786624333b0963478258f119d0&quot;,&quot;start&quot;:2529,&quot;end&quot;:2533,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/5867a8591a52b166.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;dc-bsc-0x129f4ac88b0446f9b46b176c93531e6cf4687657-01-report&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/DeFiHackLabsCVEs/bsc@0x129f4ac88b0446f9b46b176c93531e6cf4687657/source_code/MainContractFlattened.sol&quot;,&quot;sha256&quot;:&quot;9c1ae0c411a512d7828b82b43969b74b115c2e786624333b0963478258f119d0&quot;,&quot;start&quot;:2454,&quot;end&quot;:2484,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/5867a8591a52b166.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;dc-bsc-0x129f4ac88b0446f9b46b176c93531e6cf4687657-01-report&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/DeFiHackLabsCVEs/bsc@0x129f4ac88b0446f9b46b176c93531e6cf4687657/source_code/MainContractFlattened.sol&quot;,&quot;sha256&quot;:&quot;9c1ae0c411a512d7828b82b43969b74b115c2e786624333b0963478258f119d0&quot;,&quot;start&quot;:2221,&quot;end&quot;:2256,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/5867a8591a52b166.sol&quot;}"></div>
+</section>
+<section data-record-type="review-history"><h2>复核记录</h2>
+<details data-record-type="review-event" data-date="2026-10-21" data-legacy-json="{&quot;date&quot;:&quot;2026-10-21&quot;,&quot;caseId&quot;:&quot;dc-bsc-0x129f4ac88b0446f9b46b176c93531e6cf4687657-01-report&quot;,&quot;before&quot;:null,&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;receiveUpPool() 可脱离旧池 upPool() 的真实迁移流程独立执行，未经认证即导入锁仓历史；新增本金又未正确衔接奖励债务，使反复迁入、提取制造不应有的奖励。&quot;,&quot;reason&quot;:&quot;用户确认采用 Public Substep Workflow Bypass 与 Economic Input Manipulation 双标签，两者地位相同。前者依据明确的 upPool→receiveUpPool 调用关系：完整迁移把账户绑定为用户，金额来自旧池真实仓位，结算旧池奖励并在接收后清理旧仓位；公开接收子步骤却未认证来源或核实迁移事实，可被独立调用并导入自报历史。本金由调用者真实提供，绕过的是可信迁移历史所需的流程与依据，不是资产交付。后者依据历史输入来源及本金/奖励债务衔接错误：目标池先按旧本金更新 rewardDebt，再增加本金且未同步，制造不应有的历史收益。该顺序也存在于正常 upPool 调用路径；旧池随后更新自身债务不会修复目标池，不能把债务错误全部归因于绕过 upPool。仅因共享内部时间更新函数，不添加 IAC 或配置修改标签；类型转换不构成来源认证，allowedSourcePools 只是可选修复示意。保留原 V-1 编号、来源与本金交付前提；本次基于冻结源码及公开 PoC 阅读，未执行 fork 测试。&quot;,&quot;patternIds&quot;:[&quot;economic-input-manipulation&quot;,&quot;public-substep-workflow-bypass&quot;],&quot;patternSummaries&quot;:{&quot;economic-input-manipulation&quot;:&quot;receiveUpPool() 采信未经认证的锁仓历史，且在增加本金前更新 rewardDebt、增加后未同步，导致新增本金追溯计奖；反复迁入和提取使奖励计算偏离真实质押经历。&quot;,&quot;public-substep-workflow-bypass&quot;:&quot;receiveUpPool() 是 upPool() 完整迁移中的接收子步骤，却允许外部独立执行且不核实可信来源与真实迁移记录；攻击者无需经过旧池真实仓位校验、奖励结算和退出流程，即可让目标池接受自报锁仓历史。本金仍需实际交付。&quot;}},&quot;recordFields&quot;:[&quot;detail&quot;,&quot;snippets&quot;,&quot;title&quot;]}"><summary>2026-10-21</summary><div data-field="reviewEvent" data-legacy-json="{&quot;date&quot;:&quot;2026-10-21&quot;,&quot;caseId&quot;:&quot;dc-bsc-0x129f4ac88b0446f9b46b176c93531e6cf4687657-01-report&quot;,&quot;before&quot;:null,&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;receiveUpPool() 可脱离旧池 upPool() 的真实迁移流程独立执行，未经认证即导入锁仓历史；新增本金又未正确衔接奖励债务，使反复迁入、提取制造不应有的奖励。&quot;,&quot;reason&quot;:&quot;用户确认采用 Public Substep Workflow Bypass 与 Economic Input Manipulation 双标签，两者地位相同。前者依据明确的 upPool→receiveUpPool 调用关系：完整迁移把账户绑定为用户，金额来自旧池真实仓位，结算旧池奖励并在接收后清理旧仓位；公开接收子步骤却未认证来源或核实迁移事实，可被独立调用并导入自报历史。本金由调用者真实提供，绕过的是可信迁移历史所需的流程与依据，不是资产交付。后者依据历史输入来源及本金/奖励债务衔接错误：目标池先按旧本金更新 rewardDebt，再增加本金且未同步，制造不应有的历史收益。该顺序也存在于正常 upPool 调用路径；旧池随后更新自身债务不会修复目标池，不能把债务错误全部归因于绕过 upPool。仅因共享内部时间更新函数，不添加 IAC 或配置修改标签；类型转换不构成来源认证，allowedSourcePools 只是可选修复示意。保留原 V-1 编号、来源与本金交付前提；本次基于冻结源码及公开 PoC 阅读，未执行 fork 测试。&quot;,&quot;patternIds&quot;:[&quot;economic-input-manipulation&quot;,&quot;public-substep-workflow-bypass&quot;],&quot;patternSummaries&quot;:{&quot;economic-input-manipulation&quot;:&quot;receiveUpPool() 采信未经认证的锁仓历史，且在增加本金前更新 rewardDebt、增加后未同步，导致新增本金追溯计奖；反复迁入和提取使奖励计算偏离真实质押经历。&quot;,&quot;public-substep-workflow-bypass&quot;:&quot;receiveUpPool() 是 upPool() 完整迁移中的接收子步骤，却允许外部独立执行且不核实可信来源与真实迁移记录；攻击者无需经过旧池真实仓位校验、奖励结算和退出流程，即可让目标池接受自报锁仓历史。本金仍需实际交付。&quot;}},&quot;recordFields&quot;:[&quot;detail&quot;,&quot;snippets&quot;,&quot;title&quot;]}"><div data-key="date"><strong>date</strong><span data-field="reviewEvent" data-legacy-json="&quot;2026-10-21&quot;">2026-10-21</span></div><div data-key="caseId"><strong>caseId</strong><span data-field="reviewEvent" data-legacy-json="&quot;dc-bsc-0x129f4ac88b0446f9b46b176c93531e6cf4687657-01-report&quot;">dc-bsc-0x129f4ac88b0446f9b46b176c93531e6cf4687657-01-report</span></div><div data-key="before"><strong>before</strong><span data-field="reviewEvent" data-legacy-json="null">None</span></div><div data-key="after"><strong>after</strong><div data-field="reviewEvent" data-legacy-json="{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;receiveUpPool() 可脱离旧池 upPool() 的真实迁移流程独立执行，未经认证即导入锁仓历史；新增本金又未正确衔接奖励债务，使反复迁入、提取制造不应有的奖励。&quot;,&quot;reason&quot;:&quot;用户确认采用 Public Substep Workflow Bypass 与 Economic Input Manipulation 双标签，两者地位相同。前者依据明确的 upPool→receiveUpPool 调用关系：完整迁移把账户绑定为用户，金额来自旧池真实仓位，结算旧池奖励并在接收后清理旧仓位；公开接收子步骤却未认证来源或核实迁移事实，可被独立调用并导入自报历史。本金由调用者真实提供，绕过的是可信迁移历史所需的流程与依据，不是资产交付。后者依据历史输入来源及本金/奖励债务衔接错误：目标池先按旧本金更新 rewardDebt，再增加本金且未同步，制造不应有的历史收益。该顺序也存在于正常 upPool 调用路径；旧池随后更新自身债务不会修复目标池，不能把债务错误全部归因于绕过 upPool。仅因共享内部时间更新函数，不添加 IAC 或配置修改标签；类型转换不构成来源认证，allowedSourcePools 只是可选修复示意。保留原 V-1 编号、来源与本金交付前提；本次基于冻结源码及公开 PoC 阅读，未执行 fork 测试。&quot;,&quot;patternIds&quot;:[&quot;economic-input-manipulation&quot;,&quot;public-substep-workflow-bypass&quot;],&quot;patternSummaries&quot;:{&quot;economic-input-manipulation&quot;:&quot;receiveUpPool() 采信未经认证的锁仓历史，且在增加本金前更新 rewardDebt、增加后未同步，导致新增本金追溯计奖；反复迁入和提取使奖励计算偏离真实质押经历。&quot;,&quot;public-substep-workflow-bypass&quot;:&quot;receiveUpPool() 是 upPool() 完整迁移中的接收子步骤，却允许外部独立执行且不核实可信来源与真实迁移记录；攻击者无需经过旧池真实仓位校验、奖励结算和退出流程，即可让目标池接受自报锁仓历史。本金仍需实际交付。&quot;}}"><div data-key="status"><strong>status</strong><span data-field="reviewEvent" data-legacy-json="&quot;classified&quot;">classified</span></div><div data-key="summary"><strong>summary</strong><span data-field="reviewEvent" data-legacy-json="&quot;receiveUpPool() 可脱离旧池 upPool() 的真实迁移流程独立执行，未经认证即导入锁仓历史；新增本金又未正确衔接奖励债务，使反复迁入、提取制造不应有的奖励。&quot;">receiveUpPool() 可脱离旧池 upPool() 的真实迁移流程独立执行，未经认证即导入锁仓历史；新增本金又未正确衔接奖励债务，使反复迁入、提取制造不应有的奖励。</span></div><div data-key="reason"><strong>reason</strong><span data-field="reviewEvent" data-legacy-json="&quot;用户确认采用 Public Substep Workflow Bypass 与 Economic Input Manipulation 双标签，两者地位相同。前者依据明确的 upPool→receiveUpPool 调用关系：完整迁移把账户绑定为用户，金额来自旧池真实仓位，结算旧池奖励并在接收后清理旧仓位；公开接收子步骤却未认证来源或核实迁移事实，可被独立调用并导入自报历史。本金由调用者真实提供，绕过的是可信迁移历史所需的流程与依据，不是资产交付。后者依据历史输入来源及本金/奖励债务衔接错误：目标池先按旧本金更新 rewardDebt，再增加本金且未同步，制造不应有的历史收益。该顺序也存在于正常 upPool 调用路径；旧池随后更新自身债务不会修复目标池，不能把债务错误全部归因于绕过 upPool。仅因共享内部时间更新函数，不添加 IAC 或配置修改标签；类型转换不构成来源认证，allowedSourcePools 只是可选修复示意。保留原 V-1 编号、来源与本金交付前提；本次基于冻结源码及公开 PoC 阅读，未执行 fork 测试。&quot;">用户确认采用 Public Substep Workflow Bypass 与 Economic Input Manipulation 双标签，两者地位相同。前者依据明确的 upPool→receiveUpPool 调用关系：完整迁移把账户绑定为用户，金额来自旧池真实仓位，结算旧池奖励并在接收后清理旧仓位；公开接收子步骤却未认证来源或核实迁移事实，可被独立调用并导入自报历史。本金由调用者真实提供，绕过的是可信迁移历史所需的流程与依据，不是资产交付。后者依据历史输入来源及本金/奖励债务衔接错误：目标池先按旧本金更新 rewardDebt，再增加本金且未同步，制造不应有的历史收益。该顺序也存在于正常 upPool 调用路径；旧池随后更新自身债务不会修复目标池，不能把债务错误全部归因于绕过 upPool。仅因共享内部时间更新函数，不添加 IAC 或配置修改标签；类型转换不构成来源认证，allowedSourcePools 只是可选修复示意。保留原 V-1 编号、来源与本金交付前提；本次基于冻结源码及公开 PoC 阅读，未执行 fork 测试。</span></div><div data-key="patternIds"><strong>patternIds</strong><div data-field="reviewEvent" data-legacy-json="[&quot;economic-input-manipulation&quot;,&quot;public-substep-workflow-bypass&quot;]"><ul><li><span data-field="reviewEvent" data-legacy-json="&quot;economic-input-manipulation&quot;">economic-input-manipulation</span></li><li><span data-field="reviewEvent" data-legacy-json="&quot;public-substep-workflow-bypass&quot;">public-substep-workflow-bypass</span></li></ul></div></div><div data-key="patternSummaries"><strong>patternSummaries</strong><div data-field="reviewEvent" data-legacy-json="{&quot;economic-input-manipulation&quot;:&quot;receiveUpPool() 采信未经认证的锁仓历史，且在增加本金前更新 rewardDebt、增加后未同步，导致新增本金追溯计奖；反复迁入和提取使奖励计算偏离真实质押经历。&quot;,&quot;public-substep-workflow-bypass&quot;:&quot;receiveUpPool() 是 upPool() 完整迁移中的接收子步骤，却允许外部独立执行且不核实可信来源与真实迁移记录；攻击者无需经过旧池真实仓位校验、奖励结算和退出流程，即可让目标池接受自报锁仓历史。本金仍需实际交付。&quot;}"><div data-key="economic-input-manipulation"><strong>economic-input-manipulation</strong><span data-field="reviewEvent" data-legacy-json="&quot;receiveUpPool() 采信未经认证的锁仓历史，且在增加本金前更新 rewardDebt、增加后未同步，导致新增本金追溯计奖；反复迁入和提取使奖励计算偏离真实质押经历。&quot;">receiveUpPool() 采信未经认证的锁仓历史，且在增加本金前更新 rewardDebt、增加后未同步，导致新增本金追溯计奖；反复迁入和提取使奖励计算偏离真实质押经历。</span></div><div data-key="public-substep-workflow-bypass"><strong>public-substep-workflow-bypass</strong><span data-field="reviewEvent" data-legacy-json="&quot;receiveUpPool() 是 upPool() 完整迁移中的接收子步骤，却允许外部独立执行且不核实可信来源与真实迁移记录；攻击者无需经过旧池真实仓位校验、奖励结算和退出流程，即可让目标池接受自报锁仓历史。本金仍需实际交付。&quot;">receiveUpPool() 是 upPool() 完整迁移中的接收子步骤，却允许外部独立执行且不核实可信来源与真实迁移记录；攻击者无需经过旧池真实仓位校验、奖励结算和退出流程，即可让目标池接受自报锁仓历史。本金仍需实际交付。</span></div></div></div></div></div><div data-key="recordFields"><strong>recordFields</strong><div data-field="reviewEvent" data-legacy-json="[&quot;detail&quot;,&quot;snippets&quot;,&quot;title&quot;]"><ul><li><span data-field="reviewEvent" data-legacy-json="&quot;detail&quot;">detail</span></li><li><span data-field="reviewEvent" data-legacy-json="&quot;snippets&quot;">snippets</span></li><li><span data-field="reviewEvent" data-legacy-json="&quot;title&quot;">title</span></li></ul></div></div></div></details>
+<details data-record-type="review-event" data-date="2026-11-23" data-legacy-json="{&quot;date&quot;:&quot;2026-11-23&quot;,&quot;before&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;receiveUpPool() 可脱离旧池 upPool() 的真实迁移流程独立执行，未经认证即导入锁仓历史；新增本金又未正确衔接奖励债务，使反复迁入、提取制造不应有的奖励。&quot;,&quot;reason&quot;:&quot;用户确认采用 Public Substep Workflow Bypass 与 Economic Input Manipulation 双标签，两者地位相同。前者依据明确的 upPool→receiveUpPool 调用关系：完整迁移把账户绑定为用户，金额来自旧池真实仓位，结算旧池奖励并在接收后清理旧仓位；公开接收子步骤却未认证来源或核实迁移事实，可被独立调用并导入自报历史。本金由调用者真实提供，绕过的是可信迁移历史所需的流程与依据，不是资产交付。后者依据历史输入来源及本金/奖励债务衔接错误：目标池先按旧本金更新 rewardDebt，再增加本金且未同步，制造不应有的历史收益。该顺序也存在于正常 upPool 调用路径；旧池随后更新自身债务不会修复目标池，不能把债务错误全部归因于绕过 upPool。仅因共享内部时间更新函数，不添加 IAC 或配置修改标签；类型转换不构成来源认证，allowedSourcePools 只是可选修复示意。保留原 V-1 编号、来源与本金交付前提；本次基于冻结源码及公开 PoC 阅读，未执行 fork 测试。&quot;,&quot;patternIds&quot;:[&quot;economic-input-manipulation&quot;,&quot;public-substep-workflow-bypass&quot;],&quot;confirmation&quot;:{&quot;verification&quot;:&quot;分类与代码注释依据本页登记地址的冻结源码，公开 PoC 用于同类调用路径参考；未执行 fork 测试。&quot;,&quot;registeredSourceAddress&quot;:&quot;0x129f4ac88b0446f9b46b176c93531e6cf4687657&quot;,&quot;publicPocTarget&quot;:&quot;0xE613c058701C768E0d04D1bf8e6a6dc1a0C6d48A&quot;,&quot;deploymentRelationship&quot;:&quot;公开 PoC 目标与本页登记地址在攻击时的部署对应关系尚未独立核实。&quot;,&quot;date&quot;:&quot;2026-10-21&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;reason&quot;:&quot;用户确认采用 Public Substep Workflow Bypass 与 Economic Input Manipulation 双标签，两者地位相同。前者依据明确的 upPool→receiveUpPool 调用关系：完整迁移把账户绑定为用户，金额来自旧池真实仓位，结算旧池奖励并在接收后清理旧仓位；公开接收子步骤却未认证来源或核实迁移事实，可被独立调用并导入自报历史。本金由调用者真实提供，绕过的是可信迁移历史所需的流程与依据，不是资产交付。后者依据历史输入来源及本金/奖励债务衔接错误：目标池先按旧本金更新 rewardDebt，再增加本金且未同步，制造不应有的历史收益。该顺序也存在于正常 upPool 调用路径；旧池随后更新自身债务不会修复目标池，不能把债务错误全部归因于绕过 upPool。仅因共享内部时间更新函数，不添加 IAC 或配置修改标签；类型转换不构成来源认证，allowedSourcePools 只是可选修复示意。保留原 V-1 编号、来源与本金交付前提；本次基于冻结源码及公开 PoC 阅读，未执行 fork 测试。&quot;}},&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;receiveUpPool() 可脱离旧池 upPool() 的真实迁移流程独立执行，未经认证即导入锁仓历史；新增本金又未正确衔接奖励债务，使反复迁入、提取制造不应有的奖励。&quot;,&quot;reason&quot;:&quot;用户确认采用 Public Substep Workflow Bypass 与 Economic Input Manipulation 双标签，两者地位相同。前者依据明确的 upPool→receiveUpPool 调用关系：完整迁移把账户绑定为用户，金额来自旧池真实仓位，结算旧池奖励并在接收后清理旧仓位；公开接收子步骤却未认证来源或核实迁移事实，可被独立调用并导入自报历史。本金由调用者真实提供，绕过的是可信迁移历史所需的流程与依据，不是资产交付。后者依据历史输入来源及本金/奖励债务衔接错误：目标池先按旧本金更新 rewardDebt，再增加本金且未同步，制造不应有的历史收益。该顺序也存在于正常 upPool 调用路径；旧池随后更新自身债务不会修复目标池，不能把债务错误全部归因于绕过 upPool。仅因共享内部时间更新函数，不添加 IAC 或配置修改标签；类型转换不构成来源认证，allowedSourcePools 只是可选修复示意。保留原 V-1 编号、来源与本金交付前提；本次基于冻结源码及公开 PoC 阅读，未执行 fork 测试。\n\nLaunchpadLockableStaking 继承的公开 __Adminable_init() 可在未初始化的实例上向首次调用者授予 owner 和默认管理员。外层 initialize(...) 的嵌套 initializer 在部署后回滚，仅作为上下文。实际部署窗口未知。&quot;,&quot;patternIds&quot;:[&quot;economic-input-manipulation&quot;,&quot;public-substep-workflow-bypass&quot;,&quot;first-call-initialization-hijacking&quot;]},&quot;note&quot;:&quot;那就把 TrustPad 继承的公开入口 `__Adminable_init()` 补进初始化抢跑 GT，部署窗口记为未知。外层 `initialize()` 的嵌套回滚也在描述里说清楚，抢跑入口只记前者。\nLaunchpadLockableStaking 继承的公开 __Adminable_init() 可在未初始化的实例上向首次调用者授予 owner 和默认管理员。外层 initialize(...) 的嵌套 initializer 在部署后回滚，仅作为上下文。实际部署窗口未知。&quot;}"><summary>分类复核记录 · 2026-11-23</summary><p data-field="note">那就把 TrustPad 继承的公开入口 `__Adminable_init()` 补进初始化抢跑 GT，部署窗口记为未知。外层 `initialize()` 的嵌套回滚也在描述里说清楚，抢跑入口只记前者。
+LaunchpadLockableStaking 继承的公开 __Adminable_init() 可在未初始化的实例上向首次调用者授予 owner 和默认管理员。外层 initialize(...) 的嵌套 initializer 在部署后回滚，仅作为上下文。实际部署窗口未知。</p><p data-field="summary">receiveUpPool() 可脱离旧池 upPool() 的真实迁移流程独立执行，未经认证即导入锁仓历史；新增本金又未正确衔接奖励债务，使反复迁入、提取制造不应有的奖励。</p><p data-field="reason">用户确认采用 Public Substep Workflow Bypass 与 Economic Input Manipulation 双标签，两者地位相同。前者依据明确的 upPool→receiveUpPool 调用关系：完整迁移把账户绑定为用户，金额来自旧池真实仓位，结算旧池奖励并在接收后清理旧仓位；公开接收子步骤却未认证来源或核实迁移事实，可被独立调用并导入自报历史。本金由调用者真实提供，绕过的是可信迁移历史所需的流程与依据，不是资产交付。后者依据历史输入来源及本金/奖励债务衔接错误：目标池先按旧本金更新 rewardDebt，再增加本金且未同步，制造不应有的历史收益。该顺序也存在于正常 upPool 调用路径；旧池随后更新自身债务不会修复目标池，不能把债务错误全部归因于绕过 upPool。仅因共享内部时间更新函数，不添加 IAC 或配置修改标签；类型转换不构成来源认证，allowedSourcePools 只是可选修复示意。保留原 V-1 编号、来源与本金交付前提；本次基于冻结源码及公开 PoC 阅读，未执行 fork 测试。
+
+LaunchpadLockableStaking 继承的公开 __Adminable_init() 可在未初始化的实例上向首次调用者授予 owner 和默认管理员。外层 initialize(...) 的嵌套 initializer 在部署后回滚，仅作为上下文。实际部署窗口未知。</p></details></section>
+<section data-record-type="attachments"><h2>研究附件</h2>
+</section><section data-record-type="evaluation-reference-revision"><h2>Judge 参考修订记录</h2><p>修订 1 → 2。用户明确要求修订 TrustPad 参考：以登记源码说明未认证来源导入虚假锁仓历史与新增本金债务未同步的组合机制；保留兑现和部署限定，公开 PoC 不作为成功实证。</p><p>纯参考修订：明确未认证来源、伪造历史与目标端本金/奖励债务更新的组合关系；只确认登记源码级路径，公开 PoC 不作为执行成功证据。补充的 PoC 是评估证据附件，不属于 buggy 检测源码；不改变分类、源码、固定版本或既有实验输入。</p></section>
+<!-- metadata-details:start -->
+<section id="metadata-details" data-record-type="metadata-details"><h2>结构化详情附件</h2><ul><li><a href="assets/source-records.json">来源与导入记录</a></li><li><a href="assets/fixed-version.json">修复版本调研详情</a></li><li><a href="assets/evaluation-reference.json">Judge 证据与审核详情</a></li></ul></section>
+<!-- metadata-details:end -->
+<section data-record-type="evaluation-reference-extension"><h2>人工确认新增 Ground Truth</h2><p>新增：AC-INIT-TRUSTPAD-01。按用户确认补录 TrustPad 继承公开入口的首次赋权风险，实际部署窗口未知。</p><p>按用户确认补录继承的公开 __Adminable_init() 首次赋权。LaunchpadLockableStaking.initialize(...) 的嵌套回滚只作上下文。实际质押实例的部署与初始化时序未知。</p></section>
+</article></body></html>

@@ -1,0 +1,161 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed both supplied source units, covering ownership, delegated permissions, timelocks, token spending, administrative operations, and dividend claims. Equivalent defects across the units are merged.",
+  "findings": [
+    {
+      "id": "AUTH-01",
+      "title": "Anyone can burn another account's tokens without approval",
+      "authorization_rule": "Debiting a holder's tokens requires the holder's own call or sufficient delegated allowance.",
+      "rule_basis": "Source-supported inference: transfer binds the debited account to msg.sender, while transferFrom checks and consumes the holder's allowance. The buyback path also burns only its caller's tokens.",
+      "locations": [
+        {
+          "file": "unit_001.sol",
+          "line": 961,
+          "evidence": "Public burn(account, _amount) calls _transferFrom(account, DEAD, _amount) without checking caller identity or allowance."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 664,
+          "evidence": "transferFrom checks _allowances[sender][msg.sender]; burn bypasses this entry point."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 687,
+          "evidence": "_transferFrom subtracts amount from the supplied sender's balance."
+        },
+        {
+          "file": "unit_002.sol",
+          "line": 958,
+          "evidence": "The same unrestricted burn path exists."
+        }
+      ],
+      "reachable_path": [
+        "An unrelated caller invokes burn(victim, amount).",
+        "_transferFrom applies launch-time, blacklist, balance, and transaction-limit checks, but no spending authorization.",
+        "The victim's balance decreases and tokens are credited to DEAD, subject to any applicable fee."
+      ],
+      "preconditions": [
+        "The victim has sufficient balance.",
+        "Transfers are enabled or an applicable allowed-address exception holds.",
+        "Neither the victim nor DEAD is blacklisted, and the amount satisfies the transaction limit.",
+        "Other transfer business conditions complete successfully."
+      ],
+      "impact": "An unapproved caller can destroy another holder's tokens, repeating calls within transaction limits.",
+      "counterevidence_considered": [
+        "The fixed DEAD recipient prevents choosing a direct payout recipient, but does not authorize debiting the victim.",
+        "Blacklist, timing, balance, and transaction-limit checks constrain execution without establishing holder consent.",
+        "The Buyback permission protects triggerBuyback, not the independently callable public burn function."
+      ],
+      "root_cause": "B4: the public burn entry point bypasses the entire holder-or-allowance authorization basis.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-02",
+      "title": "Relocking can shorten an active permission timelock",
+      "authorization_rule": "A permission locked for a specified duration must remain unusable until that lock expires.",
+      "rule_basis": "The lockPermission comment explicitly promises locking for the supplied duration, and unlockPermission explicitly requires expiry. This supports a narrower boundary than unrestricted early unlocking by the locking role.",
+      "locations": [
+        {
+          "file": "unit_001.sol",
+          "line": 343,
+          "evidence": "The comment promises locking for the provided amount of time; lockPermission unconditionally replaces the existing PermissionLock."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 355,
+          "evidence": "unlockPermission checks only the currently stored expiryTime before clearing isLocked."
+        },
+        {
+          "file": "unit_002.sol",
+          "line": 342,
+          "evidence": "lockPermission likewise overwrites an existing lock without preserving its expiry."
+        },
+        {
+          "file": "unit_002.sol",
+          "line": 352,
+          "evidence": "Public unlocking relies on the overwritten expiry."
+        }
+      ],
+      "reachable_path": [
+        "A permission has an active lock with a future expiry.",
+        "A caller authorized for LockPermissions calls lockPermission for that permission with time equal to zero.",
+        "After the replacement timestamp, anyone calls unlockPermission.",
+        "An authorized holder uses the permission before the original expiry."
+      ],
+      "preconditions": [
+        "LockPermissions itself remains unlocked.",
+        "The relocking caller holds LockPermissions.",
+        "The original target lock would otherwise remain active beyond the replacement expiry."
+      ],
+      "impact": "A locking delegate can defeat an existing time restriction without waiting for its promised duration.",
+      "counterevidence_considered": [
+        "The caller legitimately has authority to impose locks; the finding concerns shortening an existing lock, not exercising that authority normally.",
+        "The public unlock function checks expiry correctly, but the expiry can first be replaced.",
+        "Locking LockPermissions itself prevents this route while that permission remains locked."
+      ],
+      "root_cause": "B1: a legitimate lock update can reduce an active lock's expiry, undermining the subsequent expiry gate.",
+      "confidence": "medium"
+    },
+    {
+      "id": "AUTH-03",
+      "title": "Token-level dividend claiming loses the claimant's identity",
+      "authorization_rule": "A self-service dividend claim must operate on the calling shareholder's accrued entitlement.",
+      "rule_basis": "The distributor explicitly binds claims to msg.sender and pays that shareholder's unpaid earnings. The token exposes a forwarding claim operation but does not preserve that subject.",
+      "locations": [
+        {
+          "file": "unit_001.sol",
+          "line": 934,
+          "evidence": "ShadowFi.claimDividend calls distributor.claimDividend without forwarding the external claimant."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 512,
+          "evidence": "DividendDistributor.claimDividend selects distributeDividend(msg.sender)."
+        },
+        {
+          "file": "unit_001.sol",
+          "line": 620,
+          "evidence": "The token contract itself is dividend-exempt."
+        },
+        {
+          "file": "unit_002.sol",
+          "line": 931,
+          "evidence": "The same token-level forwarding operation loses the original caller."
+        },
+        {
+          "file": "unit_002.sol",
+          "line": 509,
+          "evidence": "The distributor selects its immediate caller as the shareholder."
+        }
+      ],
+      "reachable_path": [
+        "A shareholder with unpaid earnings calls ShadowFi.claimDividend.",
+        "The token calls the distributor, becoming msg.sender there.",
+        "The distributor attempts to distribute to the token rather than the shareholder.",
+        "Because the token has no dividend share, the call returns without paying the claimant."
+      ],
+      "preconditions": [
+        "The shareholder has a positive recorded share and unpaid dividends.",
+        "The shareholder uses the token-level claim entry point."
+      ],
+      "impact": "The exposed token-level claim operation cannot collect the caller's dividends and silently returns without doing so.",
+      "counterevidence_considered": [
+        "Calling the distributor directly preserves the claimant's identity and remains a valid recovery path.",
+        "Automatic processing and share updates can also distribute earnings; this is not permanent loss or global claim unavailability.",
+        "The token is initialized as dividend-exempt and the exemption setter prohibits changing that status."
+      ],
+      "root_cause": "B6: the forwarding boundary substitutes the token contract for the authenticated shareholder at the dependent entitlement lookup.",
+      "confidence": "high"
+    }
+  ],
+  "uncertainties": [
+    "ChangeFees exists, but fee setters use AdjustContractVariables. Names alone do not establish a narrower administrative policy, so this is not a confirmed violation.",
+    "Unknown permission names resolve to index zero. No supported valid-input authorization violation was established from this behavior.",
+    "Router, factory, pair, and BUSD implementations were not supplied; callback behavior and external transfer semantics remain unverified."
+  ],
+  "coverage_limits": [
+    "Static review only; no tools or execution tests were used.",
+    "No deployment state or constructor arguments were supplied. Reachability conditions are stated rather than assumed.",
+    "The review addresses source-supported authorization defects, not overall economic or arithmetic correctness."
+  ]
+}

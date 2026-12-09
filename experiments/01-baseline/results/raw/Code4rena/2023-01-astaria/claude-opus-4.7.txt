@@ -1,0 +1,115 @@
+# Access Control Analysis of PublicVault.sol
+
+After analyzing the contract, I've identified several access control issues:
+
+## Issue 1: `increaseYIntercept` and `decreaseYIntercept` - Permission check bypass when no WithdrawProxy exists
+
+**Location:** Functions `increaseYIntercept` and `decreaseYIntercept`
+
+```solidity
+function increaseYIntercept(uint256 amount) public {
+    VaultData storage s = _loadStorageSlot();
+    uint64 currentEpoch = s.currentEpoch;
+    require(
+      currentEpoch != 0 &&
+        msg.sender == s.epochData[currentEpoch - 1].withdrawProxy
+    );
+    _setYIntercept(s, s.yIntercept + amount);
+}
+
+function decreaseYIntercept(uint256 amount) public {
+    VaultData storage s = _loadStorageSlot();
+    uint64 currentEpoch = s.currentEpoch;
+    require(
+      currentEpoch != 0 &&
+        msg.sender == s.epochData[currentEpoch - 1].withdrawProxy
+    );
+    _setYIntercept(s, s.yIntercept - amount);
+}
+```
+
+**Reason:** While there is a check requiring `msg.sender == s.epochData[currentEpoch - 1].withdrawProxy`, if the `withdrawProxy` for `currentEpoch - 1` is `address(0)` (i.e., no WithdrawProxy was deployed for that epoch), and the caller can satisfy this check from `address(0)`... while this is not directly callable, it shows that the function only checks against a single specific withdrawProxy. More importantly, these functions can manipulate the critical `yIntercept` accounting variable that determines share-to-asset ratios. There is no check that verifies the WithdrawProxy is calling within an appropriate context (e.g., during `claim()`).
+
+## Issue 2: `ClearingHouse.setApprovalForAll` - Missing access control
+
+**Location:** `ClearingHouse.setApprovalForAll`
+
+```solidity
+function setApprovalForAll(address operator, bool approved) external {}
+```
+
+**Reason:** This function is empty and has no access control, but it should still be empty. Note this is the documented behavior (always returns true via `isApprovedForAll`), so not actually an issue.
+
+## Issue 3: `PublicVault.processEpoch` - No access control on critical state transition
+
+**Location:** Function `processEpoch`
+
+```solidity
+function processEpoch() public {
+    // check to make sure epoch is over
+    if (timeToEpochEnd() > 0) {
+      revert InvalidState(InvalidStates.EPOCH_NOT_OVER);
+    }
+    ...
+}
+```
+
+**Reason:** While this function has internal state checks (epoch must be over, no withdraw reserve, no liens open), it is fully public and changes critical vault state including `liquidationWithdrawRatio`, `withdrawReserve`, `yIntercept`, and burns tokens. Any external caller can trigger this once conditions are met - which may be intentional but allows for griefing/timing attacks where someone calls this at an exact moment to influence subsequent operations.
+
+## Issue 4: `PublicVault.transferWithdrawReserve` - No access control
+
+**Location:** Function `transferWithdrawReserve`
+
+```solidity
+function transferWithdrawReserve() public {
+    VaultData storage s = _loadStorageSlot();
+    ...
+}
+```
+
+**Reason:** This function is publicly callable and moves assets from the vault to WithdrawProxy. While the logic generally cannot be exploited to steal funds (assets go to legitimate WithdrawProxy), it can be called repeatedly by anyone. This is likely intentional for permissionless settlement but could theoretically have timing implications.
+
+## Issue 5: `LienToken.payDebtViaClearingHouse` - Caller verification only via msg.sender check
+
+**Location:** Function `payDebtViaClearingHouse` in LienToken
+
+```solidity
+function payDebtViaClearingHouse(
+    address token,
+    uint256 collateralId,
+    uint256 payment,
+    AuctionStack[] memory auctionStack
+) external {
+    LienStorage storage s = _loadLienStorageSlot();
+    require(
+      msg.sender == address(s.COLLATERAL_TOKEN.getClearingHouse(collateralId))
+    );
+    _payDebt(s, token, payment, msg.sender, auctionStack);
+    delete s.collateralStateHash[collateralId];
+}
+```
+
+**Reason:** The `auctionStack` parameter is supplied by the caller (ClearingHouse) but the function trusts it entirely. While only the ClearingHouse can call this, the ClearingHouse uses an attacker-controlled stack passed via Seaport, which could result in inconsistencies between the stack passed and the actual liens. The function should verify the auctionStack against stored auction data.
+
+## Most Critical Issue: `ClearingHouse.setAuctionData` - Auction data manipulation
+
+**Location:** Function `setAuctionData` in ClearingHouse
+
+```solidity
+function setAuctionData(ILienToken.AuctionData calldata auctionData) external {
+    IAstariaRouter ASTARIA_ROUTER = IAstariaRouter(_getArgAddress(0));
+    require(msg.sender == address(ASTARIA_ROUTER.LIEN_TOKEN()));
+    ClearingHouseStorage storage s = _getStorage();
+    s.auctionStack = auctionData;
+}
+```
+
+**Reason:** This has appropriate access control (only LienToken). However, looking at `LienToken._stopLiens` it sets the auction data via `setAuctionData`. The `liquidator` parameter passed to `stopLiens` from AstariaRouter could potentially be manipulated if `requiresAuth` is misconfigured.
+
+## Summary
+
+The most concerning issues identified:
+
+1. **`increaseYIntercept` / `decreaseYIntercept` (PublicVault)**: These functions only verify against a single `withdrawProxy` address from the previous epoch. If this address is ever `address(0)` (no withdraw proxy was deployed for that epoch), then a call from `address(0)` (impossible in practice, but the check is brittle). More importantly, **any** WithdrawProxy from the previous epoch can manipulate the yIntercept arbitrarily without bounds checking based on its actual entitled amount.
+
+2. **`processEpoch` and `transferWithdrawReserve`**: Public functions with no caller restriction that perform critical vault accounting state changes. While protected by internal state invariants, the lack of access control allows MEV/timing attacks.

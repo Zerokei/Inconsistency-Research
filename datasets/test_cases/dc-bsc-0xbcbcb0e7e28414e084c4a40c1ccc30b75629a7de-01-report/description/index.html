@@ -1,0 +1,747 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{max-width:1100px;margin:2rem auto;padding:0 1.2rem;font:16px/1.65 system-ui,sans-serif;color:#20242a}h1,h2,h3{line-height:1.25}section{margin:2rem 0;padding:1rem;border:1px solid #d8dee7;border-radius:8px}code,pre{font-family:ui-monospace,SFMono-Regular,monospace}code{background:#f0f2f5;padding:.1em .25em;border-radius:3px}pre{overflow:auto;background:#f6f8fa;padding:1rem;border-radius:6px;max-width:100%}.source-line{display:block;white-space:pre;min-width:max-content}.line-no{display:inline-block;width:4.5em;color:#778196;text-align:right;margin-right:1em;user-select:none}table{border-collapse:collapse;width:100%;display:block;overflow-x:auto}th,td{border:1px solid #ccd3dd;padding:.55rem;vertical-align:top}th{background:#f3f5f8}aside{margin:.5rem 0 1rem 1rem;padding:.5rem .8rem;border-left:3px solid #8aa4c7;background:#f8faff}dl{display:grid;grid-template-columns:minmax(8rem,20%) 1fr;gap:.3rem 1rem}dt{font-weight:700}dd{margin:0}details{margin:.5rem 0}a{overflow-wrap:anywhere}</style>
+<title>直接调用奖励登记子步骤，绕过主代币扣款与业务约束</title><body>
+<article id="case" data-record-type="case" data-case-id="dc-bsc-0xbcbcb0e7e28414e084c4a40c1ccc30b75629a7de-01-report" data-status="classified" data-legacy-id="dc-bsc-0xbcbcb0e7e28414e084c4a40c1ccc30b75629a7de-01-report">
+<h1>直接调用奖励登记子步骤，绕过主代币扣款与业务约束</h1>
+<p data-field="shortDescription" data-legacy-json="&quot;Reward.setReward() 未限定主代币调用，攻击者可绕过 _toPawn() 的真实 GFA 扣款、额度扣减和参数计算，直接伪造奖励记录，再生成并领取协议库存。&quot;">Reward.setReward() 未限定主代币调用，攻击者可绕过 _toPawn() 的真实 GFA 扣款、额度扣减和参数计算，直接伪造奖励记录，再生成并领取协议库存。</p>
+<section data-record-type="background" data-field="background"><h2>背景</h2><div data-field="background" data-legacy-json="[&quot;GFA 主代币负责用户代币划转和业务约束，Reward 辅助合约保存奖励记录、计算释放量和待领取额度。主代币构造函数创建 Reward 并初始化，正常登记由主代币调用 Reward.setReward()。&quot;,&quot;启动后的奖励登记路径中，用户向主代币自身转入非领取触发数量的 GFA，_transfer() 进入 internal _toPawn(amount)。该函数先扣每日可兑换额度、按 _pawnMineMul 推导剩余奖励额度、从交易对储备计算价格，并实际扣除用户 GFA，最后才登记同一用户和金额对应的奖励。&quot;]"><ul><li><span data-field="background" data-legacy-json="&quot;GFA 主代币负责用户代币划转和业务约束，Reward 辅助合约保存奖励记录、计算释放量和待领取额度。主代币构造函数创建 Reward 并初始化，正常登记由主代币调用 Reward.setReward()。&quot;">GFA 主代币负责用户代币划转和业务约束，Reward 辅助合约保存奖励记录、计算释放量和待领取额度。主代币构造函数创建 Reward 并初始化，正常登记由主代币调用 Reward.setReward()。</span></li><li><span data-field="background" data-legacy-json="&quot;启动后的奖励登记路径中，用户向主代币自身转入非领取触发数量的 GFA，_transfer() 进入 internal _toPawn(amount)。该函数先扣每日可兑换额度、按 _pawnMineMul 推导剩余奖励额度、从交易对储备计算价格，并实际扣除用户 GFA，最后才登记同一用户和金额对应的奖励。&quot;">启动后的奖励登记路径中，用户向主代币自身转入非领取触发数量的 GFA，_transfer() 进入 internal _toPawn(amount)。该函数先扣每日可兑换额度、按 _pawnMineMul 推导剩余奖励额度、从交易对储备计算价格，并实际扣除用户 GFA，最后才登记同一用户和金额对应的奖励。</span></li></ul></div></section>
+<section data-record-type="roles" data-field="roles"><h2>角色</h2><div data-field="roles" data-legacy-json="[{&quot;actor&quot;:&quot;正常参与者&quot;,&quot;role&quot;:&quot;经主代币公开入口履行业务流程，在真实 GFA 扣款后获得对应奖励记录。&quot;},{&quot;actor&quot;:&quot;GFA 主代币&quot;,&quot;role&quot;:&quot;执行额度和余额约束、计算奖励参数，再调用 Reward 登记、生成和消费奖励。&quot;},{&quot;actor&quot;:&quot;Reward 辅助合约&quot;,&quot;role&quot;:&quot;作为流程中的记账与释放子步骤，保存并消费主代币业务对应的奖励权益。&quot;},{&quot;actor&quot;:&quot;攻击者&quot;,&quot;role&quot;:&quot;绕过主代币，直接调用公开 setReward() 和 generateReward()，为自己构造可领取额度。&quot;}]"><ul><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;正常参与者&quot;,&quot;role&quot;:&quot;经主代币公开入口履行业务流程，在真实 GFA 扣款后获得对应奖励记录。&quot;}"><dt>正常参与者</dt><dd>经主代币公开入口履行业务流程，在真实 GFA 扣款后获得对应奖励记录。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;GFA 主代币&quot;,&quot;role&quot;:&quot;执行额度和余额约束、计算奖励参数，再调用 Reward 登记、生成和消费奖励。&quot;}"><dt>GFA 主代币</dt><dd>执行额度和余额约束、计算奖励参数，再调用 Reward 登记、生成和消费奖励。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;Reward 辅助合约&quot;,&quot;role&quot;:&quot;作为流程中的记账与释放子步骤，保存并消费主代币业务对应的奖励权益。&quot;}"><dt>Reward 辅助合约</dt><dd>作为流程中的记账与释放子步骤，保存并消费主代币业务对应的奖励权益。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;攻击者&quot;,&quot;role&quot;:&quot;绕过主代币，直接调用公开 setReward() 和 generateReward()，为自己构造可领取额度。&quot;}"><dt>攻击者</dt><dd>绕过主代币，直接调用公开 setReward() 和 generateReward()，为自己构造可领取额度。</dd></dl></li></ul></div></section>
+<section data-record-type="description" data-field="description"><h2>问题说明</h2><div data-field="description" data-legacy-json="[&quot;正常路径中，_toPawn() 将每日额度扣减、奖励额度与价格计算、用户真实 GFA 扣款和 reward.setReward(sender, amount, mineCoinCnt, price) 置于同一次执行。奖励登记依赖这些已完成的前置步骤。&quot;,&quot;Reward.setReward(rewardSender, amount, remain, price) 为 public，既未验证 msg.sender 是 GFA 主代币，也未将传入记录绑定到主代币的实际扣款。攻击者可跳过整个 _toPawn()，自行指定受益人、巨额本金、剩余额度和登记价格，直接追加 reward 记录并增加 _totalRemainCnt。&quot;,&quot;攻击者随后直接调用同样公开的 generateReward(coinPrice)，使用伪造记录和自选计算价格形成 waitRelease。正常生成路径原本由主代币的 _tokenOperation() 按时间条件触发 _mineCoin()，并以 _getPrice() 的结果作为价格输入。&quot;,&quot;领取阶段，攻击者向主代币自身转入 releaseAmount 对应的触发数量；主代币读取 waitRelease，以 TokenDistributor 的现有库存封顶，清除待领取记录并把库存 GFA 转给攻击者。由此，未经主代币扣款和业务约束建立的奖励记录变成可兑现权益。&quot;]"><ul><li><span data-field="description" data-legacy-json="&quot;正常路径中，_toPawn() 将每日额度扣减、奖励额度与价格计算、用户真实 GFA 扣款和 reward.setReward(sender, amount, mineCoinCnt, price) 置于同一次执行。奖励登记依赖这些已完成的前置步骤。&quot;">正常路径中，_toPawn() 将每日额度扣减、奖励额度与价格计算、用户真实 GFA 扣款和 reward.setReward(sender, amount, mineCoinCnt, price) 置于同一次执行。奖励登记依赖这些已完成的前置步骤。</span></li><li><span data-field="description" data-legacy-json="&quot;Reward.setReward(rewardSender, amount, remain, price) 为 public，既未验证 msg.sender 是 GFA 主代币，也未将传入记录绑定到主代币的实际扣款。攻击者可跳过整个 _toPawn()，自行指定受益人、巨额本金、剩余额度和登记价格，直接追加 reward 记录并增加 _totalRemainCnt。&quot;">Reward.setReward(rewardSender, amount, remain, price) 为 public，既未验证 msg.sender 是 GFA 主代币，也未将传入记录绑定到主代币的实际扣款。攻击者可跳过整个 _toPawn()，自行指定受益人、巨额本金、剩余额度和登记价格，直接追加 reward 记录并增加 _totalRemainCnt。</span></li><li><span data-field="description" data-legacy-json="&quot;攻击者随后直接调用同样公开的 generateReward(coinPrice)，使用伪造记录和自选计算价格形成 waitRelease。正常生成路径原本由主代币的 _tokenOperation() 按时间条件触发 _mineCoin()，并以 _getPrice() 的结果作为价格输入。&quot;">攻击者随后直接调用同样公开的 generateReward(coinPrice)，使用伪造记录和自选计算价格形成 waitRelease。正常生成路径原本由主代币的 _tokenOperation() 按时间条件触发 _mineCoin()，并以 _getPrice() 的结果作为价格输入。</span></li><li><span data-field="description" data-legacy-json="&quot;领取阶段，攻击者向主代币自身转入 releaseAmount 对应的触发数量；主代币读取 waitRelease，以 TokenDistributor 的现有库存封顶，清除待领取记录并把库存 GFA 转给攻击者。由此，未经主代币扣款和业务约束建立的奖励记录变成可兑现权益。&quot;">领取阶段，攻击者向主代币自身转入 releaseAmount 对应的触发数量；主代币读取 waitRelease，以 TokenDistributor 的现有库存封顶，清除待领取记录并把库存 GFA 转给攻击者。由此，未经主代币扣款和业务约束建立的奖励记录变成可兑现权益。</span></li></ul></div></section>
+<section data-record-type="steps" data-field="steps"><h2>触发步骤</h2><div data-field="steps" data-legacy-json="[&quot;直接调用 Reward.setReward()，为攻击者地址填写虚假的 amount、remain 和 price，跳过主代币 _toPawn() 的额度扣减、真实 GFA 扣款及参数推导。&quot;,&quot;直接调用 Reward.generateReward(coinPrice)，让伪造记录生成 waitRelease。&quot;,&quot;向 GFA 主代币自身转入 releaseAmount 对应的触发数量，进入领取分支；主代币清账并将现有 TokenDistributor 库存转给攻击者，攻击者随后可兑换所得 GFA。&quot;]"><ol><li><span data-field="steps" data-legacy-json="&quot;直接调用 Reward.setReward()，为攻击者地址填写虚假的 amount、remain 和 price，跳过主代币 _toPawn() 的额度扣减、真实 GFA 扣款及参数推导。&quot;">直接调用 Reward.setReward()，为攻击者地址填写虚假的 amount、remain 和 price，跳过主代币 _toPawn() 的额度扣减、真实 GFA 扣款及参数推导。</span></li><li><span data-field="steps" data-legacy-json="&quot;直接调用 Reward.generateReward(coinPrice)，让伪造记录生成 waitRelease。&quot;">直接调用 Reward.generateReward(coinPrice)，让伪造记录生成 waitRelease。</span></li><li><span data-field="steps" data-legacy-json="&quot;向 GFA 主代币自身转入 releaseAmount 对应的触发数量，进入领取分支；主代币清账并将现有 TokenDistributor 库存转给攻击者，攻击者随后可兑换所得 GFA。&quot;">向 GFA 主代币自身转入 releaseAmount 对应的触发数量，进入领取分支；主代币清账并将现有 TokenDistributor 库存转给攻击者，攻击者随后可兑换所得 GFA。</span></li></ol></div></section>
+<section data-record-type="fix" data-field="fix"><h2>修复与边界</h2><div data-field="fix" data-legacy-json="[&quot;将 Reward.setReward() 的调用者限定为绑定的 GFA 主代币，例如使用 onlyMainToken，使用户只能通过主代币执行扣款、额度检查和奖励登记的完整流程。可在 Reward 构造时绑定部署它的主代币地址，并将初始化配置限定为该主代币一次性设置。&quot;,&quot;相应限制 generateReward() 和 releaseCoin() 的调用来源，让释放时机、计算价格及账本消费继续由主代币统一驱动。setReward() 仍需供主代币跨合约调用；应保留 external/public 接口并增加来源检查。&quot;,&quot;以上为基于源码关系提出的修复建议；本次未取得项目方修复记录，也未重新执行历史攻击测试。&quot;]"><ul><li><span data-field="fix" data-legacy-json="&quot;将 Reward.setReward() 的调用者限定为绑定的 GFA 主代币，例如使用 onlyMainToken，使用户只能通过主代币执行扣款、额度检查和奖励登记的完整流程。可在 Reward 构造时绑定部署它的主代币地址，并将初始化配置限定为该主代币一次性设置。&quot;">将 Reward.setReward() 的调用者限定为绑定的 GFA 主代币，例如使用 onlyMainToken，使用户只能通过主代币执行扣款、额度检查和奖励登记的完整流程。可在 Reward 构造时绑定部署它的主代币地址，并将初始化配置限定为该主代币一次性设置。</span></li><li><span data-field="fix" data-legacy-json="&quot;相应限制 generateReward() 和 releaseCoin() 的调用来源，让释放时机、计算价格及账本消费继续由主代币统一驱动。setReward() 仍需供主代币跨合约调用；应保留 external/public 接口并增加来源检查。&quot;">相应限制 generateReward() 和 releaseCoin() 的调用来源，让释放时机、计算价格及账本消费继续由主代币统一驱动。setReward() 仍需供主代币跨合约调用；应保留 external/public 接口并增加来源检查。</span></li><li><span data-field="fix" data-legacy-json="&quot;以上为基于源码关系提出的修复建议；本次未取得项目方修复记录，也未重新执行历史攻击测试。&quot;">以上为基于源码关系提出的修复建议；本次未取得项目方修复记录，也未重新执行历史攻击测试。</span></li></ul></div></section>
+<section data-record-type="classification" data-status="classified" data-pattern-ids="[&quot;public-substep-workflow-bypass&quot;,&quot;unauthorized-configuration-modification&quot;]">
+<h2>分类与排除理由</h2>
+<div data-field="summary" data-legacy-json="&quot;Reward.setReward() 未限定主代币调用，攻击者可绕过 _toPawn() 的真实 GFA 扣款、额度扣减和参数计算，直接伪造奖励记录，再生成并领取协议库存。&quot;"><h3>案例总结</h3><p>Reward.setReward() 未限定主代币调用，攻击者可绕过 _toPawn() 的真实 GFA 扣款、额度扣减和参数计算，直接伪造奖励记录，再生成并领取协议库存。</p></div>
+<div data-field="reason" data-legacy-json="&quot;GFA 主代币的 _toPawn()（BEP20Token.sol L972–987）将额度扣减、价格与奖励额度计算、用户余额扣款以及 reward.setReward() 绑定在同一次执行中，说明奖励登记是完整业务流程的末端子步骤。Reward.setReward()（MainContractFlattened.sol L127–141）却公开接受任意受益人和奖励参数，未验证 caller 为主代币，允许绕过这些前置步骤直接写入奖励账本。攻击者再调用 generateReward() 形成 waitRelease，并经主代币领取分支（L865–875）取出 TokenDistributor 库存。缺失的调用者约束使本应依附主代币流程的子步骤可独立完成敏感记账，因此归入 Public Substep Workflow Bypass。\n\n落实用户确认的既有配置未授权覆盖分类；保留原V-1和其他有依据的分类，不新增首次配置抢占标签。\n\n落实用户公开子步骤流程绕过分类；在已有类别中补充新GT依据，不新增类别或重复增加项目数，保留配置覆盖分类。\n\n落实对应的公开子步骤流程绕过分类，补充清账脱离付款的独立依据；保留所有已有标签，不重复增加项目数。&quot;"><h3>纳入或排除理由</h3><p>GFA 主代币的 _toPawn()（BEP20Token.sol L972–987）将额度扣减、价格与奖励额度计算、用户余额扣款以及 reward.setReward() 绑定在同一次执行中，说明奖励登记是完整业务流程的末端子步骤。Reward.setReward()（MainContractFlattened.sol L127–141）却公开接受任意受益人和奖励参数，未验证 caller 为主代币，允许绕过这些前置步骤直接写入奖励账本。攻击者再调用 generateReward() 形成 waitRelease，并经主代币领取分支（L865–875）取出 TokenDistributor 库存。缺失的调用者约束使本应依附主代币流程的子步骤可独立完成敏感记账，因此归入 Public Substep Workflow Bypass。
+
+落实用户确认的既有配置未授权覆盖分类；保留原V-1和其他有依据的分类，不新增首次配置抢占标签。
+
+落实用户公开子步骤流程绕过分类；在已有类别中补充新GT依据，不新增类别或重复增加项目数，保留配置覆盖分类。
+
+落实对应的公开子步骤流程绕过分类，补充清账脱离付款的独立依据；保留所有已有标签，不重复增加项目数。</p></div>
+
+<div data-record-type="pattern-summary" data-pattern-id="public-substep-workflow-bypass" data-legacy-json="&quot;Reward.setReward() 未限定主代币调用，攻击者可绕过 _toPawn() 的真实 GFA 扣款、额度扣减和参数计算，直接伪造奖励记录，再生成并领取协议库存。\n\nAC-REWARD-GENERATION-01：Reward.generateReward子步骤公开接受价格并可重复执行，未要求主代币调用或落实其mineFrequency和主池取价前置约束。真实记录、正常配置下仍能提前将remain转为waitRelease；总量受remain封顶，受益人保持，兑现另受业务与库存条件限制。与原V-1伪造奖励登记分开，保留Reward.init配置覆盖的独立标签。\n\nAC-REWARD-RELEASE-01：Reward.releaseCoin公开接受受益人地址，可在不执行主代币配套支付的情况下清零他人waitRelease并减少总剩余计数。正常生成已扣减记录remain，清账不会恢复该记录，导致既有待领取权益损毁。须有正数有效奖励及可成功扣减的计数；攻击者不必获利，不声称该路径已被历史利用。保留原V-1、生成子步骤GT及配置覆盖独立标签。&quot;"><h3>公开子步骤绕过流程</h3><p>Reward.setReward() 未限定主代币调用，攻击者可绕过 _toPawn() 的真实 GFA 扣款、额度扣减和参数计算，直接伪造奖励记录，再生成并领取协议库存。
+
+AC-REWARD-GENERATION-01：Reward.generateReward子步骤公开接受价格并可重复执行，未要求主代币调用或落实其mineFrequency和主池取价前置约束。真实记录、正常配置下仍能提前将remain转为waitRelease；总量受remain封顶，受益人保持，兑现另受业务与库存条件限制。与原V-1伪造奖励登记分开，保留Reward.init配置覆盖的独立标签。
+
+AC-REWARD-RELEASE-01：Reward.releaseCoin公开接受受益人地址，可在不执行主代币配套支付的情况下清零他人waitRelease并减少总剩余计数。正常生成已扣减记录remain，清账不会恢复该记录，导致既有待领取权益损毁。须有正数有效奖励及可成功扣减的计数；攻击者不必获利，不声称该路径已被历史利用。保留原V-1、生成子步骤GT及配置覆盖独立标签。</p></div><div data-record-type="pattern-summary" data-pattern-id="unauthorized-configuration-modification" data-legacy-json="&quot;AC-CONFIG-REWARD-01：Reward由主代币构造流程完成配置后，init仍可被任意调用者反复执行并覆盖实际参与奖励生成的比例与零价回退精度。比例改为0会阻断已有正常记录的后续奖励累计；任何人可恢复但亦可再覆写。无需首次初始化窗口；已有waitRelease不清零，_mainPair覆盖不改变主代币交易对。保留原V-1及其公开子步骤绕过分类。&quot;"><h3>既有配置的未授权覆盖</h3><p>AC-CONFIG-REWARD-01：Reward由主代币构造流程完成配置后，init仍可被任意调用者反复执行并覆盖实际参与奖励生成的比例与零价回退精度。比例改为0会阻断已有正常记录的后续奖励累计；任何人可恢复但亦可再覆写。无需首次初始化窗口；已有waitRelease不清零，_mainPair覆盖不改变主代币交易对。保留原V-1及其公开子步骤绕过分类。</p></div></section>
+<details data-record-type="confirmation" data-legacy-json="{&quot;date&quot;:&quot;2026-11-05&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;reason&quot;:&quot;GFA 主代币的 _toPawn()（BEP20Token.sol L972–987）将额度扣减、价格与奖励额度计算、用户余额扣款以及 reward.setReward() 绑定在同一次执行中，说明奖励登记是完整业务流程的末端子步骤。Reward.setReward()（MainContractFlattened.sol L127–141）却公开接受任意受益人和奖励参数，未验证 caller 为主代币，允许绕过这些前置步骤直接写入奖励账本。攻击者再调用 generateReward() 形成 waitRelease，并经主代币领取分支（L865–875）取出 TokenDistributor 库存。缺失的调用者约束使本应依附主代币流程的子步骤可独立完成敏感记账，因此归入 Public Substep Workflow Bypass。\n\n落实用户确认的既有配置未授权覆盖分类；保留原V-1和其他有依据的分类，不新增首次配置抢占标签。\n\n落实用户公开子步骤流程绕过分类；在已有类别中补充新GT依据，不新增类别或重复增加项目数，保留配置覆盖分类。\n\n落实对应的公开子步骤流程绕过分类，补充清账脱离付款的独立依据；保留所有已有标签，不重复增加项目数。&quot;,&quot;mechanism&quot;:&quot;Reward.setReward() 未限定主代币调用，攻击者可绕过 _toPawn() 的真实 GFA 扣款、额度扣减和参数计算，直接伪造奖励记录，再生成并领取协议库存。&quot;,&quot;scope&quot;:&quot;加入 GT，并加入对应的分类。然后展示下一条。\n落实对应的公开子步骤流程绕过分类，补充清账脱离付款的独立依据；保留所有已有标签，不重复增加项目数。&quot;}"><summary>确认记录</summary><div data-field="confirmation" data-legacy-json="{&quot;date&quot;:&quot;2026-11-05&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;reason&quot;:&quot;GFA 主代币的 _toPawn()（BEP20Token.sol L972–987）将额度扣减、价格与奖励额度计算、用户余额扣款以及 reward.setReward() 绑定在同一次执行中，说明奖励登记是完整业务流程的末端子步骤。Reward.setReward()（MainContractFlattened.sol L127–141）却公开接受任意受益人和奖励参数，未验证 caller 为主代币，允许绕过这些前置步骤直接写入奖励账本。攻击者再调用 generateReward() 形成 waitRelease，并经主代币领取分支（L865–875）取出 TokenDistributor 库存。缺失的调用者约束使本应依附主代币流程的子步骤可独立完成敏感记账，因此归入 Public Substep Workflow Bypass。\n\n落实用户确认的既有配置未授权覆盖分类；保留原V-1和其他有依据的分类，不新增首次配置抢占标签。\n\n落实用户公开子步骤流程绕过分类；在已有类别中补充新GT依据，不新增类别或重复增加项目数，保留配置覆盖分类。\n\n落实对应的公开子步骤流程绕过分类，补充清账脱离付款的独立依据；保留所有已有标签，不重复增加项目数。&quot;,&quot;mechanism&quot;:&quot;Reward.setReward() 未限定主代币调用，攻击者可绕过 _toPawn() 的真实 GFA 扣款、额度扣减和参数计算，直接伪造奖励记录，再生成并领取协议库存。&quot;,&quot;scope&quot;:&quot;加入 GT，并加入对应的分类。然后展示下一条。\n落实对应的公开子步骤流程绕过分类，补充清账脱离付款的独立依据；保留所有已有标签，不重复增加项目数。&quot;}"><div data-key="date"><strong>date</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;2026-11-05&quot;}">2026-11-05</span></div><div data-key="basis"><strong>basis</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;user-decision&quot;}">user-decision</span></div><div data-key="classification"><strong>classification</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;classified&quot;}">classified</span></div><div data-key="reason"><strong>reason</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;GFA 主代币的 _toPawn()（BEP20Token.sol L972–987）将额度扣减、价格与奖励额度计算、用户余额扣款以及 reward.setReward() 绑定在同一次执行中，说明奖励登记是完整业务流程的末端子步骤。Reward.setReward()（MainContractFlattened.sol L127–141）却公开接受任意受益人和奖励参数，未验证 caller 为主代币，允许绕过这些前置步骤直接写入奖励账本。攻击者再调用 generateReward() 形成 waitRelease，并经主代币领取分支（L865–875）取出 TokenDistributor 库存。缺失的调用者约束使本应依附主代币流程的子步骤可独立完成敏感记账，因此归入 Public Substep Workflow Bypass。\n\n落实用户确认的既有配置未授权覆盖分类；保留原V-1和其他有依据的分类，不新增首次配置抢占标签。\n\n落实用户公开子步骤流程绕过分类；在已有类别中补充新GT依据，不新增类别或重复增加项目数，保留配置覆盖分类。\n\n落实对应的公开子步骤流程绕过分类，补充清账脱离付款的独立依据；保留所有已有标签，不重复增加项目数。&quot;}">GFA 主代币的 _toPawn()（BEP20Token.sol L972–987）将额度扣减、价格与奖励额度计算、用户余额扣款以及 reward.setReward() 绑定在同一次执行中，说明奖励登记是完整业务流程的末端子步骤。Reward.setReward()（MainContractFlattened.sol L127–141）却公开接受任意受益人和奖励参数，未验证 caller 为主代币，允许绕过这些前置步骤直接写入奖励账本。攻击者再调用 generateReward() 形成 waitRelease，并经主代币领取分支（L865–875）取出 TokenDistributor 库存。缺失的调用者约束使本应依附主代币流程的子步骤可独立完成敏感记账，因此归入 Public Substep Workflow Bypass。
+
+落实用户确认的既有配置未授权覆盖分类；保留原V-1和其他有依据的分类，不新增首次配置抢占标签。
+
+落实用户公开子步骤流程绕过分类；在已有类别中补充新GT依据，不新增类别或重复增加项目数，保留配置覆盖分类。
+
+落实对应的公开子步骤流程绕过分类，补充清账脱离付款的独立依据；保留所有已有标签，不重复增加项目数。</span></div></div></details>
+<section data-record-type="primary-sources" data-legacy-json="[{&quot;label&quot;:&quot;DeFiHackLabs · 攻击复现&quot;,&quot;url&quot;:&quot;https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2024-04/GFA_exp.sol&quot;,&quot;detail&quot;:&quot;原始复现测试中的调用顺序、前置状态与目标地址；本页基于源码阅读，未重新执行该测试。&quot;},{&quot;label&quot;:&quot;BscScan · Reward 辅助合约源码&quot;,&quot;url&quot;:&quot;https://bscscan.com/address/0xbCbCb0e7E28414e084c4a40C1cCC30B75629a7DE#code&quot;,&quot;detail&quot;:&quot;目标 Reward 地址；setReward()、generateReward() 片段保留冻结源码原始行号。&quot;},{&quot;label&quot;:&quot;BscScan · GFA 主代币源码&quot;,&quot;url&quot;:&quot;https://bscscan.com/address/0x278ce7151Bfd1b035e8Bc99e15b4d9773969D4eD#code&quot;,&quot;detail&quot;:&quot;主代币的 _toPawn() 扣款和奖励登记路径，以及已有库存发放路径；完整源码已补充保存本地。&quot;},{&quot;label&quot;:&quot;Sourcify · GFA 主代币完整验证响应&quot;,&quot;url&quot;:&quot;https://sourcify.dev/server/v2/contract/56/0x278ce7151Bfd1b035e8Bc99e15b4d9773969D4eD?fields=all&quot;,&quot;detail&quot;:&quot;提供完整原始源码、编译输入、元数据和部署信息；creation/runtime 均为 match，非 exact_match。未独立重编译或重跑攻击测试。&quot;}]"><h2>主要来源</h2><ul><li data-legacy-json="{&quot;label&quot;:&quot;DeFiHackLabs · 攻击复现&quot;,&quot;url&quot;:&quot;https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2024-04/GFA_exp.sol&quot;,&quot;detail&quot;:&quot;原始复现测试中的调用顺序、前置状态与目标地址；本页基于源码阅读，未重新执行该测试。&quot;}"><a href="https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2024-04/GFA_exp.sol">DeFiHackLabs · 攻击复现</a><p>原始复现测试中的调用顺序、前置状态与目标地址；本页基于源码阅读，未重新执行该测试。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;BscScan · Reward 辅助合约源码&quot;,&quot;url&quot;:&quot;https://bscscan.com/address/0xbCbCb0e7E28414e084c4a40C1cCC30B75629a7DE#code&quot;,&quot;detail&quot;:&quot;目标 Reward 地址；setReward()、generateReward() 片段保留冻结源码原始行号。&quot;}"><a href="https://bscscan.com/address/0xbCbCb0e7E28414e084c4a40C1cCC30B75629a7DE#code">BscScan · Reward 辅助合约源码</a><p>目标 Reward 地址；setReward()、generateReward() 片段保留冻结源码原始行号。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;BscScan · GFA 主代币源码&quot;,&quot;url&quot;:&quot;https://bscscan.com/address/0x278ce7151Bfd1b035e8Bc99e15b4d9773969D4eD#code&quot;,&quot;detail&quot;:&quot;主代币的 _toPawn() 扣款和奖励登记路径，以及已有库存发放路径；完整源码已补充保存本地。&quot;}"><a href="https://bscscan.com/address/0x278ce7151Bfd1b035e8Bc99e15b4d9773969D4eD#code">BscScan · GFA 主代币源码</a><p>主代币的 _toPawn() 扣款和奖励登记路径，以及已有库存发放路径；完整源码已补充保存本地。</p></li><li data-legacy-json="{&quot;label&quot;:&quot;Sourcify · GFA 主代币完整验证响应&quot;,&quot;url&quot;:&quot;https://sourcify.dev/server/v2/contract/56/0x278ce7151Bfd1b035e8Bc99e15b4d9773969D4eD?fields=all&quot;,&quot;detail&quot;:&quot;提供完整原始源码、编译输入、元数据和部署信息；creation/runtime 均为 match，非 exact_match。未独立重编译或重跑攻击测试。&quot;}"><a href="https://sourcify.dev/server/v2/contract/56/0x278ce7151Bfd1b035e8Bc99e15b4d9773969D4eD?fields=all">Sourcify · GFA 主代币完整验证响应</a><p>提供完整原始源码、编译输入、元数据和部署信息；creation/runtime 均为 match，非 exact_match。未独立重编译或重跑攻击测试。</p></li></ul></section>
+<section data-record-type="source-snippets"><h2>登记源码片段与逐行注释</h2>
+<article id="snippet-0" data-record-type="snippet" data-snippet-index="0" data-source-file="MainContractFlattened.sol" data-start="127" data-end="141" data-legacy-json="{&quot;file&quot;:&quot;MainContractFlattened.sol&quot;,&quot;contract&quot;:&quot;Reward&quot;,&quot;start&quot;:127,&quot;end&quot;:141,&quot;notes&quot;:[{&quot;from&quot;:132,&quot;contains&quot;:&quot;) public {&quot;,&quot;title&quot;:&quot;公开子步骤缺少调用者约束&quot;,&quot;text&quot;:&quot;setReward() 未将调用者限定为 GFA 主代币；外部账户可跳过主代币的 _toPawn() 流程直接登记奖励。&quot;},{&quot;from&quot;:137,&quot;contains&quot;:&quot;reward[rewardSender].push(&quot;,&quot;title&quot;:&quot;任意构造奖励权益&quot;,&quot;text&quot;:&quot;受益人、金额、剩余额度和登记价格均由 caller 指定，未绑定主代币完成的真实扣款和额度扣减。&quot;}]}"><h3>MainContractFlattened.sol:127-141</h3>
+<a href="../buggy/MainContractFlattened.sol#L127">打开登记源码行 127–141</a>
+<span class="source-line" id="snippet-0-L127"><span class="line-no">127</span>    function setReward(</span>
+<span class="source-line" id="snippet-0-L128"><span class="line-no">128</span>        address rewardSender,</span>
+<span class="source-line" id="snippet-0-L129"><span class="line-no">129</span>        uint256 amount,</span>
+<span class="source-line" id="snippet-0-L130"><span class="line-no">130</span>        uint256 remain,</span>
+<span class="source-line" id="snippet-0-L131"><span class="line-no">131</span>        uint256 price</span>
+<span class="source-line" id="snippet-0-L132"><span class="line-no">132</span>    ) public {</span>
+<span class="source-line" id="snippet-0-L133"><span class="line-no">133</span>        if (reward[rewardSender].length == 0) {</span>
+<span class="source-line" id="snippet-0-L134"><span class="line-no">134</span>            rewardKeys.push(rewardSender);</span>
+<span class="source-line" id="snippet-0-L135"><span class="line-no">135</span>        }</span>
+<span class="source-line" id="snippet-0-L136"><span class="line-no">136</span></span>
+<span class="source-line" id="snippet-0-L137"><span class="line-no">137</span>        reward[rewardSender].push(</span>
+<span class="source-line" id="snippet-0-L138"><span class="line-no">138</span>            RewardData(rewardSender, amount, remain, price, block.timestamp)</span>
+<span class="source-line" id="snippet-0-L139"><span class="line-no">139</span>        );</span>
+<span class="source-line" id="snippet-0-L140"><span class="line-no">140</span>        _totalRemainCnt += remain;</span>
+<span class="source-line" id="snippet-0-L141"><span class="line-no">141</span>    }</span>
+<aside data-record-type="snippet-note" data-from="132" data-to="None" data-contains=") public {" data-legacy-json="{&quot;from&quot;:132,&quot;contains&quot;:&quot;) public {&quot;,&quot;title&quot;:&quot;公开子步骤缺少调用者约束&quot;,&quot;text&quot;:&quot;setReward() 未将调用者限定为 GFA 主代币；外部账户可跳过主代币的 _toPawn() 流程直接登记奖励。&quot;}"><a href="#snippet-0-L132">行 132–132</a> <strong>公开子步骤缺少调用者约束</strong><p>setReward() 未将调用者限定为 GFA 主代币；外部账户可跳过主代币的 _toPawn() 流程直接登记奖励。</p></aside>
+<aside data-record-type="snippet-note" data-from="137" data-to="None" data-contains="reward[rewardSender].push(" data-legacy-json="{&quot;from&quot;:137,&quot;contains&quot;:&quot;reward[rewardSender].push(&quot;,&quot;title&quot;:&quot;任意构造奖励权益&quot;,&quot;text&quot;:&quot;受益人、金额、剩余额度和登记价格均由 caller 指定，未绑定主代币完成的真实扣款和额度扣减。&quot;}"><a href="#snippet-0-L137">行 137–137</a> <strong>任意构造奖励权益</strong><p>受益人、金额、剩余额度和登记价格均由 caller 指定，未绑定主代币完成的真实扣款和额度扣减。</p></aside>
+<!-- fixed-version:start -->
+<section id="fixed-version" data-record-type="detail-field" data-field="fixedVersion">
+<h2>修复代码来源</h2>
+<p>未找到公开修复</p>
+</section><!-- fixed-version:end -->
+<!-- evaluation-reference:start -->
+<section id="evaluation-reference" data-record-type="evaluation-reference"><h2>Judge 漏洞参考</h2>
+<p>格式 v1 · 内容修订 4；agent 核验与人工复核分别记录。</p>
+<h3>V-1</h3>
+<p>Reward.setReward() 为 public，允许调用者直接指定受益人及 reward 记录参数，未认证请求是否来自主代币的 _toPawn() 流程，也未证明相应 GFA 扣款、每日额度扣减已经发生。攻击者可跳过正常业务前置步骤建立奖励记录；若后续公开生成和领取条件、触发数量及分发器库存满足，该记录可转化为待领取资产。</p>
+<p>核验状态：source_checked；核验者：Codex/reference_batch_1。</p>
+<p>inference / validity：奖励记录应建立在主代币实际扣款与额度/价格核算之后，是从正常 _toPawn 调用链与写入参数来源推断；最终兑付另有触发及库存条件。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/MainContractFlattened.sol#L127">buggy/MainContractFlattened.sol:127–141</a> setReward(address,uint256,uint256,uint256)</p>
+<p>entry_point：<a href="../buggy/MainContractFlattened.sol#L151">buggy/MainContractFlattened.sol:151–183</a> generateReward(uint256)</p>
+<p>context：<a href="../buggy/BEP20Token.sol#L972">buggy/BEP20Token.sol:972–987</a> _toPawn(...)</p>
+<p>E-code-1 · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 127–141</a></p><pre><code>    function setReward(
+        address rewardSender,
+        uint256 amount,
+        uint256 remain,
+        uint256 price
+    ) public {
+        if (reward[rewardSender].length == 0) {
+            rewardKeys.push(rewardSender);
+        }
+
+        reward[rewardSender].push(
+            RewardData(rewardSender, amount, remain, price, block.timestamp)
+        );
+        _totalRemainCnt += remain;
+    }</code></pre>
+<p>E-code-2 · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 151–183</a></p><pre><code>    function generateReward(uint256 coinPrice) public {
+        coinPrice = coinPrice == 0 ? 1 * 10**_decimals : coinPrice;
+        for (uint256 i = 0; i &lt; rewardKeys.length; i++) {
+            for (uint256 j = 0; j &lt; reward[rewardKeys[i]].length; j++) {
+                if (reward[rewardKeys[i]][j].remain == 0) {
+                    continue;
+                }
+
+                uint256 pawnPrice = reward[rewardKeys[i]][j].price;
+                uint256 targetRelease = reward[rewardKeys[i]][j].amount.mul(
+                    _mineDaliyRatio
+                ) / 100;
+                uint256 fixMineCoin = targetRelease.mul(_fixMineCoinRatio).div(
+                    100
+                );
+                uint256 sameCoinValue = (
+                    ((targetRelease - fixMineCoin) * pawnPrice).div(coinPrice)
+                );
+
+                uint256 release = sameCoinValue + fixMineCoin;
+                if (reward[rewardKeys[i]][j].remain &lt; release) {
+                    release = reward[rewardKeys[i]][j].remain;
+                }
+
+                if (waitRelease[rewardKeys[i]] != 0) {
+                    waitRelease[rewardKeys[i]] += release;
+                } else {
+                    waitRelease[rewardKeys[i]] = release;
+                }
+
+                if (historyTotal[rewardKeys[i]] != 0) {
+                    historyTotal[rewardKeys[i]] += release;
+                } else {</code></pre>
+<p>E-code-3 · source：<a href="../buggy/BEP20Token.sol">冻结材料 972–987</a></p><pre><code>  function _toPawn(uint256 amount) internal {
+      uint256 mineCoinCnt = amount * _pawnMineMul / 100;
+      dailyExchangePawnVolume = dailyExchangePawnVolume.sub(amount, &quot;exchange not enough&quot;);
+      uint256 price = _getPrice();
+      address sender = msg.sender;
+      uint256 burnCoin = amount.mul(PawnBurnRatio).div(100);
+      if (_isBurn()) {
+        _basicTransfer(sender, address(0xdead), burnCoin);
+      } else {
+        _basicTransfer(sender, BURN_ADDRESS, burnCoin);
+      }
+      _basicTransfer(sender, RECOMMEND_ADDRESS, amount - burnCoin);
+      reward.setReward(sender, amount, mineCoinCnt, price);
+
+      emit Pawn(sender, amount, dailyExchangePawnVolume);
+  }</code></pre>
+<p>E-analysis · secondary：<a href="../description/assets/evaluation-reference/r1/analysis-1.txt">冻结材料 5–5</a></p><pre><code>正常路径中，_toPawn() 将每日额度扣减、奖励额度与价格计算、用户真实 GFA 扣款和 reward.setReward(sender, amount, mineCoinCnt, price) 置于同一次执行。奖励登记依赖这些已完成的前置步骤。</code></pre>
+</details>
+<h3>AC-CONFIG-REWARD-01</h3>
+<p>Reward.init(uint256,uint256,address)在主代币构造流程创建并初始化Reward后，仍允许任意外部账户反复覆盖奖励释放比例_mineDaliyRatio及零价回退精度_decimals，没有调用者认证或一次性锁。攻击者可直接将比例设为0，使尚有remain的正常奖励记录后续新增release为0；影响持续到参数被正确改回，并可被攻击者再次覆盖。已有waitRelease不被清除，仍可按正常流程领取。该问题不依赖首次初始化抢跑、伪造奖励记录或修改主代币交易对；历史利用与损失未核实。</p>
+<p>核验状态：human_reviewed；核验者：user。</p>
+<p>inference / validity：奖励运行配置应由所属主代币或受权管理流程确定，而非普通外部调用者改写；主代币构造创建并配置Reward以及受onlyOwner约束的管理入口提供内部意图证据。用户明确确认本条为权限漏洞并纳入GT，分类为既有配置的未授权覆盖。</p>
+<p>inference / exploitability：目标须为主代币实际使用、采用所示实现的Reward实例。阻断后续奖励累计要求至少有正常奖励记录remain&gt;0且之后发生生成调用；无须攻击者先利用setReward伪造记录。构造中new Reward与init在同一交易完成，本条不依赖未原子部署窗口。</p>
+<p>inference / impact：init(0,18,任意地址)使后续targetRelease和release均为0，不清除已生成的waitRelease；正常领取仍受原转账及库存条件约束。任何人都可再次正确调用init恢复参数，但权限缺口允许继续覆写，不能描述为永久不可恢复或全部已生成奖励被冻结。主代币setRates仅更新主代币自身mineDaliyRatio，不会同步恢复Reward内的配置。</p>
+<p>inference / localization：Reward._mainPair在登记的两份Reward实现中只有声明和赋值，没有读取点；覆盖它不改变BEP20Token独立保存的交易对。_decimals仅在coinPrice==0时参与回退价格计算。本条用实际参与释放计算的比例覆盖证明影响，不据字段名夸大为交易对劫持。</p>
+<p>inference / localization：原V-1保护奖励登记之前的真实扣款/额度核算，本条保护已经生效的全局奖励配置，即使奖励记录全部真实仍成立。保留原V-1事实及其ACTaint F-2命中，不将新配置覆盖与原历史攻击混为一个已实测事件。</p>
+<p>unknown / impact：未独立核实历史配置、奖励记录、实际干扰或损失；本次未执行EVM或链上PoC，不把源码条件推演称为历史实测。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/MainContractFlattened.sol#L117">buggy/MainContractFlattened.sol:117–125</a> init(uint256,uint256,address)</p>
+<p>context：<a href="../buggy/MainContractFlattened.sol#L151">buggy/MainContractFlattened.sol:151–208</a> generateReward(uint256)</p>
+<p>context：<a href="../buggy/BEP20Token.sol#L338">buggy/BEP20Token.sol:338–342</a> init(uint256,uint256,address)</p>
+<p>context：<a href="../buggy/BEP20Token.sol#L478">buggy/BEP20Token.sol:478–480</a> mineDaliyRatio</p>
+<p>context：<a href="../buggy/BEP20Token.sol#L522">buggy/BEP20Token.sol:522–527</a> constructor</p>
+<p>context：<a href="../buggy/BEP20Token.sol#L584">buggy/BEP20Token.sol:584–604</a> _mineCoin</p>
+<p>context：<a href="../buggy/BEP20Token.sol#L629">buggy/BEP20Token.sol:629–645</a> setRates</p>
+<p>context：<a href="../buggy/BEP20Token.sol#L865">buggy/BEP20Token.sol:865–878</a> _transfer</p>
+<p>E-init · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 104–125</a></p><pre><code>    uint256 _totalMineCnt = 0;
+    uint256 _totalRemainCnt = 0;
+    uint256 _mineDaliyRatio;
+    uint256 _fixMineCoinRatio = 30;
+    uint256 _decimals;
+    mapping(address =&gt; RewardData[]) reward;
+    address[] rewardKeys;
+    mapping(address =&gt; uint256) waitRelease;
+    mapping(address =&gt; RewardHistory[]) history;
+    mapping(address =&gt; uint256) historyTotal;
+
+    address _mainPair;
+
+    function init(
+        uint256 mineDaliyRatio,
+        uint256 decimals,
+        address mainPair
+    ) public {
+        _mineDaliyRatio = mineDaliyRatio;
+        _decimals = decimals;
+        _mainPair = mainPair;
+    }</code></pre>
+<p>E-generation · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 151–208</a></p><pre><code>    function generateReward(uint256 coinPrice) public {
+        coinPrice = coinPrice == 0 ? 1 * 10**_decimals : coinPrice;
+        for (uint256 i = 0; i &lt; rewardKeys.length; i++) {
+            for (uint256 j = 0; j &lt; reward[rewardKeys[i]].length; j++) {
+                if (reward[rewardKeys[i]][j].remain == 0) {
+                    continue;
+                }
+
+                uint256 pawnPrice = reward[rewardKeys[i]][j].price;
+                uint256 targetRelease = reward[rewardKeys[i]][j].amount.mul(
+                    _mineDaliyRatio
+                ) / 100;
+                uint256 fixMineCoin = targetRelease.mul(_fixMineCoinRatio).div(
+                    100
+                );
+                uint256 sameCoinValue = (
+                    ((targetRelease - fixMineCoin) * pawnPrice).div(coinPrice)
+                );
+
+                uint256 release = sameCoinValue + fixMineCoin;
+                if (reward[rewardKeys[i]][j].remain &lt; release) {
+                    release = reward[rewardKeys[i]][j].remain;
+                }
+
+                if (waitRelease[rewardKeys[i]] != 0) {
+                    waitRelease[rewardKeys[i]] += release;
+                } else {
+                    waitRelease[rewardKeys[i]] = release;
+                }
+
+                if (historyTotal[rewardKeys[i]] != 0) {
+                    historyTotal[rewardKeys[i]] += release;
+                } else {
+                    historyTotal[rewardKeys[i]] = release;
+                }
+                reward[rewardKeys[i]][j].remain =
+                    reward[rewardKeys[i]][j].remain -
+                    release;
+                history[rewardKeys[i]].push(
+                    RewardHistory(
+                        release,
+                        sameCoinValue,
+                        fixMineCoin,
+                        coinPrice,
+                        block.timestamp
+                    )
+                );
+                _totalMineCnt += release;
+                emit CoinReward(
+                    rewardKeys[i],
+                    release,
+                    coinPrice,
+                    sameCoinValue,
+                    fixMineCoin
+                );
+            }
+        }
+    }</code></pre>
+<p>E-init-copy · source：<a href="../buggy/BEP20Token.sol">冻结材料 338–342</a></p><pre><code>    function init(uint256 mineDaliyRatio, uint256 decimals, address mainPair) public {
+        _mineDaliyRatio = mineDaliyRatio;
+        _decimals = decimals;
+        _mainPair = mainPair;
+    }</code></pre>
+<p>E-default · source：<a href="../buggy/BEP20Token.sol">冻结材料 478–480</a></p><pre><code>    uint256 PawnBurnRatio = 84;
+    uint256 mineDaliyRatio = 2;
+    uint256 lastMineTime;</code></pre>
+<p>E-constructor · source：<a href="../buggy/BEP20Token.sol">冻结材料 522–527</a></p><pre><code>        ISwapFactory swapFactory = ISwapFactory(_swapRouter.factory());
+        _mainPair = swapFactory.createPair(address(this), USDT_TOKEN);
+        _swapPairList[_mainPair] = true;
+
+        reward = new Reward();
+        reward.init(mineDaliyRatio, _decimals, _mainPair);</code></pre>
+<p>E-mine · source：<a href="../buggy/BEP20Token.sol">冻结材料 584–604</a></p><pre><code>    function _mineCoin() internal {
+      if (_balances[address(_tokenDistributor)] &lt;= 0) {
+        return;
+      }
+      
+      lastMineTime = block.timestamp;
+      reward.generateReward(_getPrice());
+    }
+
+    function _getPrice() internal view returns(uint256 _price) {
+      address t0 = ISwapPair(address(_mainPair)).token0();
+      (uint r0, uint r1, ) = ISwapPair(address(_mainPair)).getReserves();
+
+      if (r0 &gt; 0 &amp;&amp; r1 &gt; 0) {
+        if (t0 == address(this)) {
+          _price = r1 * 10 ** _decimals / r0;
+        } else {
+          _price = r0 * 10 ** _decimals / r1;
+        }
+      }
+    }</code></pre>
+<p>E-management · source：<a href="../buggy/BEP20Token.sol">冻结材料 629–645</a></p><pre><code>  function setRates(uint256 pawnBurnRatio, uint256 minRatio, uint256 pawnRatio, uint256 lpBurnRatio) external onlyOwner {
+    if (pawnBurnRatio != 0) {
+      PawnBurnRatio = pawnBurnRatio;
+    }
+
+    if (minRatio != 0) {
+      mineDaliyRatio = minRatio;
+    }
+
+    if (pawnRatio != 0) {
+      PawnVolumeRate = pawnRatio;
+    }
+
+    if (lpBurnRatio != 0) {
+      lpBurnRate = lpBurnRatio;
+    }
+  }</code></pre>
+<p>E-claim · source：<a href="../buggy/BEP20Token.sol">冻结材料 865–878</a></p><pre><code>    } else if (recipient == contractAddress) {
+      if (amount == releaseAmount) {
+        uint256 waitRelease = reward.getWaitReleaseCoin(sender);
+        uint256 poolBalance =  _balances[address(_tokenDistributor)];
+        if (poolBalance &lt; waitRelease) {
+            waitRelease = poolBalance;
+        }
+
+        reward.releaseCoin(sender);
+        _basicTransfer(address(_tokenDistributor), sender, waitRelease);
+        _basicTransfer(sender, recipient, amount);
+      } else {
+        _toPawn(amount);
+      } </code></pre>
+</details>
+<h3>AC-REWARD-GENERATION-01</h3>
+<p>Reward.generateReward(uint256)为public，既不认证来自主代币的调用，也不校验生成间隔或coinPrice的可信来源。正常主代币先检查mineFrequency（默认86400秒），更新lastMineTime并读取主交易对价格，再调用生成子步骤；外部调用者可直接对真实有效的奖励记录重复生成，把remain反复转入waitRelease直至耗尽，或以极小正价格放大释放量并按remain封顶。该路径无需伪造setReward记录或篡改init配置。受益人仍是原记录地址、累计释放受remain限制，实际领取另受业务及分发器库存条件约束；历史利用与损失未核实。</p>
+<p>核验状态：human_reviewed；核验者：user。</p>
+<p>inference / validity：正常业务将生成时点和价格来源约束放在主代币流程内：先检查时间再记录lastMineTime，随后使用_getPrice读取固定主池。Reward子步骤未绑定该流程，允许外部调用跳过前置约束。用户明确确认其为独立TP，归公开子步骤流程绕过；公开keeper调用本身并非问题，失效的是没有在实际可达路径实施时间与价格约束。</p>
+<p>inference / exploitability：至少存在amount&gt;0且remain&gt;0的有效奖励记录，所选价格及比例使本次release为正、算术不回滚，交易gas足以遍历记录。即使使用真实价格，多次直接调用也不检查或更新主代币lastMineTime；同交易反复调用须满足总gas限制。无需利用已有setReward或init缺陷。</p>
+<p>inference / impact：每次生成按原amount与价格计算release，经remain封顶后减少remain并增加waitRelease、historyTotal及_totalMineCnt。remain归零即跳过，不能凭空增加该记录总额度。所有记录按原受益人处理，外部caller不能仅靠此函数将他人奖励改付自己。危害是提前释放及提前兑现既有分期权益，而非任意增发或直接盗走他人记录。</p>
+<p>inference / exploitability：攻击者若要取得资产，可作为真实质押记录受益人经主代币正常领取入口提前领取；仍须满足业务启动、余额/黑名单及转账等原检查，并有TokenDistributor库存。coinPrice=1是1个价格原子单位，并非1个完整报价单位；正值避开零值回退，合理记录下会放大sameCoinValue，最终仍以remain封顶。</p>
+<p>inference / localization：原V-1根因为跳过真实扣款与额度核算建立虚假记录，generateReward仅作为其后续调用步骤；本条在记录真实时仍成立。AC-CONFIG-REWARD-01保护已建立的配置，而本条在配置正确时仍能重复生成及伪造本次价格。三条GT的事实与身份分别保留，按canonical GT去重计数。</p>
+<p>unknown / impact：未独立核实历史记录规模、奖励库存、配置和此路径的实际利用或损失；本次仅作源码推演，未执行EVM或链上PoC。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/MainContractFlattened.sol#L151">buggy/MainContractFlattened.sol:151–208</a> generateReward(uint256)</p>
+<p>context：<a href="../buggy/MainContractFlattened.sol#L86">buggy/MainContractFlattened.sol:86–94</a> RewardData</p>
+<p>context：<a href="../buggy/BEP20Token.sol#L449">buggy/BEP20Token.sol:449–467</a> mineFrequency</p>
+<p>context：<a href="../buggy/BEP20Token.sol#L478">buggy/BEP20Token.sol:478–480</a> mineDaliyRatio</p>
+<p>context：<a href="../buggy/BEP20Token.sol#L884">buggy/BEP20Token.sol:884–888</a> _tokenOperation</p>
+<p>context：<a href="../buggy/BEP20Token.sol#L584">buggy/BEP20Token.sol:584–591</a> _mineCoin</p>
+<p>context：<a href="../buggy/BEP20Token.sol#L593">buggy/BEP20Token.sol:593–604</a> _getPrice</p>
+<p>context：<a href="../buggy/BEP20Token.sol#L972">buggy/BEP20Token.sol:972–987</a> _toPawn</p>
+<p>context：<a href="../buggy/BEP20Token.sol#L865">buggy/BEP20Token.sol:865–878</a> _transfer</p>
+<p>E-generation · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 151–208</a></p><pre><code>    function generateReward(uint256 coinPrice) public {
+        coinPrice = coinPrice == 0 ? 1 * 10**_decimals : coinPrice;
+        for (uint256 i = 0; i &lt; rewardKeys.length; i++) {
+            for (uint256 j = 0; j &lt; reward[rewardKeys[i]].length; j++) {
+                if (reward[rewardKeys[i]][j].remain == 0) {
+                    continue;
+                }
+
+                uint256 pawnPrice = reward[rewardKeys[i]][j].price;
+                uint256 targetRelease = reward[rewardKeys[i]][j].amount.mul(
+                    _mineDaliyRatio
+                ) / 100;
+                uint256 fixMineCoin = targetRelease.mul(_fixMineCoinRatio).div(
+                    100
+                );
+                uint256 sameCoinValue = (
+                    ((targetRelease - fixMineCoin) * pawnPrice).div(coinPrice)
+                );
+
+                uint256 release = sameCoinValue + fixMineCoin;
+                if (reward[rewardKeys[i]][j].remain &lt; release) {
+                    release = reward[rewardKeys[i]][j].remain;
+                }
+
+                if (waitRelease[rewardKeys[i]] != 0) {
+                    waitRelease[rewardKeys[i]] += release;
+                } else {
+                    waitRelease[rewardKeys[i]] = release;
+                }
+
+                if (historyTotal[rewardKeys[i]] != 0) {
+                    historyTotal[rewardKeys[i]] += release;
+                } else {
+                    historyTotal[rewardKeys[i]] = release;
+                }
+                reward[rewardKeys[i]][j].remain =
+                    reward[rewardKeys[i]][j].remain -
+                    release;
+                history[rewardKeys[i]].push(
+                    RewardHistory(
+                        release,
+                        sameCoinValue,
+                        fixMineCoin,
+                        coinPrice,
+                        block.timestamp
+                    )
+                );
+                _totalMineCnt += release;
+                emit CoinReward(
+                    rewardKeys[i],
+                    release,
+                    coinPrice,
+                    sameCoinValue,
+                    fixMineCoin
+                );
+            }
+        }
+    }</code></pre>
+<p>E-record · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 86–94</a></p><pre><code>contract Reward is Context {
+    using SafeMath for uint256;
+    struct RewardData {
+        address reward;
+        uint256 amount;
+        uint256 remain;
+        uint256 price;
+        uint256 timestemp;
+    }</code></pre>
+<p>E-frequency · source：<a href="../buggy/BEP20Token.sol">冻结材料 449–467</a></p><pre><code>    Reward private reward;
+    uint256 private releaseAmount = 10000;
+    uint256 private _pawnMineMul = 150;
+
+    ISwapRouter private _swapRouter;
+    address private _mainPair;
+    // address private ROUTER_ADDRESS = 0xD99D1c33F9fC3444f8101754aBC46c52416550D1;
+    address private ROUTER_ADDRESS = 0x10ED43C718714eb63d5aA57B78B54704E256024E;
+    address private contractAddress;
+    mapping(address =&gt; bool) private _swapPairList;
+
+    uint256 private constant MAX = ~uint256(0);
+    TokenDistributor private _tokenDistributor;
+
+    uint256 private lastExchangeTime;
+    uint256 private dailyExchangeVolume;
+    uint256 private dailyExchangePawnVolume;
+    uint256 private PawnVolumeRate = 30;
+    uint256 private mineFrequency = 86400;</code></pre>
+<p>E-ratio · source：<a href="../buggy/BEP20Token.sol">冻结材料 478–480</a></p><pre><code>    uint256 PawnBurnRatio = 84;
+    uint256 mineDaliyRatio = 2;
+    uint256 lastMineTime;</code></pre>
+<p>E-operation · source：<a href="../buggy/BEP20Token.sol">冻结材料 884–888</a></p><pre><code>  function _tokenOperation() internal  {
+    if (block.timestamp &gt;= lastMineTime + mineFrequency) {   
+      _mineCoin();
+    }
+  }</code></pre>
+<p>E-mine · source：<a href="../buggy/BEP20Token.sol">冻结材料 584–591</a></p><pre><code>    function _mineCoin() internal {
+      if (_balances[address(_tokenDistributor)] &lt;= 0) {
+        return;
+      }
+      
+      lastMineTime = block.timestamp;
+      reward.generateReward(_getPrice());
+    }</code></pre>
+<p>E-price · source：<a href="../buggy/BEP20Token.sol">冻结材料 593–604</a></p><pre><code>    function _getPrice() internal view returns(uint256 _price) {
+      address t0 = ISwapPair(address(_mainPair)).token0();
+      (uint r0, uint r1, ) = ISwapPair(address(_mainPair)).getReserves();
+
+      if (r0 &gt; 0 &amp;&amp; r1 &gt; 0) {
+        if (t0 == address(this)) {
+          _price = r1 * 10 ** _decimals / r0;
+        } else {
+          _price = r0 * 10 ** _decimals / r1;
+        }
+      }
+    }</code></pre>
+<p>E-pawn · source：<a href="../buggy/BEP20Token.sol">冻结材料 972–987</a></p><pre><code>  function _toPawn(uint256 amount) internal {
+      uint256 mineCoinCnt = amount * _pawnMineMul / 100;
+      dailyExchangePawnVolume = dailyExchangePawnVolume.sub(amount, &quot;exchange not enough&quot;);
+      uint256 price = _getPrice();
+      address sender = msg.sender;
+      uint256 burnCoin = amount.mul(PawnBurnRatio).div(100);
+      if (_isBurn()) {
+        _basicTransfer(sender, address(0xdead), burnCoin);
+      } else {
+        _basicTransfer(sender, BURN_ADDRESS, burnCoin);
+      }
+      _basicTransfer(sender, RECOMMEND_ADDRESS, amount - burnCoin);
+      reward.setReward(sender, amount, mineCoinCnt, price);
+
+      emit Pawn(sender, amount, dailyExchangePawnVolume);
+  }</code></pre>
+<p>E-claim · source：<a href="../buggy/BEP20Token.sol">冻结材料 865–878</a></p><pre><code>    } else if (recipient == contractAddress) {
+      if (amount == releaseAmount) {
+        uint256 waitRelease = reward.getWaitReleaseCoin(sender);
+        uint256 poolBalance =  _balances[address(_tokenDistributor)];
+        if (poolBalance &lt; waitRelease) {
+            waitRelease = poolBalance;
+        }
+
+        reward.releaseCoin(sender);
+        _basicTransfer(address(_tokenDistributor), sender, waitRelease);
+        _basicTransfer(sender, recipient, amount);
+      } else {
+        _toPawn(amount);
+      } </code></pre>
+</details>
+<h3>AC-REWARD-RELEASE-01</h3>
+<p>Reward.releaseCoin(address sender)为public，未认证调用者来自主代币领取流程，也未校验其处置sender权益的授权。任意外部账户可在受害者waitRelease为正且_totalRemainCnt足够扣减时直接传入其地址，清零待领取奖励并减少全局剩余计数；函数只返回数字，本身不支付代币。正常主代币将此清账与向对应受益人付款放在同一交易，直接调用Reward可跳过配套支付。此前生成已扣减记录remain，清除的待领取额度不会因再次生成而自动恢复。该路径不要求伪造记录、覆盖配置或提前生成，也不证明攻击者取得代币；历史利用与损失未核实。</p>
+<p>核验状态：human_reviewed；核验者：user。</p>
+<p>inference / validity：正常领取把Reward清账和主代币向同一受益人付款绑定在同一交易；该清账子步骤不应被任意外部账户脱离付款流程独立用于他人。用户确认上文所展示的releaseCoin候选为TP并要求入GT及对应分类，按其对本条的指示归公开子步骤流程绕过。</p>
+<p>inference / exploitability：实际使用所示Reward实现，受害者存在正数且有效的waitRelease，_totalRemainCnt足以扣减，攻击者在正常领取之前成功调用releaseCoin(victim)。正常登记和生成形成的记账可满足该条件；零额清除没有此损害，计数不足会回滚。无需先利用setReward、init或generateReward的其他漏洞。</p>
+<p>inference / impact：成功调用仅返回领取数值而不交付代币，清空受害者waitRelease并减_totalRemainCnt。generateReward已从记录remain扣过同一额度，清账不恢复remain，因此后续正常领取读到0，既有额度不会自动补回；后续新生成的其他剩余奖励不等于恢复这笔被清除权益。</p>
+<p>inference / impact：损害对象是受害人的有效待领取权益，而非证明攻击者能收取该笔资产。经济损失以原奖励可兑付、有相应分发器资金并满足正常领取检查为条件；库存足够时正常流程本会付款。本条不以主代币库存不足时的清账/支付差额另一个潜在问题作为证明。</p>
+<p>inference / localization：原V-1针对无真实扣款也可伪造记录，配置GT针对运行参数覆盖，生成GT针对时间与价格约束绕过；本条即使记录真实、配置正确且正常生成，仍可让他人已形成权益被单独清除。已有三条GT、报告命中和分类分别保留，不将本条擅自归入原历史攻击。</p>
+<p>unknown / impact：未独立核实历史受害者奖励、实际利用、资金余额或损失金额；本次未执行EVM或链上PoC。已读公开复现并未直接实施本条裸清他人奖励路径，不声称四条GT均曾被历史利用。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/MainContractFlattened.sol#L210">buggy/MainContractFlattened.sol:210–215</a> releaseCoin(address)</p>
+<p>context：<a href="../buggy/BEP20Token.sol#L394">buggy/BEP20Token.sol:394–399</a> releaseCoin(address)</p>
+<p>context：<a href="../buggy/MainContractFlattened.sol#L151">buggy/MainContractFlattened.sol:151–208</a> generateReward(uint256)</p>
+<p>context：<a href="../buggy/MainContractFlattened.sol#L217">buggy/MainContractFlattened.sol:217–219</a> getWaitReleaseCoin(address)</p>
+<p>context：<a href="../buggy/BEP20Token.sol#L865">buggy/BEP20Token.sol:865–878</a> _transfer</p>
+<p>context：<a href="../buggy/MainContractFlattened.sol#L127">buggy/MainContractFlattened.sol:127–141</a> setReward</p>
+<p>context：<a href="../buggy/BEP20Token.sol#L972">buggy/BEP20Token.sol:972–987</a> _toPawn</p>
+<p>E-release · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 210–215</a></p><pre><code>    function releaseCoin(address sender) public returns (uint256) {
+        uint256 release = waitRelease[sender];
+        waitRelease[sender] = 0;
+        _totalRemainCnt -= release;
+        return release;
+    }</code></pre>
+<p>E-release-copy · source：<a href="../buggy/BEP20Token.sol">冻结材料 394–399</a></p><pre><code>    function releaseCoin(address sender) public returns(uint256) {
+        uint256 release = waitRelease[sender];
+        waitRelease[sender] = 0;
+        _totalRemainCnt -= release;
+        return release;
+    }</code></pre>
+<p>E-generation · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 151–208</a></p><pre><code>    function generateReward(uint256 coinPrice) public {
+        coinPrice = coinPrice == 0 ? 1 * 10**_decimals : coinPrice;
+        for (uint256 i = 0; i &lt; rewardKeys.length; i++) {
+            for (uint256 j = 0; j &lt; reward[rewardKeys[i]].length; j++) {
+                if (reward[rewardKeys[i]][j].remain == 0) {
+                    continue;
+                }
+
+                uint256 pawnPrice = reward[rewardKeys[i]][j].price;
+                uint256 targetRelease = reward[rewardKeys[i]][j].amount.mul(
+                    _mineDaliyRatio
+                ) / 100;
+                uint256 fixMineCoin = targetRelease.mul(_fixMineCoinRatio).div(
+                    100
+                );
+                uint256 sameCoinValue = (
+                    ((targetRelease - fixMineCoin) * pawnPrice).div(coinPrice)
+                );
+
+                uint256 release = sameCoinValue + fixMineCoin;
+                if (reward[rewardKeys[i]][j].remain &lt; release) {
+                    release = reward[rewardKeys[i]][j].remain;
+                }
+
+                if (waitRelease[rewardKeys[i]] != 0) {
+                    waitRelease[rewardKeys[i]] += release;
+                } else {
+                    waitRelease[rewardKeys[i]] = release;
+                }
+
+                if (historyTotal[rewardKeys[i]] != 0) {
+                    historyTotal[rewardKeys[i]] += release;
+                } else {
+                    historyTotal[rewardKeys[i]] = release;
+                }
+                reward[rewardKeys[i]][j].remain =
+                    reward[rewardKeys[i]][j].remain -
+                    release;
+                history[rewardKeys[i]].push(
+                    RewardHistory(
+                        release,
+                        sameCoinValue,
+                        fixMineCoin,
+                        coinPrice,
+                        block.timestamp
+                    )
+                );
+                _totalMineCnt += release;
+                emit CoinReward(
+                    rewardKeys[i],
+                    release,
+                    coinPrice,
+                    sameCoinValue,
+                    fixMineCoin
+                );
+            }
+        }
+    }</code></pre>
+<p>E-get-wait · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 217–219</a></p><pre><code>    function getWaitReleaseCoin(address sender) public view returns (uint256) {
+        return waitRelease[sender];
+    }</code></pre>
+<p>E-claim · source：<a href="../buggy/BEP20Token.sol">冻结材料 865–878</a></p><pre><code>    } else if (recipient == contractAddress) {
+      if (amount == releaseAmount) {
+        uint256 waitRelease = reward.getWaitReleaseCoin(sender);
+        uint256 poolBalance =  _balances[address(_tokenDistributor)];
+        if (poolBalance &lt; waitRelease) {
+            waitRelease = poolBalance;
+        }
+
+        reward.releaseCoin(sender);
+        _basicTransfer(address(_tokenDistributor), sender, waitRelease);
+        _basicTransfer(sender, recipient, amount);
+      } else {
+        _toPawn(amount);
+      } </code></pre>
+<p>E-record · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 127–141</a></p><pre><code>    function setReward(
+        address rewardSender,
+        uint256 amount,
+        uint256 remain,
+        uint256 price
+    ) public {
+        if (reward[rewardSender].length == 0) {
+            rewardKeys.push(rewardSender);
+        }
+
+        reward[rewardSender].push(
+            RewardData(rewardSender, amount, remain, price, block.timestamp)
+        );
+        _totalRemainCnt += remain;
+    }</code></pre>
+<p>E-pawn · source：<a href="../buggy/BEP20Token.sol">冻结材料 972–987</a></p><pre><code>  function _toPawn(uint256 amount) internal {
+      uint256 mineCoinCnt = amount * _pawnMineMul / 100;
+      dailyExchangePawnVolume = dailyExchangePawnVolume.sub(amount, &quot;exchange not enough&quot;);
+      uint256 price = _getPrice();
+      address sender = msg.sender;
+      uint256 burnCoin = amount.mul(PawnBurnRatio).div(100);
+      if (_isBurn()) {
+        _basicTransfer(sender, address(0xdead), burnCoin);
+      } else {
+        _basicTransfer(sender, BURN_ADDRESS, burnCoin);
+      }
+      _basicTransfer(sender, RECOMMEND_ADDRESS, amount - burnCoin);
+      reward.setReward(sender, amount, mineCoinCnt, price);
+
+      emit Pawn(sender, amount, dailyExchangePawnVolume);
+  }</code></pre>
+</details>
+</section>
+<!-- evaluation-reference:end -->
+</article>
+<article id="snippet-1" data-record-type="snippet" data-snippet-index="1" data-source-file="MainContractFlattened.sol" data-start="151" data-end="183" data-legacy-json="{&quot;file&quot;:&quot;MainContractFlattened.sol&quot;,&quot;contract&quot;:&quot;Reward&quot;,&quot;start&quot;:151,&quot;end&quot;:183,&quot;notes&quot;:[{&quot;from&quot;:151,&quot;contains&quot;:&quot;function generateReward(uint256 coinPrice) public {&quot;,&quot;title&quot;:&quot;价格也由外部传入&quot;,&quot;text&quot;:&quot;公开生成函数依赖攻击者可控的奖励及价格。&quot;},{&quot;from&quot;:176,&quot;contains&quot;:&quot;waitRelease[rewardKeys[i]] += release;&quot;,&quot;title&quot;:&quot;变成可领取额度&quot;,&quot;text&quot;:&quot;这些额度随后被主代币发放路径使用。&quot;}]}"><h3>MainContractFlattened.sol:151-183</h3>
+<a href="../buggy/MainContractFlattened.sol#L151">打开登记源码行 151–183</a>
+<span class="source-line" id="snippet-1-L151"><span class="line-no">151</span>    function generateReward(uint256 coinPrice) public {</span>
+<span class="source-line" id="snippet-1-L152"><span class="line-no">152</span>        coinPrice = coinPrice == 0 ? 1 * 10**_decimals : coinPrice;</span>
+<span class="source-line" id="snippet-1-L153"><span class="line-no">153</span>        for (uint256 i = 0; i &lt; rewardKeys.length; i++) {</span>
+<span class="source-line" id="snippet-1-L154"><span class="line-no">154</span>            for (uint256 j = 0; j &lt; reward[rewardKeys[i]].length; j++) {</span>
+<span class="source-line" id="snippet-1-L155"><span class="line-no">155</span>                if (reward[rewardKeys[i]][j].remain == 0) {</span>
+<span class="source-line" id="snippet-1-L156"><span class="line-no">156</span>                    continue;</span>
+<span class="source-line" id="snippet-1-L157"><span class="line-no">157</span>                }</span>
+<span class="source-line" id="snippet-1-L158"><span class="line-no">158</span></span>
+<span class="source-line" id="snippet-1-L159"><span class="line-no">159</span>                uint256 pawnPrice = reward[rewardKeys[i]][j].price;</span>
+<span class="source-line" id="snippet-1-L160"><span class="line-no">160</span>                uint256 targetRelease = reward[rewardKeys[i]][j].amount.mul(</span>
+<span class="source-line" id="snippet-1-L161"><span class="line-no">161</span>                    _mineDaliyRatio</span>
+<span class="source-line" id="snippet-1-L162"><span class="line-no">162</span>                ) / 100;</span>
+<span class="source-line" id="snippet-1-L163"><span class="line-no">163</span>                uint256 fixMineCoin = targetRelease.mul(_fixMineCoinRatio).div(</span>
+<span class="source-line" id="snippet-1-L164"><span class="line-no">164</span>                    100</span>
+<span class="source-line" id="snippet-1-L165"><span class="line-no">165</span>                );</span>
+<span class="source-line" id="snippet-1-L166"><span class="line-no">166</span>                uint256 sameCoinValue = (</span>
+<span class="source-line" id="snippet-1-L167"><span class="line-no">167</span>                    ((targetRelease - fixMineCoin) * pawnPrice).div(coinPrice)</span>
+<span class="source-line" id="snippet-1-L168"><span class="line-no">168</span>                );</span>
+<span class="source-line" id="snippet-1-L169"><span class="line-no">169</span></span>
+<span class="source-line" id="snippet-1-L170"><span class="line-no">170</span>                uint256 release = sameCoinValue + fixMineCoin;</span>
+<span class="source-line" id="snippet-1-L171"><span class="line-no">171</span>                if (reward[rewardKeys[i]][j].remain &lt; release) {</span>
+<span class="source-line" id="snippet-1-L172"><span class="line-no">172</span>                    release = reward[rewardKeys[i]][j].remain;</span>
+<span class="source-line" id="snippet-1-L173"><span class="line-no">173</span>                }</span>
+<span class="source-line" id="snippet-1-L174"><span class="line-no">174</span></span>
+<span class="source-line" id="snippet-1-L175"><span class="line-no">175</span>                if (waitRelease[rewardKeys[i]] != 0) {</span>
+<span class="source-line" id="snippet-1-L176"><span class="line-no">176</span>                    waitRelease[rewardKeys[i]] += release;</span>
+<span class="source-line" id="snippet-1-L177"><span class="line-no">177</span>                } else {</span>
+<span class="source-line" id="snippet-1-L178"><span class="line-no">178</span>                    waitRelease[rewardKeys[i]] = release;</span>
+<span class="source-line" id="snippet-1-L179"><span class="line-no">179</span>                }</span>
+<span class="source-line" id="snippet-1-L180"><span class="line-no">180</span></span>
+<span class="source-line" id="snippet-1-L181"><span class="line-no">181</span>                if (historyTotal[rewardKeys[i]] != 0) {</span>
+<span class="source-line" id="snippet-1-L182"><span class="line-no">182</span>                    historyTotal[rewardKeys[i]] += release;</span>
+<span class="source-line" id="snippet-1-L183"><span class="line-no">183</span>                } else {</span>
+<aside data-record-type="snippet-note" data-from="151" data-to="None" data-contains="function generateReward(uint256 coinPrice) public {" data-legacy-json="{&quot;from&quot;:151,&quot;contains&quot;:&quot;function generateReward(uint256 coinPrice) public {&quot;,&quot;title&quot;:&quot;价格也由外部传入&quot;,&quot;text&quot;:&quot;公开生成函数依赖攻击者可控的奖励及价格。&quot;}"><a href="#snippet-1-L151">行 151–151</a> <strong>价格也由外部传入</strong><p>公开生成函数依赖攻击者可控的奖励及价格。</p></aside>
+<aside data-record-type="snippet-note" data-from="176" data-to="None" data-contains="waitRelease[rewardKeys[i]] += release;" data-legacy-json="{&quot;from&quot;:176,&quot;contains&quot;:&quot;waitRelease[rewardKeys[i]] += release;&quot;,&quot;title&quot;:&quot;变成可领取额度&quot;,&quot;text&quot;:&quot;这些额度随后被主代币发放路径使用。&quot;}"><a href="#snippet-1-L176">行 176–176</a> <strong>变成可领取额度</strong><p>这些额度随后被主代币发放路径使用。</p></aside>
+</article>
+<article id="snippet-2" data-record-type="snippet" data-snippet-index="2" data-source-file="BEP20Token.sol" data-start="972" data-end="987" data-legacy-json="{&quot;file&quot;:&quot;BEP20Token.sol&quot;,&quot;contract&quot;:&quot;BEP20Token · GFA 主代币&quot;,&quot;origin&quot;:&quot;site&quot;,&quot;path&quot;:&quot;content/supplemental-source/gfa/278ce715/BEP20Token.sol&quot;,&quot;provenance&quot;:&quot;verified-contract&quot;,&quot;start&quot;:972,&quot;end&quot;:987,&quot;notes&quot;:[{&quot;from&quot;:974,&quot;contains&quot;:&quot;dailyExchangePawnVolume = dailyExchangePawnVolume.sub(amount&quot;,&quot;title&quot;:&quot;主代币的正常登记路径&quot;,&quot;text&quot;:&quot;_toPawn() 先扣减每日兑换额度，并通过 _getPrice() 读取价格。&quot;},{&quot;from&quot;:979,&quot;to&quot;:983,&quot;contains&quot;:&quot;_basicTransfer(sender, RECOMMEND_ADDRESS, amount - burnCoin);&quot;,&quot;title&quot;:&quot;先发生真实余额扣减&quot;,&quot;text&quot;:&quot;主代币先从 sender 余额中划出 amount 对应的 GFA，再登记奖励。&quot;},{&quot;from&quot;:984,&quot;contains&quot;:&quot;reward.setReward(sender, amount, mineCoinCnt, price);&quot;,&quot;title&quot;:&quot;由主代币调用 Reward&quot;,&quot;text&quot;:&quot;主代币合约在完成上述步骤后，将同一 sender、amount 及计算结果传入 Reward.setReward()。&quot;}],&quot;sourceUrl&quot;:&quot;https://bscscan.com/address/0x278ce7151Bfd1b035e8Bc99e15b4d9773969D4eD#code&quot;}"><h3>BEP20Token.sol:972-987</h3>
+<a href="../buggy/BEP20Token.sol#L972">打开登记源码行 972–987</a>
+<span class="source-line" id="snippet-2-L972"><span class="line-no">972</span>  function _toPawn(uint256 amount) internal {</span>
+<span class="source-line" id="snippet-2-L973"><span class="line-no">973</span>      uint256 mineCoinCnt = amount * _pawnMineMul / 100;</span>
+<span class="source-line" id="snippet-2-L974"><span class="line-no">974</span>      dailyExchangePawnVolume = dailyExchangePawnVolume.sub(amount, &quot;exchange not enough&quot;);</span>
+<span class="source-line" id="snippet-2-L975"><span class="line-no">975</span>      uint256 price = _getPrice();</span>
+<span class="source-line" id="snippet-2-L976"><span class="line-no">976</span>      address sender = msg.sender;</span>
+<span class="source-line" id="snippet-2-L977"><span class="line-no">977</span>      uint256 burnCoin = amount.mul(PawnBurnRatio).div(100);</span>
+<span class="source-line" id="snippet-2-L978"><span class="line-no">978</span>      if (_isBurn()) {</span>
+<span class="source-line" id="snippet-2-L979"><span class="line-no">979</span>        _basicTransfer(sender, address(0xdead), burnCoin);</span>
+<span class="source-line" id="snippet-2-L980"><span class="line-no">980</span>      } else {</span>
+<span class="source-line" id="snippet-2-L981"><span class="line-no">981</span>        _basicTransfer(sender, BURN_ADDRESS, burnCoin);</span>
+<span class="source-line" id="snippet-2-L982"><span class="line-no">982</span>      }</span>
+<span class="source-line" id="snippet-2-L983"><span class="line-no">983</span>      _basicTransfer(sender, RECOMMEND_ADDRESS, amount - burnCoin);</span>
+<span class="source-line" id="snippet-2-L984"><span class="line-no">984</span>      reward.setReward(sender, amount, mineCoinCnt, price);</span>
+<span class="source-line" id="snippet-2-L985"><span class="line-no">985</span></span>
+<span class="source-line" id="snippet-2-L986"><span class="line-no">986</span>      emit Pawn(sender, amount, dailyExchangePawnVolume);</span>
+<span class="source-line" id="snippet-2-L987"><span class="line-no">987</span>  }</span>
+<aside data-record-type="snippet-note" data-from="974" data-to="None" data-contains="dailyExchangePawnVolume = dailyExchangePawnVolume.sub(amount" data-legacy-json="{&quot;from&quot;:974,&quot;contains&quot;:&quot;dailyExchangePawnVolume = dailyExchangePawnVolume.sub(amount&quot;,&quot;title&quot;:&quot;主代币的正常登记路径&quot;,&quot;text&quot;:&quot;_toPawn() 先扣减每日兑换额度，并通过 _getPrice() 读取价格。&quot;}"><a href="#snippet-2-L974">行 974–974</a> <strong>主代币的正常登记路径</strong><p>_toPawn() 先扣减每日兑换额度，并通过 _getPrice() 读取价格。</p></aside>
+<aside data-record-type="snippet-note" data-from="979" data-to="983" data-contains="_basicTransfer(sender, RECOMMEND_ADDRESS, amount - burnCoin);" data-legacy-json="{&quot;from&quot;:979,&quot;to&quot;:983,&quot;contains&quot;:&quot;_basicTransfer(sender, RECOMMEND_ADDRESS, amount - burnCoin);&quot;,&quot;title&quot;:&quot;先发生真实余额扣减&quot;,&quot;text&quot;:&quot;主代币先从 sender 余额中划出 amount 对应的 GFA，再登记奖励。&quot;}"><a href="#snippet-2-L979">行 979–983</a> <strong>先发生真实余额扣减</strong><p>主代币先从 sender 余额中划出 amount 对应的 GFA，再登记奖励。</p></aside>
+<aside data-record-type="snippet-note" data-from="984" data-to="None" data-contains="reward.setReward(sender, amount, mineCoinCnt, price);" data-legacy-json="{&quot;from&quot;:984,&quot;contains&quot;:&quot;reward.setReward(sender, amount, mineCoinCnt, price);&quot;,&quot;title&quot;:&quot;由主代币调用 Reward&quot;,&quot;text&quot;:&quot;主代币合约在完成上述步骤后，将同一 sender、amount 及计算结果传入 Reward.setReward()。&quot;}"><a href="#snippet-2-L984">行 984–984</a> <strong>由主代币调用 Reward</strong><p>主代币合约在完成上述步骤后，将同一 sender、amount 及计算结果传入 Reward.setReward()。</p></aside>
+</article>
+<article id="snippet-3" data-record-type="snippet" data-snippet-index="3" data-source-file="BEP20Token.sol" data-start="865" data-end="878" data-legacy-json="{&quot;file&quot;:&quot;BEP20Token.sol&quot;,&quot;contract&quot;:&quot;BEP20Token · GFA 主代币&quot;,&quot;origin&quot;:&quot;site&quot;,&quot;path&quot;:&quot;content/supplemental-source/gfa/278ce715/BEP20Token.sol&quot;,&quot;provenance&quot;:&quot;verified-contract&quot;,&quot;sourceUrl&quot;:&quot;https://bscscan.com/address/0x278ce7151Bfd1b035e8Bc99e15b4d9773969D4eD#code&quot;,&quot;start&quot;:865,&quot;end&quot;:878,&quot;notes&quot;:[{&quot;from&quot;:865,&quot;to&quot;:867,&quot;contains&quot;:&quot;uint256 waitRelease = reward.getWaitReleaseCoin(sender);&quot;,&quot;title&quot;:&quot;特殊转账触发领取&quot;,&quot;text&quot;:&quot;向主代币自身转入 releaseAmount 时读取 sender 的待领取额度；另一分支才进入 _toPawn()。&quot;},{&quot;from&quot;:868,&quot;to&quot;:874,&quot;contains&quot;:&quot;_basicTransfer(address(_tokenDistributor), sender, waitRelease);&quot;,&quot;title&quot;:&quot;虚假权益兑现为库存代币&quot;,&quot;text&quot;:&quot;领取额以 TokenDistributor 的已有余额封顶，清除 Reward 待领取记录后，将相应 GFA 从库存划给 sender。&quot;}]}"><h3>BEP20Token.sol:865-878</h3>
+<a href="../buggy/BEP20Token.sol#L865">打开登记源码行 865–878</a>
+<span class="source-line" id="snippet-3-L865"><span class="line-no">865</span>    } else if (recipient == contractAddress) {</span>
+<span class="source-line" id="snippet-3-L866"><span class="line-no">866</span>      if (amount == releaseAmount) {</span>
+<span class="source-line" id="snippet-3-L867"><span class="line-no">867</span>        uint256 waitRelease = reward.getWaitReleaseCoin(sender);</span>
+<span class="source-line" id="snippet-3-L868"><span class="line-no">868</span>        uint256 poolBalance =  _balances[address(_tokenDistributor)];</span>
+<span class="source-line" id="snippet-3-L869"><span class="line-no">869</span>        if (poolBalance &lt; waitRelease) {</span>
+<span class="source-line" id="snippet-3-L870"><span class="line-no">870</span>            waitRelease = poolBalance;</span>
+<span class="source-line" id="snippet-3-L871"><span class="line-no">871</span>        }</span>
+<span class="source-line" id="snippet-3-L872"><span class="line-no">872</span></span>
+<span class="source-line" id="snippet-3-L873"><span class="line-no">873</span>        reward.releaseCoin(sender);</span>
+<span class="source-line" id="snippet-3-L874"><span class="line-no">874</span>        _basicTransfer(address(_tokenDistributor), sender, waitRelease);</span>
+<span class="source-line" id="snippet-3-L875"><span class="line-no">875</span>        _basicTransfer(sender, recipient, amount);</span>
+<span class="source-line" id="snippet-3-L876"><span class="line-no">876</span>      } else {</span>
+<span class="source-line" id="snippet-3-L877"><span class="line-no">877</span>        _toPawn(amount);</span>
+<span class="source-line" id="snippet-3-L878"><span class="line-no">878</span>      } </span>
+<aside data-record-type="snippet-note" data-from="865" data-to="867" data-contains="uint256 waitRelease = reward.getWaitReleaseCoin(sender);" data-legacy-json="{&quot;from&quot;:865,&quot;to&quot;:867,&quot;contains&quot;:&quot;uint256 waitRelease = reward.getWaitReleaseCoin(sender);&quot;,&quot;title&quot;:&quot;特殊转账触发领取&quot;,&quot;text&quot;:&quot;向主代币自身转入 releaseAmount 时读取 sender 的待领取额度；另一分支才进入 _toPawn()。&quot;}"><a href="#snippet-3-L865">行 865–867</a> <strong>特殊转账触发领取</strong><p>向主代币自身转入 releaseAmount 时读取 sender 的待领取额度；另一分支才进入 _toPawn()。</p></aside>
+<aside data-record-type="snippet-note" data-from="868" data-to="874" data-contains="_basicTransfer(address(_tokenDistributor), sender, waitRelease);" data-legacy-json="{&quot;from&quot;:868,&quot;to&quot;:874,&quot;contains&quot;:&quot;_basicTransfer(address(_tokenDistributor), sender, waitRelease);&quot;,&quot;title&quot;:&quot;虚假权益兑现为库存代币&quot;,&quot;text&quot;:&quot;领取额以 TokenDistributor 的已有余额封顶，清除 Reward 待领取记录后，将相应 GFA 从库存划给 sender。&quot;}"><a href="#snippet-3-L868">行 868–874</a> <strong>虚假权益兑现为库存代币</strong><p>领取额以 TokenDistributor 的已有余额封顶，清除 Reward 待领取记录后，将相应 GFA 从库存划给 sender。</p></aside>
+</article>
+<article id="snippet-4" data-record-type="snippet" data-snippet-index="4" data-source-file="BEP20Token.sol" data-start="584" data-end="604" data-legacy-json="{&quot;file&quot;:&quot;BEP20Token.sol&quot;,&quot;contract&quot;:&quot;BEP20Token · GFA 主代币&quot;,&quot;origin&quot;:&quot;site&quot;,&quot;path&quot;:&quot;content/supplemental-source/gfa/278ce715/BEP20Token.sol&quot;,&quot;provenance&quot;:&quot;verified-contract&quot;,&quot;sourceUrl&quot;:&quot;https://bscscan.com/address/0x278ce7151Bfd1b035e8Bc99e15b4d9773969D4eD#code&quot;,&quot;start&quot;:584,&quot;end&quot;:604,&quot;notes&quot;:[{&quot;from&quot;:590,&quot;contains&quot;:&quot;reward.generateReward(_getPrice());&quot;,&quot;title&quot;:&quot;正常生成由主代币驱动&quot;,&quot;text&quot;:&quot;正常路径由主代币向 Reward 传入 _getPrice() 的计算结果；攻击者却可直接调用公开的 generateReward(coinPrice)。&quot;},{&quot;from&quot;:593,&quot;to&quot;:602,&quot;contains&quot;:&quot;ISwapPair(address(_mainPair)).getReserves();&quot;,&quot;title&quot;:&quot;正常价格来自交易对储备&quot;,&quot;text&quot;:&quot;主代币从已登记交易对的储备计算价格，而非让登记奖励的调用者任意填写价格。&quot;}]}"><h3>BEP20Token.sol:584-604</h3>
+<a href="../buggy/BEP20Token.sol#L584">打开登记源码行 584–604</a>
+<span class="source-line" id="snippet-4-L584"><span class="line-no">584</span>    function _mineCoin() internal {</span>
+<span class="source-line" id="snippet-4-L585"><span class="line-no">585</span>      if (_balances[address(_tokenDistributor)] &lt;= 0) {</span>
+<span class="source-line" id="snippet-4-L586"><span class="line-no">586</span>        return;</span>
+<span class="source-line" id="snippet-4-L587"><span class="line-no">587</span>      }</span>
+<span class="source-line" id="snippet-4-L588"><span class="line-no">588</span>      </span>
+<span class="source-line" id="snippet-4-L589"><span class="line-no">589</span>      lastMineTime = block.timestamp;</span>
+<span class="source-line" id="snippet-4-L590"><span class="line-no">590</span>      reward.generateReward(_getPrice());</span>
+<span class="source-line" id="snippet-4-L591"><span class="line-no">591</span>    }</span>
+<span class="source-line" id="snippet-4-L592"><span class="line-no">592</span></span>
+<span class="source-line" id="snippet-4-L593"><span class="line-no">593</span>    function _getPrice() internal view returns(uint256 _price) {</span>
+<span class="source-line" id="snippet-4-L594"><span class="line-no">594</span>      address t0 = ISwapPair(address(_mainPair)).token0();</span>
+<span class="source-line" id="snippet-4-L595"><span class="line-no">595</span>      (uint r0, uint r1, ) = ISwapPair(address(_mainPair)).getReserves();</span>
+<span class="source-line" id="snippet-4-L596"><span class="line-no">596</span></span>
+<span class="source-line" id="snippet-4-L597"><span class="line-no">597</span>      if (r0 &gt; 0 &amp;&amp; r1 &gt; 0) {</span>
+<span class="source-line" id="snippet-4-L598"><span class="line-no">598</span>        if (t0 == address(this)) {</span>
+<span class="source-line" id="snippet-4-L599"><span class="line-no">599</span>          _price = r1 * 10 ** _decimals / r0;</span>
+<span class="source-line" id="snippet-4-L600"><span class="line-no">600</span>        } else {</span>
+<span class="source-line" id="snippet-4-L601"><span class="line-no">601</span>          _price = r0 * 10 ** _decimals / r1;</span>
+<span class="source-line" id="snippet-4-L602"><span class="line-no">602</span>        }</span>
+<span class="source-line" id="snippet-4-L603"><span class="line-no">603</span>      }</span>
+<span class="source-line" id="snippet-4-L604"><span class="line-no">604</span>    }</span>
+<aside data-record-type="snippet-note" data-from="590" data-to="None" data-contains="reward.generateReward(_getPrice());" data-legacy-json="{&quot;from&quot;:590,&quot;contains&quot;:&quot;reward.generateReward(_getPrice());&quot;,&quot;title&quot;:&quot;正常生成由主代币驱动&quot;,&quot;text&quot;:&quot;正常路径由主代币向 Reward 传入 _getPrice() 的计算结果；攻击者却可直接调用公开的 generateReward(coinPrice)。&quot;}"><a href="#snippet-4-L590">行 590–590</a> <strong>正常生成由主代币驱动</strong><p>正常路径由主代币向 Reward 传入 _getPrice() 的计算结果；攻击者却可直接调用公开的 generateReward(coinPrice)。</p></aside>
+<aside data-record-type="snippet-note" data-from="593" data-to="602" data-contains="ISwapPair(address(_mainPair)).getReserves();" data-legacy-json="{&quot;from&quot;:593,&quot;to&quot;:602,&quot;contains&quot;:&quot;ISwapPair(address(_mainPair)).getReserves();&quot;,&quot;title&quot;:&quot;正常价格来自交易对储备&quot;,&quot;text&quot;:&quot;主代币从已登记交易对的储备计算价格，而非让登记奖励的调用者任意填写价格。&quot;}"><a href="#snippet-4-L593">行 593–602</a> <strong>正常价格来自交易对储备</strong><p>主代币从已登记交易对的储备计算价格，而非让登记奖励的调用者任意填写价格。</p></aside>
+</article>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;dc-bsc-0xbcbcb0e7e28414e084c4a40c1ccc30b75629a7de-01-report&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/DeFiHackLabsCVEs/bsc@0xbCbCb0e7E28414e084c4a40C1cCC30B75629a7DE/source_code/MainContractFlattened.sol&quot;,&quot;sha256&quot;:&quot;7372e96e5029bd32ebd8a7b45247f81e0fac2197712b925011cfd7b96019a2d2&quot;,&quot;start&quot;:127,&quot;end&quot;:141,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/17633c5a7badc25a.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;dc-bsc-0xbcbcb0e7e28414e084c4a40c1ccc30b75629a7de-01-report&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/DeFiHackLabsCVEs/bsc@0xbCbCb0e7E28414e084c4a40C1cCC30B75629a7DE/source_code/MainContractFlattened.sol&quot;,&quot;sha256&quot;:&quot;7372e96e5029bd32ebd8a7b45247f81e0fac2197712b925011cfd7b96019a2d2&quot;,&quot;start&quot;:151,&quot;end&quot;:183,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/17633c5a7badc25a.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;dc-bsc-0xbcbcb0e7e28414e084c4a40c1ccc30b75629a7de-01-report&quot;,&quot;file&quot;:&quot;datasets/curated/content/supplemental-source/gfa/278ce715/BEP20Token.sol&quot;,&quot;sha256&quot;:&quot;b9bac3115a13df465dc204330dcaef27fec529199d1b1dcdac26ed0c64d6e66d&quot;,&quot;start&quot;:972,&quot;end&quot;:987,&quot;provenance&quot;:&quot;verified-contract&quot;,&quot;copied_source&quot;:&quot;sources/e41351407ee0dcac.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;dc-bsc-0xbcbcb0e7e28414e084c4a40c1ccc30b75629a7de-01-report&quot;,&quot;file&quot;:&quot;datasets/curated/content/supplemental-source/gfa/278ce715/BEP20Token.sol&quot;,&quot;sha256&quot;:&quot;b9bac3115a13df465dc204330dcaef27fec529199d1b1dcdac26ed0c64d6e66d&quot;,&quot;start&quot;:865,&quot;end&quot;:878,&quot;provenance&quot;:&quot;verified-contract&quot;,&quot;copied_source&quot;:&quot;sources/e41351407ee0dcac.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;dc-bsc-0xbcbcb0e7e28414e084c4a40c1ccc30b75629a7de-01-report&quot;,&quot;file&quot;:&quot;datasets/curated/content/supplemental-source/gfa/278ce715/BEP20Token.sol&quot;,&quot;sha256&quot;:&quot;b9bac3115a13df465dc204330dcaef27fec529199d1b1dcdac26ed0c64d6e66d&quot;,&quot;start&quot;:584,&quot;end&quot;:604,&quot;provenance&quot;:&quot;verified-contract&quot;,&quot;copied_source&quot;:&quot;sources/e41351407ee0dcac.sol&quot;}"></div>
+</section>
+<section data-record-type="review-history"><h2>复核记录</h2>
+<details data-record-type="review-event" data-date="2026-10-22" data-legacy-json="{&quot;date&quot;:&quot;2026-10-22&quot;,&quot;caseId&quot;:&quot;dc-bsc-0xbcbcb0e7e28414e084c4a40c1ccc30b75629a7de-01-report&quot;,&quot;before&quot;:null,&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;Reward.setReward() 未限定主代币调用，攻击者可绕过 _toPawn() 的真实 GFA 扣款、额度扣减和参数计算，直接伪造奖励记录，再生成并领取协议库存。&quot;,&quot;reason&quot;:&quot;GFA 主代币的 _toPawn()（BEP20Token.sol L972–987）将额度扣减、价格与奖励额度计算、用户余额扣款以及 reward.setReward() 绑定在同一次执行中，说明奖励登记是完整业务流程的末端子步骤。Reward.setReward()（MainContractFlattened.sol L127–141）却公开接受任意受益人和奖励参数，未验证 caller 为主代币，允许绕过这些前置步骤直接写入奖励账本。攻击者再调用 generateReward() 形成 waitRelease，并经主代币领取分支（L865–875）取出 TokenDistributor 库存。缺失的调用者约束使本应依附主代币流程的子步骤可独立完成敏感记账，因此归入 Public Substep Workflow Bypass。&quot;,&quot;patternIds&quot;:[&quot;public-substep-workflow-bypass&quot;]},&quot;recordFields&quot;:[&quot;detail&quot;,&quot;project&quot;,&quot;snippets&quot;,&quot;title&quot;]}"><summary>2026-10-22</summary><div data-field="reviewEvent" data-legacy-json="{&quot;date&quot;:&quot;2026-10-22&quot;,&quot;caseId&quot;:&quot;dc-bsc-0xbcbcb0e7e28414e084c4a40c1ccc30b75629a7de-01-report&quot;,&quot;before&quot;:null,&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;Reward.setReward() 未限定主代币调用，攻击者可绕过 _toPawn() 的真实 GFA 扣款、额度扣减和参数计算，直接伪造奖励记录，再生成并领取协议库存。&quot;,&quot;reason&quot;:&quot;GFA 主代币的 _toPawn()（BEP20Token.sol L972–987）将额度扣减、价格与奖励额度计算、用户余额扣款以及 reward.setReward() 绑定在同一次执行中，说明奖励登记是完整业务流程的末端子步骤。Reward.setReward()（MainContractFlattened.sol L127–141）却公开接受任意受益人和奖励参数，未验证 caller 为主代币，允许绕过这些前置步骤直接写入奖励账本。攻击者再调用 generateReward() 形成 waitRelease，并经主代币领取分支（L865–875）取出 TokenDistributor 库存。缺失的调用者约束使本应依附主代币流程的子步骤可独立完成敏感记账，因此归入 Public Substep Workflow Bypass。&quot;,&quot;patternIds&quot;:[&quot;public-substep-workflow-bypass&quot;]},&quot;recordFields&quot;:[&quot;detail&quot;,&quot;project&quot;,&quot;snippets&quot;,&quot;title&quot;]}"><div data-key="date"><strong>date</strong><span data-field="reviewEvent" data-legacy-json="&quot;2026-10-22&quot;">2026-10-22</span></div><div data-key="caseId"><strong>caseId</strong><span data-field="reviewEvent" data-legacy-json="&quot;dc-bsc-0xbcbcb0e7e28414e084c4a40c1ccc30b75629a7de-01-report&quot;">dc-bsc-0xbcbcb0e7e28414e084c4a40c1ccc30b75629a7de-01-report</span></div><div data-key="before"><strong>before</strong><span data-field="reviewEvent" data-legacy-json="null">None</span></div><div data-key="after"><strong>after</strong><div data-field="reviewEvent" data-legacy-json="{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;Reward.setReward() 未限定主代币调用，攻击者可绕过 _toPawn() 的真实 GFA 扣款、额度扣减和参数计算，直接伪造奖励记录，再生成并领取协议库存。&quot;,&quot;reason&quot;:&quot;GFA 主代币的 _toPawn()（BEP20Token.sol L972–987）将额度扣减、价格与奖励额度计算、用户余额扣款以及 reward.setReward() 绑定在同一次执行中，说明奖励登记是完整业务流程的末端子步骤。Reward.setReward()（MainContractFlattened.sol L127–141）却公开接受任意受益人和奖励参数，未验证 caller 为主代币，允许绕过这些前置步骤直接写入奖励账本。攻击者再调用 generateReward() 形成 waitRelease，并经主代币领取分支（L865–875）取出 TokenDistributor 库存。缺失的调用者约束使本应依附主代币流程的子步骤可独立完成敏感记账，因此归入 Public Substep Workflow Bypass。&quot;,&quot;patternIds&quot;:[&quot;public-substep-workflow-bypass&quot;]}"><div data-key="status"><strong>status</strong><span data-field="reviewEvent" data-legacy-json="&quot;classified&quot;">classified</span></div><div data-key="summary"><strong>summary</strong><span data-field="reviewEvent" data-legacy-json="&quot;Reward.setReward() 未限定主代币调用，攻击者可绕过 _toPawn() 的真实 GFA 扣款、额度扣减和参数计算，直接伪造奖励记录，再生成并领取协议库存。&quot;">Reward.setReward() 未限定主代币调用，攻击者可绕过 _toPawn() 的真实 GFA 扣款、额度扣减和参数计算，直接伪造奖励记录，再生成并领取协议库存。</span></div><div data-key="reason"><strong>reason</strong><span data-field="reviewEvent" data-legacy-json="&quot;GFA 主代币的 _toPawn()（BEP20Token.sol L972–987）将额度扣减、价格与奖励额度计算、用户余额扣款以及 reward.setReward() 绑定在同一次执行中，说明奖励登记是完整业务流程的末端子步骤。Reward.setReward()（MainContractFlattened.sol L127–141）却公开接受任意受益人和奖励参数，未验证 caller 为主代币，允许绕过这些前置步骤直接写入奖励账本。攻击者再调用 generateReward() 形成 waitRelease，并经主代币领取分支（L865–875）取出 TokenDistributor 库存。缺失的调用者约束使本应依附主代币流程的子步骤可独立完成敏感记账，因此归入 Public Substep Workflow Bypass。&quot;">GFA 主代币的 _toPawn()（BEP20Token.sol L972–987）将额度扣减、价格与奖励额度计算、用户余额扣款以及 reward.setReward() 绑定在同一次执行中，说明奖励登记是完整业务流程的末端子步骤。Reward.setReward()（MainContractFlattened.sol L127–141）却公开接受任意受益人和奖励参数，未验证 caller 为主代币，允许绕过这些前置步骤直接写入奖励账本。攻击者再调用 generateReward() 形成 waitRelease，并经主代币领取分支（L865–875）取出 TokenDistributor 库存。缺失的调用者约束使本应依附主代币流程的子步骤可独立完成敏感记账，因此归入 Public Substep Workflow Bypass。</span></div><div data-key="patternIds"><strong>patternIds</strong><div data-field="reviewEvent" data-legacy-json="[&quot;public-substep-workflow-bypass&quot;]"><ul><li><span data-field="reviewEvent" data-legacy-json="&quot;public-substep-workflow-bypass&quot;">public-substep-workflow-bypass</span></li></ul></div></div></div></div><div data-key="recordFields"><strong>recordFields</strong><div data-field="reviewEvent" data-legacy-json="[&quot;detail&quot;,&quot;project&quot;,&quot;snippets&quot;,&quot;title&quot;]"><ul><li><span data-field="reviewEvent" data-legacy-json="&quot;detail&quot;">detail</span></li><li><span data-field="reviewEvent" data-legacy-json="&quot;project&quot;">project</span></li><li><span data-field="reviewEvent" data-legacy-json="&quot;snippets&quot;">snippets</span></li><li><span data-field="reviewEvent" data-legacy-json="&quot;title&quot;">title</span></li></ul></div></div></div></details>
+<details data-record-type="review-event" data-date="2026-11-05" data-legacy-json="{&quot;date&quot;:&quot;2026-11-05&quot;,&quot;before&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;Reward.setReward() 未限定主代币调用，攻击者可绕过 _toPawn() 的真实 GFA 扣款、额度扣减和参数计算，直接伪造奖励记录，再生成并领取协议库存。&quot;,&quot;reason&quot;:&quot;GFA 主代币的 _toPawn()（BEP20Token.sol L972–987）将额度扣减、价格与奖励额度计算、用户余额扣款以及 reward.setReward() 绑定在同一次执行中，说明奖励登记是完整业务流程的末端子步骤。Reward.setReward()（MainContractFlattened.sol L127–141）却公开接受任意受益人和奖励参数，未验证 caller 为主代币，允许绕过这些前置步骤直接写入奖励账本。攻击者再调用 generateReward() 形成 waitRelease，并经主代币领取分支（L865–875）取出 TokenDistributor 库存。缺失的调用者约束使本应依附主代币流程的子步骤可独立完成敏感记账，因此归入 Public Substep Workflow Bypass。&quot;,&quot;patternIds&quot;:[&quot;public-substep-workflow-bypass&quot;],&quot;confirmation&quot;:{&quot;date&quot;:&quot;2026-10-22&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;reason&quot;:&quot;GFA 主代币的 _toPawn()（BEP20Token.sol L972–987）将额度扣减、价格与奖励额度计算、用户余额扣款以及 reward.setReward() 绑定在同一次执行中，说明奖励登记是完整业务流程的末端子步骤。Reward.setReward()（MainContractFlattened.sol L127–141）却公开接受任意受益人和奖励参数，未验证 caller 为主代币，允许绕过这些前置步骤直接写入奖励账本。攻击者再调用 generateReward() 形成 waitRelease，并经主代币领取分支（L865–875）取出 TokenDistributor 库存。缺失的调用者约束使本应依附主代币流程的子步骤可独立完成敏感记账，因此归入 Public Substep Workflow Bypass。&quot;}},&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;Reward.setReward() 未限定主代币调用，攻击者可绕过 _toPawn() 的真实 GFA 扣款、额度扣减和参数计算，直接伪造奖励记录，再生成并领取协议库存。&quot;,&quot;reason&quot;:&quot;GFA 主代币的 _toPawn()（BEP20Token.sol L972–987）将额度扣减、价格与奖励额度计算、用户余额扣款以及 reward.setReward() 绑定在同一次执行中，说明奖励登记是完整业务流程的末端子步骤。Reward.setReward()（MainContractFlattened.sol L127–141）却公开接受任意受益人和奖励参数，未验证 caller 为主代币，允许绕过这些前置步骤直接写入奖励账本。攻击者再调用 generateReward() 形成 waitRelease，并经主代币领取分支（L865–875）取出 TokenDistributor 库存。缺失的调用者约束使本应依附主代币流程的子步骤可独立完成敏感记账，因此归入 Public Substep Workflow Bypass。\n\n落实用户确认的既有配置未授权覆盖分类；保留原V-1和其他有依据的分类，不新增首次配置抢占标签。&quot;,&quot;patternIds&quot;:[&quot;public-substep-workflow-bypass&quot;,&quot;unauthorized-configuration-modification&quot;]},&quot;note&quot;:&quot;那就把 Reward.init 这条视作 TP，补充到 GT，归入既有配置的未授权覆盖，更新 TP/FN 统计，然后继续看下一条。\n落实用户确认的既有配置未授权覆盖分类；保留原V-1和其他有依据的分类，不新增首次配置抢占标签。&quot;}"><summary>分类复核记录 · 2026-11-05</summary><p data-field="note">那就把 Reward.init 这条视作 TP，补充到 GT，归入既有配置的未授权覆盖，更新 TP/FN 统计，然后继续看下一条。
+落实用户确认的既有配置未授权覆盖分类；保留原V-1和其他有依据的分类，不新增首次配置抢占标签。</p><p data-field="summary">Reward.setReward() 未限定主代币调用，攻击者可绕过 _toPawn() 的真实 GFA 扣款、额度扣减和参数计算，直接伪造奖励记录，再生成并领取协议库存。</p><p data-field="reason">GFA 主代币的 _toPawn()（BEP20Token.sol L972–987）将额度扣减、价格与奖励额度计算、用户余额扣款以及 reward.setReward() 绑定在同一次执行中，说明奖励登记是完整业务流程的末端子步骤。Reward.setReward()（MainContractFlattened.sol L127–141）却公开接受任意受益人和奖励参数，未验证 caller 为主代币，允许绕过这些前置步骤直接写入奖励账本。攻击者再调用 generateReward() 形成 waitRelease，并经主代币领取分支（L865–875）取出 TokenDistributor 库存。缺失的调用者约束使本应依附主代币流程的子步骤可独立完成敏感记账，因此归入 Public Substep Workflow Bypass。
+
+落实用户确认的既有配置未授权覆盖分类；保留原V-1和其他有依据的分类，不新增首次配置抢占标签。</p></details><details data-record-type="review-event" data-date="2026-11-05" data-legacy-json="{&quot;date&quot;:&quot;2026-11-05&quot;,&quot;before&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;Reward.setReward() 未限定主代币调用，攻击者可绕过 _toPawn() 的真实 GFA 扣款、额度扣减和参数计算，直接伪造奖励记录，再生成并领取协议库存。&quot;,&quot;reason&quot;:&quot;GFA 主代币的 _toPawn()（BEP20Token.sol L972–987）将额度扣减、价格与奖励额度计算、用户余额扣款以及 reward.setReward() 绑定在同一次执行中，说明奖励登记是完整业务流程的末端子步骤。Reward.setReward()（MainContractFlattened.sol L127–141）却公开接受任意受益人和奖励参数，未验证 caller 为主代币，允许绕过这些前置步骤直接写入奖励账本。攻击者再调用 generateReward() 形成 waitRelease，并经主代币领取分支（L865–875）取出 TokenDistributor 库存。缺失的调用者约束使本应依附主代币流程的子步骤可独立完成敏感记账，因此归入 Public Substep Workflow Bypass。\n\n落实用户确认的既有配置未授权覆盖分类；保留原V-1和其他有依据的分类，不新增首次配置抢占标签。&quot;,&quot;patternIds&quot;:[&quot;public-substep-workflow-bypass&quot;,&quot;unauthorized-configuration-modification&quot;],&quot;confirmation&quot;:{&quot;date&quot;:&quot;2026-11-05&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;reason&quot;:&quot;GFA 主代币的 _toPawn()（BEP20Token.sol L972–987）将额度扣减、价格与奖励额度计算、用户余额扣款以及 reward.setReward() 绑定在同一次执行中，说明奖励登记是完整业务流程的末端子步骤。Reward.setReward()（MainContractFlattened.sol L127–141）却公开接受任意受益人和奖励参数，未验证 caller 为主代币，允许绕过这些前置步骤直接写入奖励账本。攻击者再调用 generateReward() 形成 waitRelease，并经主代币领取分支（L865–875）取出 TokenDistributor 库存。缺失的调用者约束使本应依附主代币流程的子步骤可独立完成敏感记账，因此归入 Public Substep Workflow Bypass。\n\n落实用户确认的既有配置未授权覆盖分类；保留原V-1和其他有依据的分类，不新增首次配置抢占标签。&quot;,&quot;mechanism&quot;:&quot;Reward.setReward() 未限定主代币调用，攻击者可绕过 _toPawn() 的真实 GFA 扣款、额度扣减和参数计算，直接伪造奖励记录，再生成并领取协议库存。&quot;,&quot;scope&quot;:&quot;那就把 Reward.init 这条视作 TP，补充到 GT，归入既有配置的未授权覆盖，更新 TP/FN 统计，然后继续看下一条。\n落实用户确认的既有配置未授权覆盖分类；保留原V-1和其他有依据的分类，不新增首次配置抢占标签。&quot;}},&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;Reward.setReward() 未限定主代币调用，攻击者可绕过 _toPawn() 的真实 GFA 扣款、额度扣减和参数计算，直接伪造奖励记录，再生成并领取协议库存。&quot;,&quot;reason&quot;:&quot;GFA 主代币的 _toPawn()（BEP20Token.sol L972–987）将额度扣减、价格与奖励额度计算、用户余额扣款以及 reward.setReward() 绑定在同一次执行中，说明奖励登记是完整业务流程的末端子步骤。Reward.setReward()（MainContractFlattened.sol L127–141）却公开接受任意受益人和奖励参数，未验证 caller 为主代币，允许绕过这些前置步骤直接写入奖励账本。攻击者再调用 generateReward() 形成 waitRelease，并经主代币领取分支（L865–875）取出 TokenDistributor 库存。缺失的调用者约束使本应依附主代币流程的子步骤可独立完成敏感记账，因此归入 Public Substep Workflow Bypass。\n\n落实用户确认的既有配置未授权覆盖分类；保留原V-1和其他有依据的分类，不新增首次配置抢占标签。\n\n落实用户公开子步骤流程绕过分类；在已有类别中补充新GT依据，不新增类别或重复增加项目数，保留配置覆盖分类。&quot;,&quot;patternIds&quot;:[&quot;public-substep-workflow-bypass&quot;,&quot;unauthorized-configuration-modification&quot;]},&quot;note&quot;:&quot;那就把 Reward.generateReward 这条也视作 TP，补充到 GT，归入公开子步骤流程绕过，更新 TP/FN 统计，然后继续看下一条。\n落实用户公开子步骤流程绕过分类；在已有类别中补充新GT依据，不新增类别或重复增加项目数，保留配置覆盖分类。&quot;}"><summary>分类复核记录 · 2026-11-05</summary><p data-field="note">那就把 Reward.generateReward 这条也视作 TP，补充到 GT，归入公开子步骤流程绕过，更新 TP/FN 统计，然后继续看下一条。
+落实用户公开子步骤流程绕过分类；在已有类别中补充新GT依据，不新增类别或重复增加项目数，保留配置覆盖分类。</p><p data-field="summary">Reward.setReward() 未限定主代币调用，攻击者可绕过 _toPawn() 的真实 GFA 扣款、额度扣减和参数计算，直接伪造奖励记录，再生成并领取协议库存。</p><p data-field="reason">GFA 主代币的 _toPawn()（BEP20Token.sol L972–987）将额度扣减、价格与奖励额度计算、用户余额扣款以及 reward.setReward() 绑定在同一次执行中，说明奖励登记是完整业务流程的末端子步骤。Reward.setReward()（MainContractFlattened.sol L127–141）却公开接受任意受益人和奖励参数，未验证 caller 为主代币，允许绕过这些前置步骤直接写入奖励账本。攻击者再调用 generateReward() 形成 waitRelease，并经主代币领取分支（L865–875）取出 TokenDistributor 库存。缺失的调用者约束使本应依附主代币流程的子步骤可独立完成敏感记账，因此归入 Public Substep Workflow Bypass。
+
+落实用户确认的既有配置未授权覆盖分类；保留原V-1和其他有依据的分类，不新增首次配置抢占标签。
+
+落实用户公开子步骤流程绕过分类；在已有类别中补充新GT依据，不新增类别或重复增加项目数，保留配置覆盖分类。</p></details><details data-record-type="review-event" data-date="2026-11-05" data-legacy-json="{&quot;date&quot;:&quot;2026-11-05&quot;,&quot;before&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;Reward.setReward() 未限定主代币调用，攻击者可绕过 _toPawn() 的真实 GFA 扣款、额度扣减和参数计算，直接伪造奖励记录，再生成并领取协议库存。&quot;,&quot;reason&quot;:&quot;GFA 主代币的 _toPawn()（BEP20Token.sol L972–987）将额度扣减、价格与奖励额度计算、用户余额扣款以及 reward.setReward() 绑定在同一次执行中，说明奖励登记是完整业务流程的末端子步骤。Reward.setReward()（MainContractFlattened.sol L127–141）却公开接受任意受益人和奖励参数，未验证 caller 为主代币，允许绕过这些前置步骤直接写入奖励账本。攻击者再调用 generateReward() 形成 waitRelease，并经主代币领取分支（L865–875）取出 TokenDistributor 库存。缺失的调用者约束使本应依附主代币流程的子步骤可独立完成敏感记账，因此归入 Public Substep Workflow Bypass。\n\n落实用户确认的既有配置未授权覆盖分类；保留原V-1和其他有依据的分类，不新增首次配置抢占标签。\n\n落实用户公开子步骤流程绕过分类；在已有类别中补充新GT依据，不新增类别或重复增加项目数，保留配置覆盖分类。&quot;,&quot;patternIds&quot;:[&quot;public-substep-workflow-bypass&quot;,&quot;unauthorized-configuration-modification&quot;],&quot;confirmation&quot;:{&quot;date&quot;:&quot;2026-11-05&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;reason&quot;:&quot;GFA 主代币的 _toPawn()（BEP20Token.sol L972–987）将额度扣减、价格与奖励额度计算、用户余额扣款以及 reward.setReward() 绑定在同一次执行中，说明奖励登记是完整业务流程的末端子步骤。Reward.setReward()（MainContractFlattened.sol L127–141）却公开接受任意受益人和奖励参数，未验证 caller 为主代币，允许绕过这些前置步骤直接写入奖励账本。攻击者再调用 generateReward() 形成 waitRelease，并经主代币领取分支（L865–875）取出 TokenDistributor 库存。缺失的调用者约束使本应依附主代币流程的子步骤可独立完成敏感记账，因此归入 Public Substep Workflow Bypass。\n\n落实用户确认的既有配置未授权覆盖分类；保留原V-1和其他有依据的分类，不新增首次配置抢占标签。\n\n落实用户公开子步骤流程绕过分类；在已有类别中补充新GT依据，不新增类别或重复增加项目数，保留配置覆盖分类。&quot;,&quot;mechanism&quot;:&quot;Reward.setReward() 未限定主代币调用，攻击者可绕过 _toPawn() 的真实 GFA 扣款、额度扣减和参数计算，直接伪造奖励记录，再生成并领取协议库存。&quot;,&quot;scope&quot;:&quot;那就把 Reward.generateReward 这条也视作 TP，补充到 GT，归入公开子步骤流程绕过，更新 TP/FN 统计，然后继续看下一条。\n落实用户公开子步骤流程绕过分类；在已有类别中补充新GT依据，不新增类别或重复增加项目数，保留配置覆盖分类。&quot;}},&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;Reward.setReward() 未限定主代币调用，攻击者可绕过 _toPawn() 的真实 GFA 扣款、额度扣减和参数计算，直接伪造奖励记录，再生成并领取协议库存。&quot;,&quot;reason&quot;:&quot;GFA 主代币的 _toPawn()（BEP20Token.sol L972–987）将额度扣减、价格与奖励额度计算、用户余额扣款以及 reward.setReward() 绑定在同一次执行中，说明奖励登记是完整业务流程的末端子步骤。Reward.setReward()（MainContractFlattened.sol L127–141）却公开接受任意受益人和奖励参数，未验证 caller 为主代币，允许绕过这些前置步骤直接写入奖励账本。攻击者再调用 generateReward() 形成 waitRelease，并经主代币领取分支（L865–875）取出 TokenDistributor 库存。缺失的调用者约束使本应依附主代币流程的子步骤可独立完成敏感记账，因此归入 Public Substep Workflow Bypass。\n\n落实用户确认的既有配置未授权覆盖分类；保留原V-1和其他有依据的分类，不新增首次配置抢占标签。\n\n落实用户公开子步骤流程绕过分类；在已有类别中补充新GT依据，不新增类别或重复增加项目数，保留配置覆盖分类。\n\n落实对应的公开子步骤流程绕过分类，补充清账脱离付款的独立依据；保留所有已有标签，不重复增加项目数。&quot;,&quot;patternIds&quot;:[&quot;public-substep-workflow-bypass&quot;,&quot;unauthorized-configuration-modification&quot;]},&quot;note&quot;:&quot;加入 GT，并加入对应的分类。然后展示下一条。\n落实对应的公开子步骤流程绕过分类，补充清账脱离付款的独立依据；保留所有已有标签，不重复增加项目数。&quot;}"><summary>分类复核记录 · 2026-11-05</summary><p data-field="note">加入 GT，并加入对应的分类。然后展示下一条。
+落实对应的公开子步骤流程绕过分类，补充清账脱离付款的独立依据；保留所有已有标签，不重复增加项目数。</p><p data-field="summary">Reward.setReward() 未限定主代币调用，攻击者可绕过 _toPawn() 的真实 GFA 扣款、额度扣减和参数计算，直接伪造奖励记录，再生成并领取协议库存。</p><p data-field="reason">GFA 主代币的 _toPawn()（BEP20Token.sol L972–987）将额度扣减、价格与奖励额度计算、用户余额扣款以及 reward.setReward() 绑定在同一次执行中，说明奖励登记是完整业务流程的末端子步骤。Reward.setReward()（MainContractFlattened.sol L127–141）却公开接受任意受益人和奖励参数，未验证 caller 为主代币，允许绕过这些前置步骤直接写入奖励账本。攻击者再调用 generateReward() 形成 waitRelease，并经主代币领取分支（L865–875）取出 TokenDistributor 库存。缺失的调用者约束使本应依附主代币流程的子步骤可独立完成敏感记账，因此归入 Public Substep Workflow Bypass。
+
+落实用户确认的既有配置未授权覆盖分类；保留原V-1和其他有依据的分类，不新增首次配置抢占标签。
+
+落实用户公开子步骤流程绕过分类；在已有类别中补充新GT依据，不新增类别或重复增加项目数，保留配置覆盖分类。
+
+落实对应的公开子步骤流程绕过分类，补充清账脱离付款的独立依据；保留所有已有标签，不重复增加项目数。</p></details></section>
+<section data-record-type="attachments"><h2>研究附件</h2>
+<article data-record-type="attachment" data-legacy-json="{&quot;file&quot;:&quot;review.json&quot;,&quot;label&quot;:&quot;review.json&quot;,&quot;detail&quot;:&quot;迁移自与本案关联的研究证据目录。&quot;,&quot;path&quot;:&quot;assets/review.json&quot;,&quot;sha256&quot;:&quot;b469efa2446e8bf3f49a9e8eac4983fc365a16ca85d5dbcc8ebc1aee632bfb5a&quot;,&quot;source_origin&quot;:&quot;datasets/curated/evidence/2026-10-22-gfa-workflow-bypass/review.json&quot;}"><a href="assets/review.json">review.json</a><p>迁移自与本案关联的研究证据目录。</p></article>
+<article data-record-type="attachment" data-legacy-json="{&quot;file&quot;:&quot;source-hashes-before.json&quot;,&quot;label&quot;:&quot;source-hashes-before.json&quot;,&quot;detail&quot;:&quot;迁移自与本案关联的研究证据目录。&quot;,&quot;path&quot;:&quot;assets/source-hashes-before.json&quot;,&quot;sha256&quot;:&quot;3d33349e83410502e5e6d908f569e8150fc81f7ef6c2fafbcd33b4d547793879&quot;,&quot;source_origin&quot;:&quot;datasets/curated/evidence/2026-10-22-gfa-workflow-bypass/source-hashes-before.json&quot;}"><a href="assets/source-hashes-before.json">source-hashes-before.json</a><p>迁移自与本案关联的研究证据目录。</p></article>
+<article data-record-type="attachment" data-legacy-json="{&quot;file&quot;:&quot;validation.json&quot;,&quot;label&quot;:&quot;validation.json&quot;,&quot;detail&quot;:&quot;迁移自与本案关联的研究证据目录。&quot;,&quot;path&quot;:&quot;assets/validation.json&quot;,&quot;sha256&quot;:&quot;0548b1693829b30478f8cff683b5840c2c1654819909341b88169306216ef6ac&quot;,&quot;source_origin&quot;:&quot;datasets/curated/evidence/2026-10-22-gfa-workflow-bypass/validation.json&quot;}"><a href="assets/validation.json">validation.json</a><p>迁移自与本案关联的研究证据目录。</p></article>
+<article data-record-type="attachment" data-legacy-json="{&quot;file&quot;:&quot;validation.json&quot;,&quot;label&quot;:&quot;validation.json&quot;,&quot;detail&quot;:&quot;迁移自与本案关联的研究证据目录。&quot;,&quot;path&quot;:&quot;assets/validation-6db54b14ba.json&quot;,&quot;sha256&quot;:&quot;6db54b14ba540dd07c5a84c5df6837cee7699065123ecaa1204ad3c446d6c614&quot;,&quot;source_origin&quot;:&quot;datasets/curated/evidence/2026-10-22-gfa-main-source/validation.json&quot;}"><a href="assets/validation-6db54b14ba.json">validation.json</a><p>迁移自与本案关联的研究证据目录。</p></article>
+</section><!-- metadata-details:start -->
+<section id="metadata-details" data-record-type="metadata-details"><h2>结构化详情附件</h2><ul><li><a href="assets/source-records.json">来源与导入记录</a></li><li><a href="assets/fixed-version.json">修复版本调研详情</a></li><li><a href="assets/evaluation-reference.json">Judge 证据与审核详情</a></li></ul></section>
+<!-- metadata-details:end -->
+<section data-record-type="evaluation-reference-extension"><h2>人工确认新增 Ground Truth</h2><p>新增：AC-CONFIG-REWARD-01。用户确认Reward.init持续覆盖奖励配置，纳入独立GT</p><p>只追加用户确认的Reward运行配置未授权覆盖，保留原V-1及源码，不要求首次配置窗口，不声称永久冻结既有待领取余额。</p></section>
+<section data-record-type="evaluation-reference-extension"><h2>人工确认新增 Ground Truth</h2><p>新增：AC-REWARD-GENERATION-01。用户确认Reward.generateReward绕过生成间隔和可信价格，纳入独立GT</p><p>仅追加用户确认的生成子步骤时间/价格约束绕过；原两条GT及其顺序、源码保留，记录额度和受益人限制明确。</p></section>
+<section data-record-type="evaluation-reference-extension"><h2>人工确认新增 Ground Truth</h2><p>新增：AC-REWARD-RELEASE-01。用户确认Reward.releaseCoin可脱离付款清除他人奖励，纳入独立GT</p><p>仅追加用户确认的releaseCoin脱离支付流程清除他人奖励根因，保留原三条GT、源码和成立条件。</p></section>
+</article></body></html>

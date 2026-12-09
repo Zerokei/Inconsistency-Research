@@ -1,0 +1,1 @@
+../../02-astra-medium-pilot/tests/test_astra_pilot.py

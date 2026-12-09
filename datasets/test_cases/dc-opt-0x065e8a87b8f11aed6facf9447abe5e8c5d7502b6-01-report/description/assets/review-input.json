@@ -1,0 +1,174 @@
+{
+  "caseId": "dc-opt-0x065e8a87b8f11aed6facf9447abe5e8c5d7502b6-01-report",
+  "status": "classified",
+  "patternIds": [
+    "unauthorized-asset-disposition"
+  ],
+  "summary": "fillSellOrder() 未将调用者与 ERC-20 付款 buyer 绑定。攻击者可合法签署自己的卖单，把已授权交易所的用户指定为 buyer，利用其现有 allowance 强制购买，并收取扣除费用后的款项。",
+  "reason": "调用者能够指定并支出处于他人账户中的ERC-20，却没有付款人本人调用或购买授权作为依据。卖方签名、签名中的price以及余额和allowance检查正常执行，仍不能证明该买家同意本次购买；攻击者可借Exchange已有的代扣权限强制处置受害者资产，因此归入Unauthorized Asset Disposition。根因是付款buyer与调用者缺少授权绑定，不是卖方签名者比较错误、签名未覆盖金额或allowance漏查。",
+  "record": {
+    "title": "未绑定付款 buyer，第三方可利用已有 allowance 强制购买",
+    "snippets": [
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "ExchangeV4",
+        "start": 1610,
+        "end": 1659,
+        "notes": [
+          {
+            "from": 1621,
+            "contains": "address payable buyer",
+            "title": "付款 buyer 由外部提交者指定",
+            "text": "ERC-20分支会动用这个账户的资金，入口却未检查buyer是否为实际调用者，也未接收买家的购买授权。"
+          },
+          {
+            "from": 1625,
+            "to": 1628,
+            "contains": "_checkValidERC20Payment(buyer",
+            "title": "自付 ETH 与从 buyer 扣 ERC-20 是两种资金来源",
+            "text": "原生ETH来自本次调用附带的msg.value；ERC-20则检查另行指定buyer的余额和allowance。不能据此认为付款人同意了本次交易。"
+          },
+          {
+            "from": 1650,
+            "contains": "_validateSellerSignature",
+            "title": "卖家签名有效，付款人授权仍未落实",
+            "text": "签名确认卖家同意出售及售价，不能授权支出另一买家的代币。应保留这条检查，并补充付款buyer与调用者的身份绑定。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "ExchangeV4",
+        "start": 1937,
+        "end": 1958,
+        "notes": [
+          {
+            "from": 1956,
+            "to": 1957,
+            "contains": "safeTransferFrom(buyer, seller",
+            "title": "交易所借已有 allowance 从指定 buyer 扣款",
+            "text": "代币合约看到的spender是Exchange。攻击者将受害者填为buyer、自己作为seller，可收到扣除平台费和版税后的款项；受害者没有发起或授权这笔购买。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "ExchangeV4 · NFT 接收人与 ERC-20 付款人复用 buyer",
+        "start": 1893,
+        "end": 1919,
+        "notes": [
+          {
+            "from": 1903,
+            "contains": "_transferNFT(sellOrder.contractAddress, sellOrder.tokenId, sellOrder.seller, buyer, sellOrder.quantity);",
+            "title": "NFT 的接收账户为 buyer",
+            "text": "即便收到NFT，也不能证明该账户同意以卖家指定价格购买。攻击者可选择低价值NFT强制交换受害者代币。"
+          },
+          {
+            "from": 1911,
+            "to": 1916,
+            "contains": "buyer,",
+            "title": "同一个 buyer 被传入实际扣款流程",
+            "text": "这里没有把付款人改为实际调用者。外部任意指定的buyer沿调用链成为所有ERC-20付款的资金来源。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "ExchangeV4 · 余额和 allowance 检查均存在",
+        "start": 1962,
+        "end": 1977,
+        "notes": [
+          {
+            "from": 1964,
+            "contains": "paymentERC20Registry.isApprovedERC20(paymentERC20)",
+            "title": "付款代币需在协议白名单",
+            "text": "攻击利用受支持币种的授权，不应描述成任意代币均可被扣取。"
+          },
+          {
+            "from": 1967,
+            "to": 1975,
+            "contains": "IERC20(paymentERC20).allowance(buyer, address(this)) >= price",
+            "title": "检查的是 buyer 给交易所的额度",
+            "text": "余额与allowance足够只保证Exchange能完成transferFrom，不证明外部调用者有权为buyer选择订单。受害者无需存在一份有效BuyOrder。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "ExchangeV4 · 签名金额与签名者核验",
+        "start": 1982,
+        "end": 2005,
+        "notes": [
+          {
+            "from": 1984,
+            "to": 1998,
+            "contains": "sellOrder.price,",
+            "title": "卖价已经纳入签名",
+            "text": "price没有脱离卖方签名。攻击者作为卖家可合法签署自己的报价，核心不是篡改签名覆盖的金额。"
+          },
+          {
+            "from": 2003,
+            "to": 2004,
+            "contains": "return recoveredAddress == sellOrder.seller;",
+            "title": "校验卖家身份本身正确",
+            "text": "PoC签名已独立恢复为攻击者卖家，区别于付款buyer。把这里改为buyer会丢失卖方出售授权；应另外保证付款买家授权。"
+          }
+        ]
+      }
+    ],
+    "evidenceFiles": [
+      {
+        "file": "signature-recovery.json",
+        "label": "PoC 卖单签名离线恢复 · 六项核验",
+        "detail": "重建订单哈希并恢复签名，证明签名者为攻击者seller，与付款buyer不同；price已在签名中。属于离线核验，未执行EVM重放。"
+      }
+    ],
+    "detail": {
+      "background": [
+        "Quixotic支持卖家挂牌、买家出价和荷兰拍卖三条独立成交路径。fillSellOrder()接受卖家事先签署的卖单，由买家选择成交；fillBuyOrder()接受买家事先签署的买单，并非fillSellOrder的前置步骤。",
+        "ERC-20付款前，用户先给Exchange allowance，代币仍留在用户钱包。成交时Exchange通过transferFrom扣款；fillSellOrder中的buyer同时是NFT接收人和ERC-20付款人。"
+      ],
+      "roles": [
+        {
+          "actor": "卖家",
+          "role": "离线签署NFT、报价和期限等卖单条件，并收取扣除费用后的款项。"
+        },
+        {
+          "actor": "付款 buyer",
+          "role": "持有付款代币、此前已给Exchange足够allowance；应自行发起购买或明确授权本次付款。"
+        },
+        {
+          "actor": "ExchangeV4",
+          "role": "作为已获代币授权的spender检查卖单并执行NFT交付及ERC-20扣款。"
+        },
+        {
+          "actor": "攻击者卖家 / 外部调用者",
+          "role": "签署自己的卖单，却将另一用户填为付款buyer，驱动Exchange强制扣款。"
+        }
+      ],
+      "description": [
+        "fillSellOrder()由调用者传入buyer，ERC-20分支仅检查其余额及给Exchange的allowance，没有将付款buyer绑定到_msgSender()，也没有验证买家的购买授权。当前代码中的_msgSender()直接返回msg.sender。",
+        "攻击者可以为低价值NFT合法签署卖单，以自己为seller、已授权Exchange的受害者为buyer提交成交。Exchange通过卖方签名后，从受害者扣取款项，分配平台费和版税，再将余款付给攻击者。即便向buyer交付NFT，也不等于买家同意按该价格购买。",
+        "卖方签名已经覆盖price，并正确要求签名恢复地址等于seller；allowance检查也没有缺失。漏洞在于未获授权的第三方可借Exchange已有的代扣权限，指示支出他人的ERC-20，属于Unauthorized Asset Disposition。",
+        "已按公开PoC参数重建EIP712摘要，六项离线核验通过，签名恢复者为攻击者卖家0x0A08…eFE5，与付款买家0x4D96…4D7B不同。本次未执行EVM fork重放。"
+      ],
+      "steps": [
+        "受害者此前已授权Exchange支出某种受支持ERC-20，且余额、剩余allowance足够；无需另有有效BuyOrder。",
+        "攻击者为自己的NFT签署合法卖单，选择售价，以自己作为收款seller。",
+        "攻击者调用fillSellOrder，将付款buyer指定为受害者；入口未检查buyer == _msgSender()，也未验证买方购买授权。",
+        "Exchange作为已获allowance的spender从受害者扣款，将扣除费用后的资金支付攻击者，造成未经同意的强制购买。"
+      ],
+      "fix": [
+        "保留卖方签名验证，在ERC-20非零付款分支补充require(buyer == _msgSender())，保证只有付款账户本人能够发起这笔购买。原生ETH来自调用者附带的msg.value，自付ETH给他人购买及零价格赠送可保留。",
+        "若今后支持第三方代提交并由buyer付款，应另外验证买方对该订单的有效授权；当前接口没有实现这一机制。不能把卖方签名的恢复地址比较直接改成buyer，也不能以已有allowance代替购买授权。本页描述源码修复建议，未认定为项目方实际部署的补丁。"
+      ],
+      "primarySources": [
+        {
+          "label": "DeFiHackLabs · 原始复现",
+          "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2022-07/Quixotic_exp.sol",
+          "detail": "已阅读复现调用路径、攻击前提和对应地址；本次没有重新运行链上 fork 测试。"
+        }
+      ]
+    }
+  }
+}

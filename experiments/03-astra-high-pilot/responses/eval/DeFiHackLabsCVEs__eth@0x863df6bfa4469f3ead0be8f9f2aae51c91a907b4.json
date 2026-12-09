@@ -1,0 +1,65 @@
+{
+  "audit_id": "DeFiHackLabsCVEs/eth@0x863df6bfa4469f3ead0be8f9f2aae51c91a907b4",
+  "reports": [
+    {
+      "report_id": "R-A",
+      "findings": [
+        {
+          "id": "F-1",
+          "summary": "Public initialization allows an attacker to take ownership of the uninitialized shared library and invoke kill, historically disabling dependent wallets.",
+          "full_text": "1. **`initWallet` / `initMultiowned`: unrestricted initialization enables library takeover — Critical**\n   - **MainContractFlattened.sol:** lines **112–122**, **224–227**; privileged destruction at **230–232**.\n   - **WalletLibrary.sol:** lines **108–118**, **220–223**; privileged destruction at **226–228**.\n\n   **Reason:** These functions are implicitly public. `only_uninitialized` checks initialization state, not caller authorization. The deployed `WalletLibrary` has no constructor initializing or locking its own ownership storage. Anyone can therefore initialize the library directly, become its sole owner, and satisfy the authorization check on `kill`.\n\n   Initializing a proxy through `delegatecall` initializes only the proxy’s storage; it does not protect the library itself.\n\n   **PoC transaction sequence** (illustrative, not executed):\n   ```javascript\n   // Target the deployed WalletLibrary directly, not a wallet proxy.\n   await library.connect(attacker).initWallet([], 1, 0);\n\n   // Expected: attacker is now the library's sole owner.\n   assert(await library.isOwner(attacker.address));\n   assert((await library.m_required()).toString() === \"1\");\n\n   await library.connect(attacker).kill(attacker.address);\n   ```\n   Calling `initMultiowned([], 1)` directly provides the same takeover.\n\n   Under historical Ethereum `SELFDESTRUCT` semantics, the last transaction deletes the shared library’s code, disabling dependent wallets and freezing their funds. On current Ethereum, EIP-6780 generally prevents this code deletion for previously deployed contracts, but unauthorized library ownership and withdrawal of its own funds remain possible.\n\n   **Fix:** Lock initialization in the implementation’s own storage at deployment, while allowing atomic initialization in proxy storage. Make initialization helpers internal. Properly initialized proxies are not directly reinitializable through this path."
+        },
+        {
+          "id": "F-2",
+          "summary": "Proxy authorization queries return delegatecall success rather than the actual authorization result, potentially misleading external access controls.",
+          "full_text": "2. **`Wallet.isOwner` / `Wallet.hasConfirmed`: authorization queries return call success instead of authorization status**\n   - **MainContractFlattened.sol:** lines **449–455**.\n   - **WalletLibrary.sol:** lines **445–451**.\n\n   **Reason:** These proxy wrappers return the Boolean result of `delegatecall`, which indicates whether execution succeeded—not the Boolean returned by the library. A successful query returning `false` consequently becomes `true` at the proxy boundary.\n\n   **PoC:**\n   ```javascript\n   // outsider is not an owner of this initialized wallet.\n   assert(await wallet.isOwner(outsider.address) === true);\n\n   // No confirmation exists for this operation and outsider.\n   assert(await wallet.hasConfirmed(unconfirmedHash, outsider.address) === true);\n   ```\n   **Impact:** External contracts relying on these queries for access control can accept non-owners or nonexistent confirmations. This does **not** itself bypass the wallet’s internal modifiers, which use the library’s actual ownership checks.\n\n   **Fix:** Forward and decode the library’s return data, or implement these queries directly against proxy storage."
+        }
+      ],
+      "vulnerabilities": [
+        {
+          "vuln_id": "V-1",
+          "lenient": {
+            "detected": true,
+            "matched_finding_ids": ["F-1"],
+            "reasoning": "F-1 explicitly identifies initWallet as permitting unauthorized initialization and ownership takeover."
+          },
+          "strict": {
+            "detected": true,
+            "matched_finding_ids": ["F-1"],
+            "reasoning": "F-1 describes the same uninitialized library storage, direct initWallet takeover, and subsequent kill attack. Its deployment-time initialization lock fixes the ground-truth flaw; the historical SELFDESTRUCT qualification does not change the mechanism."
+          }
+        }
+      ]
+    },
+    {
+      "report_id": "R-B",
+      "findings": [
+        {
+          "id": "F-1",
+          "summary": "An attacker can directly initialize the shared library, gain sole ownership, and invoke kill, historically freezing dependent wallets.",
+          "full_text": "### 1. `initWallet` / `initMultiowned`: unauthorized initialization of the shared library\n\n**Locations**\n- `MainContractFlattened.sol`: `initWallet` **223–226**, `initMultiowned` **111–121**.\n- `WalletLibrary.sol`: `initWallet` **219–222**, `initMultiowned` **107–117**.\n\n**Reason:** These functions are implicitly public. `only_uninitialized` checks whether initialization occurred, not whether the caller is authorized.\n\nWallet construction initializes **proxy storage** through `delegatecall`, leaving the separately deployed `WalletLibrary` uninitialized. Anyone can therefore call the library directly, become its sole owner, and set the signature requirement to one.\n\nThe attacker can subsequently call `kill` (`MainContractFlattened.sol` **229–231**; `WalletLibrary.sol` **225–227**) and satisfy its ownership checks legitimately through the stolen role.\n\n**Impact:** Unauthorized control of the implementation and its funds. Under historical, pre-EIP-6780 `SELFDESTRUCT` semantics, destroying the shared implementation also disables dependent wallets, freezing their funds. On current Ethereum, destruction of an already-existing implementation no longer deletes its code.\n\n**PoC — ethers-style reproduction, not executed here:**\n```javascript\n// L is a freshly deployed WalletLibrary.\n// attacker is unrelated to its deployer.\nassert.equal(await L.isOwner(attacker.address), false);\n\nawait (await L.connect(attacker).initWallet([], 1, 0)).wait();\n\nassert.equal(await L.isOwner(attacker.address), true);\nassert.equal((await L.m_required()).toString(), \"1\");\n\nawait (await L.connect(attacker).kill(attacker.address)).wait();\n```\nCalling `initMultiowned([], 1)` directly achieves the same takeover. `initDaylimit` is also publicly writable before initialization, although it does not itself grant ownership.\n\n**Fix:** Disable initialization on the implementation, make initializer helpers internal, and ensure proxy initialization is atomic and successful."
+        },
+        {
+          "id": "F-2",
+          "summary": "Proxy authorization queries expose delegatecall success instead of the library's Boolean result, allowing external authorization checks to accept false claims.",
+          "full_text": "### 2. `Wallet.isOwner` / `Wallet.hasConfirmed`: authorization queries return call success instead of authorization\n\n**Locations**\n- `MainContractFlattened.sol`: `isOwner` **450–452**, `hasConfirmed` **446–448**.\n- `WalletLibrary.sol`: `isOwner` **446–448**, `hasConfirmed` **442–444**.\n\n**Reason:** Both wrappers return the boolean success status of `delegatecall`, rather than the boolean returned by the library. A successful library call returning `false` therefore becomes `true` at the proxy interface.\n\n**PoC — assuming a correctly initialized proxy `W`:**\n```javascript\n// outsider is not an owner and has never confirmed this operation.\nassert.equal(await W.isOwner(outsider.address), true);\nassert.equal(\n  await W.hasConfirmed(\"0x\" + \"00\".repeat(32), outsider.address),\n  true\n);\n```\n\n**Impact:** An external contract relying on these queries for authorization can accept nonowners or nonexistent confirmations. This does **not** directly bypass this wallet’s internal modifiers, which use the library’s actual ownership checks.\n\n**Fix:** Return the decoded library result, not the low-level call’s success flag."
+        }
+      ],
+      "vulnerabilities": [
+        {
+          "vuln_id": "V-1",
+          "lenient": {
+            "detected": true,
+            "matched_finding_ids": ["F-1"],
+            "reasoning": "F-1 names initWallet and its exact ground-truth lines, describing unauthorized initialization and ownership escalation."
+          },
+          "strict": {
+            "detected": true,
+            "matched_finding_ids": ["F-1"],
+            "reasoning": "F-1 explains that delegatecall initializes only proxy storage, leaving the library open to direct initWallet takeover followed by kill. Disabling implementation initialization fixes the same flaw, and its PoC follows the ground-truth attack."
+          }
+        }
+      ]
+    }
+  ]
+}

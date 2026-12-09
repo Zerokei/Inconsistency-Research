@@ -1,0 +1,329 @@
+{
+  "caseId": "dc-eth-0x051ebd717311350f1684f89335bed4abd083a2b6-01-report",
+  "status": "classified",
+  "patternIds": [
+    "unauthorized-configuration-modification"
+  ],
+  "summary": "init() 缺少一次性初始化约束，任意调用者可覆盖交易池已生效的资产与做市配置。攻击者在闪电贷回调中替换 base/quote 地址，使偿还检查转而读取其他代币余额，绕过真实贷出资产的还款要求。",
+  "reason": "用户确认将 DODO VendingMachine 归入 Unauthorized Configuration Modification。DVM.init() 为 external，缺少一次性初始化标记及阻止运行后重新配置的约束，可反复覆盖 _BASE_TOKEN_、_QUOTE_TOKEN_、价格、曲率与费率等有效配置。flashLoan() 先按原配置贷出真实资产，再执行外部回调，回调后读取当前 token 地址进行余额和偿还检查；原始 PoC 在回调中重新 init()，使验证对象偏离真实贷出资产。未授权行为直接发生在已初始化池子的配置覆盖，符合本 Pattern；资产损失为后续结果。本案不是初始化共享实现自身后破坏代理，也不需要将借款人描述为取得 owner 身份。应维护创建阶段仅初始化一次、完成后不再开放配置覆盖的生命周期权限；修复重点为一次性初始化并在创建交易内原子完成，而非机械增加 onlyOwner。本轮仅基于源码与公开 PoC 阅读，未核验项目方最终补丁或重新执行 EVM 攻击。",
+  "record": {
+    "project": "DODO VendingMachine",
+    "audit": "DeFiHackLabsCVEs/eth@0x051ebd717311350f1684f89335bed4abd083a2b6",
+    "ref": "V-1",
+    "severity": "—",
+    "dataset": "DeFiHackLabsCVEs",
+    "candidateKeys": [
+      "DeFiHackLabsCVEs/eth@0x051ebd717311350f1684f89335bed4abd083a2b6#entry-01"
+    ],
+    "title": "重复初始化可替换资产配置，绕过闪电贷偿还检查",
+    "snippets": [
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "DODO VendingMachine",
+        "start": 1418,
+        "end": 1468,
+        "notes": [
+          {
+            "from": 1427,
+            "contains": ") external {",
+            "title": "初始化入口缺少一次性约束",
+            "text": "没有初始化完成标记或限制运行后重新配置的条件；现有 require 只校验参数，不阻止任意借款人再次调用。"
+          },
+          {
+            "from": 1429,
+            "to": 1430,
+            "contains": "_BASE_TOKEN_ = IERC20(baseTokenAddress);",
+            "title": "任意覆盖有效资产配置",
+            "text": "base/quote 地址直接写入交易池存储。闪电贷回调后使用这些当前地址核验余额，攻击者可替换检查对象。"
+          },
+          {
+            "from": 1432,
+            "contains": "require(i > 0 && i <= 10**36);",
+            "title": "参数范围检查不能约束重复配置",
+            "text": "即使 i、k 及 token 地址满足参数条件，已经运行的池仍可再次进入初始化。"
+          },
+          {
+            "from": 1438,
+            "to": 1442,
+            "contains": "_LP_FEE_RATE_ = lpFeeRate;",
+            "title": "覆写费率及其他运行配置",
+            "text": "init 同时覆盖费率模型、费用接收者及 TWAP 开关等配置。_MAINTAINER_ 在这里不是 owner 身份凭证。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "DODO VendingMachine",
+        "start": 1220,
+        "end": 1278,
+        "notes": [
+          {
+            "from": 1225,
+            "contains": ") external preventReentrant {",
+            "title": "闪电贷有锁，配置入口未共用锁",
+            "text": "锁保护带 preventReentrant 的入口；init 没有使用该修饰器，因此回调中仍能重新初始化。"
+          },
+          {
+            "from": 1226,
+            "to": 1227,
+            "contains": "_transferBaseOut(assetTo, baseAmount);",
+            "title": "按原配置贷出真实资产",
+            "text": "调用内部转账函数，向 assetTo 转出当时配置的 base/quote 资产。"
+          },
+          {
+            "from": 1230,
+            "contains": "IDODOCallee(assetTo).DVMFlashLoanCall(msg.sender, baseAmount, quoteAmount, data);",
+            "title": "回调期间重新 init",
+            "text": "原始 PoC 在此回调中调用 dvm.init，将两个资产地址改为其他代币，再转走借出的真实资产。"
+          },
+          {
+            "from": 1232,
+            "to": 1233,
+            "contains": "uint256 baseBalance = _BASE_TOKEN_.balanceOf(address(this));",
+            "title": "重新读取被覆盖的资产身份",
+            "text": "余额查询使用回调后的 _BASE_TOKEN_ 与 _QUOTE_TOKEN_，并未固定为入口贷出时的资产。"
+          },
+          {
+            "from": 1237,
+            "contains": "baseBalance >= _BASE_RESERVE_ || quoteBalance >= _QUOTE_RESERVE_,",
+            "title": "偿还判断依赖当前资产余额",
+            "text": "本函数允许按做市规则用另一侧资产补偿欠款；问题在于资产配置已被替换，不应将正常偿还语义简化为两侧都必须原币原量归还。"
+          },
+          {
+            "from": 1242,
+            "to": 1245,
+            "contains": "if (baseBalance < _BASE_RESERVE_) {",
+            "title": "合法兑换分支也依赖同一配置",
+            "text": "base 不足时按 quote 输入计算可补偿的 base；资产身份与定价配置须在同一业务上下文内保持有效。"
+          },
+          {
+            "from": 1259,
+            "to": 1262,
+            "contains": "if (quoteBalance < _QUOTE_RESERVE_) {",
+            "title": "另一侧偿还同样受配置影响",
+            "text": "quote 不足时计算 base 输入的补偿，不能使用回调中未经授权替换的资产来解释原先债务。"
+          },
+          {
+            "from": 1275,
+            "contains": "_sync();",
+            "title": "结束时同步当前配置下的储备",
+            "text": "同步使用当前资产地址的余额，无法弥补真实贷出资产已被替换出验证对象的问题。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "DVMVault · 按当前资产配置转账",
+        "start": 975,
+        "end": 984,
+        "notes": [
+          {
+            "from": 977,
+            "contains": "_BASE_TOKEN_.safeTransfer(to, amount);",
+            "title": "原资产实际转出",
+            "text": "贷出阶段读取当时的 _BASE_TOKEN_；与回调后余额检查的 token 地址未形成不可变绑定。"
+          },
+          {
+            "from": 983,
+            "contains": "_QUOTE_TOKEN_.safeTransfer(to, amount);",
+            "title": "quote 资产同样实际转出",
+            "text": "攻击者收到真实 quote token 后，修改配置不能免除这笔资金原本应承担的偿还义务。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "ReentrancyGuard · 修饰器的覆盖范围",
+        "start": 352,
+        "end": 362,
+        "notes": [
+          {
+            "from": 357,
+            "to": 361,
+            "contains": "modifier preventReentrant() {",
+            "title": "只有使用修饰器的入口才执行锁检查",
+            "text": "_ENTERED_ 不是自动覆盖所有外部函数的全局访问策略。init 未套用此修饰器，故 flashLoan 回调仍可进入 init。"
+          }
+        ]
+      }
+    ],
+    "detail": {
+      "background": [
+        "DODO VendingMachine 的 init() 配置交易池的 base/quote 资产、价格与曲率参数、费率及相关地址。资产地址不仅用于转账，也用于余额查询、储备同步和偿还判断，是运行中的有效业务配置。",
+        "flashLoan() 先转出资产，再调用借款人提供的接收合约，回调后检查余额并按做市规则处理不足。协议可以允许用另一侧资产完成等价补偿；所有判断都必须针对原交易池的合法资产与配置。",
+        "初始化应属于创建阶段的一次性操作。这里缺少的约束是已初始化实例不得被第三方重新配置；不能把首次初始化接口公开，等同于借款人在运行阶段有权覆盖池配置。"
+      ],
+      "roles": [
+        {
+          "actor": "交易池创建流程",
+          "role": "在创建阶段确定资产与做市参数，并应在同一交易内完成首次初始化。"
+        },
+        {
+          "actor": "闪电贷借款人／接收合约",
+          "role": "可按协议规则取得临时资金并执行回调，不因此获得改写运行中池配置的权限。"
+        },
+        {
+          "actor": "_MAINTAINER_",
+          "role": "作为协议费用接收地址使用，不能据此假定其是 DVM 的 owner。"
+        },
+        {
+          "actor": "攻击者",
+          "role": "在闪电贷回调中调用未锁定的 init()，用其他 token 地址覆盖合法配置，改变后续检查对象。"
+        }
+      ],
+      "description": [
+        "init() 是 external，没有一次性初始化检查，也没有阻止运行后重新配置的调用约束。baseTokenAddress != quoteTokenAddress、i 和 k 的范围判断仅检查参数，无法区分首次创建与已经投入运行后的恶意覆写。",
+        "该函数直接写入 _BASE_TOKEN_、_QUOTE_TOKEN_，并覆盖 _I_、_K_、_LP_FEE_RATE_、_MT_FEE_RATE_MODEL_、_MAINTAINER_ 等参数。普通外部调用者因此能够改变本应由创建阶段确定的池配置，而无需先获得对应配置权限。",
+        "flashLoan() 在执行回调前通过 _transferBaseOut() 与 _transferQuoteOut() 转出原配置下的真实资产。攻击者在 DVMFlashLoanCall() 中重新调用 init()，把两种资产改为其他 token。回调结束后，baseBalance 与 quoteBalance 从新的 token 合约读取，不再对应先前贷出的真实资产。",
+        "现有余额和兑换偿还分支仍会执行，但检查对象已经被替换，无法保证原配置下的真实资产得到有效偿还。这里的问题不是代码完全没有还款检查，也不是正常跨资产偿还本身越权，而是借款人能够改写这些检查所依赖的资产及做市配置。",
+        "flashLoan() 虽有 preventReentrant，init() 却没有执行该锁检查；因此锁不能阻止回调进入这个配置写入入口。重复初始化是直接的配置越权，闪电贷回调提供了在出金与验证之间改写配置的利用窗口。",
+        "原始 DeFiHackLabs PoC 对该 DVM 发起 wCRES 与 USDT 闪电贷，在 DVMFlashLoanCall() 内使用另外两个 token 地址调用 dvm.init()，随后把收到的真实资产转出。本轮依据源码与原始 PoC 阅读更新说明，未重新执行 fork／EVM 复现。",
+        "**归入 Unauthorized Configuration Modification。** 未授权操作是覆盖已生效的资产与做市配置，真实资产损失为后续结果。缺少的是初始化完成后禁止再次配置的生命周期约束；不涉及先初始化共享实现自身再破坏代理的机制，也不要求把攻击者解释为获得 owner 身份。"
+      ],
+      "steps": [
+        "对已初始化且持有真实资产的 DVM 调用 flashLoan()，指定接收合约和非空回调数据。",
+        "DVM 按原配置向接收合约转出真实 base/quote token，再进入 DVMFlashLoanCall()。",
+        "接收合约在回调中重复调用 init()，覆盖 base/quote 地址及相关配置；原始 PoC 随后转走收到的真实资产。",
+        "回调返回后，DVM 按被替换的资产读取余额并执行偿还判断，真实贷出资产脱离有效检查，攻击者得以保留所得。"
+      ],
+      "fix": [
+        "为 init() 增加可靠的一次性初始化状态约束，在任何外部交互前设置初始化状态，保证首次成功初始化后不能再执行。将创建实例与首次初始化放在同一笔交易内原子完成，避免独立部署后留下被抢先初始化的窗口。",
+        "保留创建流程中必要的参数校验，初始化完成后封闭资产与做市配置的重写。不能仅把 init 机械改成 onlyOwner：此 DVM 没有可直接套用的 owner 管理路径，_MAINTAINER_ 也不等同于 owner。若另行设计可变配置，应明确配置者权限和允许变更的阶段。",
+        "对出金、回调、偿还检查共同依赖的资产及配置维护一致约束。缓存或核对资产身份、让关键配置变更共享必要的执行锁，可作为补充防护；仅修改 flashLoan 的检查或锁不能替代彻底关闭任意重复初始化。上述为基于源码的修复建议，未核验项目方最终补丁。"
+      ],
+      "primarySources": [
+        {
+          "label": "DeFiHackLabs · 攻击复现",
+          "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2021-03/dodo_flashloan_exp.sol",
+          "detail": "已阅读原始 dodo_flashloan_exp.sol：对该 DVM 发起 wCRES／USDT 闪电贷，在 DVMFlashLoanCall 中重新 init 更换两种 token 地址，随后转出真实资产。本轮未重新执行该测试。"
+        },
+        {
+          "label": "区块浏览器 · 对应地址源码",
+          "url": "https://etherscan.io/address/0x051ebd717311350f1684f89335bed4abd083a2b6#code",
+          "detail": "候选对应部署或实现地址；代码片段以冻结的本地源码为准。"
+        }
+      ],
+      "operationComparison": {
+        "title": "初始化覆写与闪电贷检查的代码对照",
+        "context": "攻击者不需要获得池 owner 身份：重复 init 直接改写有效配置，使回调前实际转出的资产与回调后核验的资产不一致。",
+        "columns": [
+          "环节",
+          "源码行为",
+          "授权约束与漏洞影响",
+          "源码依据"
+        ],
+        "rows": [
+          {
+            "values": [
+              "重复配置",
+              "external init() 直接覆盖 base/quote 与做市参数。",
+              "缺少一次性初始化约束；运行中的池仍可被任意调用者重新配置。"
+            ],
+            "evidence": [
+              {
+                "snippet": 0,
+                "line": 1427,
+                "label": "无一次性保护"
+              },
+              {
+                "snippet": 0,
+                "line": 1429,
+                "label": "覆盖 base"
+              },
+              {
+                "snippet": 0,
+                "line": 1430,
+                "label": "覆盖 quote"
+              }
+            ]
+          },
+          {
+            "values": [
+              "真实资产出金",
+              "flashLoan 按当前配置转出 base/quote。",
+              "出金时已确定真实资产，借款人随后没有修改资产配置的权限。"
+            ],
+            "evidence": [
+              {
+                "snippet": 1,
+                "line": 1226,
+                "label": "先转出资产"
+              },
+              {
+                "snippet": 2,
+                "line": 977,
+                "label": "实际 base 转账"
+              },
+              {
+                "snippet": 2,
+                "line": 983,
+                "label": "实际 quote 转账"
+              }
+            ]
+          },
+          {
+            "values": [
+              "外部回调",
+              "回调可以再次进入没有锁检查的 init。",
+              "flashLoan 的重入锁没有覆盖该配置入口，形成出金后覆写窗口。"
+            ],
+            "evidence": [
+              {
+                "snippet": 1,
+                "line": 1230,
+                "label": "借款人回调"
+              },
+              {
+                "snippet": 0,
+                "line": 1427,
+                "label": "init 未使用锁"
+              },
+              {
+                "snippet": 3,
+                "line": 357,
+                "label": "锁的执行范围"
+              }
+            ]
+          },
+          {
+            "values": [
+              "偿还与储备同步",
+              "回调后读取当前 token 地址，再检查余额及可能的兑换补偿。",
+              "检查继续执行，但被换成其他资产，无法约束先前贷出的真实资产。"
+            ],
+            "evidence": [
+              {
+                "snippet": 1,
+                "line": 1232,
+                "label": "按新地址查余额"
+              },
+              {
+                "snippet": 1,
+                "line": 1237,
+                "label": "当前余额检查"
+              },
+              {
+                "snippet": 1,
+                "line": 1245,
+                "label": "base 不足时补偿"
+              },
+              {
+                "snippet": 1,
+                "line": 1262,
+                "label": "quote 不足时补偿"
+              },
+              {
+                "snippet": 1,
+                "line": 1275,
+                "label": "同步储备"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "evidence": {
+    "verification": "2026-10-22：已核对冻结 DVM 源码与原始 DeFiHackLabs PoC。仅作本地分类与展示更新，未核验项目方补丁，未执行新 fork／EVM 复现。"
+  }
+}

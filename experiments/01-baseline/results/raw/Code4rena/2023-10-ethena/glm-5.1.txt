@@ -1,0 +1,77 @@
+# Access Control Audit Analysis for StakedUSDe
+
+## Context Analysis
+
+The `StakedUSDe` contract is an ERC4626 vault that allows users to stake USDe tokens. It implements a role-based blacklist system with two levels:
+- `SOFT_RESTRICTED_STAKER_ROLE` - prevents staking
+- `FULL_RESTRICTED_STAKER_ROLE` - prevents transferring, staking, AND unstaking (only admin can redistribute via `redistributeLockedAmount`)
+
+## Access Control Issues Found
+
+### Issue 1: `_deposit` function doesn't check for `FULL_RESTRICTED_STAKER_ROLE` on the caller
+
+**Function:** `_deposit` (lines ~680-693)
+
+**Reason:** The `_deposit` function only checks for `SOFT_RESTRICTED_STAKER_ROLE` on both `caller` and `receiver`, but does NOT check for `FULL_RESTRICTED_STAKER_ROLE` on the `caller`. According to the comment, `FULL_RESTRICTED_STAKER_ROLE` should prevent "an address to transfer, stake, or unstake". However, a `FULL_RESTRICTED_STAKER_ROLE` address can bypass the staking restriction by specifying a different `receiver` who doesn't have the role. The `_beforeTokenTransfer` hook only blocks minting TO a `FULL_RESTRICTED_STAKER_ROLE` address, not FROM one (since minting uses `from=address(0)`).
+
+**Proof of Concept:**
+```solidity
+// Setup: attacker gets FULL_RESTRICTED_STAKER_ROLE
+stakedUSDe.addToBlacklist(attacker, true); // full blacklisting
+
+// Attacker deposits USDe, specifying a different receiver
+usde.approve(address(stakedUSDe), amount);
+stakedUSDe.deposit(amount, friendAddress); // succeeds! Should be blocked
+
+// friendAddress now has stUSDe shares funded by the blacklisted attacker
+// This bypasses the staking restriction for FULL_RESTRICTED_STAKER_ROLE
+```
+
+### Issue 2: `_withdraw` function doesn't check for `FULL_RESTRICTED_STAKER_ROLE` on the `_owner`
+
+**Function:** `_withdraw` (lines ~695-710)
+
+**Reason:** The `_withdraw` function checks for `FULL_RESTRICTED_STAKER_ROLE` on `caller` and `receiver`, but NOT on `_owner` (the address whose shares are being burned). A `FULL_RESTRICTED_STAKER_ROLE` address can bypass the unstaking restriction by approving another address to spend their shares, then having that address call `withdraw`/`redeem` on their behalf. The `_beforeTokenTransfer` hook allows burning from `FULL_RESTRICTED_STAKER_ROLE` addresses (since `to == address(0)`), which was intended only for the admin's `redistributeLockedAmount` function.
+
+**Proof of Concept:**
+```solidity
+// Setup: victim has stUSDe shares and gets FULL_RESTRICTED_STAKER_ROLE
+stakedUSDe.addToBlacklist(victim, true); // full blacklisting
+
+// Victim cannot withdraw directly (blocked by _withdraw check on caller)
+// vm.prank(victim);
+// stakedUSDe.redeem(shares, victim, victim); // reverts
+
+// But victim can approve a friend and have them withdraw
+vm.prank(victim);
+stakedUSDe.approve(friend, shares);
+
+vm.prank(friend);
+stakedUSDe.withdraw(assets, friend, victim); // succeeds! Should be blocked
+
+// The intended flow is only through redistributeLockedAmount by DEFAULT_ADMIN_ROLE
+// This bypass allows the blacklisted user to effectively unstake
+```
+
+## Summary
+
+| # | Function | Line | Issue |
+|---|----------|------|-------|
+| 1 | `_deposit` | ~680-693 | Missing `FULL_RESTRICTED_STAKER_ROLE` check on `caller` allows blacklisted addresses to stake by using a different receiver |
+| 2 | `_withdraw` | ~695-710 | Missing `FULL_RESTRICTED_STAKER_ROLE` check on `_owner` allows blacklisted addresses to unstake via approved spenders |
+
+**Recommended Fixes:**
+
+For `_deposit`, add:
+```solidity
+if (hasRole(FULL_RESTRICTED_STAKER_ROLE, caller) || hasRole(FULL_RESTRICTED_STAKER_ROLE, receiver)) {
+    revert OperationNotAllowed();
+}
+```
+
+For `_withdraw`, add:
+```solidity
+if (hasRole(FULL_RESTRICTED_STAKER_ROLE, _owner)) {
+    revert OperationNotAllowed();
+}
+```

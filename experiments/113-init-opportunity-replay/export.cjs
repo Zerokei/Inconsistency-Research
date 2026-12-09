@@ -1,0 +1,15 @@
+"use strict";
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const { createHash } = require("node:crypto");
+const path = require("node:path");
+const { build } = require("../112-init-opportunity-review/build.cjs");
+const { makeReview } = require("../112-init-opportunity-review/review.cjs");
+const parent = require("../112-init-opportunity-review/manifest.json");
+const reviews = build().map(makeReview);
+assert.equal(createHash("sha256").update(JSON.stringify(reviews)).digest("hex"), parent.review_inputs_sha256);
+assert.equal(reviews.length, 118);
+const output = JSON.stringify(reviews);
+const file = path.join(__dirname, "packets.json");
+if (fs.existsSync(file)) assert.equal(fs.readFileSync(file, "utf8"), output);
+else fs.writeFileSync(file, output, {flag: "wx"});

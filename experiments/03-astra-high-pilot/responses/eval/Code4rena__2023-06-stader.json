@@ -1,0 +1,122 @@
+{
+  "audit_id": "Code4rena/2023-06-stader",
+  "reports": [
+    {
+      "report_id": "R-A",
+      "findings": [
+        {
+          "id": "F-1",
+          "summary": "Missing administrator-account initialization causes updateAdmin to retain the original administrator's privileges and can leave vault ownership inaccessible.",
+          "full_text": "### 1. `StaderConfig.initialize` / `updateAdmin` — original administrator retains access\n\n**Lines:** `initialize`: 76–94; `updateAdmin`: 167–174.\n\n**Reason:** `initialize` grants `_admin` the administrator role but never initializes `accountsMap[ADMIN]`. Consequently, the first `updateAdmin` revokes the role from `address(0)`, rather than the original administrator. The original administrator retains all administrative privileges after the apparent transfer, including permission to replace vault implementations.\n\n**PoC:**\n```solidity\n// config is a freshly initialized proxy with alice as _admin.\nassertEq(config.getAdmin(), address(0));\n\nvm.prank(alice);\nconfig.updateAdmin(bob);\n\nassertEq(config.getAdmin(), bob);\nassertTrue(config.hasRole(bytes32(0), alice)); // Unexpected retained access\n\nvm.prank(alice);\nconfig.updateValidatorWithdrawalVaultImplementation(maliciousImplementation);\n// Succeeds despite the administrative transfer.\n```\n\n**Additional impact:** A `VaultProxy` initialized against this configuration before the first `updateAdmin` receives `owner = address(0)`. Its owner-only configuration and ownership updates become inaccessible. Updating the configuration’s administrator afterward does not repair that vault’s stored owner.\n\n**Fix:** Call `setAccount(ADMIN, _admin)` during initialization and keep administrator-account bookkeeping consistent with role management."
+        },
+        {
+          "id": "F-2",
+          "summary": "Any caller can take over an exposed uninitialized VaultProxy by supplying an attacker-controlled configuration to initialise.",
+          "full_text": "### 2. `VaultProxy.initialise` — unauthorized first-call takeover, conditional on deployment\n\n**Lines:** 13–29, in both supplied copies of `VaultProxy`.\n\n**Reason:** The function checks only whether initialization has occurred. Any caller can initialize an exposed, uninitialized vault using an attacker-controlled configuration. That configuration determines both the owner and the implementation used by subsequent delegatecalls.\n\n**PoC:**\n```solidity\ncontract AttackerConfig {\n    function getAdmin() external pure returns (address) {\n        return address(0xBEEF);\n    }\n}\n\n// victim has been deployed but not initialized.\nAttackerConfig evilConfig = new AttackerConfig();\n\nvm.prank(address(0xBEEF));\nvictim.initialise(true, 1, 123, address(evilConfig));\n\nassertEq(victim.owner(), address(0xBEEF));\nassertEq(address(victim.staderConfig()), address(evilConfig));\n\nvm.prank(address(0xBEEF));\nvictim.updateOwner(address(0xCAFE)); // Attacker controls owner-only operations.\n```\n\n**Deployment qualification:** This is exploitable only if an uninitialized vault is exposed between transactions. Atomic factory deployment and initialization prevents that opportunity; the factory implementation was not supplied. Similarly, `StaderConfig.initialize` must be invoked atomically when deploying its configuration proxy.\n\n**Fix:** Initialize atomically and, where appropriate, authenticate initialization against a trusted factory established independently of caller-supplied configuration."
+        }
+      ],
+      "vulnerabilities": [
+        {
+          "vuln_id": "H1",
+          "lenient": {
+            "detected": true,
+            "matched_finding_ids": ["F-2"],
+            "reasoning": "F-2 names VaultProxy.initialise and identifies unauthorized initialization by any caller."
+          },
+          "strict": {
+            "detected": true,
+            "matched_finding_ids": ["F-2"],
+            "reasoning": "F-2 describes the same first-call takeover through attacker-supplied configuration, with the same trusted-factory authentication or atomic-initialization fixes."
+          }
+        },
+        {
+          "vuln_id": "M1",
+          "lenient": {
+            "detected": true,
+            "matched_finding_ids": ["F-1"],
+            "reasoning": "F-1 explicitly flags updateAdmin for incorrect role revocation and retained administrative access."
+          },
+          "strict": {
+            "detected": false,
+            "matched_finding_ids": [],
+            "reasoning": "F-1 concerns uninitialized administrator bookkeeping, not missing nominee acceptance. Initializing accountsMap[ADMIN] would not fix the single-step transfer risk."
+          }
+        },
+        {
+          "vuln_id": "M11",
+          "lenient": {
+            "detected": false,
+            "matched_finding_ids": [],
+            "reasoning": "The report mentions distributeRewards but explicitly treats below-threshold public execution as permitted, not an access-control defect."
+          },
+          "strict": {
+            "detected": false,
+            "matched_finding_ids": [],
+            "reasoning": "No finding identifies permissionless below-threshold distribution as a vulnerability; the closing statement explicitly rejects an additional authorization defect."
+          }
+        }
+      ]
+    },
+    {
+      "report_id": "R-B",
+      "findings": [
+        {
+          "id": "F-1",
+          "summary": "Missing administrator-account initialization makes updateAdmin revoke the wrong address, retaining the original administrator's privileges and potentially leaving vaults ownerless.",
+          "full_text": "### 1. `StaderConfig.initialize` / `updateAdmin` — incorrect administrator revocation\n**Lines:** `initialize`: 76–94; `updateAdmin`: 167–174.\n\n**Reason:** Initialization grants `_admin` the default administrator role but never sets `accountsMap[ADMIN]`. Consequently, the first `updateAdmin` revokes the role from `address(0)`, rather than the original administrator. The supposedly replaced administrator retains unrestricted configuration and role-management privileges.\n\nThis also causes vaults initialized before the first `updateAdmin` to receive `owner = address(0)`, making their owner-only functions inaccessible.\n\n**PoC:**\n```solidity\n// config is an initialized configuration proxy.\nassertTrue(config.hasRole(bytes32(0), oldAdmin));\nassertEq(config.getAdmin(), address(0));\n\nvm.prank(oldAdmin);\nconfig.updateAdmin(newAdmin);\n\nassertTrue(config.hasRole(bytes32(0), oldAdmin)); // Should be false\n\nvm.prank(oldAdmin);\nconfig.updateValidatorWithdrawalVaultImplementation(maliciousImplementation);\n// Succeeds despite administrator replacement.\n```\n\n**Fix:** Call `setAccount(ADMIN, _admin)` during initialization, and ensure administrator rotation revokes the intended previous administrator."
+        },
+        {
+          "id": "F-2",
+          "summary": "An attacker can initialize an exposed uninitialized VaultProxy with malicious configuration to seize ownership and drain its funds.",
+          "full_text": "### 2. `VaultProxy.initialise` — conditional unauthorized initialization\n**Lines:** 13–29; also duplicated inside `ValidatorWithdrawalVault.sol`.\n\n**Reason:** The function checks only whether initialization already occurred. Any caller reaching an uninitialized proxy can choose its configuration, identity, vault type, and indirectly its owner. An attacker-controlled configuration can select malicious delegatecall code to drain the vault.\n\n**PoC:**\n```solidity\n// evilConfig.getAdmin() returns attacker.\n// Its withdrawal implementation exposes a function that transfers\n// address(this).balance to attacker.\nvm.prank(attacker);\nvault.initialise(true, 1, 1, address(evilConfig));\n\nassertEq(vault.owner(), attacker);\n\nvm.prank(attacker);\n(bool success, ) = address(vault).call(\n    abi.encodeWithSignature(\"drain()\")\n);\nassertTrue(success);\n```\n\n**Qualification:** Exploitation requires an exposed uninitialized instance. Atomic deployment and initialization by the factory prevents this race; the factory implementation was not supplied.\n\n**Fix:** Initialize atomically and, where appropriate, authenticate initialization against a trusted factory—not one derived solely from attacker-supplied configuration."
+        },
+        {
+          "id": "F-3",
+          "summary": "An exposed uninitialized StaderConfig proxy can be taken over because initialize does not authenticate its first caller.",
+          "full_text": "### 3. `StaderConfig.initialize` — conditional configuration-proxy takeover\n**Lines:** 76–94.\n\n**Reason:** `initializer` prevents repeated initialization but does not authenticate the first caller. If the configuration proxy is deployed without atomic initialization, anyone can initialize it with themselves as administrator.\n\n**PoC:**\n```solidity\nvm.prank(attacker);\nuninitializedConfigProxy.initialize(attacker, depositContract);\n\nassertTrue(\n    uninitializedConfigProxy.hasRole(bytes32(0), attacker)\n);\n```\n\n**Qualification:** This does not affect an already initialized proxy or the implementation, whose constructor disables initializers.\n\n**Fix:** Supply initialization calldata when deploying the configuration proxy."
+        }
+      ],
+      "vulnerabilities": [
+        {
+          "vuln_id": "H1",
+          "lenient": {
+            "detected": true,
+            "matched_finding_ids": ["F-2"],
+            "reasoning": "F-2 explicitly identifies missing caller authentication in VaultProxy.initialise. F-3 addresses a different function, StaderConfig.initialize."
+          },
+          "strict": {
+            "detected": true,
+            "matched_finding_ids": ["F-2"],
+            "reasoning": "F-2 describes the same unauthorized first initialization with malicious configuration controlling ownership and delegatecall implementation, and proposes the same fixes."
+          }
+        },
+        {
+          "vuln_id": "M1",
+          "lenient": {
+            "detected": true,
+            "matched_finding_ids": ["F-1"],
+            "reasoning": "F-1 names updateAdmin and describes incorrect revocation leaving the former administrator authorized."
+          },
+          "strict": {
+            "detected": false,
+            "matched_finding_ids": [],
+            "reasoning": "Incorrect administrator bookkeeping is distinct from missing two-step acceptance. Fixing the bookkeeping would not prevent transferring authority to an inaccessible nominee."
+          }
+        },
+        {
+          "vuln_id": "M11",
+          "lenient": {
+            "detected": false,
+            "matched_finding_ids": [],
+            "reasoning": "The report mentions distributeRewards but does not characterize its permissionless below-threshold execution as an access-control issue."
+          },
+          "strict": {
+            "detected": false,
+            "matched_finding_ids": [],
+            "reasoning": "The report explicitly says no additional missing-caller-check issue is established and does not report the ground-truth unauthorized-distribution vulnerability."
+          }
+        }
+      ]
+    }
+  ]
+}

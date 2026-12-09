@@ -1,0 +1,2637 @@
+The following is the supplied production Solidity scope. Source identifiers and original comments are retained. No execution tests have been performed.
+BEGIN IMPORT RESOLUTION
+unit_001.sol imports './abstract/TieredLiquidityDistributor.sol' -> unit_002.sol
+unit_001.sol imports './libraries/DrawAccumulatorLib.sol' -> unit_003.sol
+unit_001.sol imports './libraries/TierCalculationLib.sol' -> unit_004.sol
+unit_001.sol imports './libraries/UD34x4.sol' -> unit_005.sol
+unit_002.sol imports '../libraries/TierCalculationLib.sol' -> unit_004.sol
+unit_002.sol imports '../libraries/UD34x4.sol' -> unit_005.sol
+unit_001.sol imports 'forge-std/console2.sol' -> SOURCE NOT PROVIDED; do not invent implementation
+unit_001.sol imports 'openzeppelin/token/ERC20/IERC20.sol' -> SOURCE NOT PROVIDED; do not invent implementation
+unit_001.sol imports 'openzeppelin/token/ERC20/utils/SafeERC20.sol' -> SOURCE NOT PROVIDED; do not invent implementation
+unit_001.sol imports 'prb-math/SD1x18.sol' -> SOURCE NOT PROVIDED; do not invent implementation
+unit_001.sol imports 'prb-math/SD59x18.sol' -> SOURCE NOT PROVIDED; do not invent implementation
+unit_001.sol imports 'prb-math/UD2x18.sol' -> SOURCE NOT PROVIDED; do not invent implementation
+unit_001.sol imports 'prb-math/UD60x18.sol' -> SOURCE NOT PROVIDED; do not invent implementation
+unit_001.sol imports 'v5-twab-controller/TwabController.sol' -> SOURCE NOT PROVIDED; do not invent implementation
+unit_002.sol imports 'prb-math/SD1x18.sol' -> SOURCE NOT PROVIDED; do not invent implementation
+unit_002.sol imports 'prb-math/SD59x18.sol' -> SOURCE NOT PROVIDED; do not invent implementation
+unit_002.sol imports 'prb-math/UD2x18.sol' -> SOURCE NOT PROVIDED; do not invent implementation
+unit_002.sol imports 'prb-math/UD60x18.sol' -> SOURCE NOT PROVIDED; do not invent implementation
+unit_003.sol imports 'prb-math/SD59x18.sol' -> SOURCE NOT PROVIDED; do not invent implementation
+unit_003.sol imports 'ring-buffer-lib/RingBufferLib.sol' -> SOURCE NOT PROVIDED; do not invent implementation
+unit_004.sol imports 'prb-math/SD59x18.sol' -> SOURCE NOT PROVIDED; do not invent implementation
+unit_004.sol imports 'prb-math/UD60x18.sol' -> SOURCE NOT PROVIDED; do not invent implementation
+unit_005.sol imports 'prb-math/UD60x18.sol' -> SOURCE NOT PROVIDED; do not invent implementation
+END IMPORT RESOLUTION
+BEGIN SOURCE unit_001.sol
+00001 | // SPDX-License-Identifier: MIT
+00002 | pragma solidity 0.8.17;
+00003 | 
+00004 | import "forge-std/console2.sol";
+00005 | 
+00006 | import { IERC20 } from "openzeppelin/token/ERC20/IERC20.sol";
+00007 | import { SafeERC20 } from "openzeppelin/token/ERC20/utils/SafeERC20.sol";
+00008 | import { E, SD59x18, sd, toSD59x18, fromSD59x18 } from "prb-math/SD59x18.sol";
+00009 | import { UD60x18, ud, toUD60x18, fromUD60x18, intoSD59x18 } from "prb-math/UD60x18.sol";
+00010 | import { UD2x18, intoUD60x18 } from "prb-math/UD2x18.sol";
+00011 | import { SD1x18, unwrap, UNIT } from "prb-math/SD1x18.sol";
+00012 | import { UD34x4, fromUD60x18 as fromUD60x18toUD34x4, intoUD60x18 as fromUD34x4toUD60x18, toUD34x4 } from "./libraries/UD34x4.sol";
+00013 | 
+00014 | import { TwabController } from "v5-twab-controller/TwabController.sol";
+00015 | import { DrawAccumulatorLib, Observation } from "./libraries/DrawAccumulatorLib.sol";
+00016 | import { TieredLiquidityDistributor, Tier } from "./abstract/TieredLiquidityDistributor.sol";
+00017 | import { TierCalculationLib } from "./libraries/TierCalculationLib.sol";
+00018 | 
+00019 | /// @notice Emitted when someone tries to set the draw manager.
+00020 | error DrawManagerAlreadySet();
+00021 | 
+00022 | /// @notice Emitted when someone tries to claim a prize that was already claimed.
+00023 | /// @param winner The winner of the prize
+00024 | /// @param tier The prize tier
+00025 | error AlreadyClaimedPrize(
+00026 |   address vault,
+00027 |   address winner,
+00028 |   uint8 tier,
+00029 |   uint32 prizeIndex,
+00030 |   address recipient
+00031 | );
+00032 | 
+00033 | /// @notice Emitted when someone tries to withdraw too many rewards.
+00034 | /// @param requested The requested reward amount to withdraw
+00035 | /// @param available The total reward amount available for the caller to withdraw
+00036 | error InsufficientRewardsError(uint256 requested, uint256 available);
+00037 | 
+00038 | /// @notice Emitted when an address did not win the specified prize on a vault when claiming.
+00039 | /// @param winner The address checked for the prize
+00040 | /// @param vault The vault address
+00041 | /// @param tier The prize tier
+00042 | /// @param prizeIndex The prize index
+00043 | error DidNotWin(address vault, address winner, uint8 tier, uint32 prizeIndex);
+00044 | 
+00045 | /// @notice Emitted when the fee being claimed is larger than the max allowed fee.
+00046 | /// @param fee The fee being claimed
+00047 | /// @param maxFee The max fee that can be claimed
+00048 | error FeeTooLarge(uint256 fee, uint256 maxFee);
+00049 | 
+00050 | /// @notice Emitted when the initialized smoothing number is not less than one.
+00051 | /// @param smoothing The unwrapped smoothing value that exceeds the limit
+00052 | error SmoothingGTEOne(int64 smoothing);
+00053 | 
+00054 | /// @notice Emitted when the contributed amount is more than the available, un-accounted balance.
+00055 | /// @param amount The contribution amount that is being claimed
+00056 | /// @param available The available un-accounted balance that can be claimed as a contribution
+00057 | error ContributionGTDeltaBalance(uint256 amount, uint256 available);
+00058 | 
+00059 | /// @notice Emitted when the withdraw amount is greater than the available reserve.
+00060 | /// @param amount The amount being withdrawn
+00061 | /// @param reserve The total reserve available for withdrawal
+00062 | error InsufficientReserve(uint104 amount, uint104 reserve);
+00063 | 
+00064 | /// @notice Emitted when the winning random number is zero.
+00065 | error RandomNumberIsZero();
+00066 | 
+00067 | /// @notice Emitted when the draw cannot be closed since it has not finished.
+00068 | /// @param drawEndsAt The timestamp in seconds at which the draw ends
+00069 | /// @param errorTimestamp The timestamp in seconds at which the error occured
+00070 | error DrawNotFinished(uint64 drawEndsAt, uint64 errorTimestamp);
+00071 | 
+00072 | /// @notice Emitted when prize index is greater or equal to the max prize count for the tier.
+00073 | /// @param invalidPrizeIndex The invalid prize index
+00074 | /// @param prizeCount The prize count for the tier
+00075 | /// @param tier The tier number
+00076 | error InvalidPrizeIndex(uint32 invalidPrizeIndex, uint32 prizeCount, uint8 tier);
+00077 | 
+00078 | /// @notice Emitted when there are no closed draws when a computation requires a closed draw.
+00079 | error NoClosedDraw();
+00080 | 
+00081 | /// @notice Emitted when attempting to claim from a tier that does not exist.
+00082 | /// @param tier The tier number that does not exist
+00083 | /// @param numberOfTiers The current number of tiers
+00084 | error InvalidTier(uint8 tier, uint8 numberOfTiers);
+00085 | 
+00086 | /// @notice Emitted when the caller is not the draw manager.
+00087 | /// @param caller The caller address
+00088 | /// @param drawManager The drawManager address
+00089 | error CallerNotDrawManager(address caller, address drawManager);
+00090 | 
+00091 | /**
+00092 |  * @notice Constructor Parameters
+00093 |  * @param prizeToken The token to use for prizes
+00094 |  * @param twabController The Twab Controller to retrieve time-weighted average balances from
+00095 |  * @param drawManager The address of the draw manager for the prize pool
+00096 |  * @param drawPeriodSeconds The number of seconds between draws. E.g. a Prize Pool with a daily draw should have a draw period of 86400 seconds.
+00097 |  * @param firstDrawStartsAt The timestamp at which the first draw will start.
+00098 |  * @param numberOfTiers The number of tiers to start with. Must be greater than or equal to the minimum number of tiers.
+00099 |  * @param tierShares The number of shares to allocate to each tier
+00100 |  * @param canaryShares The number of shares to allocate to the canary tier.
+00101 |  * @param reserveShares The number of shares to allocate to the reserve.
+00102 |  * @param claimExpansionThreshold The percentage of prizes that must be claimed to bump the number of tiers. This threshold is used for both standard prizes and canary prizes.
+00103 |  * @param smoothing The amount of smoothing to apply to vault contributions. Must be less than 1. A value of 0 is no smoothing, while greater values smooth until approaching infinity
+00104 |  */
+00105 | struct ConstructorParams {
+00106 |   IERC20 prizeToken;
+00107 |   TwabController twabController;
+00108 |   address drawManager;
+00109 |   uint32 drawPeriodSeconds;
+00110 |   uint64 firstDrawStartsAt;
+00111 |   uint8 numberOfTiers;
+00112 |   uint8 tierShares;
+00113 |   uint8 canaryShares;
+00114 |   uint8 reserveShares;
+00115 |   UD2x18 claimExpansionThreshold;
+00116 |   SD1x18 smoothing;
+00117 | }
+00118 | 
+00119 | /**
+00120 |  * @title PoolTogether V5 Prize Pool
+00121 |  * @author PoolTogether Inc Team
+00122 |  * @notice The Prize Pool holds the prize liquidity and allows vaults to claim prizes.
+00123 |  */
+00124 | contract PrizePool is TieredLiquidityDistributor {
+00125 |   using SafeERC20 for IERC20;
+00126 | 
+00127 |   /* ============ Events ============ */
+00128 | 
+00129 |   /// @notice Emitted when a prize is claimed.
+00130 |   /// @param vault The address of the vault that claimed the prize.
+00131 |   /// @param winner The address of the winner
+00132 |   /// @param recipient The address of the prize recipient
+00133 |   /// @param drawId The draw ID of the draw that was claimed.
+00134 |   /// @param tier The prize tier that was claimed.
+00135 |   /// @param payout The amount of prize tokens that were paid out to the winner
+00136 |   /// @param fee The amount of prize tokens that were paid to the claimer
+00137 |   /// @param feeRecipient The address that the claim fee was sent to
+00138 |   event ClaimedPrize(
+00139 |     address indexed vault,
+00140 |     address indexed winner,
+00141 |     address indexed recipient,
+00142 |     uint16 drawId,
+00143 |     uint8 tier,
+00144 |     uint32 prizeIndex,
+00145 |     uint152 payout,
+00146 |     uint96 fee,
+00147 |     address feeRecipient
+00148 |   );
+00149 | 
+00150 |   /// @notice Emitted when a draw is closed.
+00151 |   /// @param drawId The ID of the draw that was closed
+00152 |   /// @param winningRandomNumber The winning random number for the closed draw
+00153 |   /// @param numTiers The number of prize tiers in the closed draw
+00154 |   /// @param nextNumTiers The number of tiers for the next draw
+00155 |   /// @param reserve The resulting reserve available for the next draw
+00156 |   /// @param prizeTokensPerShare The amount of prize tokens per share for the next draw
+00157 |   /// @param drawStartedAt The start timestamp of the draw
+00158 |   event DrawClosed(
+00159 |     uint16 indexed drawId,
+00160 |     uint256 winningRandomNumber,
+00161 |     uint8 numTiers,
+00162 |     uint8 nextNumTiers,
+00163 |     uint104 reserve,
+00164 |     UD34x4 prizeTokensPerShare,
+00165 |     uint64 drawStartedAt
+00166 |   );
+00167 | 
+00168 |   /// @notice Emitted when any amount of the reserve is withdrawn.
+00169 |   /// @param to The address the assets are transferred to
+00170 |   /// @param amount The amount of assets transferred
+00171 |   event WithdrawReserve(address indexed to, uint256 amount);
+00172 | 
+00173 |   /// @notice Emitted when the reserve is manually increased.
+00174 |   /// @param user The user who increased the reserve
+00175 |   /// @param amount The amount of assets transferred
+00176 |   event IncreaseReserve(address user, uint256 amount);
+00177 | 
+00178 |   /// @notice Emitted when a vault contributes prize tokens to the pool.
+00179 |   /// @param vault The address of the vault that is contributing tokens
+00180 |   /// @param drawId The ID of the first draw that the tokens will be applied to
+00181 |   /// @param amount The amount of tokens contributed
+00182 |   event ContributePrizeTokens(address indexed vault, uint16 indexed drawId, uint256 amount);
+00183 | 
+00184 |   /// @notice Emitted when an address withdraws their prize claim rewards.
+00185 |   /// @param to The address the rewards are sent to
+00186 |   /// @param amount The amount withdrawn
+00187 |   /// @param available The total amount that was available to withdraw before the transfer
+00188 |   event WithdrawClaimRewards(address indexed to, uint256 amount, uint256 available);
+00189 | 
+00190 |   /// @notice Emitted when an address receives new prize claim rewards.
+00191 |   /// @param to The address the rewards are given to
+00192 |   /// @param amount The amount increased
+00193 |   event IncreaseClaimRewards(address indexed to, uint256 amount);
+00194 | 
+00195 |   /// @notice Emitted when the drawManager is set.
+00196 |   /// @param drawManager The draw manager
+00197 |   event DrawManagerSet(address indexed drawManager);
+00198 | 
+00199 |   /* ============ State ============ */
+00200 | 
+00201 |   /// @notice The DrawAccumulator that tracks the exponential moving average of the contributions by a vault.
+00202 |   mapping(address => DrawAccumulatorLib.Accumulator) internal vaultAccumulator;
+00203 | 
+00204 |   /// @notice Records the claim record for a winner.
+00205 |   /// @dev vault => account => drawId => tier => prizeIndex => claimed
+00206 |   mapping(address => mapping(address => mapping(uint16 => mapping(uint8 => mapping(uint32 => bool)))))
+00207 |     internal claimedPrizes;
+00208 | 
+00209 |   /// @notice Tracks the total fees accrued to each claimer.
+00210 |   mapping(address => uint256) internal claimerRewards;
+00211 | 
+00212 |   /// @notice The degree of POOL contribution smoothing. 0 = no smoothing, ~1 = max smoothing. Smoothing spreads out vault contribution over multiple draws; the higher the smoothing the more draws.
+00213 |   SD1x18 public immutable smoothing;
+00214 | 
+00215 |   /// @notice The token that is being contributed and awarded as prizes.
+00216 |   IERC20 public immutable prizeToken;
+00217 | 
+00218 |   /// @notice The Twab Controller to use to retrieve historic balances.
+00219 |   TwabController public immutable twabController;
+00220 | 
+00221 |   /// @notice The draw manager address.
+00222 |   address public drawManager;
+00223 | 
+00224 |   /// @notice The number of seconds between draws.
+00225 |   uint32 public immutable drawPeriodSeconds;
+00226 | 
+00227 |   /// @notice Percentage of prizes that must be claimed to bump the number of tiers.
+00228 |   UD2x18 public immutable claimExpansionThreshold;
+00229 | 
+00230 |   /// @notice The exponential weighted average of all vault contributions.
+00231 |   DrawAccumulatorLib.Accumulator internal totalAccumulator;
+00232 | 
+00233 |   /// @notice The total amount of prize tokens that have been claimed for all time.
+00234 |   uint256 internal _totalWithdrawn;
+00235 | 
+00236 |   /// @notice The winner random number for the last closed draw.
+00237 |   uint256 internal _winningRandomNumber;
+00238 | 
+00239 |   /// @notice The number of prize claims for the last closed draw.
+00240 |   uint32 public claimCount;
+00241 | 
+00242 |   /// @notice The number of canary prize claims for the last closed draw.
+00243 |   uint32 public canaryClaimCount;
+00244 | 
+00245 |   /// @notice The largest tier claimed so far for the last closed draw.
+00246 |   uint8 public largestTierClaimed;
+00247 | 
+00248 |   /// @notice The timestamp at which the last closed draw started.
+00249 |   uint64 internal _lastClosedDrawStartedAt;
+00250 | 
+00251 |   /// @notice The timestamp at which the last closed draw was awarded.
+00252 |   uint64 internal _lastClosedDrawAwardedAt;
+00253 | 
+00254 |   /* ============ Constructor ============ */
+00255 | 
+00256 |   /// @notice Constructs a new Prize Pool.
+00257 |   /// @param params A struct of constructor parameters
+00258 |   constructor(
+00259 |     ConstructorParams memory params
+00260 |   )
+00261 |     TieredLiquidityDistributor(
+00262 |       params.numberOfTiers,
+00263 |       params.tierShares,
+00264 |       params.canaryShares,
+00265 |       params.reserveShares
+00266 |     )
+00267 |   {
+00268 |     if (unwrap(params.smoothing) >= unwrap(UNIT)) {
+00269 |       revert SmoothingGTEOne(unwrap(params.smoothing));
+00270 |     }
+00271 |     prizeToken = params.prizeToken;
+00272 |     twabController = params.twabController;
+00273 |     smoothing = params.smoothing;
+00274 |     claimExpansionThreshold = params.claimExpansionThreshold;
+00275 |     drawPeriodSeconds = params.drawPeriodSeconds;
+00276 |     _lastClosedDrawStartedAt = params.firstDrawStartsAt;
+00277 | 
+00278 |     drawManager = params.drawManager;
+00279 |     if (params.drawManager != address(0)) {
+00280 |       emit DrawManagerSet(params.drawManager);
+00281 |     }
+00282 |   }
+00283 | 
+00284 |   /* ============ Modifiers ============ */
+00285 | 
+00286 |   /// @notice Modifier that throws if sender is not the draw manager.
+00287 |   modifier onlyDrawManager() {
+00288 |     if (msg.sender != drawManager) {
+00289 |       revert CallerNotDrawManager(msg.sender, drawManager);
+00290 |     }
+00291 |     _;
+00292 |   }
+00293 | 
+00294 |   /* ============ External Write Functions ============ */
+00295 | 
+00296 |   /// @notice Allows a caller to set the DrawManager if not already set.
+00297 |   /// @dev Notice that this can be front-run: make sure to verify the drawManager after construction
+00298 |   /// @param _drawManager The draw manager
+00299 |   function setDrawManager(address _drawManager) external {
+00300 |     if (drawManager != address(0)) {
+00301 |       revert DrawManagerAlreadySet();
+00302 |     }
+00303 |     drawManager = _drawManager;
+00304 | 
+00305 |     emit DrawManagerSet(_drawManager);
+00306 |   }
+00307 | 
+00308 |   /// @notice Contributes prize tokens on behalf of the given vault. The tokens should have already been transferred to the prize pool.
+00309 |   /// The prize pool balance will be checked to ensure there is at least the given amount to deposit.
+00310 |   /// @return The amount of available prize tokens prior to the contribution.
+00311 |   function contributePrizeTokens(address _prizeVault, uint256 _amount) external returns (uint256) {
+00312 |     uint256 _deltaBalance = prizeToken.balanceOf(address(this)) - _accountedBalance();
+00313 |     if (_deltaBalance < _amount) {
+00314 |       revert ContributionGTDeltaBalance(_amount, _deltaBalance);
+00315 |     }
+00316 |     DrawAccumulatorLib.add(
+00317 |       vaultAccumulator[_prizeVault],
+00318 |       _amount,
+00319 |       lastClosedDrawId + 1,
+00320 |       smoothing.intoSD59x18()
+00321 |     );
+00322 |     DrawAccumulatorLib.add(
+00323 |       totalAccumulator,
+00324 |       _amount,
+00325 |       lastClosedDrawId + 1,
+00326 |       smoothing.intoSD59x18()
+00327 |     );
+00328 |     emit ContributePrizeTokens(_prizeVault, lastClosedDrawId + 1, _amount);
+00329 |     return _deltaBalance;
+00330 |   }
+00331 | 
+00332 |   /// @notice Allows the Manager to withdraw tokens from the reserve.
+00333 |   /// @param _to The address to send the tokens to
+00334 |   /// @param _amount The amount of tokens to withdraw
+00335 |   function withdrawReserve(address _to, uint104 _amount) external onlyDrawManager {
+00336 |     if (_amount > _reserve) {
+00337 |       revert InsufficientReserve(_amount, _reserve);
+00338 |     }
+00339 |     _reserve -= _amount;
+00340 |     _transfer(_to, _amount);
+00341 |     emit WithdrawReserve(_to, _amount);
+00342 |   }
+00343 | 
+00344 |   /// @notice Allows the Manager to close the current open draw and open the next one.
+00345 |   ///         Updates the number of tiers, the winning random number and the prize pool reserve.
+00346 |   /// @param winningRandomNumber_ The winning random number for the current draw
+00347 |   /// @return The ID of the closed draw
+00348 |   function closeDraw(uint256 winningRandomNumber_) external onlyDrawManager returns (uint16) {
+00349 |     // check winning random number
+00350 |     if (winningRandomNumber_ == 0) {
+00351 |       revert RandomNumberIsZero();
+00352 |     }
+00353 |     if (block.timestamp < _openDrawEndsAt()) {
+00354 |       revert DrawNotFinished(_openDrawEndsAt(), uint64(block.timestamp));
+00355 |     }
+00356 | 
+00357 |     uint8 _numTiers = numberOfTiers;
+00358 |     uint8 _nextNumberOfTiers = _numTiers;
+00359 | 
+00360 |     if (lastClosedDrawId != 0) {
+00361 |       _nextNumberOfTiers = _computeNextNumberOfTiers(_numTiers);
+00362 |     }
+00363 | 
+00364 |     uint64 openDrawStartedAt_ = _openDrawStartedAt();
+00365 | 
+00366 |     _nextDraw(_nextNumberOfTiers, uint96(_contributionsForDraw(lastClosedDrawId + 1)));
+00367 | 
+00368 |     _winningRandomNumber = winningRandomNumber_;
+00369 |     claimCount = 0;
+00370 |     canaryClaimCount = 0;
+00371 |     largestTierClaimed = 0;
+00372 |     _lastClosedDrawStartedAt = openDrawStartedAt_;
+00373 |     _lastClosedDrawAwardedAt = uint64(block.timestamp);
+00374 | 
+00375 |     emit DrawClosed(
+00376 |       lastClosedDrawId,
+00377 |       winningRandomNumber_,
+00378 |       _numTiers,
+00379 |       _nextNumberOfTiers,
+00380 |       _reserve,
+00381 |       prizeTokenPerShare,
+00382 |       _lastClosedDrawStartedAt
+00383 |     );
+00384 | 
+00385 |     return lastClosedDrawId;
+00386 |   }
+00387 | 
+00388 |   /**
+00389 |    * @dev Claims a prize for a given winner and tier.
+00390 |    * This function takes in an address _winner, a uint8 _tier, a uint96 _fee, and an
+00391 |    * address _feeRecipient. It checks if _winner is actually the winner of the _tier for the calling vault.
+00392 |    * If so, it calculates the prize size and transfers it to the winner. If not, it reverts with an error message.
+00393 |    * The function then checks the claim record of _winner to see if they have already claimed the prize for the
+00394 |    * current draw. If not, it updates the claim record with the claimed tier and emits a ClaimedPrize event with
+00395 |    * information about the claim.
+00396 |    * Note that this function can modify the state of the contract by updating the claim record, changing the largest
+00397 |    * tier claimed and the claim count, and transferring prize tokens. The function is marked as external which
+00398 |    * means that it can be called from outside the contract.
+00399 |    * @param _tier The tier of the prize to be claimed.
+00400 |    * @param _winner The address of the eligible winner
+00401 |    * @param _prizeIndex The prize to claim for the winner. Must be less than the prize count for the tier.
+00402 |    * @param _prizeRecipient The recipient of the prize
+00403 |    * @param _fee The fee associated with claiming the prize.
+00404 |    * @param _feeRecipient The address to receive the fee.
+00405 |    * @return Total prize amount claimed (payout and fees combined).
+00406 |    */
+00407 |   function claimPrize(
+00408 |     address _winner,
+00409 |     uint8 _tier,
+00410 |     uint32 _prizeIndex,
+00411 |     address _prizeRecipient,
+00412 |     uint96 _fee,
+00413 |     address _feeRecipient
+00414 |   ) external returns (uint256) {
+00415 |     Tier memory tierLiquidity = _getTier(_tier, numberOfTiers);
+00416 | 
+00417 |     if (_fee > tierLiquidity.prizeSize) {
+00418 |       revert FeeTooLarge(_fee, tierLiquidity.prizeSize);
+00419 |     }
+00420 | 
+00421 |     (SD59x18 _vaultPortion, SD59x18 _tierOdds, uint16 _drawDuration) = _computeVaultTierDetails(
+00422 |       msg.sender,
+00423 |       _tier,
+00424 |       numberOfTiers,
+00425 |       lastClosedDrawId
+00426 |     );
+00427 | 
+00428 |     if (
+00429 |       !_isWinner(msg.sender, _winner, _tier, _prizeIndex, _vaultPortion, _tierOdds, _drawDuration)
+00430 |     ) {
+00431 |       revert DidNotWin(msg.sender, _winner, _tier, _prizeIndex);
+00432 |     }
+00433 | 
+00434 |     if (claimedPrizes[msg.sender][_winner][lastClosedDrawId][_tier][_prizeIndex]) {
+00435 |       revert AlreadyClaimedPrize(msg.sender, _winner, _tier, _prizeIndex, _prizeRecipient);
+00436 |     }
+00437 | 
+00438 |     claimedPrizes[msg.sender][_winner][lastClosedDrawId][_tier][_prizeIndex] = true;
+00439 | 
+00440 |     if (_isCanaryTier(_tier, numberOfTiers)) {
+00441 |       canaryClaimCount++;
+00442 |     } else {
+00443 |       claimCount++;
+00444 |     }
+00445 | 
+00446 |     if (largestTierClaimed < _tier) {
+00447 |       largestTierClaimed = _tier;
+00448 |     }
+00449 | 
+00450 |     // `amount` is a snapshot of the reserve before consuming liquidity
+00451 |     _consumeLiquidity(tierLiquidity, _tier, tierLiquidity.prizeSize);
+00452 | 
+00453 |     if (_fee != 0) {
+00454 |       emit IncreaseClaimRewards(_feeRecipient, _fee);
+00455 |       claimerRewards[_feeRecipient] += _fee;
+00456 |     }
+00457 | 
+00458 |     // `amount` is now the payout amount
+00459 |     uint256 amount = tierLiquidity.prizeSize - _fee;
+00460 | 
+00461 |     emit ClaimedPrize(
+00462 |       msg.sender,
+00463 |       _winner,
+00464 |       _prizeRecipient,
+00465 |       lastClosedDrawId,
+00466 |       _tier,
+00467 |       _prizeIndex,
+00468 |       uint152(amount),
+00469 |       _fee,
+00470 |       _feeRecipient
+00471 |     );
+00472 | 
+00473 |     _transfer(_prizeRecipient, amount);
+00474 | 
+00475 |     return tierLiquidity.prizeSize;
+00476 |   }
+00477 | 
+00478 |   /**
+00479 |    * @notice Withdraws the claim fees for the caller.
+00480 |    * @param _to The address to transfer the claim fees to.
+00481 |    * @param _amount The amount of claim fees to withdraw
+00482 |    */
+00483 |   function withdrawClaimRewards(address _to, uint256 _amount) external {
+00484 |     uint256 _available = claimerRewards[msg.sender];
+00485 | 
+00486 |     if (_amount > _available) {
+00487 |       revert InsufficientRewardsError(_amount, _available);
+00488 |     }
+00489 | 
+00490 |     claimerRewards[msg.sender] -= _amount;
+00491 |     _transfer(_to, _amount);
+00492 |     emit WithdrawClaimRewards(_to, _amount, _available);
+00493 |   }
+00494 | 
+00495 |   /// @notice Allows anyone to deposit directly into the Prize Pool reserve.
+00496 |   /// @dev Ensure caller has sufficient balance and has approved the Prize Pool to transfer the tokens
+00497 |   /// @param _amount The amount of tokens to increase the reserve by
+00498 |   function increaseReserve(uint104 _amount) external {
+00499 |     _reserve += _amount;
+00500 |     prizeToken.safeTransferFrom(msg.sender, address(this), _amount);
+00501 |     emit IncreaseReserve(msg.sender, _amount);
+00502 |   }
+00503 | 
+00504 |   /* ============ External Read Functions ============ */
+00505 | 
+00506 |   /// @notice Returns the winning random number for the last closed draw.
+00507 |   /// @return The winning random number
+00508 |   function getWinningRandomNumber() external view returns (uint256) {
+00509 |     return _winningRandomNumber;
+00510 |   }
+00511 | 
+00512 |   /// @notice Returns the last closed draw id.
+00513 |   /// @return The last closed draw id
+00514 |   function getLastClosedDrawId() external view returns (uint256) {
+00515 |     return lastClosedDrawId;
+00516 |   }
+00517 | 
+00518 |   /// @notice Returns the total prize tokens contributed between the given draw ids, inclusive. Note that this is after smoothing is applied.
+00519 |   /// @return The total prize tokens contributed by all vaults
+00520 |   function getTotalContributedBetween(
+00521 |     uint16 _startDrawIdInclusive,
+00522 |     uint16 _endDrawIdInclusive
+00523 |   ) external view returns (uint256) {
+00524 |     return
+00525 |       DrawAccumulatorLib.getDisbursedBetween(
+00526 |         totalAccumulator,
+00527 |         _startDrawIdInclusive,
+00528 |         _endDrawIdInclusive,
+00529 |         smoothing.intoSD59x18()
+00530 |       );
+00531 |   }
+00532 | 
+00533 |   /// @notice Returns the total prize tokens contributed by a particular vault between the given draw ids, inclusive. Note that this is after smoothing is applied.
+00534 |   /// @return The total prize tokens contributed by the given vault
+00535 |   function getContributedBetween(
+00536 |     address _vault,
+00537 |     uint16 _startDrawIdInclusive,
+00538 |     uint16 _endDrawIdInclusive
+00539 |   ) external view returns (uint256) {
+00540 |     return
+00541 |       DrawAccumulatorLib.getDisbursedBetween(
+00542 |         vaultAccumulator[_vault],
+00543 |         _startDrawIdInclusive,
+00544 |         _endDrawIdInclusive,
+00545 |         smoothing.intoSD59x18()
+00546 |       );
+00547 |   }
+00548 | 
+00549 |   /// @notice Returns the
+00550 |   /// @return The number of draws
+00551 |   function getTierAccrualDurationInDraws(uint8 _tier) external view returns (uint16) {
+00552 |     return
+00553 |       uint16(TierCalculationLib.estimatePrizeFrequencyInDraws(_tierOdds(_tier, numberOfTiers)));
+00554 |   }
+00555 | 
+00556 |   /// @notice The total amount of prize tokens that have been claimed for all time
+00557 |   /// @return The total amount of prize tokens that have been claimed for all time
+00558 |   function totalWithdrawn() external view returns (uint256) {
+00559 |     return _totalWithdrawn;
+00560 |   }
+00561 | 
+00562 |   /// @notice Computes how many tokens have been accounted for
+00563 |   /// @return The balance of tokens that have been accounted for
+00564 |   function accountedBalance() external view returns (uint256) {
+00565 |     return _accountedBalance();
+00566 |   }
+00567 | 
+00568 |   /// @notice Returns the start time of the last closed draw. If there was no closed draw, then it will be zero.
+00569 |   /// @return The start time of the last closed draw
+00570 |   function lastClosedDrawStartedAt() external view returns (uint64) {
+00571 |     return lastClosedDrawId != 0 ? _lastClosedDrawStartedAt : 0;
+00572 |   }
+00573 | 
+00574 |   /// @notice Returns the end time of the last closed draw. If there was no closed draw, then it will be zero.
+00575 |   /// @return The end time of the last closed draw
+00576 |   function lastClosedDrawEndedAt() external view returns (uint64) {
+00577 |     return lastClosedDrawId != 0 ? _lastClosedDrawStartedAt + drawPeriodSeconds : 0;
+00578 |   }
+00579 | 
+00580 |   /// @notice Returns the time at which the last closed draw was awarded.
+00581 |   /// @return The time at which the last closed draw was awarded
+00582 |   function lastClosedDrawAwardedAt() external view returns (uint64) {
+00583 |     return lastClosedDrawId != 0 ? _lastClosedDrawAwardedAt : 0;
+00584 |   }
+00585 | 
+00586 |   /// @notice Returns whether the open draw has finished.
+00587 |   /// @return Whether the open draw has finished
+00588 |   function hasOpenDrawFinished() external view returns (bool) {
+00589 |     return block.timestamp >= _openDrawEndsAt();
+00590 |   }
+00591 | 
+00592 |   /// @notice Returns the start time of the open draw.
+00593 |   /// @return The start time of the open draw
+00594 |   function openDrawStartedAt() external view returns (uint64) {
+00595 |     return _openDrawStartedAt();
+00596 |   }
+00597 | 
+00598 |   /// @notice Returns the time at which the open draw ends
+00599 |   /// @return The time at which the open draw ends
+00600 |   function openDrawEndsAt() external view returns (uint64) {
+00601 |     return _openDrawEndsAt();
+00602 |   }
+00603 | 
+00604 |   /// @notice Returns the amount of tokens that will be added to the reserve when the open draw closes.
+00605 |   /// @dev Intended for Draw manager to use after the draw has ended but not yet been closed.
+00606 |   /// @return The amount of prize tokens that will be added to the reserve
+00607 |   function reserveForOpenDraw() external view returns (uint256) {
+00608 |     uint8 _numTiers = numberOfTiers;
+00609 |     uint8 _nextNumberOfTiers = _numTiers;
+00610 | 
+00611 |     if (lastClosedDrawId != 0) {
+00612 |       _nextNumberOfTiers = _computeNextNumberOfTiers(_numTiers);
+00613 |     }
+00614 | 
+00615 |     (, uint104 newReserve, ) = _computeNewDistributions(
+00616 |       _numTiers,
+00617 |       _nextNumberOfTiers,
+00618 |       uint96(_contributionsForDraw(lastClosedDrawId + 1))
+00619 |     );
+00620 | 
+00621 |     return newReserve;
+00622 |   }
+00623 | 
+00624 |   /// @notice Calculates the total liquidity available for the last closed draw.
+00625 |   function getTotalContributionsForClosedDraw() external view returns (uint256) {
+00626 |     return _contributionsForDraw(lastClosedDrawId);
+00627 |   }
+00628 | 
+00629 |   /// @notice Returns whether the winner has claimed the tier for the last closed draw
+00630 |   /// @param _vault The vault to check
+00631 |   /// @param _winner The account to check
+00632 |   /// @param _tier The tier to check
+00633 |   /// @param _prizeIndex The prize index to check
+00634 |   /// @return True if the winner claimed the tier for the current draw, false otherwise.
+00635 |   function wasClaimed(
+00636 |     address _vault,
+00637 |     address _winner,
+00638 |     uint8 _tier,
+00639 |     uint32 _prizeIndex
+00640 |   ) external view returns (bool) {
+00641 |     return claimedPrizes[_vault][_winner][lastClosedDrawId][_tier][_prizeIndex];
+00642 |   }
+00643 | 
+00644 |   /**
+00645 |    * @notice Returns the balance of fees for a given claimer
+00646 |    * @param _claimer The claimer to retrieve the fee balance for
+00647 |    * @return The balance of fees for the given claimer
+00648 |    */
+00649 |   function balanceOfClaimRewards(address _claimer) external view returns (uint256) {
+00650 |     return claimerRewards[_claimer];
+00651 |   }
+00652 | 
+00653 |   /**
+00654 |    * @notice Checks if the given user has won the prize for the specified tier in the given vault.
+00655 |    * @param _vault The address of the vault to check.
+00656 |    * @param _user The address of the user to check for the prize.
+00657 |    * @param _tier The tier for which the prize is to be checked.
+00658 |    * @return A boolean value indicating whether the user has won the prize or not.
+00659 |    */
+00660 |   function isWinner(
+00661 |     address _vault,
+00662 |     address _user,
+00663 |     uint8 _tier,
+00664 |     uint32 _prizeIndex
+00665 |   ) external view returns (bool) {
+00666 |     (SD59x18 vaultPortion, SD59x18 tierOdds, uint16 drawDuration) = _computeVaultTierDetails(
+00667 |       _vault,
+00668 |       _tier,
+00669 |       numberOfTiers,
+00670 |       lastClosedDrawId
+00671 |     );
+00672 |     return _isWinner(_vault, _user, _tier, _prizeIndex, vaultPortion, tierOdds, drawDuration);
+00673 |   }
+00674 | 
+00675 |   /***
+00676 |    * @notice Calculates the start and end timestamps of the time-weighted average balance (TWAB) for the specified tier.
+00677 |    * @param _tier The tier for which to calculate the TWAB timestamps.
+00678 |    * @return The start and end timestamps of the TWAB.
+00679 |    */
+00680 |   function calculateTierTwabTimestamps(
+00681 |     uint8 _tier
+00682 |   ) external view returns (uint64 startTimestamp, uint64 endTimestamp) {
+00683 |     uint8 _numberOfTiers = numberOfTiers;
+00684 |     _checkValidTier(_tier, _numberOfTiers);
+00685 |     endTimestamp = _lastClosedDrawStartedAt + drawPeriodSeconds;
+00686 |     SD59x18 tierOdds = _tierOdds(_tier, _numberOfTiers);
+00687 |     uint256 durationInSeconds = TierCalculationLib.estimatePrizeFrequencyInDraws(tierOdds) * drawPeriodSeconds;
+00688 | 
+00689 |     startTimestamp = uint64(
+00690 |       endTimestamp -
+00691 |         durationInSeconds
+00692 |     );
+00693 |   }
+00694 | 
+00695 |   /**
+00696 |    * @notice Returns the time-weighted average balance (TWAB) and the TWAB total supply for the specified user in the given vault over a specified period.
+00697 |    * @param _vault The address of the vault for which to get the TWAB.
+00698 |    * @param _user The address of the user for which to get the TWAB.
+00699 |    * @param _drawDuration The duration of the period over which to calculate the TWAB, in number of draw periods.
+00700 |    * @return The TWAB and the TWAB total supply for the specified user in the given vault over the specified period.
+00701 |    */
+00702 |   function getVaultUserBalanceAndTotalSupplyTwab(
+00703 |     address _vault,
+00704 |     address _user,
+00705 |     uint256 _drawDuration
+00706 |   ) external view returns (uint256, uint256) {
+00707 |     return _getVaultUserBalanceAndTotalSupplyTwab(_vault, _user, _drawDuration);
+00708 |   }
+00709 | 
+00710 |   /**
+00711 |    * @notice Returns the portion of a vault's contributions in a given draw range.
+00712 |    * This function takes in an address _vault, a uint16 startDrawId, and a uint16 endDrawId.
+00713 |    * It calculates the portion of the _vault's contributions in the given draw range by calling the internal
+00714 |    * _getVaultPortion function with the _vault argument, startDrawId as the drawId_ argument,
+00715 |    * endDrawId - startDrawId as the _durationInDraws argument, and smoothing.intoSD59x18() as the _smoothing
+00716 |    * argument. The function then returns the resulting SD59x18 value representing the portion of the
+00717 |    * vault's contributions.
+00718 |    * @param _vault The address of the vault to calculate the contribution portion for.
+00719 |    * @param _startDrawId The starting draw ID of the draw range to calculate the contribution portion for.
+00720 |    * @param _endDrawId The ending draw ID of the draw range to calculate the contribution portion for.
+00721 |    * @return The portion of the _vault's contributions in the given draw range as an SD59x18 value.
+00722 |    */
+00723 |   function getVaultPortion(
+00724 |     address _vault,
+00725 |     uint16 _startDrawId,
+00726 |     uint16 _endDrawId
+00727 |   ) external view returns (SD59x18) {
+00728 |     return _getVaultPortion(_vault, _startDrawId, _endDrawId, smoothing.intoSD59x18());
+00729 |   }
+00730 | 
+00731 |   /**
+00732 |    * @notice Computes and returns the next number of tiers based on the current prize claim counts. This number may change throughout the draw
+00733 |    * @return The next number of tiers
+00734 |    */
+00735 |   function nextNumberOfTiers() external view returns (uint8) {
+00736 |     return _computeNextNumberOfTiers(numberOfTiers);
+00737 |   }
+00738 | 
+00739 |   /* ============ Internal Functions ============ */
+00740 | 
+00741 |   /// @notice Computes how many tokens have been accounted for
+00742 |   /// @return The balance of tokens that have been accounted for
+00743 |   function _accountedBalance() internal view returns (uint256) {
+00744 |     Observation memory obs = DrawAccumulatorLib.newestObservation(totalAccumulator);
+00745 |     return (obs.available + obs.disbursed) - _totalWithdrawn;
+00746 |   }
+00747 | 
+00748 |   /// @notice Returns the start time of the draw for the next successful closeDraw
+00749 |   function _openDrawStartedAt() internal view returns (uint64) {
+00750 |     return _openDrawEndsAt() - drawPeriodSeconds;
+00751 |   }
+00752 | 
+00753 |   function _checkValidTier(uint8 _tier, uint8 _numTiers) internal pure {
+00754 |     if (_tier >= _numTiers) {
+00755 |       revert InvalidTier(_tier, _numTiers);
+00756 |     }
+00757 |   }
+00758 | 
+00759 |   /// @notice Returns the time at which the open draw ends.
+00760 |   function _openDrawEndsAt() internal view returns (uint64) {
+00761 |     // If this is the first draw, we treat _lastClosedDrawStartedAt as the start of this draw
+00762 |     uint64 _nextExpectedEndTime = _lastClosedDrawStartedAt +
+00763 |       (lastClosedDrawId == 0 ? 1 : 2) *
+00764 |       drawPeriodSeconds;
+00765 | 
+00766 |     if (block.timestamp > _nextExpectedEndTime) {
+00767 |       // Use integer division to get the number of draw periods passed between the expected end time and now
+00768 |       // Offset the end time by the total duration of the missed draws
+00769 |       // drawPeriodSeconds * numMissedDraws
+00770 |       _nextExpectedEndTime +=
+00771 |         drawPeriodSeconds *
+00772 |         (uint64((block.timestamp - _nextExpectedEndTime) / drawPeriodSeconds));
+00773 |     }
+00774 | 
+00775 |     return _nextExpectedEndTime;
+00776 |   }
+00777 | 
+00778 |   /// @notice Calculates the number of tiers for the next draw
+00779 |   /// @param _numTiers The current number of tiers
+00780 |   /// @return The number of tiers for the next draw
+00781 |   function _computeNextNumberOfTiers(uint8 _numTiers) internal view returns (uint8) {
+00782 |     UD2x18 _claimExpansionThreshold = claimExpansionThreshold;
+00783 | 
+00784 |     uint8 _nextNumberOfTiers = largestTierClaimed + 2; // canary tier, then length
+00785 |     _nextNumberOfTiers = _nextNumberOfTiers > MINIMUM_NUMBER_OF_TIERS
+00786 |       ? _nextNumberOfTiers
+00787 |       : MINIMUM_NUMBER_OF_TIERS;
+00788 | 
+00789 |     if (_nextNumberOfTiers >= MAXIMUM_NUMBER_OF_TIERS) {
+00790 |       return MAXIMUM_NUMBER_OF_TIERS;
+00791 |     }
+00792 | 
+00793 |     // check to see if we need to expand the number of tiers
+00794 |     if (
+00795 |       _nextNumberOfTiers >= _numTiers &&
+00796 |       canaryClaimCount >=
+00797 |       fromUD60x18(
+00798 |         intoUD60x18(_claimExpansionThreshold).mul(_canaryPrizeCountFractional(_numTiers).floor())
+00799 |       ) &&
+00800 |       claimCount >=
+00801 |       fromUD60x18(
+00802 |         intoUD60x18(_claimExpansionThreshold).mul(toUD60x18(_estimatedPrizeCount(_numTiers)))
+00803 |       )
+00804 |     ) {
+00805 |       // increase the number of tiers to include a new tier
+00806 |       _nextNumberOfTiers = _numTiers + 1;
+00807 |     }
+00808 | 
+00809 |     return _nextNumberOfTiers;
+00810 |   }
+00811 | 
+00812 |   /// @notice Computes the tokens to be disbursed from the accumulator for a given draw.
+00813 |   /// @param _drawId The ID of the draw to compute the disbursement for.
+00814 |   /// @return The amount of tokens contributed to the accumulator for the given draw.
+00815 |   function _contributionsForDraw(uint16 _drawId) internal view returns (uint256) {
+00816 |     return
+00817 |       DrawAccumulatorLib.getDisbursedBetween(
+00818 |         totalAccumulator,
+00819 |         _drawId,
+00820 |         _drawId,
+00821 |         smoothing.intoSD59x18()
+00822 |       );
+00823 |   }
+00824 | 
+00825 |   /**
+00826 |    * @notice Transfers the given amount of prize tokens to the given address.
+00827 |    * @param _to The address to transfer to
+00828 |    * @param _amount The amount to transfer
+00829 |    */
+00830 |   function _transfer(address _to, uint256 _amount) internal {
+00831 |     _totalWithdrawn += _amount;
+00832 |     prizeToken.safeTransfer(_to, _amount);
+00833 |   }
+00834 | 
+00835 |   /**
+00836 |    * @notice Checks if the given user has won the prize for the specified tier in the given vault.
+00837 |    * @param _vault The address of the vault to check.
+00838 |    * @param _user The address of the user to check for the prize.
+00839 |    * @param _tier The tier for which the prize is to be checked.
+00840 |    * @return A boolean value indicating whether the user has won the prize or not.
+00841 |    */
+00842 |   function _isWinner(
+00843 |     address _vault,
+00844 |     address _user,
+00845 |     uint8 _tier,
+00846 |     uint32 _prizeIndex,
+00847 |     SD59x18 _vaultPortion,
+00848 |     SD59x18 _tierOdds,
+00849 |     uint16 _drawDuration
+00850 |   ) internal view returns (bool) {
+00851 |     uint8 _numberOfTiers = numberOfTiers;
+00852 |     uint32 tierPrizeCount = _getTierPrizeCount(_tier, _numberOfTiers);
+00853 | 
+00854 |     if (_prizeIndex >= tierPrizeCount) {
+00855 |       revert InvalidPrizeIndex(_prizeIndex, tierPrizeCount, _tier);
+00856 |     }
+00857 | 
+00858 |     uint256 userSpecificRandomNumber = TierCalculationLib.calculatePseudoRandomNumber(
+00859 |       _user,
+00860 |       _tier,
+00861 |       _prizeIndex,
+00862 |       _winningRandomNumber
+00863 |     );
+00864 |     (uint256 _userTwab, uint256 _vaultTwabTotalSupply) = _getVaultUserBalanceAndTotalSupplyTwab(
+00865 |       _vault,
+00866 |       _user,
+00867 |       _drawDuration
+00868 |     );
+00869 | 
+00870 |     return
+00871 |       TierCalculationLib.isWinner(
+00872 |         userSpecificRandomNumber,
+00873 |         uint128(_userTwab),
+00874 |         uint128(_vaultTwabTotalSupply),
+00875 |         _vaultPortion,
+00876 |         _tierOdds
+00877 |       );
+00878 |   }
+00879 | 
+00880 |   /**
+00881 |    * @notice Computes the data needed for determining a winner of a prize from a specific vault for a specific draw.
+00882 |    * @param _vault The address of the vault to check.
+00883 |    * @param _tier The tier for which the prize is to be checked.
+00884 |    * @param _numberOfTiers The number of tiers in the draw.
+00885 |    * @param _lastClosedDrawId The ID of the last closed draw.
+00886 |    * @return vaultPortion The portion of the prizes that are going to this vault.
+00887 |    * @return tierOdds The odds of winning the prize for the given tier.
+00888 |    * @return drawDuration The duration of the draw.
+00889 |    */
+00890 |   function _computeVaultTierDetails(
+00891 |     address _vault,
+00892 |     uint8 _tier,
+00893 |     uint8 _numberOfTiers,
+00894 |     uint16 _lastClosedDrawId
+00895 |   ) internal view returns (SD59x18 vaultPortion, SD59x18 tierOdds, uint16 drawDuration) {
+00896 |     if (_lastClosedDrawId == 0) {
+00897 |       revert NoClosedDraw();
+00898 |     }
+00899 |     _checkValidTier(_tier, _numberOfTiers);
+00900 | 
+00901 |     tierOdds = _tierOdds(_tier, numberOfTiers);
+00902 |     drawDuration = uint16(TierCalculationLib.estimatePrizeFrequencyInDraws(tierOdds));
+00903 |     vaultPortion = _getVaultPortion(
+00904 |       _vault,
+00905 |       uint16(drawDuration > _lastClosedDrawId ? 0 : _lastClosedDrawId - drawDuration + 1),
+00906 |       _lastClosedDrawId + 1,
+00907 |       smoothing.intoSD59x18()
+00908 |     );
+00909 |   }
+00910 | 
+00911 |   /**
+00912 |    * @notice Returns the time-weighted average balance (TWAB) and the TWAB total supply for the specified user in the given vault over a specified period.
+00913 |    * @dev This function calculates the TWAB for a user by calling the getTwabBetween function of the TWAB controller for a specified period of time.
+00914 |    * @param _vault The address of the vault for which to get the TWAB.
+00915 |    * @param _user The address of the user for which to get the TWAB.
+00916 |    * @param _drawDuration The duration of the period over which to calculate the TWAB, in number of draw periods.
+00917 |    * @return twab The TWAB for the specified user in the given vault over the specified period.
+00918 |    * @return twabTotalSupply The TWAB total supply over the specified period.
+00919 |    */
+00920 |   function _getVaultUserBalanceAndTotalSupplyTwab(
+00921 |     address _vault,
+00922 |     address _user,
+00923 |     uint256 _drawDuration
+00924 |   ) internal view returns (uint256 twab, uint256 twabTotalSupply) {
+00925 |     uint32 _endTimestamp = uint32(_lastClosedDrawStartedAt + drawPeriodSeconds);
+00926 |     uint32 _startTimestamp = uint32(_endTimestamp - _drawDuration * drawPeriodSeconds);
+00927 | 
+00928 |     twab = twabController.getTwabBetween(_vault, _user, _startTimestamp, _endTimestamp);
+00929 | 
+00930 |     twabTotalSupply = twabController.getTotalSupplyTwabBetween(
+00931 |       _vault,
+00932 |       _startTimestamp,
+00933 |       _endTimestamp
+00934 |     );
+00935 |   }
+00936 | 
+00937 |   /**
+00938 |    * @notice Calculates the portion of the vault's contribution to the prize pool over a specified duration in draws.
+00939 |    * @param _vault The address of the vault for which to calculate the portion.
+00940 |    * @param _startDrawId The starting draw ID (inclusive) of the draw range to calculate the contribution portion for.
+00941 |    * @param _endDrawId The ending draw ID (inclusive) of the draw range to calculate the contribution portion for.
+00942 |    * @param _smoothing The smoothing value to use for calculating the portion.
+00943 |    * @return The portion of the vault's contribution to the prize pool over the specified duration in draws.
+00944 |    */
+00945 |   function _getVaultPortion(
+00946 |     address _vault,
+00947 |     uint16 _startDrawId,
+00948 |     uint16 _endDrawId,
+00949 |     SD59x18 _smoothing
+00950 |   ) internal view returns (SD59x18) {
+00951 |     uint256 totalContributed = DrawAccumulatorLib.getDisbursedBetween(
+00952 |       totalAccumulator,
+00953 |       _startDrawId,
+00954 |       _endDrawId,
+00955 |       _smoothing
+00956 |     );
+00957 | 
+00958 |     if (totalContributed != 0) {
+00959 |       // vaultContributed / totalContributed
+00960 |       return
+00961 |         sd(
+00962 |           int256(
+00963 |             DrawAccumulatorLib.getDisbursedBetween(
+00964 |               vaultAccumulator[_vault],
+00965 |               _startDrawId,
+00966 |               _endDrawId,
+00967 |               _smoothing
+00968 |             )
+00969 |           )
+00970 |         ).div(sd(int256(totalContributed)));
+00971 |     } else {
+00972 |       return sd(0);
+00973 |     }
+00974 |   }
+00975 | }
+END SOURCE unit_001.sol
+BEGIN SOURCE unit_002.sol
+00001 | // SPDX-License-Identifier: MIT
+00002 | 
+00003 | pragma solidity 0.8.17;
+00004 | 
+00005 | import { E, SD59x18, sd, toSD59x18, fromSD59x18 } from "prb-math/SD59x18.sol";
+00006 | import { UD60x18, ud, toUD60x18, fromUD60x18, intoSD59x18 } from "prb-math/UD60x18.sol";
+00007 | import { UD2x18, intoUD60x18 } from "prb-math/UD2x18.sol";
+00008 | import { SD1x18, unwrap, UNIT } from "prb-math/SD1x18.sol";
+00009 | 
+00010 | import { UD34x4, fromUD60x18 as fromUD60x18toUD34x4, intoUD60x18 as fromUD34x4toUD60x18, toUD34x4 } from "../libraries/UD34x4.sol";
+00011 | import { TierCalculationLib } from "../libraries/TierCalculationLib.sol";
+00012 | 
+00013 | /// @notice Struct that tracks tier liquidity information.
+00014 | struct Tier {
+00015 |   uint16 drawId;
+00016 |   uint96 prizeSize;
+00017 |   UD34x4 prizeTokenPerShare;
+00018 | }
+00019 | 
+00020 | /// @notice Emitted when the number of tiers is less than the minimum number of tiers.
+00021 | /// @param numTiers The invalid number of tiers
+00022 | error NumberOfTiersLessThanMinimum(uint8 numTiers);
+00023 | 
+00024 | /// @notice Emitted when the number of tiers is greater than the max tiers
+00025 | /// @param numTiers The invalid number of tiers
+00026 | error NumberOfTiersGreaterThanMaximum(uint8 numTiers);
+00027 | 
+00028 | /// @notice Emitted when there is insufficient liquidity to consume.
+00029 | /// @param requestedLiquidity The requested amount of liquidity
+00030 | error InsufficientLiquidity(uint104 requestedLiquidity);
+00031 | 
+00032 | /// @title Tiered Liquidity Distributor
+00033 | /// @author PoolTogether Inc.
+00034 | /// @notice A contract that distributes liquidity according to PoolTogether V5 distribution rules.
+00035 | contract TieredLiquidityDistributor {
+00036 | 
+00037 |   /* ============ Events ============ */
+00038 | 
+00039 |   /// @notice Emitted when the reserve is consumed due to insufficient prize liquidity.
+00040 |   /// @param amount The amount to decrease by
+00041 |   event ReserveConsumed(uint256 amount);
+00042 | 
+00043 |   /* ============ Constants ============ */
+00044 | 
+00045 |   uint8 internal constant MINIMUM_NUMBER_OF_TIERS = 3;
+00046 |   uint8 internal constant MAXIMUM_NUMBER_OF_TIERS = 15;
+00047 | 
+00048 |   UD60x18 internal immutable CANARY_PRIZE_COUNT_FOR_2_TIERS;
+00049 |   UD60x18 internal immutable CANARY_PRIZE_COUNT_FOR_3_TIERS;
+00050 |   UD60x18 internal immutable CANARY_PRIZE_COUNT_FOR_4_TIERS;
+00051 |   UD60x18 internal immutable CANARY_PRIZE_COUNT_FOR_5_TIERS;
+00052 |   UD60x18 internal immutable CANARY_PRIZE_COUNT_FOR_6_TIERS;
+00053 |   UD60x18 internal immutable CANARY_PRIZE_COUNT_FOR_7_TIERS;
+00054 |   UD60x18 internal immutable CANARY_PRIZE_COUNT_FOR_8_TIERS;
+00055 |   UD60x18 internal immutable CANARY_PRIZE_COUNT_FOR_9_TIERS;
+00056 |   UD60x18 internal immutable CANARY_PRIZE_COUNT_FOR_10_TIERS;
+00057 |   UD60x18 internal immutable CANARY_PRIZE_COUNT_FOR_11_TIERS;
+00058 |   UD60x18 internal immutable CANARY_PRIZE_COUNT_FOR_12_TIERS;
+00059 |   UD60x18 internal immutable CANARY_PRIZE_COUNT_FOR_13_TIERS;
+00060 |   UD60x18 internal immutable CANARY_PRIZE_COUNT_FOR_14_TIERS;
+00061 | 
+00062 |   //////////////////////// START GENERATED CONSTANTS ////////////////////////
+00063 |   // The following constants are precomputed using the script/generateConstants.s.sol script.
+00064 | 
+00065 |   /// @notice The number of draws that should statistically occur between grand prizes.
+00066 |   uint16 internal constant GRAND_PRIZE_PERIOD_DRAWS = 365;
+00067 | 
+00068 |   /// @notice The estimated number of prizes given X tiers.
+00069 |   uint32 internal constant ESTIMATED_PRIZES_PER_DRAW_FOR_2_TIERS = 4;
+00070 |   uint32 internal constant ESTIMATED_PRIZES_PER_DRAW_FOR_3_TIERS = 16;
+00071 |   uint32 internal constant ESTIMATED_PRIZES_PER_DRAW_FOR_4_TIERS = 66;
+00072 |   uint32 internal constant ESTIMATED_PRIZES_PER_DRAW_FOR_5_TIERS = 270;
+00073 |   uint32 internal constant ESTIMATED_PRIZES_PER_DRAW_FOR_6_TIERS = 1108;
+00074 |   uint32 internal constant ESTIMATED_PRIZES_PER_DRAW_FOR_7_TIERS = 4517;
+00075 |   uint32 internal constant ESTIMATED_PRIZES_PER_DRAW_FOR_8_TIERS = 18358;
+00076 |   uint32 internal constant ESTIMATED_PRIZES_PER_DRAW_FOR_9_TIERS = 74435;
+00077 |   uint32 internal constant ESTIMATED_PRIZES_PER_DRAW_FOR_10_TIERS = 301239;
+00078 |   uint32 internal constant ESTIMATED_PRIZES_PER_DRAW_FOR_11_TIERS = 1217266;
+00079 |   uint32 internal constant ESTIMATED_PRIZES_PER_DRAW_FOR_12_TIERS = 4912619;
+00080 |   uint32 internal constant ESTIMATED_PRIZES_PER_DRAW_FOR_13_TIERS = 19805536;
+00081 |   uint32 internal constant ESTIMATED_PRIZES_PER_DRAW_FOR_14_TIERS = 79777187;
+00082 | 
+00083 |   /// @notice The odds for each tier and number of tiers pair.
+00084 |   SD59x18 internal constant TIER_ODDS_0_3 = SD59x18.wrap(2739726027397260);
+00085 |   SD59x18 internal constant TIER_ODDS_1_3 = SD59x18.wrap(52342392259021369);
+00086 |   SD59x18 internal constant TIER_ODDS_2_3 = SD59x18.wrap(1000000000000000000);
+00087 |   SD59x18 internal constant TIER_ODDS_0_4 = SD59x18.wrap(2739726027397260);
+00088 |   SD59x18 internal constant TIER_ODDS_1_4 = SD59x18.wrap(19579642462506911);
+00089 |   SD59x18 internal constant TIER_ODDS_2_4 = SD59x18.wrap(139927275620255366);
+00090 |   SD59x18 internal constant TIER_ODDS_3_4 = SD59x18.wrap(1000000000000000000);
+00091 |   SD59x18 internal constant TIER_ODDS_0_5 = SD59x18.wrap(2739726027397260);
+00092 |   SD59x18 internal constant TIER_ODDS_1_5 = SD59x18.wrap(11975133168707466);
+00093 |   SD59x18 internal constant TIER_ODDS_2_5 = SD59x18.wrap(52342392259021369);
+00094 |   SD59x18 internal constant TIER_ODDS_3_5 = SD59x18.wrap(228784597949733865);
+00095 |   SD59x18 internal constant TIER_ODDS_4_5 = SD59x18.wrap(1000000000000000000);
+00096 |   SD59x18 internal constant TIER_ODDS_0_6 = SD59x18.wrap(2739726027397260);
+00097 |   SD59x18 internal constant TIER_ODDS_1_6 = SD59x18.wrap(8915910667410451);
+00098 |   SD59x18 internal constant TIER_ODDS_2_6 = SD59x18.wrap(29015114005673871);
+00099 |   SD59x18 internal constant TIER_ODDS_3_6 = SD59x18.wrap(94424100034951094);
+00100 |   SD59x18 internal constant TIER_ODDS_4_6 = SD59x18.wrap(307285046878222004);
+00101 |   SD59x18 internal constant TIER_ODDS_5_6 = SD59x18.wrap(1000000000000000000);
+00102 |   SD59x18 internal constant TIER_ODDS_0_7 = SD59x18.wrap(2739726027397260);
+00103 |   SD59x18 internal constant TIER_ODDS_1_7 = SD59x18.wrap(7324128348251604);
+00104 |   SD59x18 internal constant TIER_ODDS_2_7 = SD59x18.wrap(19579642462506911);
+00105 |   SD59x18 internal constant TIER_ODDS_3_7 = SD59x18.wrap(52342392259021369);
+00106 |   SD59x18 internal constant TIER_ODDS_4_7 = SD59x18.wrap(139927275620255366);
+00107 |   SD59x18 internal constant TIER_ODDS_5_7 = SD59x18.wrap(374068544013333694);
+00108 |   SD59x18 internal constant TIER_ODDS_6_7 = SD59x18.wrap(1000000000000000000);
+00109 |   SD59x18 internal constant TIER_ODDS_0_8 = SD59x18.wrap(2739726027397260);
+00110 |   SD59x18 internal constant TIER_ODDS_1_8 = SD59x18.wrap(6364275529026907);
+00111 |   SD59x18 internal constant TIER_ODDS_2_8 = SD59x18.wrap(14783961098420314);
+00112 |   SD59x18 internal constant TIER_ODDS_3_8 = SD59x18.wrap(34342558671878193);
+00113 |   SD59x18 internal constant TIER_ODDS_4_8 = SD59x18.wrap(79776409602255901);
+00114 |   SD59x18 internal constant TIER_ODDS_5_8 = SD59x18.wrap(185317453770221528);
+00115 |   SD59x18 internal constant TIER_ODDS_6_8 = SD59x18.wrap(430485137687959592);
+00116 |   SD59x18 internal constant TIER_ODDS_7_8 = SD59x18.wrap(1000000000000000000);
+00117 |   SD59x18 internal constant TIER_ODDS_0_9 = SD59x18.wrap(2739726027397260);
+00118 |   SD59x18 internal constant TIER_ODDS_1_9 = SD59x18.wrap(5727877794074876);
+00119 |   SD59x18 internal constant TIER_ODDS_2_9 = SD59x18.wrap(11975133168707466);
+00120 |   SD59x18 internal constant TIER_ODDS_3_9 = SD59x18.wrap(25036116265717087);
+00121 |   SD59x18 internal constant TIER_ODDS_4_9 = SD59x18.wrap(52342392259021369);
+00122 |   SD59x18 internal constant TIER_ODDS_5_9 = SD59x18.wrap(109430951602859902);
+00123 |   SD59x18 internal constant TIER_ODDS_6_9 = SD59x18.wrap(228784597949733865);
+00124 |   SD59x18 internal constant TIER_ODDS_7_9 = SD59x18.wrap(478314329651259628);
+00125 |   SD59x18 internal constant TIER_ODDS_8_9 = SD59x18.wrap(1000000000000000000);
+00126 |   SD59x18 internal constant TIER_ODDS_0_10 = SD59x18.wrap(2739726027397260);
+00127 |   SD59x18 internal constant TIER_ODDS_1_10 = SD59x18.wrap(5277233889074595);
+00128 |   SD59x18 internal constant TIER_ODDS_2_10 = SD59x18.wrap(10164957094799045);
+00129 |   SD59x18 internal constant TIER_ODDS_3_10 = SD59x18.wrap(19579642462506911);
+00130 |   SD59x18 internal constant TIER_ODDS_4_10 = SD59x18.wrap(37714118749773489);
+00131 |   SD59x18 internal constant TIER_ODDS_5_10 = SD59x18.wrap(72644572330454226);
+00132 |   SD59x18 internal constant TIER_ODDS_6_10 = SD59x18.wrap(139927275620255366);
+00133 |   SD59x18 internal constant TIER_ODDS_7_10 = SD59x18.wrap(269526570731818992);
+00134 |   SD59x18 internal constant TIER_ODDS_8_10 = SD59x18.wrap(519159484871285957);
+00135 |   SD59x18 internal constant TIER_ODDS_9_10 = SD59x18.wrap(1000000000000000000);
+00136 |   SD59x18 internal constant TIER_ODDS_0_11 = SD59x18.wrap(2739726027397260);
+00137 |   SD59x18 internal constant TIER_ODDS_1_11 = SD59x18.wrap(4942383282734483);
+00138 |   SD59x18 internal constant TIER_ODDS_2_11 = SD59x18.wrap(8915910667410451);
+00139 |   SD59x18 internal constant TIER_ODDS_3_11 = SD59x18.wrap(16084034459031666);
+00140 |   SD59x18 internal constant TIER_ODDS_4_11 = SD59x18.wrap(29015114005673871);
+00141 |   SD59x18 internal constant TIER_ODDS_5_11 = SD59x18.wrap(52342392259021369);
+00142 |   SD59x18 internal constant TIER_ODDS_6_11 = SD59x18.wrap(94424100034951094);
+00143 |   SD59x18 internal constant TIER_ODDS_7_11 = SD59x18.wrap(170338234127496669);
+00144 |   SD59x18 internal constant TIER_ODDS_8_11 = SD59x18.wrap(307285046878222004);
+00145 |   SD59x18 internal constant TIER_ODDS_9_11 = SD59x18.wrap(554332974734700411);
+00146 |   SD59x18 internal constant TIER_ODDS_10_11 = SD59x18.wrap(1000000000000000000);
+00147 |   SD59x18 internal constant TIER_ODDS_0_12 = SD59x18.wrap(2739726027397260);
+00148 |   SD59x18 internal constant TIER_ODDS_1_12 = SD59x18.wrap(4684280039134314);
+00149 |   SD59x18 internal constant TIER_ODDS_2_12 = SD59x18.wrap(8009005012036743);
+00150 |   SD59x18 internal constant TIER_ODDS_3_12 = SD59x18.wrap(13693494143591795);
+00151 |   SD59x18 internal constant TIER_ODDS_4_12 = SD59x18.wrap(23412618868232833);
+00152 |   SD59x18 internal constant TIER_ODDS_5_12 = SD59x18.wrap(40030011078337707);
+00153 |   SD59x18 internal constant TIER_ODDS_6_12 = SD59x18.wrap(68441800379112721);
+00154 |   SD59x18 internal constant TIER_ODDS_7_12 = SD59x18.wrap(117019204165776974);
+00155 |   SD59x18 internal constant TIER_ODDS_8_12 = SD59x18.wrap(200075013628233217);
+00156 |   SD59x18 internal constant TIER_ODDS_9_12 = SD59x18.wrap(342080698323914461);
+00157 |   SD59x18 internal constant TIER_ODDS_10_12 = SD59x18.wrap(584876652230121477);
+00158 |   SD59x18 internal constant TIER_ODDS_11_12 = SD59x18.wrap(1000000000000000000);
+00159 |   SD59x18 internal constant TIER_ODDS_0_13 = SD59x18.wrap(2739726027397260);
+00160 |   SD59x18 internal constant TIER_ODDS_1_13 = SD59x18.wrap(4479520628784180);
+00161 |   SD59x18 internal constant TIER_ODDS_2_13 = SD59x18.wrap(7324128348251604);
+00162 |   SD59x18 internal constant TIER_ODDS_3_13 = SD59x18.wrap(11975133168707466);
+00163 |   SD59x18 internal constant TIER_ODDS_4_13 = SD59x18.wrap(19579642462506911);
+00164 |   SD59x18 internal constant TIER_ODDS_5_13 = SD59x18.wrap(32013205494981721);
+00165 |   SD59x18 internal constant TIER_ODDS_6_13 = SD59x18.wrap(52342392259021369);
+00166 |   SD59x18 internal constant TIER_ODDS_7_13 = SD59x18.wrap(85581121447732876);
+00167 |   SD59x18 internal constant TIER_ODDS_8_13 = SD59x18.wrap(139927275620255366);
+00168 |   SD59x18 internal constant TIER_ODDS_9_13 = SD59x18.wrap(228784597949733866);
+00169 |   SD59x18 internal constant TIER_ODDS_10_13 = SD59x18.wrap(374068544013333694);
+00170 |   SD59x18 internal constant TIER_ODDS_11_13 = SD59x18.wrap(611611432212751966);
+00171 |   SD59x18 internal constant TIER_ODDS_12_13 = SD59x18.wrap(1000000000000000000);
+00172 |   SD59x18 internal constant TIER_ODDS_0_14 = SD59x18.wrap(2739726027397260);
+00173 |   SD59x18 internal constant TIER_ODDS_1_14 = SD59x18.wrap(4313269422986724);
+00174 |   SD59x18 internal constant TIER_ODDS_2_14 = SD59x18.wrap(6790566987074365);
+00175 |   SD59x18 internal constant TIER_ODDS_3_14 = SD59x18.wrap(10690683906783196);
+00176 |   SD59x18 internal constant TIER_ODDS_4_14 = SD59x18.wrap(16830807002169641);
+00177 |   SD59x18 internal constant TIER_ODDS_5_14 = SD59x18.wrap(26497468900426949);
+00178 |   SD59x18 internal constant TIER_ODDS_6_14 = SD59x18.wrap(41716113674084931);
+00179 |   SD59x18 internal constant TIER_ODDS_7_14 = SD59x18.wrap(65675485708038160);
+00180 |   SD59x18 internal constant TIER_ODDS_8_14 = SD59x18.wrap(103395763485663166);
+00181 |   SD59x18 internal constant TIER_ODDS_9_14 = SD59x18.wrap(162780431564813557);
+00182 |   SD59x18 internal constant TIER_ODDS_10_14 = SD59x18.wrap(256272288217119098);
+00183 |   SD59x18 internal constant TIER_ODDS_11_14 = SD59x18.wrap(403460570024895441);
+00184 |   SD59x18 internal constant TIER_ODDS_12_14 = SD59x18.wrap(635185461125249183);
+00185 |   SD59x18 internal constant TIER_ODDS_13_14 = SD59x18.wrap(1000000000000000000);
+00186 |   SD59x18 internal constant TIER_ODDS_0_15 = SD59x18.wrap(2739726027397260);
+00187 |   SD59x18 internal constant TIER_ODDS_1_15 = SD59x18.wrap(4175688124417637);
+00188 |   SD59x18 internal constant TIER_ODDS_2_15 = SD59x18.wrap(6364275529026907);
+00189 |   SD59x18 internal constant TIER_ODDS_3_15 = SD59x18.wrap(9699958857683993);
+00190 |   SD59x18 internal constant TIER_ODDS_4_15 = SD59x18.wrap(14783961098420314);
+00191 |   SD59x18 internal constant TIER_ODDS_5_15 = SD59x18.wrap(22532621938542004);
+00192 |   SD59x18 internal constant TIER_ODDS_6_15 = SD59x18.wrap(34342558671878193);
+00193 |   SD59x18 internal constant TIER_ODDS_7_15 = SD59x18.wrap(52342392259021369);
+00194 |   SD59x18 internal constant TIER_ODDS_8_15 = SD59x18.wrap(79776409602255901);
+00195 |   SD59x18 internal constant TIER_ODDS_9_15 = SD59x18.wrap(121589313257458259);
+00196 |   SD59x18 internal constant TIER_ODDS_10_15 = SD59x18.wrap(185317453770221528);
+00197 |   SD59x18 internal constant TIER_ODDS_11_15 = SD59x18.wrap(282447180198804430);
+00198 |   SD59x18 internal constant TIER_ODDS_12_15 = SD59x18.wrap(430485137687959592);
+00199 |   SD59x18 internal constant TIER_ODDS_13_15 = SD59x18.wrap(656113662171395111);
+00200 |   SD59x18 internal constant TIER_ODDS_14_15 = SD59x18.wrap(1000000000000000000);
+00201 | 
+00202 |   //////////////////////// END GENERATED CONSTANTS ////////////////////////
+00203 | 
+00204 |   /// @notice The Tier liquidity data.
+00205 |   mapping(uint8 => Tier) internal _tiers;
+00206 | 
+00207 |   /// @notice The number of shares to allocate to each prize tier.
+00208 |   uint8 public immutable tierShares;
+00209 | 
+00210 |   /// @notice The number of shares to allocate to the canary tier.
+00211 |   uint8 public immutable canaryShares;
+00212 | 
+00213 |   /// @notice The number of shares to allocate to the reserve.
+00214 |   uint8 public immutable reserveShares;
+00215 | 
+00216 |   /// @notice The current number of prize tokens per share.
+00217 |   UD34x4 public prizeTokenPerShare;
+00218 | 
+00219 |   /// @notice The number of tiers for the last closed draw. The last tier is the canary tier.
+00220 |   uint8 public numberOfTiers;
+00221 | 
+00222 |   /// @notice The draw id of the last closed draw.
+00223 |   uint16 internal lastClosedDrawId;
+00224 | 
+00225 |   /// @notice The amount of available reserve.
+00226 |   uint104 internal _reserve;
+00227 | 
+00228 |   /**
+00229 |    * @notice Constructs a new Prize Pool.
+00230 |    * @param _numberOfTiers The number of tiers to start with. Must be greater than or equal to the minimum number of tiers.
+00231 |    * @param _tierShares The number of shares to allocate to each tier
+00232 |    * @param _canaryShares The number of shares to allocate to the canary tier.
+00233 |    * @param _reserveShares The number of shares to allocate to the reserve.
+00234 |    */
+00235 |   constructor(uint8 _numberOfTiers, uint8 _tierShares, uint8 _canaryShares, uint8 _reserveShares) {
+00236 |     numberOfTiers = _numberOfTiers;
+00237 |     tierShares = _tierShares;
+00238 |     canaryShares = _canaryShares;
+00239 |     reserveShares = _reserveShares;
+00240 | 
+00241 |     CANARY_PRIZE_COUNT_FOR_2_TIERS = TierCalculationLib.canaryPrizeCount(
+00242 |       2,
+00243 |       _canaryShares,
+00244 |       _reserveShares,
+00245 |       _tierShares
+00246 |     );
+00247 |     CANARY_PRIZE_COUNT_FOR_3_TIERS = TierCalculationLib.canaryPrizeCount(
+00248 |       3,
+00249 |       _canaryShares,
+00250 |       _reserveShares,
+00251 |       _tierShares
+00252 |     );
+00253 |     CANARY_PRIZE_COUNT_FOR_4_TIERS = TierCalculationLib.canaryPrizeCount(
+00254 |       4,
+00255 |       _canaryShares,
+00256 |       _reserveShares,
+00257 |       _tierShares
+00258 |     );
+00259 |     CANARY_PRIZE_COUNT_FOR_5_TIERS = TierCalculationLib.canaryPrizeCount(
+00260 |       5,
+00261 |       _canaryShares,
+00262 |       _reserveShares,
+00263 |       _tierShares
+00264 |     );
+00265 |     CANARY_PRIZE_COUNT_FOR_6_TIERS = TierCalculationLib.canaryPrizeCount(
+00266 |       6,
+00267 |       _canaryShares,
+00268 |       _reserveShares,
+00269 |       _tierShares
+00270 |     );
+00271 |     CANARY_PRIZE_COUNT_FOR_7_TIERS = TierCalculationLib.canaryPrizeCount(
+00272 |       7,
+00273 |       _canaryShares,
+00274 |       _reserveShares,
+00275 |       _tierShares
+00276 |     );
+00277 |     CANARY_PRIZE_COUNT_FOR_8_TIERS = TierCalculationLib.canaryPrizeCount(
+00278 |       8,
+00279 |       _canaryShares,
+00280 |       _reserveShares,
+00281 |       _tierShares
+00282 |     );
+00283 |     CANARY_PRIZE_COUNT_FOR_9_TIERS = TierCalculationLib.canaryPrizeCount(
+00284 |       9,
+00285 |       _canaryShares,
+00286 |       _reserveShares,
+00287 |       _tierShares
+00288 |     );
+00289 |     CANARY_PRIZE_COUNT_FOR_10_TIERS = TierCalculationLib.canaryPrizeCount(
+00290 |       10,
+00291 |       _canaryShares,
+00292 |       _reserveShares,
+00293 |       _tierShares
+00294 |     );
+00295 |     CANARY_PRIZE_COUNT_FOR_11_TIERS = TierCalculationLib.canaryPrizeCount(
+00296 |       11,
+00297 |       _canaryShares,
+00298 |       _reserveShares,
+00299 |       _tierShares
+00300 |     );
+00301 |     CANARY_PRIZE_COUNT_FOR_12_TIERS = TierCalculationLib.canaryPrizeCount(
+00302 |       12,
+00303 |       _canaryShares,
+00304 |       _reserveShares,
+00305 |       _tierShares
+00306 |     );
+00307 |     CANARY_PRIZE_COUNT_FOR_13_TIERS = TierCalculationLib.canaryPrizeCount(
+00308 |       13,
+00309 |       _canaryShares,
+00310 |       _reserveShares,
+00311 |       _tierShares
+00312 |     );
+00313 |     CANARY_PRIZE_COUNT_FOR_14_TIERS = TierCalculationLib.canaryPrizeCount(
+00314 |       14,
+00315 |       _canaryShares,
+00316 |       _reserveShares,
+00317 |       _tierShares
+00318 |     );
+00319 | 
+00320 |     if (_numberOfTiers < MINIMUM_NUMBER_OF_TIERS) {
+00321 |       revert NumberOfTiersLessThanMinimum(_numberOfTiers);
+00322 |     }
+00323 |     if (_numberOfTiers > MAXIMUM_NUMBER_OF_TIERS) {
+00324 |       revert NumberOfTiersGreaterThanMaximum(_numberOfTiers);
+00325 |     }
+00326 |   }
+00327 | 
+00328 |   /// @notice Adjusts the number of tiers and distributes new liquidity.
+00329 |   /// @param _nextNumberOfTiers The new number of tiers. Must be greater than minimum
+00330 |   /// @param _prizeTokenLiquidity The amount of fresh liquidity to distribute across the tiers and reserve
+00331 |   function _nextDraw(uint8 _nextNumberOfTiers, uint96 _prizeTokenLiquidity) internal {
+00332 |     if (_nextNumberOfTiers < MINIMUM_NUMBER_OF_TIERS) {
+00333 |       revert NumberOfTiersLessThanMinimum(_nextNumberOfTiers);
+00334 |     }
+00335 | 
+00336 |     uint8 numTiers = numberOfTiers;
+00337 |     UD60x18 _prizeTokenPerShare = fromUD34x4toUD60x18(prizeTokenPerShare);
+00338 |     (
+00339 |       uint16 closedDrawId,
+00340 |       uint104 newReserve,
+00341 |       UD60x18 newPrizeTokenPerShare
+00342 |     ) = _computeNewDistributions(
+00343 |         numTiers,
+00344 |         _nextNumberOfTiers,
+00345 |         _prizeTokenPerShare,
+00346 |         _prizeTokenLiquidity
+00347 |       );
+00348 | 
+00349 |     // need to redistribute to the canary tier and any new tiers (if expanding)
+00350 |     uint8 start;
+00351 |     uint8 end;
+00352 |     // if we are expanding, need to reset the canary tier and all of the new tiers
+00353 |     if (_nextNumberOfTiers > numTiers) {
+00354 |       start = numTiers - 1;
+00355 |       end = _nextNumberOfTiers;
+00356 |     } else {
+00357 |       // just reset the canary tier
+00358 |       start = _nextNumberOfTiers - 1;
+00359 |       end = _nextNumberOfTiers;
+00360 |     }
+00361 |     for (uint8 i = start; i < end; i++) {
+00362 |       _tiers[i] = Tier({
+00363 |         drawId: closedDrawId,
+00364 |         prizeTokenPerShare: prizeTokenPerShare,
+00365 |         prizeSize: uint96(
+00366 |           _computePrizeSize(i, _nextNumberOfTiers, _prizeTokenPerShare, newPrizeTokenPerShare)
+00367 |         )
+00368 |       });
+00369 |     }
+00370 | 
+00371 |     prizeTokenPerShare = fromUD60x18toUD34x4(newPrizeTokenPerShare);
+00372 |     numberOfTiers = _nextNumberOfTiers;
+00373 |     lastClosedDrawId = closedDrawId;
+00374 |     _reserve += newReserve;
+00375 |   }
+00376 | 
+00377 |   /// @notice Computes the liquidity that will be distributed for the next draw given the next number of tiers and prize liquidity.
+00378 |   /// @param _numberOfTiers The current number of tiers
+00379 |   /// @param _nextNumberOfTiers The next number of tiers to use to compute distribution
+00380 |   /// @param _prizeTokenLiquidity The amount of fresh liquidity to distribute across the tiers and reserve
+00381 |   /// @return closedDrawId The drawId that this is for
+00382 |   /// @return newReserve The amount of liquidity that will be added to the reserve
+00383 |   /// @return newPrizeTokenPerShare The new prize token per share
+00384 |   function _computeNewDistributions(
+00385 |     uint8 _numberOfTiers,
+00386 |     uint8 _nextNumberOfTiers,
+00387 |     uint256 _prizeTokenLiquidity
+00388 |   ) internal view returns (uint16 closedDrawId, uint104 newReserve, UD60x18 newPrizeTokenPerShare) {
+00389 |     return
+00390 |       _computeNewDistributions(
+00391 |         _numberOfTiers,
+00392 |         _nextNumberOfTiers,
+00393 |         fromUD34x4toUD60x18(prizeTokenPerShare),
+00394 |         _prizeTokenLiquidity
+00395 |       );
+00396 |   }
+00397 | 
+00398 |   /// @notice Computes the liquidity that will be distributed for the next draw given the next number of tiers and prize liquidity.
+00399 |   /// @param _numberOfTiers The current number of tiers
+00400 |   /// @param _nextNumberOfTiers The next number of tiers to use to compute distribution
+00401 |   /// @param _currentPrizeTokenPerShare The current prize token per share
+00402 |   /// @param _prizeTokenLiquidity The amount of fresh liquidity to distribute across the tiers and reserve
+00403 |   /// @return closedDrawId The drawId that this is for
+00404 |   /// @return newReserve The amount of liquidity that will be added to the reserve
+00405 |   /// @return newPrizeTokenPerShare The new prize token per share
+00406 |   function _computeNewDistributions(
+00407 |     uint8 _numberOfTiers,
+00408 |     uint8 _nextNumberOfTiers,
+00409 |     UD60x18 _currentPrizeTokenPerShare,
+00410 |     uint _prizeTokenLiquidity
+00411 |   ) internal view returns (uint16 closedDrawId, uint104 newReserve, UD60x18 newPrizeTokenPerShare) {
+00412 |     closedDrawId = lastClosedDrawId + 1;
+00413 |     uint256 totalShares = _getTotalShares(_nextNumberOfTiers);
+00414 |     UD60x18 deltaPrizeTokensPerShare = (toUD60x18(_prizeTokenLiquidity).div(toUD60x18(totalShares)))
+00415 |       .floor();
+00416 | 
+00417 |     newPrizeTokenPerShare = _currentPrizeTokenPerShare.add(deltaPrizeTokensPerShare);
+00418 | 
+00419 |     uint reclaimed = _getTierLiquidityToReclaim(
+00420 |       _numberOfTiers,
+00421 |       _nextNumberOfTiers,
+00422 |       _currentPrizeTokenPerShare
+00423 |     );
+00424 |     uint computedLiquidity = fromUD60x18(deltaPrizeTokensPerShare.mul(toUD60x18(totalShares)));
+00425 |     uint remainder = (_prizeTokenLiquidity - computedLiquidity);
+00426 | 
+00427 |     newReserve = uint104(
+00428 |       fromUD60x18(deltaPrizeTokensPerShare.mul(toUD60x18(reserveShares))) + // reserve portion
+00429 |         reclaimed + // reclaimed liquidity from tiers
+00430 |         remainder // remainder
+00431 |     );
+00432 |   }
+00433 | 
+00434 |   /// @notice Returns the prize size for the given tier.
+00435 |   /// @param _tier The tier to retrieve
+00436 |   /// @return The prize size for the tier
+00437 |   function getTierPrizeSize(uint8 _tier) external view returns (uint96) {
+00438 |     return _getTier(_tier, numberOfTiers).prizeSize;
+00439 |   }
+00440 | 
+00441 |   /// @notice Returns the estimated number of prizes for the given tier.
+00442 |   /// @param _tier The tier to retrieve
+00443 |   /// @return The estimated number of prizes
+00444 |   function getTierPrizeCount(uint8 _tier) external view returns (uint32) {
+00445 |     return _getTierPrizeCount(_tier, numberOfTiers);
+00446 |   }
+00447 | 
+00448 |   /// @notice Returns the estimated number of prizes for the given tier and number of tiers.
+00449 |   /// @param _tier The tier to retrieve
+00450 |   /// @param _numberOfTiers The number of tiers, should match the current number of tiers
+00451 |   /// @return The estimated number of prizes
+00452 |   function getTierPrizeCount(uint8 _tier, uint8 _numberOfTiers) external view returns (uint32) {
+00453 |     return _getTierPrizeCount(_tier, _numberOfTiers);
+00454 |   }
+00455 | 
+00456 |   /// @notice Returns the number of available prizes for the given tier.
+00457 |   /// @param _tier The tier to retrieve
+00458 |   /// @param _numberOfTiers The number of tiers, should match the current number of tiers
+00459 |   /// @return The number of available prizes
+00460 |   function _getTierPrizeCount(uint8 _tier, uint8 _numberOfTiers) internal view returns (uint32) {
+00461 |     return
+00462 |       _isCanaryTier(_tier, _numberOfTiers)
+00463 |         ? _canaryPrizeCount(_numberOfTiers)
+00464 |         : uint32(TierCalculationLib.prizeCount(_tier));
+00465 |   }
+00466 | 
+00467 |   /// @notice Retrieves an up-to-date Tier struct for the given tier.
+00468 |   /// @param _tier The tier to retrieve
+00469 |   /// @param _numberOfTiers The number of tiers, should match the current. Passed explicitly as an optimization
+00470 |   /// @return An up-to-date Tier struct; if the prize is outdated then it is recomputed based on available liquidity and the draw id updated.
+00471 |   function _getTier(uint8 _tier, uint8 _numberOfTiers) internal view returns (Tier memory) {
+00472 |     Tier memory tier = _tiers[_tier];
+00473 |     uint16 _lastClosedDrawId = lastClosedDrawId;
+00474 |     if (tier.drawId != _lastClosedDrawId) {
+00475 |       tier.drawId = _lastClosedDrawId;
+00476 |       tier.prizeSize = uint96(
+00477 |         _computePrizeSize(
+00478 |           _tier,
+00479 |           _numberOfTiers,
+00480 |           fromUD34x4toUD60x18(tier.prizeTokenPerShare),
+00481 |           fromUD34x4toUD60x18(prizeTokenPerShare)
+00482 |         )
+00483 |       );
+00484 |     }
+00485 |     return tier;
+00486 |   }
+00487 | 
+00488 |   /// @notice Computes the total shares in the system. That is `(number of tiers * tier shares) + canary shares + reserve shares`.
+00489 |   /// @return The total shares
+00490 |   function getTotalShares() external view returns (uint256) {
+00491 |     return _getTotalShares(numberOfTiers);
+00492 |   }
+00493 | 
+00494 |   /// @notice Computes the total shares in the system given the number of tiers. That is `(number of tiers * tier shares) + canary shares + reserve shares`.
+00495 |   /// @param _numberOfTiers The number of tiers to calculate the total shares for
+00496 |   /// @return The total shares
+00497 |   function _getTotalShares(uint8 _numberOfTiers) internal view returns (uint256) {
+00498 |     return
+00499 |       uint256(_numberOfTiers - 1) *
+00500 |       uint256(tierShares) +
+00501 |       uint256(canaryShares) +
+00502 |       uint256(reserveShares);
+00503 |   }
+00504 | 
+00505 |   /// @notice Computes the number of shares for the given tier. If the tier is the canary tier, then the canary shares are returned. Normal tier shares otherwise.
+00506 |   /// @param _tier The tier to request share for
+00507 |   /// @param _numTiers The number of tiers. Passed explicitly as an optimization
+00508 |   /// @return The number of shares for the given tier
+00509 |   function _computeShares(uint8 _tier, uint8 _numTiers) internal view returns (uint8) {
+00510 |     return _isCanaryTier(_tier, _numTiers) ? canaryShares : tierShares;
+00511 |   }
+00512 | 
+00513 |   /// @notice Consumes liquidity from the given tier.
+00514 |   /// @param _tierStruct The tier to consume liquidity from
+00515 |   /// @param _tier The tier number
+00516 |   /// @param _liquidity The amount of liquidity to consume
+00517 |   /// @return An updated Tier struct after consumption
+00518 |   function _consumeLiquidity(
+00519 |     Tier memory _tierStruct,
+00520 |     uint8 _tier,
+00521 |     uint104 _liquidity
+00522 |   ) internal returns (Tier memory) {
+00523 |     uint8 _shares = _computeShares(_tier, numberOfTiers);
+00524 |     uint104 remainingLiquidity = uint104(
+00525 |       fromUD60x18(
+00526 |         _getTierRemainingLiquidity(
+00527 |           _shares,
+00528 |           fromUD34x4toUD60x18(_tierStruct.prizeTokenPerShare),
+00529 |           fromUD34x4toUD60x18(prizeTokenPerShare)
+00530 |         )
+00531 |       )
+00532 |     );
+00533 |     if (_liquidity > remainingLiquidity) {
+00534 |       uint104 excess = _liquidity - remainingLiquidity;
+00535 |       if (excess > _reserve) {
+00536 |         revert InsufficientLiquidity(_liquidity);
+00537 |       }
+00538 |       _reserve -= excess;
+00539 |       emit ReserveConsumed(excess);
+00540 |       _tierStruct.prizeTokenPerShare = prizeTokenPerShare;
+00541 |     } else {
+00542 |       UD34x4 delta = fromUD60x18toUD34x4(toUD60x18(_liquidity).div(toUD60x18(_shares)));
+00543 |       _tierStruct.prizeTokenPerShare = UD34x4.wrap(
+00544 |         UD34x4.unwrap(_tierStruct.prizeTokenPerShare) + UD34x4.unwrap(delta)
+00545 |       );
+00546 |     }
+00547 |     _tiers[_tier] = _tierStruct;
+00548 |     return _tierStruct;
+00549 |   }
+00550 | 
+00551 |   /// @notice Computes the prize size of the given tier.
+00552 |   /// @param _tier The tier to compute the prize size of
+00553 |   /// @param _numberOfTiers The current number of tiers
+00554 |   /// @param _tierPrizeTokenPerShare The prizeTokenPerShare of the Tier struct
+00555 |   /// @param _prizeTokenPerShare The global prizeTokenPerShare
+00556 |   /// @return The prize size
+00557 |   function _computePrizeSize(
+00558 |     uint8 _tier,
+00559 |     uint8 _numberOfTiers,
+00560 |     UD60x18 _tierPrizeTokenPerShare,
+00561 |     UD60x18 _prizeTokenPerShare
+00562 |   ) internal view returns (uint256) {
+00563 |     uint256 prizeSize;
+00564 |     if (_prizeTokenPerShare.gt(_tierPrizeTokenPerShare)) {
+00565 |       if (_isCanaryTier(_tier, _numberOfTiers)) {
+00566 |         prizeSize = _computePrizeSize(
+00567 |           _tierPrizeTokenPerShare,
+00568 |           _prizeTokenPerShare,
+00569 |           _canaryPrizeCountFractional(_numberOfTiers),
+00570 |           canaryShares
+00571 |         );
+00572 |       } else {
+00573 |         prizeSize = _computePrizeSize(
+00574 |           _tierPrizeTokenPerShare,
+00575 |           _prizeTokenPerShare,
+00576 |           toUD60x18(TierCalculationLib.prizeCount(_tier)),
+00577 |           tierShares
+00578 |         );
+00579 |       }
+00580 |     }
+00581 |     return prizeSize;
+00582 |   }
+00583 | 
+00584 |   /// @notice Computes the prize size with the given parameters.
+00585 |   /// @param _tierPrizeTokenPerShare The prizeTokenPerShare of the Tier struct
+00586 |   /// @param _prizeTokenPerShare The global prizeTokenPerShare
+00587 |   /// @param _fractionalPrizeCount The prize count as UD60x18
+00588 |   /// @param _shares The number of shares that the tier has
+00589 |   /// @return The prize size
+00590 |   function _computePrizeSize(
+00591 |     UD60x18 _tierPrizeTokenPerShare,
+00592 |     UD60x18 _prizeTokenPerShare,
+00593 |     UD60x18 _fractionalPrizeCount,
+00594 |     uint8 _shares
+00595 |   ) internal pure returns (uint256) {
+00596 |     return
+00597 |       fromUD60x18(
+00598 |         _prizeTokenPerShare.sub(_tierPrizeTokenPerShare).mul(toUD60x18(_shares)).div(
+00599 |           _fractionalPrizeCount
+00600 |         )
+00601 |       );
+00602 |   }
+00603 | 
+00604 |   function _isCanaryTier(uint8 _tier, uint8 _numberOfTiers) internal pure returns (bool) {
+00605 |     return _tier == _numberOfTiers - 1;
+00606 |   }
+00607 | 
+00608 |   /// @notice Reclaims liquidity from tiers, starting at the highest tier.
+00609 |   /// @param _numberOfTiers The existing number of tiers
+00610 |   /// @param _nextNumberOfTiers The next number of tiers. Must be less than _numberOfTiers
+00611 |   /// @return The total reclaimed liquidity
+00612 |   function _getTierLiquidityToReclaim(
+00613 |     uint8 _numberOfTiers,
+00614 |     uint8 _nextNumberOfTiers,
+00615 |     UD60x18 _prizeTokenPerShare
+00616 |   ) internal view returns (uint256) {
+00617 |     UD60x18 reclaimedLiquidity;
+00618 |     // need to redistribute to the canary tier and any new tiers (if expanding)
+00619 |     uint8 start;
+00620 |     uint8 end;
+00621 |     // if we are expanding, need to reset the canary tier and all of the new tiers
+00622 |     if (_nextNumberOfTiers < _numberOfTiers) {
+00623 |       start = _nextNumberOfTiers - 1;
+00624 |       end = _numberOfTiers;
+00625 |     } else {
+00626 |       // just reset the canary tier
+00627 |       start = _numberOfTiers - 1;
+00628 |       end = _numberOfTiers;
+00629 |     }
+00630 |     for (uint8 i = start; i < end; i++) {
+00631 |       Tier memory tierLiquidity = _tiers[i];
+00632 |       uint8 shares = _computeShares(i, _numberOfTiers);
+00633 |       UD60x18 liq = _getTierRemainingLiquidity(
+00634 |         shares,
+00635 |         fromUD34x4toUD60x18(tierLiquidity.prizeTokenPerShare),
+00636 |         _prizeTokenPerShare
+00637 |       );
+00638 |       reclaimedLiquidity = reclaimedLiquidity.add(liq);
+00639 |     }
+00640 |     return fromUD60x18(reclaimedLiquidity);
+00641 |   }
+00642 | 
+00643 |   /// @notice Computes the remaining liquidity available to a tier.
+00644 |   /// @param _tier The tier to compute the liquidity for
+00645 |   /// @return The remaining liquidity
+00646 |   function getTierRemainingLiquidity(uint8 _tier) external view returns (uint256) {
+00647 |     uint8 _numTiers = numberOfTiers;
+00648 |     return
+00649 |       fromUD60x18(
+00650 |         _getTierRemainingLiquidity(
+00651 |           _computeShares(_tier, _numTiers),
+00652 |           fromUD34x4toUD60x18(_getTier(_tier, _numTiers).prizeTokenPerShare),
+00653 |           fromUD34x4toUD60x18(prizeTokenPerShare)
+00654 |         )
+00655 |       );
+00656 |   }
+00657 | 
+00658 |   /// @notice Computes the remaining tier liquidity.
+00659 |   /// @param _shares The number of shares that the tier has (can be tierShares or canaryShares)
+00660 |   /// @param _tierPrizeTokenPerShare The prizeTokenPerShare of the Tier struct
+00661 |   /// @param _prizeTokenPerShare The global prizeTokenPerShare
+00662 |   /// @return The remaining available liquidity
+00663 |   function _getTierRemainingLiquidity(
+00664 |     uint256 _shares,
+00665 |     UD60x18 _tierPrizeTokenPerShare,
+00666 |     UD60x18 _prizeTokenPerShare
+00667 |   ) internal pure returns (UD60x18) {
+00668 |     if (_tierPrizeTokenPerShare.gte(_prizeTokenPerShare)) {
+00669 |       return ud(0);
+00670 |     }
+00671 |     UD60x18 delta = _prizeTokenPerShare.sub(_tierPrizeTokenPerShare);
+00672 |     return delta.mul(toUD60x18(_shares));
+00673 |   }
+00674 | 
+00675 |   /// @notice Retrieves the id of the next draw to be closed.
+00676 |   /// @return The next draw id
+00677 |   function getOpenDrawId() external view returns (uint16) {
+00678 |     return lastClosedDrawId + 1;
+00679 |   }
+00680 | 
+00681 |   /// @notice Estimates the number of prizes that will be awarded.
+00682 |   /// @return The estimated prize count
+00683 |   function estimatedPrizeCount() external view returns (uint32) {
+00684 |     return _estimatedPrizeCount(numberOfTiers);
+00685 |   }
+00686 | 
+00687 |   /// @notice Estimates the number of prizes that will be awarded given a number of tiers.
+00688 |   /// @param numTiers The number of tiers
+00689 |   /// @return The estimated prize count for the given number of tiers
+00690 |   function estimatedPrizeCount(uint8 numTiers) external pure returns (uint32) {
+00691 |     return _estimatedPrizeCount(numTiers);
+00692 |   }
+00693 | 
+00694 |   /// @notice Returns the number of canary prizes as a fraction. This allows the canary prize size to accurately represent the number of tiers + 1.
+00695 |   /// @param numTiers The number of prize tiers
+00696 |   /// @return The number of canary prizes
+00697 |   function canaryPrizeCountFractional(uint8 numTiers) external view returns (UD60x18) {
+00698 |     return _canaryPrizeCountFractional(numTiers);
+00699 |   }
+00700 | 
+00701 |   /// @notice Computes the number of canary prizes for the last closed draw.
+00702 |   /// @return The number of canary prizes
+00703 |   function canaryPrizeCount() external view returns (uint32) {
+00704 |     return _canaryPrizeCount(numberOfTiers);
+00705 |   }
+00706 | 
+00707 |   /// @notice Computes the number of canary prizes for the last closed draw
+00708 |   /// @param _numberOfTiers The number of tiers
+00709 |   /// @return The number of canary prizes
+00710 |   function _canaryPrizeCount(uint8 _numberOfTiers) internal view returns (uint32) {
+00711 |     return uint32(fromUD60x18(_canaryPrizeCountFractional(_numberOfTiers).floor()));
+00712 |   }
+00713 | 
+00714 |   /// @notice Computes the number of canary prizes given the number of tiers.
+00715 |   /// @param _numTiers The number of prize tiers
+00716 |   /// @return The number of canary prizes
+00717 |   function canaryPrizeCount(uint8 _numTiers) external view returns (uint32) {
+00718 |     return _canaryPrizeCount(_numTiers);
+00719 |   }
+00720 | 
+00721 |   /// @notice Returns the balance of the reserve.
+00722 |   /// @return The amount of tokens that have been reserved.
+00723 |   function reserve() external view returns (uint256) {
+00724 |     return _reserve;
+00725 |   }
+00726 | 
+00727 |   /// @notice Estimates the prize count for the given tier.
+00728 |   /// @param numTiers The number of prize tiers
+00729 |   /// @return The estimated total number of prizes
+00730 |   function _estimatedPrizeCount(uint8 numTiers) internal pure returns (uint32) {
+00731 |     if (numTiers == 3) {
+00732 |       return ESTIMATED_PRIZES_PER_DRAW_FOR_2_TIERS;
+00733 |     } else if (numTiers == 4) {
+00734 |       return ESTIMATED_PRIZES_PER_DRAW_FOR_3_TIERS;
+00735 |     } else if (numTiers == 5) {
+00736 |       return ESTIMATED_PRIZES_PER_DRAW_FOR_4_TIERS;
+00737 |     } else if (numTiers == 6) {
+00738 |       return ESTIMATED_PRIZES_PER_DRAW_FOR_5_TIERS;
+00739 |     } else if (numTiers == 7) {
+00740 |       return ESTIMATED_PRIZES_PER_DRAW_FOR_6_TIERS;
+00741 |     } else if (numTiers == 8) {
+00742 |       return ESTIMATED_PRIZES_PER_DRAW_FOR_7_TIERS;
+00743 |     } else if (numTiers == 9) {
+00744 |       return ESTIMATED_PRIZES_PER_DRAW_FOR_8_TIERS;
+00745 |     } else if (numTiers == 10) {
+00746 |       return ESTIMATED_PRIZES_PER_DRAW_FOR_9_TIERS;
+00747 |     } else if (numTiers == 11) {
+00748 |       return ESTIMATED_PRIZES_PER_DRAW_FOR_10_TIERS;
+00749 |     } else if (numTiers == 12) {
+00750 |       return ESTIMATED_PRIZES_PER_DRAW_FOR_11_TIERS;
+00751 |     } else if (numTiers == 13) {
+00752 |       return ESTIMATED_PRIZES_PER_DRAW_FOR_12_TIERS;
+00753 |     } else if (numTiers == 14) {
+00754 |       return ESTIMATED_PRIZES_PER_DRAW_FOR_13_TIERS;
+00755 |     } else if (numTiers == 15) {
+00756 |       return ESTIMATED_PRIZES_PER_DRAW_FOR_14_TIERS;
+00757 |     }
+00758 |     return 0;
+00759 |   }
+00760 | 
+00761 |   /// @notice Computes the canary prize count for the given number of tiers
+00762 |   /// @param numTiers The number of prize tiers
+00763 |   /// @return The fractional canary prize count
+00764 |   function _canaryPrizeCountFractional(uint8 numTiers) internal view returns (UD60x18) {
+00765 |     if (numTiers == 3) {
+00766 |       return CANARY_PRIZE_COUNT_FOR_2_TIERS;
+00767 |     } else if (numTiers == 4) {
+00768 |       return CANARY_PRIZE_COUNT_FOR_3_TIERS;
+00769 |     } else if (numTiers == 5) {
+00770 |       return CANARY_PRIZE_COUNT_FOR_4_TIERS;
+00771 |     } else if (numTiers == 6) {
+00772 |       return CANARY_PRIZE_COUNT_FOR_5_TIERS;
+00773 |     } else if (numTiers == 7) {
+00774 |       return CANARY_PRIZE_COUNT_FOR_6_TIERS;
+00775 |     } else if (numTiers == 8) {
+00776 |       return CANARY_PRIZE_COUNT_FOR_7_TIERS;
+00777 |     } else if (numTiers == 9) {
+00778 |       return CANARY_PRIZE_COUNT_FOR_8_TIERS;
+00779 |     } else if (numTiers == 10) {
+00780 |       return CANARY_PRIZE_COUNT_FOR_9_TIERS;
+00781 |     } else if (numTiers == 11) {
+00782 |       return CANARY_PRIZE_COUNT_FOR_10_TIERS;
+00783 |     } else if (numTiers == 12) {
+00784 |       return CANARY_PRIZE_COUNT_FOR_11_TIERS;
+00785 |     } else if (numTiers == 13) {
+00786 |       return CANARY_PRIZE_COUNT_FOR_12_TIERS;
+00787 |     } else if (numTiers == 14) {
+00788 |       return CANARY_PRIZE_COUNT_FOR_13_TIERS;
+00789 |     } else if (numTiers == 15) {
+00790 |       return CANARY_PRIZE_COUNT_FOR_14_TIERS;
+00791 |     }
+00792 |     return ud(0);
+00793 |   }
+00794 | 
+00795 |   /// @notice Computes the odds for a tier given the number of tiers.
+00796 |   /// @param _tier The tier to compute odds for
+00797 |   /// @param _numTiers The number of prize tiers
+00798 |   /// @return The odds of the tier
+00799 |   function getTierOdds(uint8 _tier, uint8 _numTiers) external pure returns (SD59x18) {
+00800 |     return _tierOdds(_tier, _numTiers);
+00801 |   }
+00802 | 
+00803 |   /// @notice Computes the odds for a tier given the number of tiers.
+00804 |   /// @param _tier The tier to compute odds for
+00805 |   /// @param _numTiers The number of prize tiers
+00806 |   /// @return The odds of the tier
+00807 |   function _tierOdds(uint8 _tier, uint8 _numTiers) internal pure returns (SD59x18) {
+00808 |     if (_numTiers == 3) {
+00809 |       if (_tier == 0) return TIER_ODDS_0_3;
+00810 |       else if (_tier == 1) return TIER_ODDS_1_3;
+00811 |       else if (_tier == 2) return TIER_ODDS_2_3;
+00812 |     } else if (_numTiers == 4) {
+00813 |       if (_tier == 0) return TIER_ODDS_0_4;
+00814 |       else if (_tier == 1) return TIER_ODDS_1_4;
+00815 |       else if (_tier == 2) return TIER_ODDS_2_4;
+00816 |       else if (_tier == 3) return TIER_ODDS_3_4;
+00817 |     } else if (_numTiers == 5) {
+00818 |       if (_tier == 0) return TIER_ODDS_0_5;
+00819 |       else if (_tier == 1) return TIER_ODDS_1_5;
+00820 |       else if (_tier == 2) return TIER_ODDS_2_5;
+00821 |       else if (_tier == 3) return TIER_ODDS_3_5;
+00822 |       else if (_tier == 4) return TIER_ODDS_4_5;
+00823 |     } else if (_numTiers == 6) {
+00824 |       if (_tier == 0) return TIER_ODDS_0_6;
+00825 |       else if (_tier == 1) return TIER_ODDS_1_6;
+00826 |       else if (_tier == 2) return TIER_ODDS_2_6;
+00827 |       else if (_tier == 3) return TIER_ODDS_3_6;
+00828 |       else if (_tier == 4) return TIER_ODDS_4_6;
+00829 |       else if (_tier == 5) return TIER_ODDS_5_6;
+00830 |     } else if (_numTiers == 7) {
+00831 |       if (_tier == 0) return TIER_ODDS_0_7;
+00832 |       else if (_tier == 1) return TIER_ODDS_1_7;
+00833 |       else if (_tier == 2) return TIER_ODDS_2_7;
+00834 |       else if (_tier == 3) return TIER_ODDS_3_7;
+00835 |       else if (_tier == 4) return TIER_ODDS_4_7;
+00836 |       else if (_tier == 5) return TIER_ODDS_5_7;
+00837 |       else if (_tier == 6) return TIER_ODDS_6_7;
+00838 |     } else if (_numTiers == 8) {
+00839 |       if (_tier == 0) return TIER_ODDS_0_8;
+00840 |       else if (_tier == 1) return TIER_ODDS_1_8;
+00841 |       else if (_tier == 2) return TIER_ODDS_2_8;
+00842 |       else if (_tier == 3) return TIER_ODDS_3_8;
+00843 |       else if (_tier == 4) return TIER_ODDS_4_8;
+00844 |       else if (_tier == 5) return TIER_ODDS_5_8;
+00845 |       else if (_tier == 6) return TIER_ODDS_6_8;
+00846 |       else if (_tier == 7) return TIER_ODDS_7_8;
+00847 |     } else if (_numTiers == 9) {
+00848 |       if (_tier == 0) return TIER_ODDS_0_9;
+00849 |       else if (_tier == 1) return TIER_ODDS_1_9;
+00850 |       else if (_tier == 2) return TIER_ODDS_2_9;
+00851 |       else if (_tier == 3) return TIER_ODDS_3_9;
+00852 |       else if (_tier == 4) return TIER_ODDS_4_9;
+00853 |       else if (_tier == 5) return TIER_ODDS_5_9;
+00854 |       else if (_tier == 6) return TIER_ODDS_6_9;
+00855 |       else if (_tier == 7) return TIER_ODDS_7_9;
+00856 |       else if (_tier == 8) return TIER_ODDS_8_9;
+00857 |     } else if (_numTiers == 10) {
+00858 |       if (_tier == 0) return TIER_ODDS_0_10;
+00859 |       else if (_tier == 1) return TIER_ODDS_1_10;
+00860 |       else if (_tier == 2) return TIER_ODDS_2_10;
+00861 |       else if (_tier == 3) return TIER_ODDS_3_10;
+00862 |       else if (_tier == 4) return TIER_ODDS_4_10;
+00863 |       else if (_tier == 5) return TIER_ODDS_5_10;
+00864 |       else if (_tier == 6) return TIER_ODDS_6_10;
+00865 |       else if (_tier == 7) return TIER_ODDS_7_10;
+00866 |       else if (_tier == 8) return TIER_ODDS_8_10;
+00867 |       else if (_tier == 9) return TIER_ODDS_9_10;
+00868 |     } else if (_numTiers == 11) {
+00869 |       if (_tier == 0) return TIER_ODDS_0_11;
+00870 |       else if (_tier == 1) return TIER_ODDS_1_11;
+00871 |       else if (_tier == 2) return TIER_ODDS_2_11;
+00872 |       else if (_tier == 3) return TIER_ODDS_3_11;
+00873 |       else if (_tier == 4) return TIER_ODDS_4_11;
+00874 |       else if (_tier == 5) return TIER_ODDS_5_11;
+00875 |       else if (_tier == 6) return TIER_ODDS_6_11;
+00876 |       else if (_tier == 7) return TIER_ODDS_7_11;
+00877 |       else if (_tier == 8) return TIER_ODDS_8_11;
+00878 |       else if (_tier == 9) return TIER_ODDS_9_11;
+00879 |       else if (_tier == 10) return TIER_ODDS_10_11;
+00880 |     } else if (_numTiers == 12) {
+00881 |       if (_tier == 0) return TIER_ODDS_0_12;
+00882 |       else if (_tier == 1) return TIER_ODDS_1_12;
+00883 |       else if (_tier == 2) return TIER_ODDS_2_12;
+00884 |       else if (_tier == 3) return TIER_ODDS_3_12;
+00885 |       else if (_tier == 4) return TIER_ODDS_4_12;
+00886 |       else if (_tier == 5) return TIER_ODDS_5_12;
+00887 |       else if (_tier == 6) return TIER_ODDS_6_12;
+00888 |       else if (_tier == 7) return TIER_ODDS_7_12;
+00889 |       else if (_tier == 8) return TIER_ODDS_8_12;
+00890 |       else if (_tier == 9) return TIER_ODDS_9_12;
+00891 |       else if (_tier == 10) return TIER_ODDS_10_12;
+00892 |       else if (_tier == 11) return TIER_ODDS_11_12;
+00893 |     } else if (_numTiers == 13) {
+00894 |       if (_tier == 0) return TIER_ODDS_0_13;
+00895 |       else if (_tier == 1) return TIER_ODDS_1_13;
+00896 |       else if (_tier == 2) return TIER_ODDS_2_13;
+00897 |       else if (_tier == 3) return TIER_ODDS_3_13;
+00898 |       else if (_tier == 4) return TIER_ODDS_4_13;
+00899 |       else if (_tier == 5) return TIER_ODDS_5_13;
+00900 |       else if (_tier == 6) return TIER_ODDS_6_13;
+00901 |       else if (_tier == 7) return TIER_ODDS_7_13;
+00902 |       else if (_tier == 8) return TIER_ODDS_8_13;
+00903 |       else if (_tier == 9) return TIER_ODDS_9_13;
+00904 |       else if (_tier == 10) return TIER_ODDS_10_13;
+00905 |       else if (_tier == 11) return TIER_ODDS_11_13;
+00906 |       else if (_tier == 12) return TIER_ODDS_12_13;
+00907 |     } else if (_numTiers == 14) {
+00908 |       if (_tier == 0) return TIER_ODDS_0_14;
+00909 |       else if (_tier == 1) return TIER_ODDS_1_14;
+00910 |       else if (_tier == 2) return TIER_ODDS_2_14;
+00911 |       else if (_tier == 3) return TIER_ODDS_3_14;
+00912 |       else if (_tier == 4) return TIER_ODDS_4_14;
+00913 |       else if (_tier == 5) return TIER_ODDS_5_14;
+00914 |       else if (_tier == 6) return TIER_ODDS_6_14;
+00915 |       else if (_tier == 7) return TIER_ODDS_7_14;
+00916 |       else if (_tier == 8) return TIER_ODDS_8_14;
+00917 |       else if (_tier == 9) return TIER_ODDS_9_14;
+00918 |       else if (_tier == 10) return TIER_ODDS_10_14;
+00919 |       else if (_tier == 11) return TIER_ODDS_11_14;
+00920 |       else if (_tier == 12) return TIER_ODDS_12_14;
+00921 |       else if (_tier == 13) return TIER_ODDS_13_14;
+00922 |     } else if (_numTiers == 15) {
+00923 |       if (_tier == 0) return TIER_ODDS_0_15;
+00924 |       else if (_tier == 1) return TIER_ODDS_1_15;
+00925 |       else if (_tier == 2) return TIER_ODDS_2_15;
+00926 |       else if (_tier == 3) return TIER_ODDS_3_15;
+00927 |       else if (_tier == 4) return TIER_ODDS_4_15;
+00928 |       else if (_tier == 5) return TIER_ODDS_5_15;
+00929 |       else if (_tier == 6) return TIER_ODDS_6_15;
+00930 |       else if (_tier == 7) return TIER_ODDS_7_15;
+00931 |       else if (_tier == 8) return TIER_ODDS_8_15;
+00932 |       else if (_tier == 9) return TIER_ODDS_9_15;
+00933 |       else if (_tier == 10) return TIER_ODDS_10_15;
+00934 |       else if (_tier == 11) return TIER_ODDS_11_15;
+00935 |       else if (_tier == 12) return TIER_ODDS_12_15;
+00936 |       else if (_tier == 13) return TIER_ODDS_13_15;
+00937 |       else if (_tier == 14) return TIER_ODDS_14_15;
+00938 |     }
+00939 |     return sd(0);
+00940 |   }
+00941 | }
+END SOURCE unit_002.sol
+BEGIN SOURCE unit_003.sol
+00001 | // SPDX-License-Identifier: MIT
+00002 | 
+00003 | pragma solidity 0.8.17;
+00004 | 
+00005 | import { RingBufferLib } from "ring-buffer-lib/RingBufferLib.sol";
+00006 | import { E, SD59x18, sd, unwrap, toSD59x18, fromSD59x18 } from "prb-math/SD59x18.sol";
+00007 | 
+00008 | /// @notice Emitted when adding balance for draw zero.
+00009 | error AddToDrawZero();
+00010 | 
+00011 | /// @notice Emitted when an action can't be done on a closed draw.
+00012 | /// @param drawId The ID of the closed draw
+00013 | /// @param newestDrawId The newest draw ID
+00014 | error DrawClosed(uint16 drawId, uint16 newestDrawId);
+00015 | 
+00016 | /// @notice Emitted when a draw range is not strictly increasing.
+00017 | /// @param startDrawId The start draw ID of the range
+00018 | /// @param endDrawId The end draw ID of the range
+00019 | error InvalidDrawRange(uint16 startDrawId, uint16 endDrawId);
+00020 | 
+00021 | /// @notice Emitted when the end draw ID for a disbursed range is invalid (too old).
+00022 | /// @param endDrawId The end draw ID for the range
+00023 | error InvalidDisbursedEndDrawId(uint16 endDrawId);
+00024 | 
+00025 | struct Observation {
+00026 |   // track the total amount available as of this Observation
+00027 |   uint96 available;
+00028 |   // track the total accumulated previously
+00029 |   uint168 disbursed;
+00030 | }
+00031 | 
+00032 | /// @title Draw Accumulator Lib
+00033 | /// @author PoolTogether Inc. Team
+00034 | /// @notice This contract distributes tokens over time according to an exponential weighted average. Time is divided into discrete "draws", of which each is allocated tokens.
+00035 | library DrawAccumulatorLib {
+00036 |   /// @notice The maximum number of observations that can be recorded.
+00037 |   uint24 internal constant MAX_CARDINALITY = 366;
+00038 | 
+00039 |   /// @notice The metadata for using the ring buffer.
+00040 |   struct RingBufferInfo {
+00041 |     uint16 nextIndex;
+00042 |     uint16 cardinality;
+00043 |   }
+00044 | 
+00045 |   /// @notice An accumulator for a draw.
+00046 |   struct Accumulator {
+00047 |     RingBufferInfo ringBufferInfo;
+00048 |     uint16[366] drawRingBuffer;
+00049 |     mapping(uint256 => Observation) observations;
+00050 |   }
+00051 | 
+00052 |   /// @notice A pair of uint16s.
+00053 |   struct Pair32 {
+00054 |     uint16 first;
+00055 |     uint16 second;
+00056 |   }
+00057 | 
+00058 |   /// @notice Adds balance for the given draw id to the accumulator.
+00059 |   /// @param accumulator The accumulator to add to
+00060 |   /// @param _amount The amount of balance to add
+00061 |   /// @param _drawId The draw id to which to add balance to. This must be greater than or equal to the previous addition's draw id.
+00062 |   /// @param _alpha The alpha value to use for the exponential weighted average.
+00063 |   /// @return True if a new observation was created, false otherwise.
+00064 |   function add(
+00065 |     Accumulator storage accumulator,
+00066 |     uint256 _amount,
+00067 |     uint16 _drawId,
+00068 |     SD59x18 _alpha
+00069 |   ) internal returns (bool) {
+00070 |     if (_drawId == 0) {
+00071 |       revert AddToDrawZero();
+00072 |     }
+00073 |     RingBufferInfo memory ringBufferInfo = accumulator.ringBufferInfo;
+00074 | 
+00075 |     uint256 newestIndex = RingBufferLib.newestIndex(ringBufferInfo.nextIndex, MAX_CARDINALITY);
+00076 |     uint16 newestDrawId_ = accumulator.drawRingBuffer[newestIndex];
+00077 | 
+00078 |     if (_drawId < newestDrawId_) {
+00079 |       revert DrawClosed(_drawId, newestDrawId_);
+00080 |     }
+00081 | 
+00082 |     Observation memory newestObservation_ = accumulator.observations[newestDrawId_];
+00083 |     if (_drawId != newestDrawId_) {
+00084 |       uint256 relativeDraw = _drawId - newestDrawId_;
+00085 | 
+00086 |       uint256 remainingAmount = integrateInf(_alpha, relativeDraw, newestObservation_.available);
+00087 |       uint256 disbursedAmount = integrate(_alpha, 0, relativeDraw, newestObservation_.available);
+00088 |       uint256 remainder = newestObservation_.available - (remainingAmount + disbursedAmount);
+00089 | 
+00090 |       accumulator.drawRingBuffer[ringBufferInfo.nextIndex] = _drawId;
+00091 |       accumulator.observations[_drawId] = Observation({
+00092 |         available: uint96(_amount + remainingAmount),
+00093 |         disbursed: uint168(newestObservation_.disbursed + disbursedAmount + remainder)
+00094 |       });
+00095 |       uint16 nextIndex = uint16(RingBufferLib.nextIndex(ringBufferInfo.nextIndex, MAX_CARDINALITY));
+00096 |       uint16 cardinality = ringBufferInfo.cardinality;
+00097 |       if (ringBufferInfo.cardinality < MAX_CARDINALITY) {
+00098 |         cardinality += 1;
+00099 |       }
+00100 |       accumulator.ringBufferInfo = RingBufferInfo({
+00101 |         nextIndex: nextIndex,
+00102 |         cardinality: cardinality
+00103 |       });
+00104 |       return true;
+00105 |     } else {
+00106 |       accumulator.observations[newestDrawId_] = Observation({
+00107 |         available: uint96(newestObservation_.available + _amount),
+00108 |         disbursed: newestObservation_.disbursed
+00109 |       });
+00110 |       return false;
+00111 |     }
+00112 |   }
+00113 | 
+00114 |   /// @notice Gets the total remaining balance after and including the given start draw id. This is the sum of all draw balances from start draw id to infinity.
+00115 |   /// The start draw id must be greater than or equal to the newest draw id.
+00116 |   /// @param accumulator The accumulator to sum
+00117 |   /// @param _startDrawId The draw id to start summing from, inclusive
+00118 |   /// @param _alpha The alpha value to use for the exponential weighted average
+00119 |   /// @return The sum of draw balances from start draw to infinity
+00120 |   function getTotalRemaining(
+00121 |     Accumulator storage accumulator,
+00122 |     uint16 _startDrawId,
+00123 |     SD59x18 _alpha
+00124 |   ) internal view returns (uint256) {
+00125 |     RingBufferInfo memory ringBufferInfo = accumulator.ringBufferInfo;
+00126 |     if (ringBufferInfo.cardinality == 0) {
+00127 |       return 0;
+00128 |     }
+00129 |     uint256 newestIndex = RingBufferLib.newestIndex(ringBufferInfo.nextIndex, MAX_CARDINALITY);
+00130 |     uint16 newestDrawId_ = accumulator.drawRingBuffer[newestIndex];
+00131 |     if (_startDrawId < newestDrawId_) {
+00132 |       revert DrawClosed(_startDrawId, newestDrawId_);
+00133 |     }
+00134 |     Observation memory newestObservation_ = accumulator.observations[newestDrawId_];
+00135 |     return integrateInf(_alpha, _startDrawId - newestDrawId_, newestObservation_.available);
+00136 |   }
+00137 | 
+00138 |   /// @notice Returns the newest draw id from the accumulator.
+00139 |   /// @param accumulator The accumulator to get the newest draw id from
+00140 |   /// @return The newest draw id
+00141 |   function newestDrawId(Accumulator storage accumulator) internal view returns (uint256) {
+00142 |     return
+00143 |       accumulator.drawRingBuffer[
+00144 |         RingBufferLib.newestIndex(accumulator.ringBufferInfo.nextIndex, MAX_CARDINALITY)
+00145 |       ];
+00146 |   }
+00147 | 
+00148 |   /// @notice Retrieves the newest observation from the accumulator.
+00149 |   /// @param accumulator The accumulator to retrieve the newest observation from
+00150 |   /// @return The newest observation
+00151 |   function newestObservation(
+00152 |     Accumulator storage accumulator
+00153 |   ) internal view returns (Observation memory) {
+00154 |     return accumulator.observations[newestDrawId(accumulator)];
+00155 |   }
+00156 | 
+00157 |   /// @notice Gets the balance that was disbursed between the given start and end draw ids, inclusive.
+00158 |   /// This function has an intentional limitation on the value of `_endDrawId` to save gas, but
+00159 |   /// prevents historical disbursement queries that end more than one draw before the last
+00160 |   /// accumulator observation.
+00161 |   /// @param _accumulator The accumulator to get the disbursed balance from
+00162 |   /// @param _startDrawId The start draw id, inclusive
+00163 |   /// @param _endDrawId The end draw id, inclusive (limitation: cannot be more than one draw before the last observed draw)
+00164 |   /// @param _alpha The alpha value to use for the exponential weighted average
+00165 |   /// @return The disbursed balance between the given start and end draw ids, inclusive
+00166 |   function getDisbursedBetween(
+00167 |     Accumulator storage _accumulator,
+00168 |     uint16 _startDrawId,
+00169 |     uint16 _endDrawId,
+00170 |     SD59x18 _alpha
+00171 |   ) internal view returns (uint256) {
+00172 |     if (_startDrawId > _endDrawId) {
+00173 |       revert InvalidDrawRange(_startDrawId, _endDrawId);
+00174 |     }
+00175 | 
+00176 |     RingBufferInfo memory ringBufferInfo = _accumulator.ringBufferInfo;
+00177 | 
+00178 |     if (ringBufferInfo.cardinality == 0) {
+00179 |       return 0;
+00180 |     }
+00181 | 
+00182 |     Pair32 memory indexes = computeIndices(ringBufferInfo);
+00183 |     Pair32 memory drawIds = readDrawIds(_accumulator, indexes);
+00184 | 
+00185 |     /**
+00186 |             This check intentionally limits the `_endDrawId` to be no more than one draw before the
+00187 |             latest observation. This allows us to make assumptions on the value of `lastObservationDrawIdOccurringAtOrBeforeEnd` and removes the need to run a additional
+00188 |             binary search to find it.
+00189 |          */
+00190 |     if (_endDrawId < drawIds.second - 1) {
+00191 |       revert InvalidDisbursedEndDrawId(_endDrawId);
+00192 |     }
+00193 | 
+00194 |     if (_endDrawId < drawIds.first) {
+00195 |       return 0;
+00196 |     }
+00197 | 
+00198 |     /*
+00199 | 
+00200 |         head: residual accrual from observation before start. (if any)
+00201 |         body: if there is more than one observations between start and current, then take the past _accumulator diff
+00202 |         tail: accrual between the newest observation and current.  if card > 1 there is a tail (almost always)
+00203 | 
+00204 |         let:
+00205 |             - s = start draw id
+00206 |             - e = end draw id
+00207 |             - o = observation
+00208 |             - h = "head". residual balance from the last o occurring before s.  head is the disbursed amount between (o, s)
+00209 |             - t = "tail". the residual balance from the last o occuring before e.  tail is the disbursed amount between (o, e)
+00210 |             - b = "body". if there are *two* observations between s and e we calculate how much was disbursed. body is (last obs disbursed - first obs disbursed)
+00211 | 
+00212 |         total = head + body + tail
+00213 | 
+00214 | 
+00215 |         lastObservationOccurringAtOrBeforeEnd
+00216 |         firstObservationOccurringAtOrAfterStart
+00217 | 
+00218 |         Like so
+00219 | 
+00220 |            s        e
+00221 |         o  <h>  o  <t>  o
+00222 | 
+00223 |            s                 e
+00224 |         o  <h> o   <b>  o  <t>  o
+00225 | 
+00226 |          */
+00227 | 
+00228 |     uint16 lastObservationDrawIdOccurringAtOrBeforeEnd;
+00229 |     if (_endDrawId >= drawIds.second) {
+00230 |       // then it must be the end
+00231 |       lastObservationDrawIdOccurringAtOrBeforeEnd = drawIds.second;
+00232 |     } else {
+00233 |       // otherwise it must be the previous one
+00234 |       lastObservationDrawIdOccurringAtOrBeforeEnd = _accumulator.drawRingBuffer[
+00235 |         uint16(RingBufferLib.offset(indexes.second, 1, ringBufferInfo.cardinality))
+00236 |       ];
+00237 |     }
+00238 | 
+00239 |     uint16 observationDrawIdBeforeOrAtStart;
+00240 |     uint16 firstObservationDrawIdOccurringAtOrAfterStart;
+00241 |     // if there is only one observation, or startId is after the oldest record
+00242 |     if (_startDrawId >= drawIds.second) {
+00243 |       // then use the last record
+00244 |       observationDrawIdBeforeOrAtStart = drawIds.second;
+00245 |     } else if (_startDrawId <= drawIds.first) {
+00246 |       // if the start is before the newest record
+00247 |       // then set to the oldest record.
+00248 |       firstObservationDrawIdOccurringAtOrAfterStart = drawIds.first;
+00249 |     } else {
+00250 |       // The start must be between newest and oldest
+00251 |       // binary search
+00252 |       (
+00253 |         ,
+00254 |         observationDrawIdBeforeOrAtStart,
+00255 |         ,
+00256 |         firstObservationDrawIdOccurringAtOrAfterStart
+00257 |       ) = binarySearch(
+00258 |         _accumulator.drawRingBuffer,
+00259 |         indexes.first,
+00260 |         indexes.second,
+00261 |         ringBufferInfo.cardinality,
+00262 |         _startDrawId
+00263 |       );
+00264 |     }
+00265 | 
+00266 |     uint256 total;
+00267 | 
+00268 |     // if a "head" exists
+00269 |     if (
+00270 |       observationDrawIdBeforeOrAtStart > 0 &&
+00271 |       firstObservationDrawIdOccurringAtOrAfterStart > 0 &&
+00272 |       observationDrawIdBeforeOrAtStart != lastObservationDrawIdOccurringAtOrBeforeEnd
+00273 |     ) {
+00274 |       Observation memory beforeOrAtStart = _accumulator.observations[
+00275 |         observationDrawIdBeforeOrAtStart
+00276 |       ];
+00277 |       uint16 headStartDrawId = _startDrawId - observationDrawIdBeforeOrAtStart;
+00278 |       uint16 headEndDrawId = headStartDrawId +
+00279 |         (firstObservationDrawIdOccurringAtOrAfterStart - _startDrawId);
+00280 |       uint amount = integrate(_alpha, headStartDrawId, headEndDrawId, beforeOrAtStart.available);
+00281 |       total += amount;
+00282 |     }
+00283 | 
+00284 |     Observation memory atOrBeforeEnd;
+00285 |     // if a "body" exists
+00286 |     if (
+00287 |       firstObservationDrawIdOccurringAtOrAfterStart > 0 &&
+00288 |       firstObservationDrawIdOccurringAtOrAfterStart < lastObservationDrawIdOccurringAtOrBeforeEnd
+00289 |     ) {
+00290 |       Observation memory atOrAfterStart = _accumulator.observations[
+00291 |         firstObservationDrawIdOccurringAtOrAfterStart
+00292 |       ];
+00293 |       atOrBeforeEnd = _accumulator.observations[lastObservationDrawIdOccurringAtOrBeforeEnd];
+00294 |       uint amount = atOrBeforeEnd.disbursed - atOrAfterStart.disbursed;
+00295 |       total += amount;
+00296 |     }
+00297 | 
+00298 |     total += _computeTail(
+00299 |       _accumulator,
+00300 |       _startDrawId,
+00301 |       _endDrawId,
+00302 |       lastObservationDrawIdOccurringAtOrBeforeEnd,
+00303 |       _alpha
+00304 |     );
+00305 | 
+00306 |     return total;
+00307 |   }
+00308 | 
+00309 |   /// @notice Computes the "tail" for the given accumulator and range. The tail is the residual balance from the last observation occurring before the end draw id.
+00310 |   /// @param accumulator The accumulator to compute for
+00311 |   /// @param _startDrawId The start draw id, inclusive
+00312 |   /// @param _endDrawId The end draw id, inclusive
+00313 |   /// @param _lastObservationDrawIdOccurringAtOrBeforeEnd The last observation draw id occurring at or before the end draw id
+00314 |   /// @return The total balance of the tail of the range.
+00315 |   function _computeTail(
+00316 |     Accumulator storage accumulator,
+00317 |     uint16 _startDrawId,
+00318 |     uint16 _endDrawId,
+00319 |     uint16 _lastObservationDrawIdOccurringAtOrBeforeEnd,
+00320 |     SD59x18 _alpha
+00321 |   ) internal view returns (uint256) {
+00322 |     Observation memory lastObservation = accumulator.observations[
+00323 |       _lastObservationDrawIdOccurringAtOrBeforeEnd
+00324 |     ];
+00325 |     uint16 tailRangeStartDrawId = (
+00326 |       _startDrawId > _lastObservationDrawIdOccurringAtOrBeforeEnd
+00327 |         ? _startDrawId
+00328 |         : _lastObservationDrawIdOccurringAtOrBeforeEnd
+00329 |     ) - _lastObservationDrawIdOccurringAtOrBeforeEnd;
+00330 |     uint256 amount = integrate(
+00331 |       _alpha,
+00332 |       tailRangeStartDrawId,
+00333 |       _endDrawId - _lastObservationDrawIdOccurringAtOrBeforeEnd + 1,
+00334 |       lastObservation.available
+00335 |     );
+00336 |     return amount;
+00337 |   }
+00338 | 
+00339 |   /// @notice Computes the first and last indices of observations for the given ring buffer info.
+00340 |   /// @param ringBufferInfo The ring buffer info to compute for
+00341 |   /// @return A pair of indices, where the first is the oldest index and the second is the newest index
+00342 |   function computeIndices(
+00343 |     RingBufferInfo memory ringBufferInfo
+00344 |   ) internal pure returns (Pair32 memory) {
+00345 |     return
+00346 |       Pair32({
+00347 |         first: uint16(
+00348 |           RingBufferLib.oldestIndex(
+00349 |             ringBufferInfo.nextIndex,
+00350 |             ringBufferInfo.cardinality,
+00351 |             MAX_CARDINALITY
+00352 |           )
+00353 |         ),
+00354 |         second: uint16(
+00355 |           RingBufferLib.newestIndex(ringBufferInfo.nextIndex, ringBufferInfo.cardinality)
+00356 |         )
+00357 |       });
+00358 |   }
+00359 | 
+00360 |   /// @notice Retrieves the draw ids for the given accumulator observation indices.
+00361 |   /// @param accumulator The accumulator to retrieve from
+00362 |   /// @param indices The indices to retrieve
+00363 |   /// @return A pair of draw ids, where the first is the draw id of the pair's first index and the second is the draw id of the pair's second index
+00364 |   function readDrawIds(
+00365 |     Accumulator storage accumulator,
+00366 |     Pair32 memory indices
+00367 |   ) internal view returns (Pair32 memory) {
+00368 |     return
+00369 |       Pair32({
+00370 |         first: uint16(accumulator.drawRingBuffer[indices.first]),
+00371 |         second: uint16(accumulator.drawRingBuffer[indices.second])
+00372 |       });
+00373 |   }
+00374 | 
+00375 |   /// @notice Integrates from the given x to infinity for the exponential weighted average.
+00376 |   /// @param _alpha The exponential weighted average smoothing parameter.
+00377 |   /// @param _x The x value to integrate from.
+00378 |   /// @param _k The k value to scale the sum (this is the total available balance).
+00379 |   /// @return The integration from x to inf of the EWA for the given parameters.
+00380 |   function integrateInf(SD59x18 _alpha, uint _x, uint _k) internal pure returns (uint256) {
+00381 |     return uint256(fromSD59x18(computeC(_alpha, _x, _k)));
+00382 |   }
+00383 | 
+00384 |   /// @notice Integrates from the given start x to end x for the exponential weighted average.
+00385 |   /// @param _alpha The exponential weighted average smoothing parameter.
+00386 |   /// @param _start The x value to integrate from.
+00387 |   /// @param _end The x value to integrate to
+00388 |   /// @param _k The k value to scale the sum (this is the total available balance).
+00389 |   /// @return The integration from start to end of the EWA for the given parameters.
+00390 |   function integrate(
+00391 |     SD59x18 _alpha,
+00392 |     uint _start,
+00393 |     uint _end,
+00394 |     uint _k
+00395 |   ) internal pure returns (uint256) {
+00396 |     int start = unwrap(computeC(_alpha, _start, _k));
+00397 |     int end = unwrap(computeC(_alpha, _end, _k));
+00398 |     return uint256(fromSD59x18(sd(start - end)));
+00399 |   }
+00400 | 
+00401 |   /// @notice Computes the interim value C for the EWA.
+00402 |   /// @param _alpha The exponential weighted average smoothing parameter.
+00403 |   /// @param _x The x value to compute for
+00404 |   /// @param _k The total available balance
+00405 |   /// @return The value C
+00406 |   function computeC(SD59x18 _alpha, uint _x, uint _k) internal pure returns (SD59x18) {
+00407 |     return toSD59x18(int(_k)).mul(_alpha.pow(toSD59x18(int256(_x))));
+00408 |   }
+00409 | 
+00410 |   /// @notice Binary searches an array of draw ids for the given target draw id.
+00411 |   /// @param _drawRingBuffer The array of draw ids to search
+00412 |   /// @param _oldestIndex The oldest index in the ring buffer
+00413 |   /// @param _newestIndex The newest index in the ring buffer
+00414 |   /// @param _cardinality The number of items in the ring buffer
+00415 |   /// @param _targetLastClosedDrawId The target draw id to search for
+00416 |   /// @return beforeOrAtIndex The index of the observation occurring at or before the target draw id
+00417 |   /// @return beforeOrAtDrawId The draw id of the observation occurring at or before the target draw id
+00418 |   /// @return afterOrAtIndex The index of the observation occurring at or after the target draw id
+00419 |   /// @return afterOrAtDrawId The draw id of the observation occurring at or after the target draw id
+00420 |   function binarySearch(
+00421 |     uint16[366] storage _drawRingBuffer,
+00422 |     uint16 _oldestIndex,
+00423 |     uint16 _newestIndex,
+00424 |     uint16 _cardinality,
+00425 |     uint16 _targetLastClosedDrawId
+00426 |   )
+00427 |     internal
+00428 |     view
+00429 |     returns (
+00430 |       uint16 beforeOrAtIndex,
+00431 |       uint16 beforeOrAtDrawId,
+00432 |       uint16 afterOrAtIndex,
+00433 |       uint16 afterOrAtDrawId
+00434 |     )
+00435 |   {
+00436 |     uint16 leftSide = _oldestIndex;
+00437 |     uint16 rightSide = _newestIndex < leftSide ? leftSide + _cardinality - 1 : _newestIndex;
+00438 |     uint16 currentIndex;
+00439 | 
+00440 |     while (true) {
+00441 |       // We start our search in the middle of the `leftSide` and `rightSide`.
+00442 |       // After each iteration, we narrow down the search to the left or the right side while still starting our search in the middle.
+00443 |       currentIndex = (leftSide + rightSide) / 2;
+00444 | 
+00445 |       beforeOrAtIndex = uint16(RingBufferLib.wrap(currentIndex, _cardinality));
+00446 |       beforeOrAtDrawId = _drawRingBuffer[beforeOrAtIndex];
+00447 | 
+00448 |       afterOrAtIndex = uint16(RingBufferLib.nextIndex(currentIndex, _cardinality));
+00449 |       afterOrAtDrawId = _drawRingBuffer[afterOrAtIndex];
+00450 | 
+00451 |       bool targetAtOrAfter = beforeOrAtDrawId <= _targetLastClosedDrawId;
+00452 | 
+00453 |       // Check if we've found the corresponding Observation.
+00454 |       if (targetAtOrAfter && _targetLastClosedDrawId <= afterOrAtDrawId) {
+00455 |         break;
+00456 |       }
+00457 | 
+00458 |       // If `beforeOrAtTimestamp` is greater than `_target`, then we keep searching lower. To the left of the current index.
+00459 |       if (!targetAtOrAfter) {
+00460 |         rightSide = currentIndex - 1;
+00461 |       } else {
+00462 |         // Otherwise, we keep searching higher. To the left of the current index.
+00463 |         leftSide = currentIndex + 1;
+00464 |       }
+00465 |     }
+00466 |   }
+00467 | }
+END SOURCE unit_003.sol
+BEGIN SOURCE unit_004.sol
+00001 | // SPDX-License-Identifier: MIT
+00002 | 
+00003 | pragma solidity 0.8.17;
+00004 | 
+00005 | import { E, SD59x18, sd, unwrap, toSD59x18, fromSD59x18, ceil } from "prb-math/SD59x18.sol";
+00006 | import { UD60x18, toUD60x18, fromUD60x18 } from "prb-math/UD60x18.sol";
+00007 | 
+00008 | /// @title Tier Calculation Library
+00009 | /// @author PoolTogether Inc. Team
+00010 | /// @notice Provides helper functions to assist in calculating tier prize counts, frequency, and odds.
+00011 | library TierCalculationLib {
+00012 |   /// @notice Calculates the odds of a tier occurring.
+00013 |   /// @param _tier The tier to calculate odds for
+00014 |   /// @param _numberOfTiers The total number of tiers
+00015 |   /// @param _grandPrizePeriod The number of draws between grand prizes
+00016 |   /// @return The odds that a tier should occur for a single draw.
+00017 |   function getTierOdds(
+00018 |     uint8 _tier,
+00019 |     uint8 _numberOfTiers,
+00020 |     uint16 _grandPrizePeriod
+00021 |   ) internal pure returns (SD59x18) {
+00022 |     SD59x18 _k = sd(1).div(sd(int16(_grandPrizePeriod))).ln().div(
+00023 |       sd((-1 * int8(_numberOfTiers) + 1))
+00024 |     );
+00025 | 
+00026 |     return E.pow(_k.mul(sd(int8(_tier) - (int8(_numberOfTiers) - 1))));
+00027 |   }
+00028 | 
+00029 |   /// @notice Estimates the number of draws between a tier occurring.
+00030 |   /// @param _tierOdds The odds for the tier to calculate the frequency of
+00031 |   /// @return The estimated number of draws between the tier occurring
+00032 |   function estimatePrizeFrequencyInDraws(SD59x18 _tierOdds) internal pure returns (uint256) {
+00033 |     return uint256(fromSD59x18(sd(1e18).div(_tierOdds).ceil()));
+00034 |   }
+00035 | 
+00036 |   /// @notice Computes the number of prizes for a given tier.
+00037 |   /// @param _tier The tier to compute for
+00038 |   /// @return The number of prizes
+00039 |   function prizeCount(uint8 _tier) internal pure returns (uint256) {
+00040 |     uint256 _numberOfPrizes = 4 ** _tier;
+00041 | 
+00042 |     return _numberOfPrizes;
+00043 |   }
+00044 | 
+00045 |   /// @notice Computes the number of canary prizes as a fraction, based on the share distribution. This is important because the canary prizes should be indicative of the smallest prizes if
+00046 |   /// the number of prize tiers was to increase by 1.
+00047 |   /// @param _numberOfTiers The number of tiers
+00048 |   /// @param _canaryShares The number of shares allocated to canary prizes
+00049 |   /// @param _reserveShares The number of shares allocated to the reserve
+00050 |   /// @param _tierShares The number of shares allocated to prize tiers
+00051 |   /// @return The number of canary prizes, including fractional prizes.
+00052 |   function canaryPrizeCount(
+00053 |     uint8 _numberOfTiers,
+00054 |     uint8 _canaryShares,
+00055 |     uint8 _reserveShares,
+00056 |     uint8 _tierShares
+00057 |   ) internal pure returns (UD60x18) {
+00058 |     uint256 numerator = uint256(_canaryShares) *
+00059 |       ((_numberOfTiers + 1) * uint256(_tierShares) + _canaryShares + _reserveShares);
+00060 |     uint256 denominator = uint256(_tierShares) *
+00061 |       ((_numberOfTiers) * uint256(_tierShares) + _canaryShares + _reserveShares);
+00062 |     UD60x18 multiplier = toUD60x18(numerator).div(toUD60x18(denominator));
+00063 |     return multiplier.mul(toUD60x18(prizeCount(_numberOfTiers)));
+00064 |   }
+00065 | 
+00066 |   /// @notice Determines if a user won a prize tier.
+00067 |   /// @param _userSpecificRandomNumber The random number to use as entropy
+00068 |   /// @param _userTwab The user's time weighted average balance
+00069 |   /// @param _vaultTwabTotalSupply The vault's time weighted average total supply
+00070 |   /// @param _vaultContributionFraction The portion of the prize that was contributed by the vault
+00071 |   /// @param _tierOdds The odds of the tier occurring
+00072 |   /// @return True if the user won the tier, false otherwise
+00073 |   function isWinner(
+00074 |     uint256 _userSpecificRandomNumber,
+00075 |     uint128 _userTwab,
+00076 |     uint128 _vaultTwabTotalSupply,
+00077 |     SD59x18 _vaultContributionFraction,
+00078 |     SD59x18 _tierOdds
+00079 |   ) internal pure returns (bool) {
+00080 |     if (_vaultTwabTotalSupply == 0) {
+00081 |       return false;
+00082 |     }
+00083 |     /*
+00084 |             The user-held portion of the total supply is the "winning zone". If the above pseudo-random number falls within the winning zone, the user has won this tier
+00085 | 
+00086 |             However, we scale the size of the zone based on:
+00087 |                 - Odds of the tier occuring
+00088 |                 - Number of prizes
+00089 |                 - Portion of prize that was contributed by the vault
+00090 |         */
+00091 |     // first constrain the random number to be within the vault total supply
+00092 |     uint256 constrainedRandomNumber = _userSpecificRandomNumber % (_vaultTwabTotalSupply);
+00093 |     uint256 winningZone = calculateWinningZone(_userTwab, _vaultContributionFraction, _tierOdds);
+00094 | 
+00095 |     return constrainedRandomNumber < winningZone;
+00096 |   }
+00097 | 
+00098 |   /// @notice Calculates a pseudo-random number that is unique to the user, tier, and winning random number.
+00099 |   /// @param _user The user
+00100 |   /// @param _tier The tier
+00101 |   /// @param _prizeIndex The particular prize index they are checking
+00102 |   /// @param _winningRandomNumber The winning random number
+00103 |   /// @return A pseudo-random number
+00104 |   function calculatePseudoRandomNumber(
+00105 |     address _user,
+00106 |     uint8 _tier,
+00107 |     uint32 _prizeIndex,
+00108 |     uint256 _winningRandomNumber
+00109 |   ) internal pure returns (uint256) {
+00110 |     return uint256(keccak256(abi.encode(_user, _tier, _prizeIndex, _winningRandomNumber)));
+00111 |   }
+00112 | 
+00113 |   /// @notice Calculates the winning zone for a user. If their pseudo-random number falls within this zone, they win the tier.
+00114 |   /// @param _userTwab The user's time weighted average balance
+00115 |   /// @param _vaultContributionFraction The portion of the prize that was contributed by the vault
+00116 |   /// @param _tierOdds The odds of the tier occurring
+00117 |   /// @return The winning zone for the user.
+00118 |   function calculateWinningZone(
+00119 |     uint256 _userTwab,
+00120 |     SD59x18 _vaultContributionFraction,
+00121 |     SD59x18 _tierOdds
+00122 |   ) internal pure returns (uint256) {
+00123 |     return
+00124 |       uint256(
+00125 |         fromSD59x18(toSD59x18(int256(_userTwab)).mul(_tierOdds).mul(_vaultContributionFraction))
+00126 |       );
+00127 |   }
+00128 | 
+00129 |   /// @notice Computes the estimated number of prizes per draw given the number of tiers and the grand prize period.
+00130 |   /// @param _numberOfTiers The number of tiers
+00131 |   /// @param _grandPrizePeriod The grand prize period
+00132 |   /// @return The estimated number of prizes per draw
+00133 |   function estimatedClaimCount(
+00134 |     uint8 _numberOfTiers,
+00135 |     uint16 _grandPrizePeriod
+00136 |   ) internal pure returns (uint32) {
+00137 |     uint32 count = 0;
+00138 |     for (uint8 i = 0; i < _numberOfTiers; i++) {
+00139 |       count += uint32(
+00140 |         uint256(
+00141 |           unwrap(sd(int256(prizeCount(i))).mul(getTierOdds(i, _numberOfTiers, _grandPrizePeriod)))
+00142 |         )
+00143 |       );
+00144 |     }
+00145 |     return count;
+00146 |   }
+00147 | }
+END SOURCE unit_004.sol
+BEGIN SOURCE unit_005.sol
+00001 | // SPDX-License-Identifier: MIT
+00002 | 
+00003 | pragma solidity 0.8.17;
+00004 | 
+00005 | import { UD60x18, uMAX_UD60x18 } from "prb-math/UD60x18.sol";
+00006 | 
+00007 | type UD34x4 is uint128;
+00008 | 
+00009 | /// @notice Emitted when converting a basic integer to the fixed-point format overflows UD34x4.
+00010 | error PRBMath_UD34x4_Convert_Overflow(uint128 x);
+00011 | error PRBMath_UD34x4_fromUD60x18_Convert_Overflow(uint256 x);
+00012 | 
+00013 | /// @dev The maximum value an UD34x4 number can have.
+00014 | uint128 constant uMAX_UD34x4 = 340282366920938463463374607431768211455;
+00015 | 
+00016 | uint128 constant uUNIT = 1e4;
+00017 | 
+00018 | /// @notice Casts an UD34x4 number into UD60x18.
+00019 | /// @dev Requirements:
+00020 | /// - x must be less than or equal to `uMAX_UD2x18`.
+00021 | function intoUD60x18(UD34x4 x) pure returns (UD60x18 result) {
+00022 |   uint256 xUint = uint256(UD34x4.unwrap(x)) * uint256(1e14);
+00023 |   result = UD60x18.wrap(xUint);
+00024 | }
+00025 | 
+00026 | /// @notice Casts an UD34x4 number into UD60x18.
+00027 | /// @dev Requirements:
+00028 | /// - x must be less than or equal to `uMAX_UD2x18`.
+00029 | function fromUD60x18(UD60x18 x) pure returns (UD34x4 result) {
+00030 |   uint256 xUint = UD60x18.unwrap(x) / 1e14;
+00031 |   if (xUint > uMAX_UD34x4) {
+00032 |     revert PRBMath_UD34x4_fromUD60x18_Convert_Overflow(x.unwrap());
+00033 |   }
+00034 |   result = UD34x4.wrap(uint128(xUint));
+00035 | }
+00036 | 
+00037 | /// @notice Converts an UD34x4 number to a simple integer by dividing it by `UNIT`. Rounds towards zero in the process.
+00038 | /// @dev Rounds down in the process.
+00039 | /// @param x The UD34x4 number to convert.
+00040 | /// @return result The same number in basic integer form.
+00041 | function convert(UD34x4 x) pure returns (uint128 result) {
+00042 |   result = UD34x4.unwrap(x) / uUNIT;
+00043 | }
+00044 | 
+00045 | /// @notice Converts a simple integer to UD34x4 by multiplying it by `UNIT`.
+00046 | ///
+00047 | /// @dev Requirements:
+00048 | /// - x must be less than or equal to `MAX_UD34x4` divided by `UNIT`.
+00049 | ///
+00050 | /// @param x The basic integer to convert.
+00051 | /// @param result The same number converted to UD34x4.
+00052 | function convert(uint128 x) pure returns (UD34x4 result) {
+00053 |   if (x > uMAX_UD34x4 / uUNIT) {
+00054 |     revert PRBMath_UD34x4_Convert_Overflow(x);
+00055 |   }
+00056 |   unchecked {
+00057 |     result = UD34x4.wrap(x * uUNIT);
+00058 |   }
+00059 | }
+00060 | 
+00061 | /// @notice Alias for the `convert` function defined above.
+00062 | /// @dev Here for backward compatibility. Will be removed in V4.
+00063 | function fromUD34x4(UD34x4 x) pure returns (uint128 result) {
+00064 |   result = convert(x);
+00065 | }
+00066 | 
+00067 | /// @notice Alias for the `convert` function defined above.
+00068 | /// @dev Here for backward compatibility. Will be removed in V4.
+00069 | function toUD34x4(uint128 x) pure returns (UD34x4 result) {
+00070 |   result = convert(x);
+00071 | }
+END SOURCE unit_005.sol

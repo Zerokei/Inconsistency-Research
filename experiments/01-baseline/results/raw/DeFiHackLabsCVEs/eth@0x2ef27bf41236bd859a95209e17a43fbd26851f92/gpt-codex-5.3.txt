@@ -1,0 +1,55 @@
+### Access Control Findings
+
+I analyzed the ownership/admin model first:
+
+- Sensitive functions are:
+  - `transferOwnership(...)`
+  - `blacklistAccount(...)`
+  - `mintTokens(...)`
+  - `burn(...)`
+- These rely on `onlyOwner`, so correctness of `owner` assignment is critical.
+
+---
+
+## 1) **Broken constructor / publicly callable owner reset**
+**Vulnerable function:** `owned()`  
+- **File:** `MainContractFlattened.sol`  
+- **Line:** **15-17**  
+- (Same issue also exists in `MorphToken.sol`, around **12-14**)
+
+```solidity
+function owned() public {
+    owner = msg.sender;
+}
+```
+
+### Why this is an access control issue
+In Solidity `0.4.18`, constructor must match contract name exactly (`Owned`).  
+Here it is `owned` (lowercase), so this is a normal **public function**, callable by anyone at any time.
+
+Any attacker can call `owned()` and become `owner`, then pass `onlyOwner` checks and control all privileged functionality.
+
+### Impact
+Full admin takeover:
+- call `mintTokens(...)` to mint arbitrary supply
+- call `blacklistAccount(...)` to censor users
+- call `burn(...)` to destroy owner-held supply
+- call `transferOwnership(...)` to persist control
+
+---
+
+## Proof of Concept (PoC)
+
+1. Deploy `MorphToken` by legitimate deployer `0xDeployer`.
+2. Attacker `0xAttacker` sends tx:
+   - `MorphToken.owned()`
+3. `owner` is now `0xAttacker`.
+4. Attacker successfully calls admin-only method, e.g.:
+   - `mintTokens(1_000_000e4)` (or any amount)
+
+This should fail for non-owner, but succeeds after step 2, proving missing access control due to constructor typo.
+
+---
+
+### Note
+The same vulnerable `owned()` function appears in both provided files (duplicated codebase), so both artifacts are affected.

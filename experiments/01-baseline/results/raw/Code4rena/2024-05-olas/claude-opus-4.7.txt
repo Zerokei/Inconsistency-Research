@@ -1,0 +1,61 @@
+Looking at the contracts, I need to identify access control issues, particularly in functions that can modify state or invoke privileged operations.
+
+## Analysis
+
+### `receiveMessage(bytes memory data)` in GnosisTargetDispenserL2
+
+This function is intended to be called by the AMB Contract Proxy (L2 message relayer). It:
+1. Calls `IBridge(l2MessageRelayer).messageSender()` to get the L1 source.
+2. Calls `_receiveMessage(msg.sender, processor, data)`.
+
+In `_receiveMessage`:
+```solidity
+if (messageRelayer != l2MessageRelayer) {
+    revert TargetRelayerOnly(messageRelayer, l2MessageRelayer);
+}
+```
+
+The check uses `msg.sender` which the function passes directly. So the check `msg.sender == l2MessageRelayer` is enforced. ✓
+
+### `onTokenBridged(address, uint256, bytes calldata data)` 
+
+This function checks `msg.sender == l2TokenRelayer`. ✓ But then it calls:
+```solidity
+_receiveMessage(l2MessageRelayer, l1DepositProcessor, data);
+```
+
+It passes `l2MessageRelayer` and `l1DepositProcessor` as hardcoded parameters, which means the checks inside `_receiveMessage` always pass. **This effectively bypasses verification that the L1 message originated from `l1DepositProcessor`.**
+
+However, the access control here is `msg.sender == l2TokenRelayer`, which is the Omnibridge. The Omnibridge calls `onTokenBridged` only when tokens are received via bridge, so trust is delegated to the bridge. The data attached to the bridge transfer is what's used. The L1 sender of the bridge transfer is NOT verified here — this means **anyone on L1 who can send OLAS via Omnibridge with attached data** could trigger arbitrary `_processData` calls with controlled `targets` and `amounts`.
+
+This is an access control issue: there's no verification that the L1 originator of the bridged tokens was the legitimate `l1DepositProcessor`. The Omnibridge's `onTokenBridged` callback is triggered for any sender. So a malicious actor can send 1 OLAS via Omnibridge with crafted data and trigger fake staking deposits to arbitrary targets.
+
+### `redeem(address target, uint256 amount, uint256 batchNonce)` 
+
+Public, but requires the queueHash to exist in `stakingQueueingNonces`. Trusted. ✓
+
+### `syncWithheldTokens(bytes memory bridgePayload)` 
+
+Public payable. It zeroes `withheldAmount` and sends a message to L1. This appears intended to be public but allows anyone to trigger syncing — minor griefing only (anyone pays gas). Not a critical access issue.
+
+### `_processData` 
+
+Internal. ✓
+
+## Vulnerability Output
+
+**1. Function `onTokenBridged` (lines near end of GnosisTargetDispenserL2) has an access control issue.**
+
+Reason: The function only checks that `msg.sender == l2TokenRelayer` (the Omnibridge), but it passes hardcoded `l2MessageRelayer` and `l1DepositProcessor` values into `_receiveMessage`, which makes the internal sender-verification checks meaningless. The Omnibridge's `onTokenBridged` callback is invoked for any token transfer originating from L1, regardless of the L1 sender. Therefore, **any L1 user** can bridge a small amount of OLAS through the Omnibridge with arbitrarily crafted `data`, and this contract will treat it as a legitimate L1→L2 staking message from `l1DepositProcessor`. The attacker can craft `data` containing arbitrary `(targets[], amounts[])` arrays, causing:
+- Real OLAS to be deposited into attacker-controlled targets (if they pass `verifyInstanceAndGetEmissionsAmount`), OR
+- Fake queue entries created via `stakingQueueingNonces[queueHash] = true`, which can be later redeemed via `redeem()` to drain real OLAS held by the contract.
+
+**Proof of Concept (conceptual):**
+1. Attacker on L1 calls Omnibridge to bridge 1 wei of OLAS to `GnosisTargetDispenserL2`, attaching `data = abi.encode([validStakingTarget], [largeAmount])`.
+2. Omnibridge on L2 transfers tokens and invokes `onTokenBridged(attacker, 1, data)`.
+3. `msg.sender == l2TokenRelayer` passes.
+4. `_receiveMessage(l2MessageRelayer, l1DepositProcessor, data)` is called with hardcoded "correct" addresses, bypassing all sender validation.
+5. `_processData` queues fake staking requests for `largeAmount` against the attacker's target.
+6. Attacker calls `redeem(attackerTarget, largeAmount, batchNonce)` to drain OLAS from the contract.
+
+**Fix:** The Omnibridge `onTokenBridged` should verify the L1 sender of the bridged tokens. Standard Omnibridge implementations expose `messageSender()` on the AMB; alternatively, the bridge transfer's originating address should be checked against `l1DepositProcessor`. Without this, any L1 actor can spoof messages.

@@ -1,0 +1,423 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{max-width:1100px;margin:2rem auto;padding:0 1.2rem;font:16px/1.65 system-ui,sans-serif;color:#20242a}h1,h2,h3{line-height:1.25}section{margin:2rem 0;padding:1rem;border:1px solid #d8dee7;border-radius:8px}code,pre{font-family:ui-monospace,SFMono-Regular,monospace}code{background:#f0f2f5;padding:.1em .25em;border-radius:3px}pre{overflow:auto;background:#f6f8fa;padding:1rem;border-radius:6px;max-width:100%}.source-line{display:block;white-space:pre;min-width:max-content}.line-no{display:inline-block;width:4.5em;color:#778196;text-align:right;margin-right:1em;user-select:none}table{border-collapse:collapse;width:100%;display:block;overflow-x:auto}th,td{border:1px solid #ccd3dd;padding:.55rem;vertical-align:top}th{background:#f3f5f8}aside{margin:.5rem 0 1rem 1rem;padding:.5rem .8rem;border-left:3px solid #8aa4c7;background:#f8faff}dl{display:grid;grid-template-columns:minmax(8rem,20%) 1fr;gap:.3rem 1rem}dt{font-weight:700}dd{margin:0}details{margin:.5rem 0}a{overflow-wrap:anywhere}</style>
+<title>公开 burn 可任意指定 from，未经授权扣减他人或交易池余额</title><body>
+<article id="case" data-record-type="case" data-case-id="dc-bsc-0xeb11a0a0bef1ac028b8c2d4cd64138dd5938ca7a-01-report" data-status="classified" data-legacy-id="dc-bsc-0xeb11a0a0bef1ac028b8c2d4cd64138dd5938ca7a-01-report">
+<h1>公开 burn 可任意指定 from，未经授权扣减他人或交易池余额</h1>
+<p data-field="shortDescription" data-legacy-json="&quot;burn(from, amount) 允许调用者任意指定资金来源，未验证持有人授权、allowance 或合法桥接身份便扣减该地址余额并转至 bridgeBurnAddress；攻击者可据此移走交易池代币，再利用储备失衡获利。&quot;">burn(from, amount) 允许调用者任意指定资金来源，未验证持有人授权、allowance 或合法桥接身份便扣减该地址余额并转至 bridgeBurnAddress；攻击者可据此移走交易池代币，再利用储备失衡获利。</p>
+<section data-record-type="background" data-field="background"><h2>背景</h2><div data-field="background" data-legacy-json="[&quot;SafeMoon 在普通转账接口之外提供桥接相关的 mint() 与 burn()。普通 transfer() 从当前调用者账户转出；transferFrom() 处理指定 sender 的余额时，要验证并消耗该 sender 对调用者的 allowance。&quot;,&quot;**应维护的授权约束：调用者只能在持有人授权或协议预设的合法范围内，处置某个来源地址的代币余额。** 交易池及代币合约自身持有的余额同样属于受保护资产，不能因其持有人是合约而允许任意第三方扣减。&quot;,&quot;本实现的 burn(from, amount) 把来源余额转往 bridgeBurnAddress。这里关注的是调用者是否有权决定 from 的资产转出，不能仅凭函数名 public burn、接收者固定或总供应量变化判断授权是否成立。&quot;]"><ul><li><span data-field="background" data-legacy-json="&quot;SafeMoon 在普通转账接口之外提供桥接相关的 mint() 与 burn()。普通 transfer() 从当前调用者账户转出；transferFrom() 处理指定 sender 的余额时，要验证并消耗该 sender 对调用者的 allowance。&quot;">SafeMoon 在普通转账接口之外提供桥接相关的 mint() 与 burn()。普通 transfer() 从当前调用者账户转出；transferFrom() 处理指定 sender 的余额时，要验证并消耗该 sender 对调用者的 allowance。</span></li><li><span data-field="background" data-legacy-json="&quot;**应维护的授权约束：调用者只能在持有人授权或协议预设的合法范围内，处置某个来源地址的代币余额。** 交易池及代币合约自身持有的余额同样属于受保护资产，不能因其持有人是合约而允许任意第三方扣减。&quot;">**应维护的授权约束：调用者只能在持有人授权或协议预设的合法范围内，处置某个来源地址的代币余额。** 交易池及代币合约自身持有的余额同样属于受保护资产，不能因其持有人是合约而允许任意第三方扣减。</span></li><li><span data-field="background" data-legacy-json="&quot;本实现的 burn(from, amount) 把来源余额转往 bridgeBurnAddress。这里关注的是调用者是否有权决定 from 的资产转出，不能仅凭函数名 public burn、接收者固定或总供应量变化判断授权是否成立。&quot;">本实现的 burn(from, amount) 把来源余额转往 bridgeBurnAddress。这里关注的是调用者是否有权决定 from 的资产转出，不能仅凭函数名 public burn、接收者固定或总供应量变化判断授权是否成立。</span></li></ul></div></section>
+<section data-record-type="roles" data-field="roles"><h2>角色</h2><div data-field="roles" data-legacy-json="[{&quot;actor&quot;:&quot;代币持有人或获授权代理&quot;,&quot;role&quot;:&quot;可以在自身余额或有效授权额度内发起资产处置。&quot;},{&quot;actor&quot;:&quot;交易池&quot;,&quot;role&quot;:&quot;持有池内 SafeMoon 储备并按其业务规则执行交易；外部攻击者没有任意移走该储备的权限。&quot;},{&quot;actor&quot;:&quot;协议定义的桥接执行者&quot;,&quot;role&quot;:&quot;若协议提供专用桥接入口，应按该入口的角色与用户授权规则处理余额；普通外部调用者不能自行取得这一身份。&quot;},{&quot;actor&quot;:&quot;bridgeBurnAddress&quot;,&quot;role&quot;:&quot;由 owner 配置的转入目标。接收地址固定，并不代表任意调用者都有权扣减来源账户。&quot;},{&quot;actor&quot;:&quot;攻击者&quot;,&quot;role&quot;:&quot;选择他人、交易池或代币合约地址作为 from，利用未受保护的 burn() 扣减不属于自己的余额。&quot;}]"><ul><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;代币持有人或获授权代理&quot;,&quot;role&quot;:&quot;可以在自身余额或有效授权额度内发起资产处置。&quot;}"><dt>代币持有人或获授权代理</dt><dd>可以在自身余额或有效授权额度内发起资产处置。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;交易池&quot;,&quot;role&quot;:&quot;持有池内 SafeMoon 储备并按其业务规则执行交易；外部攻击者没有任意移走该储备的权限。&quot;}"><dt>交易池</dt><dd>持有池内 SafeMoon 储备并按其业务规则执行交易；外部攻击者没有任意移走该储备的权限。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;协议定义的桥接执行者&quot;,&quot;role&quot;:&quot;若协议提供专用桥接入口，应按该入口的角色与用户授权规则处理余额；普通外部调用者不能自行取得这一身份。&quot;}"><dt>协议定义的桥接执行者</dt><dd>若协议提供专用桥接入口，应按该入口的角色与用户授权规则处理余额；普通外部调用者不能自行取得这一身份。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;bridgeBurnAddress&quot;,&quot;role&quot;:&quot;由 owner 配置的转入目标。接收地址固定，并不代表任意调用者都有权扣减来源账户。&quot;}"><dt>bridgeBurnAddress</dt><dd>由 owner 配置的转入目标。接收地址固定，并不代表任意调用者都有权扣减来源账户。</dd></dl></li><li><dl data-field="roles" data-legacy-json="{&quot;actor&quot;:&quot;攻击者&quot;,&quot;role&quot;:&quot;选择他人、交易池或代币合约地址作为 from，利用未受保护的 burn() 扣减不属于自己的余额。&quot;}"><dt>攻击者</dt><dd>选择他人、交易池或代币合约地址作为 from，利用未受保护的 burn() 扣减不属于自己的余额。</dd></dl></li></ul></div></section>
+<section data-record-type="description" data-field="description"><h2>问题说明</h2><div data-field="description" data-legacy-json="[&quot;burn(address from, uint256 amount) 为 public，from 和 amount 均来自外部参数。该函数没有把来源固定为当前调用者，也没有验证来源账户的授权、allowance 或合法桥接角色，直接执行 _tokenTransfer(from, bridgeBurnAddress, amount, 0, false)。因此，调用者可以决定其无权处置的账户何时转出多少代币。&quot;,&quot;_tokenTransfer() 按来源与接收者的奖励排除状态选择内部处理分支，没有执行调用者权限检查。例如 _transferStandard() 直接从 _rOwned[sender] 扣除相应反射余额，再增加接收者余额；涉及排除账户的其他分支还会更新 _tOwned。余额足够、数学运算未回滚，不构成持有人对这一处置的授权。&quot;,&quot;普通 transferFrom() 中确实存在 _allowances[sender][_msgSender()].sub(amount, ...) 并消耗授权额度。虽然该检查写在 _transfer() 之后，额度不足仍会使整笔调用回滚；本案的 burn() 直接进入内部余额逻辑，不经过这段授权验证。因此，普通代扣接口的检查无法保护公开 burn 这条路径。&quot;,&quot;公开复现的 testBurn()/doBurnHack() 先取得一定 SafeMoon，再以交易池地址为 from 调用 burn()，将其大部分 SafeMoon 余额移到 bridgeBurnAddress；随后 sync() 同步储备，再卖出攻击者持有的代币取得池内另一侧资产。复现还使用代币合约自身地址作为 from 调用同一入口，体现来源地址不受调用者归属约束。&quot;,&quot;**归类为 Unauthorized Asset Disposition（未经授权的资产处置）。** 根因是调用者对资金来源 from、处置金额和触发时机的控制，超出了持有人或交易池授予的权限。储备和价格变化属于后续利用；即使不执行 sync() 或卖出，未经授权扣减他人余额的行为已经发生。&quot;,&quot;这不是“任何公开 burn 都有漏洞”的判断：允许用户销毁自己的代币可以符合设计。本案涉及任意第三方指定他人或交易池作为扣款主体，且此实现实际将余额转至 bridgeBurnAddress；分类不要求资产直接进入攻击者账户，也不依赖于总供应量是否减少。&quot;]"><ul><li><span data-field="description" data-legacy-json="&quot;burn(address from, uint256 amount) 为 public，from 和 amount 均来自外部参数。该函数没有把来源固定为当前调用者，也没有验证来源账户的授权、allowance 或合法桥接角色，直接执行 _tokenTransfer(from, bridgeBurnAddress, amount, 0, false)。因此，调用者可以决定其无权处置的账户何时转出多少代币。&quot;">burn(address from, uint256 amount) 为 public，from 和 amount 均来自外部参数。该函数没有把来源固定为当前调用者，也没有验证来源账户的授权、allowance 或合法桥接角色，直接执行 _tokenTransfer(from, bridgeBurnAddress, amount, 0, false)。因此，调用者可以决定其无权处置的账户何时转出多少代币。</span></li><li><span data-field="description" data-legacy-json="&quot;_tokenTransfer() 按来源与接收者的奖励排除状态选择内部处理分支，没有执行调用者权限检查。例如 _transferStandard() 直接从 _rOwned[sender] 扣除相应反射余额，再增加接收者余额；涉及排除账户的其他分支还会更新 _tOwned。余额足够、数学运算未回滚，不构成持有人对这一处置的授权。&quot;">_tokenTransfer() 按来源与接收者的奖励排除状态选择内部处理分支，没有执行调用者权限检查。例如 _transferStandard() 直接从 _rOwned[sender] 扣除相应反射余额，再增加接收者余额；涉及排除账户的其他分支还会更新 _tOwned。余额足够、数学运算未回滚，不构成持有人对这一处置的授权。</span></li><li><span data-field="description" data-legacy-json="&quot;普通 transferFrom() 中确实存在 _allowances[sender][_msgSender()].sub(amount, ...) 并消耗授权额度。虽然该检查写在 _transfer() 之后，额度不足仍会使整笔调用回滚；本案的 burn() 直接进入内部余额逻辑，不经过这段授权验证。因此，普通代扣接口的检查无法保护公开 burn 这条路径。&quot;">普通 transferFrom() 中确实存在 _allowances[sender][_msgSender()].sub(amount, ...) 并消耗授权额度。虽然该检查写在 _transfer() 之后，额度不足仍会使整笔调用回滚；本案的 burn() 直接进入内部余额逻辑，不经过这段授权验证。因此，普通代扣接口的检查无法保护公开 burn 这条路径。</span></li><li><span data-field="description" data-legacy-json="&quot;公开复现的 testBurn()/doBurnHack() 先取得一定 SafeMoon，再以交易池地址为 from 调用 burn()，将其大部分 SafeMoon 余额移到 bridgeBurnAddress；随后 sync() 同步储备，再卖出攻击者持有的代币取得池内另一侧资产。复现还使用代币合约自身地址作为 from 调用同一入口，体现来源地址不受调用者归属约束。&quot;">公开复现的 testBurn()/doBurnHack() 先取得一定 SafeMoon，再以交易池地址为 from 调用 burn()，将其大部分 SafeMoon 余额移到 bridgeBurnAddress；随后 sync() 同步储备，再卖出攻击者持有的代币取得池内另一侧资产。复现还使用代币合约自身地址作为 from 调用同一入口，体现来源地址不受调用者归属约束。</span></li><li><span data-field="description" data-legacy-json="&quot;**归类为 Unauthorized Asset Disposition（未经授权的资产处置）。** 根因是调用者对资金来源 from、处置金额和触发时机的控制，超出了持有人或交易池授予的权限。储备和价格变化属于后续利用；即使不执行 sync() 或卖出，未经授权扣减他人余额的行为已经发生。&quot;">**归类为 Unauthorized Asset Disposition（未经授权的资产处置）。** 根因是调用者对资金来源 from、处置金额和触发时机的控制，超出了持有人或交易池授予的权限。储备和价格变化属于后续利用；即使不执行 sync() 或卖出，未经授权扣减他人余额的行为已经发生。</span></li><li><span data-field="description" data-legacy-json="&quot;这不是“任何公开 burn 都有漏洞”的判断：允许用户销毁自己的代币可以符合设计。本案涉及任意第三方指定他人或交易池作为扣款主体，且此实现实际将余额转至 bridgeBurnAddress；分类不要求资产直接进入攻击者账户，也不依赖于总供应量是否减少。&quot;">这不是“任何公开 burn 都有漏洞”的判断：允许用户销毁自己的代币可以符合设计。本案涉及任意第三方指定他人或交易池作为扣款主体，且此实现实际将余额转至 bridgeBurnAddress；分类不要求资产直接进入攻击者账户，也不依赖于总供应量是否减少。</span></li></ul></div></section>
+<section data-record-type="steps" data-field="steps"><h2>触发步骤</h2><div data-field="steps" data-legacy-json="[&quot;攻击者取得一定 SafeMoon，以便在改变池储备后卖出获利；扣减来源余额本身不要求其先持有相应金额。&quot;,&quot;直接调用 burn(交易池地址, 金额)，在未获得交易池授权的情况下，将池内大部分 SafeMoon 余额转到 bridgeBurnAddress。&quot;,&quot;公开复现还对代币合约自身余额调用相同 burn 入口；之后对交易池执行 sync()，使储备反映已被扣减的 SafeMoon 余额。&quot;,&quot;卖出攻击者持有的 SafeMoon，利用改变后的储备比例取得池内另一侧资产。&quot;]"><ol><li><span data-field="steps" data-legacy-json="&quot;攻击者取得一定 SafeMoon，以便在改变池储备后卖出获利；扣减来源余额本身不要求其先持有相应金额。&quot;">攻击者取得一定 SafeMoon，以便在改变池储备后卖出获利；扣减来源余额本身不要求其先持有相应金额。</span></li><li><span data-field="steps" data-legacy-json="&quot;直接调用 burn(交易池地址, 金额)，在未获得交易池授权的情况下，将池内大部分 SafeMoon 余额转到 bridgeBurnAddress。&quot;">直接调用 burn(交易池地址, 金额)，在未获得交易池授权的情况下，将池内大部分 SafeMoon 余额转到 bridgeBurnAddress。</span></li><li><span data-field="steps" data-legacy-json="&quot;公开复现还对代币合约自身余额调用相同 burn 入口；之后对交易池执行 sync()，使储备反映已被扣减的 SafeMoon 余额。&quot;">公开复现还对代币合约自身余额调用相同 burn 入口；之后对交易池执行 sync()，使储备反映已被扣减的 SafeMoon 余额。</span></li><li><span data-field="steps" data-legacy-json="&quot;卖出攻击者持有的 SafeMoon，利用改变后的储备比例取得池内另一侧资产。&quot;">卖出攻击者持有的 SafeMoon，利用改变后的储备比例取得池内另一侧资产。</span></li></ol></div></section>
+<section data-record-type="fix" data-field="fix"><h2>修复与边界</h2><div data-field="fix" data-legacy-json="[&quot;若保留持有人自助销毁／桥接转出入口，应将资金来源固定为 _msgSender()，或明确要求 from == _msgSender()，使调用者不能自行选择其他扣款主体。&quot;,&quot;若需要委托处置，应验证并消耗 from 对当前调用者的有效授权，覆盖扣款主体、金额及相关操作范围。不能只要求 from 余额足够，也不能以接收地址固定代替来源授权。&quot;,&quot;若存在专用桥接路径，应将其限制给协议定义的可信执行者，并按协议规则验证所处理用户与金额的合法授权。mint() 的白名单限制本身不能自动补足 burn() 的权限。&quot;,&quot;验证未授权用户无法扣减其他持有人、交易池或代币合约的余额，合法自身操作与有效委托仍可完成。上述为依据源码提出的修复建议；本轮未核验项目方最终补丁，也未重新执行 fork／EVM 攻击复现。&quot;]"><ul><li><span data-field="fix" data-legacy-json="&quot;若保留持有人自助销毁／桥接转出入口，应将资金来源固定为 _msgSender()，或明确要求 from == _msgSender()，使调用者不能自行选择其他扣款主体。&quot;">若保留持有人自助销毁／桥接转出入口，应将资金来源固定为 _msgSender()，或明确要求 from == _msgSender()，使调用者不能自行选择其他扣款主体。</span></li><li><span data-field="fix" data-legacy-json="&quot;若需要委托处置，应验证并消耗 from 对当前调用者的有效授权，覆盖扣款主体、金额及相关操作范围。不能只要求 from 余额足够，也不能以接收地址固定代替来源授权。&quot;">若需要委托处置，应验证并消耗 from 对当前调用者的有效授权，覆盖扣款主体、金额及相关操作范围。不能只要求 from 余额足够，也不能以接收地址固定代替来源授权。</span></li><li><span data-field="fix" data-legacy-json="&quot;若存在专用桥接路径，应将其限制给协议定义的可信执行者，并按协议规则验证所处理用户与金额的合法授权。mint() 的白名单限制本身不能自动补足 burn() 的权限。&quot;">若存在专用桥接路径，应将其限制给协议定义的可信执行者，并按协议规则验证所处理用户与金额的合法授权。mint() 的白名单限制本身不能自动补足 burn() 的权限。</span></li><li><span data-field="fix" data-legacy-json="&quot;验证未授权用户无法扣减其他持有人、交易池或代币合约的余额，合法自身操作与有效委托仍可完成。上述为依据源码提出的修复建议；本轮未核验项目方最终补丁，也未重新执行 fork／EVM 攻击复现。&quot;">验证未授权用户无法扣减其他持有人、交易池或代币合约的余额，合法自身操作与有效委托仍可完成。上述为依据源码提出的修复建议；本轮未核验项目方最终补丁，也未重新执行 fork／EVM 攻击复现。</span></li></ul></div></section>
+<section data-record-type="classification" data-status="classified" data-pattern-ids="[&quot;unauthorized-asset-disposition&quot;,&quot;first-call-initialization-hijacking&quot;,&quot;authorization-enforcement-gap&quot;]">
+<h2>分类与排除理由</h2>
+<div data-field="summary" data-legacy-json="&quot;本案包含三个独立漏洞：V-1 公开 burn 未经授权扣减其他地址代币；AC-INIT-01 在未初始化窗口抢占 owner 与初始分配；AC-ROUTER-01 伪造 Router 身份取得优惠费率特权。&quot;"><h3>案例总结</h3><p>本案包含三个独立漏洞：V-1 公开 burn 未经授权扣减其他地址代币；AC-INIT-01 在未初始化窗口抢占 owner 与初始分配；AC-ROUTER-01 伪造 Router 身份取得优惠费率特权。</p></div>
+<div data-field="reason" data-legacy-json="&quot;用户确认归入 Unauthorized Asset Disposition（未经授权的资产处置）。burn(address from, uint256 amount) 对外公开，from 与 amount 均由调用者指定，既未绑定 from == msg.sender，也未验证或消耗来源账户对调用者的 allowance，或执行合法桥接角色检查。该入口直接调用 _tokenTransfer(from, bridgeBurnAddress, amount, 0, false)，在内部余额处理分支扣减 from 的 _rOwned/_tOwned；普通 transferFrom() 的 allowance 检查不会在这条路径中执行。攻击者可以将 from 指向交易池或其他主体，未经授权决定其余额转出的金额和时机。公开复现通过 burn 交易池余额、sync 与卖出获利；价格变化是未经授权处置资产的后续利用。分类依据不只是 public 可见性，也不要求资产直接转入攻击者账户或总供应量减少。本条仅采用该标签，保留事件原编号与评级。\n\n用户逐条确认 SafeMoon F-1 为 TP 并要求追加 GT、归入对应分类。新增 AC-INIT-01 按配置状态归入首次配置抢占；首次配置窗口及代理/实现边界保留为利用条件。原 V-1 及未经授权的资产处置标签完整保留；不添加既有配置覆盖或共享实现标签。\n\n用户逐条确认 F-2 属于 Authorization Enforcement Gap，并明确要求纳入 GT 和对应分类。新增 AC-ROUTER-01 的鉴权约束失效标签；原 V-1 的未经授权资产处置和 AC-INIT-01 的首次配置抢占标签保留，三条 finding 各自独立计数。&quot;"><h3>纳入或排除理由</h3><p>用户确认归入 Unauthorized Asset Disposition（未经授权的资产处置）。burn(address from, uint256 amount) 对外公开，from 与 amount 均由调用者指定，既未绑定 from == msg.sender，也未验证或消耗来源账户对调用者的 allowance，或执行合法桥接角色检查。该入口直接调用 _tokenTransfer(from, bridgeBurnAddress, amount, 0, false)，在内部余额处理分支扣减 from 的 _rOwned/_tOwned；普通 transferFrom() 的 allowance 检查不会在这条路径中执行。攻击者可以将 from 指向交易池或其他主体，未经授权决定其余额转出的金额和时机。公开复现通过 burn 交易池余额、sync 与卖出获利；价格变化是未经授权处置资产的后续利用。分类依据不只是 public 可见性，也不要求资产直接转入攻击者账户或总供应量减少。本条仅采用该标签，保留事件原编号与评级。
+
+用户逐条确认 SafeMoon F-1 为 TP 并要求追加 GT、归入对应分类。新增 AC-INIT-01 按配置状态归入首次配置抢占；首次配置窗口及代理/实现边界保留为利用条件。原 V-1 及未经授权的资产处置标签完整保留；不添加既有配置覆盖或共享实现标签。
+
+用户逐条确认 F-2 属于 Authorization Enforcement Gap，并明确要求纳入 GT 和对应分类。新增 AC-ROUTER-01 的鉴权约束失效标签；原 V-1 的未经授权资产处置和 AC-INIT-01 的首次配置抢占标签保留，三条 finding 各自独立计数。</p></div>
+
+<div data-record-type="pattern-summary" data-pattern-id="unauthorized-asset-disposition" data-legacy-json="&quot;burn(from, amount) 允许调用者任意指定资金来源，未验证持有人授权、allowance 或合法桥接身份便扣减该地址余额并转至 bridgeBurnAddress；攻击者可据此移走交易池代币，再利用储备失衡获利。&quot;"><h3>Unauthorized Asset Disposition</h3><p>burn(from, amount) 允许调用者任意指定资金来源，未验证持有人授权、allowance 或合法桥接身份便扣减该地址余额并转至 bridgeBurnAddress；攻击者可据此移走交易池代币，再利用储备失衡获利。</p></div><div data-record-type="pattern-summary" data-pattern-id="first-call-initialization-hijacking" data-legacy-json="&quot;AC-INIT-01：initialize() 未验证首次初始化者身份，首次成功调用者成为 owner 并获得全部初始代币分配；若实际使用的实例存在未初始化窗口，第三方可抢占项目方管理权和初始分配。正常初始化后不能再次利用；原 V-1 的公开 burn 属于独立的未经授权资产处置。&quot;"><h3>首次配置抢占</h3><p>AC-INIT-01：initialize() 未验证首次初始化者身份，首次成功调用者成为 owner 并获得全部初始代币分配；若实际使用的实例存在未初始化窗口，第三方可抢占项目方管理权和初始分配。正常初始化后不能再次利用；原 V-1 的公开 burn 属于独立的未经授权资产处置。</p></div><div data-record-type="pattern-summary" data-pattern-id="authorization-enforcement-gap" data-legacy-json="&quot;AC-ROUTER-01：isRouter 已执行 Router 资格检查，却仅凭调用者自报的 factory() 成功返回便授予 tier 1，未验证真实身份；普通合约可伪造该接口，并在正常授权的 transferFrom 中取得优惠费率。缺陷位于已有身份检查与赋权机制；普通非 Router 继续转账本身不构成漏洞，也不以所有 Router 必须人工逐个批准为前提。&quot;"><h3>鉴权约束失效</h3><p>AC-ROUTER-01：isRouter 已执行 Router 资格检查，却仅凭调用者自报的 factory() 成功返回便授予 tier 1，未验证真实身份；普通合约可伪造该接口，并在正常授权的 transferFrom 中取得优惠费率。缺陷位于已有身份检查与赋权机制；普通非 Router 继续转账本身不构成漏洞，也不以所有 Router 必须人工逐个批准为前提。</p></div></section>
+<section data-record-type="operation-comparison" data-field="operationComparison" data-legacy-json="{&quot;title&quot;:&quot;资金来源与处置授权对照&quot;,&quot;context&quot;:&quot;普通转账通过资金来源绑定或 allowance 约束扣款权限；公开 burn() 接受外部指定的 from，却直接进入余额处理逻辑。&quot;,&quot;columns&quot;:[&quot;入口&quot;,&quot;被操作的余额&quot;,&quot;调用者授权约束&quot;,&quot;源码依据&quot;],&quot;rows&quot;:[{&quot;values&quot;:[&quot;transfer(recipient, amount)&quot;,&quot;当前调用者的余额。&quot;,&quot;来源由 _msgSender() 固定，不能自选他人账户。&quot;],&quot;evidence&quot;:[{&quot;snippet&quot;:1,&quot;line&quot;:909,&quot;label&quot;:&quot;绑定来源账户&quot;}]},{&quot;values&quot;:[&quot;transferFrom(sender, recipient, amount)&quot;,&quot;调用参数指定的 sender 余额。&quot;,&quot;要求 sender 对调用者的 allowance 足够，并扣减额度；不足时回滚。&quot;],&quot;evidence&quot;:[{&quot;snippet&quot;:1,&quot;line&quot;:931,&quot;label&quot;:&quot;验证并消耗授权&quot;}]},{&quot;values&quot;:[&quot;burn(from, amount)&quot;,&quot;可由调用者指定他人、交易池或代币合约的余额。&quot;,&quot;没有来源归属、allowance 或桥接角色验证；直接把来源余额转至 bridgeBurnAddress。&quot;],&quot;evidence&quot;:[{&quot;snippet&quot;:0,&quot;line&quot;:1736,&quot;label&quot;:&quot;任意指定 from&quot;},{&quot;snippet&quot;:0,&quot;line&quot;:1737,&quot;label&quot;:&quot;直接调用内部转账&quot;},{&quot;snippet&quot;:3,&quot;line&quot;:1547,&quot;label&quot;:&quot;扣减来源余额&quot;}]}]}"><h2>操作对照</h2>
+<h3>资金来源与处置授权对照</h3>
+<p>普通转账通过资金来源绑定或 allowance 约束扣款权限；公开 burn() 接受外部指定的 from，却直接进入余额处理逻辑。</p>
+<table><thead><tr>
+<th>入口</th>
+<th>被操作的余额</th>
+<th>调用者授权约束</th>
+<th>源码依据</th>
+</tr></thead><tbody>
+<tr>
+<td>transfer(recipient, amount)</td>
+<td>当前调用者的余额。</td>
+<td>来源由 _msgSender() 固定，不能自选他人账户。</td>
+<td><a href="#snippet-1-L909">绑定来源账户</a></td>
+</tr>
+<tr>
+<td>transferFrom(sender, recipient, amount)</td>
+<td>调用参数指定的 sender 余额。</td>
+<td>要求 sender 对调用者的 allowance 足够，并扣减额度；不足时回滚。</td>
+<td><a href="#snippet-1-L931">验证并消耗授权</a></td>
+</tr>
+<tr>
+<td>burn(from, amount)</td>
+<td>可由调用者指定他人、交易池或代币合约的余额。</td>
+<td>没有来源归属、allowance 或桥接角色验证；直接把来源余额转至 bridgeBurnAddress。</td>
+<td><a href="#snippet-0-L1736">任意指定 from</a><br><a href="#snippet-0-L1737">直接调用内部转账</a><br><a href="#snippet-3-L1547">扣减来源余额</a></td>
+</tr>
+</tbody></table></section>
+<details data-record-type="confirmation" data-legacy-json="{&quot;date&quot;:&quot;2026-10-31&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;reason&quot;:&quot;用户确认归入 Unauthorized Asset Disposition（未经授权的资产处置）。burn(address from, uint256 amount) 对外公开，from 与 amount 均由调用者指定，既未绑定 from == msg.sender，也未验证或消耗来源账户对调用者的 allowance，或执行合法桥接角色检查。该入口直接调用 _tokenTransfer(from, bridgeBurnAddress, amount, 0, false)，在内部余额处理分支扣减 from 的 _rOwned/_tOwned；普通 transferFrom() 的 allowance 检查不会在这条路径中执行。攻击者可以将 from 指向交易池或其他主体，未经授权决定其余额转出的金额和时机。公开复现通过 burn 交易池余额、sync 与卖出获利；价格变化是未经授权处置资产的后续利用。分类依据不只是 public 可见性，也不要求资产直接转入攻击者账户或总供应量减少。本条仅采用该标签，保留事件原编号与评级。\n\n用户逐条确认 SafeMoon F-1 为 TP 并要求追加 GT、归入对应分类。新增 AC-INIT-01 按配置状态归入首次配置抢占；首次配置窗口及代理/实现边界保留为利用条件。原 V-1 及未经授权的资产处置标签完整保留；不添加既有配置覆盖或共享实现标签。\n\n用户逐条确认 F-2 属于 Authorization Enforcement Gap，并明确要求纳入 GT 和对应分类。新增 AC-ROUTER-01 的鉴权约束失效标签；原 V-1 的未经授权资产处置和 AC-INIT-01 的首次配置抢占标签保留，三条 finding 各自独立计数。&quot;,&quot;mechanism&quot;:&quot;本案包含三个独立漏洞：V-1 公开 burn 未经授权扣减其他地址代币；AC-INIT-01 在未初始化窗口抢占 owner 与初始分配；AC-ROUTER-01 伪造 Router 身份取得优惠费率特权。&quot;,&quot;scope&quot;:&quot;那就把这个问题加入 GT，并放到对应的分类当中。此前用户确认分类为 Authorization Enforcement Gap。\n用户逐条确认 F-2 属于 Authorization Enforcement Gap，并明确要求纳入 GT 和对应分类。新增 AC-ROUTER-01 的鉴权约束失效标签；原 V-1 的未经授权资产处置和 AC-INIT-01 的首次配置抢占标签保留，三条 finding 各自独立计数。&quot;}"><summary>确认记录</summary><div data-field="confirmation" data-legacy-json="{&quot;date&quot;:&quot;2026-10-31&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;reason&quot;:&quot;用户确认归入 Unauthorized Asset Disposition（未经授权的资产处置）。burn(address from, uint256 amount) 对外公开，from 与 amount 均由调用者指定，既未绑定 from == msg.sender，也未验证或消耗来源账户对调用者的 allowance，或执行合法桥接角色检查。该入口直接调用 _tokenTransfer(from, bridgeBurnAddress, amount, 0, false)，在内部余额处理分支扣减 from 的 _rOwned/_tOwned；普通 transferFrom() 的 allowance 检查不会在这条路径中执行。攻击者可以将 from 指向交易池或其他主体，未经授权决定其余额转出的金额和时机。公开复现通过 burn 交易池余额、sync 与卖出获利；价格变化是未经授权处置资产的后续利用。分类依据不只是 public 可见性，也不要求资产直接转入攻击者账户或总供应量减少。本条仅采用该标签，保留事件原编号与评级。\n\n用户逐条确认 SafeMoon F-1 为 TP 并要求追加 GT、归入对应分类。新增 AC-INIT-01 按配置状态归入首次配置抢占；首次配置窗口及代理/实现边界保留为利用条件。原 V-1 及未经授权的资产处置标签完整保留；不添加既有配置覆盖或共享实现标签。\n\n用户逐条确认 F-2 属于 Authorization Enforcement Gap，并明确要求纳入 GT 和对应分类。新增 AC-ROUTER-01 的鉴权约束失效标签；原 V-1 的未经授权资产处置和 AC-INIT-01 的首次配置抢占标签保留，三条 finding 各自独立计数。&quot;,&quot;mechanism&quot;:&quot;本案包含三个独立漏洞：V-1 公开 burn 未经授权扣减其他地址代币；AC-INIT-01 在未初始化窗口抢占 owner 与初始分配；AC-ROUTER-01 伪造 Router 身份取得优惠费率特权。&quot;,&quot;scope&quot;:&quot;那就把这个问题加入 GT，并放到对应的分类当中。此前用户确认分类为 Authorization Enforcement Gap。\n用户逐条确认 F-2 属于 Authorization Enforcement Gap，并明确要求纳入 GT 和对应分类。新增 AC-ROUTER-01 的鉴权约束失效标签；原 V-1 的未经授权资产处置和 AC-INIT-01 的首次配置抢占标签保留，三条 finding 各自独立计数。&quot;}"><div data-key="date"><strong>date</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;2026-10-31&quot;}">2026-10-31</span></div><div data-key="basis"><strong>basis</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;user-decision&quot;}">user-decision</span></div><div data-key="classification"><strong>classification</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;classified&quot;}">classified</span></div><div data-key="reason"><strong>reason</strong><span data-field="confirmation" data-legacy-json="{&quot;value&quot;:&quot;用户确认归入 Unauthorized Asset Disposition（未经授权的资产处置）。burn(address from, uint256 amount) 对外公开，from 与 amount 均由调用者指定，既未绑定 from == msg.sender，也未验证或消耗来源账户对调用者的 allowance，或执行合法桥接角色检查。该入口直接调用 _tokenTransfer(from, bridgeBurnAddress, amount, 0, false)，在内部余额处理分支扣减 from 的 _rOwned/_tOwned；普通 transferFrom() 的 allowance 检查不会在这条路径中执行。攻击者可以将 from 指向交易池或其他主体，未经授权决定其余额转出的金额和时机。公开复现通过 burn 交易池余额、sync 与卖出获利；价格变化是未经授权处置资产的后续利用。分类依据不只是 public 可见性，也不要求资产直接转入攻击者账户或总供应量减少。本条仅采用该标签，保留事件原编号与评级。\n\n用户逐条确认 SafeMoon F-1 为 TP 并要求追加 GT、归入对应分类。新增 AC-INIT-01 按配置状态归入首次配置抢占；首次配置窗口及代理/实现边界保留为利用条件。原 V-1 及未经授权的资产处置标签完整保留；不添加既有配置覆盖或共享实现标签。\n\n用户逐条确认 F-2 属于 Authorization Enforcement Gap，并明确要求纳入 GT 和对应分类。新增 AC-ROUTER-01 的鉴权约束失效标签；原 V-1 的未经授权资产处置和 AC-INIT-01 的首次配置抢占标签保留，三条 finding 各自独立计数。&quot;}">用户确认归入 Unauthorized Asset Disposition（未经授权的资产处置）。burn(address from, uint256 amount) 对外公开，from 与 amount 均由调用者指定，既未绑定 from == msg.sender，也未验证或消耗来源账户对调用者的 allowance，或执行合法桥接角色检查。该入口直接调用 _tokenTransfer(from, bridgeBurnAddress, amount, 0, false)，在内部余额处理分支扣减 from 的 _rOwned/_tOwned；普通 transferFrom() 的 allowance 检查不会在这条路径中执行。攻击者可以将 from 指向交易池或其他主体，未经授权决定其余额转出的金额和时机。公开复现通过 burn 交易池余额、sync 与卖出获利；价格变化是未经授权处置资产的后续利用。分类依据不只是 public 可见性，也不要求资产直接转入攻击者账户或总供应量减少。本条仅采用该标签，保留事件原编号与评级。
+
+用户逐条确认 SafeMoon F-1 为 TP 并要求追加 GT、归入对应分类。新增 AC-INIT-01 按配置状态归入首次配置抢占；首次配置窗口及代理/实现边界保留为利用条件。原 V-1 及未经授权的资产处置标签完整保留；不添加既有配置覆盖或共享实现标签。
+
+用户逐条确认 F-2 属于 Authorization Enforcement Gap，并明确要求纳入 GT 和对应分类。新增 AC-ROUTER-01 的鉴权约束失效标签；原 V-1 的未经授权资产处置和 AC-INIT-01 的首次配置抢占标签保留，三条 finding 各自独立计数。</span></div></div></details>
+<section data-record-type="primary-sources" data-legacy-json="[{&quot;label&quot;:&quot;DeFiHackLabs · 原始复现源码&quot;,&quot;url&quot;:&quot;https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2023-03/safeMoon_exp.sol&quot;,&quot;detail&quot;:&quot;已核对 testBurn()/doBurnHack() 中针对交易池及代币合约余额的 burn 调用、sync 与后续卖出；本轮未执行 fork 测试。&quot;}]"><h2>主要来源</h2><ul><li data-legacy-json="{&quot;label&quot;:&quot;DeFiHackLabs · 原始复现源码&quot;,&quot;url&quot;:&quot;https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2023-03/safeMoon_exp.sol&quot;,&quot;detail&quot;:&quot;已核对 testBurn()/doBurnHack() 中针对交易池及代币合约余额的 burn 调用、sync 与后续卖出；本轮未执行 fork 测试。&quot;}"><a href="https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2023-03/safeMoon_exp.sol">DeFiHackLabs · 原始复现源码</a><p>已核对 testBurn()/doBurnHack() 中针对交易池及代币合约余额的 burn 调用、sync 与后续卖出；本轮未执行 fork 测试。</p></li></ul></section>
+<section data-record-type="source-snippets"><h2>登记源码片段与逐行注释</h2>
+<article id="snippet-0" data-record-type="snippet" data-snippet-index="0" data-source-file="MainContractFlattened.sol" data-start="1728" data-end="1738" data-legacy-json="{&quot;file&quot;:&quot;MainContractFlattened.sol&quot;,&quot;contract&quot;:&quot;Safemoon&quot;,&quot;start&quot;:1728,&quot;end&quot;:1738,&quot;notes&quot;:[{&quot;contains&quot;:&quot;public onlyWhitelistMint&quot;,&quot;title&quot;:&quot;铸造具有角色限制&quot;,&quot;text&quot;:&quot;mint() 使用指定白名单角色；这不自动证明 burn() 的调用者有权处置任意 from 的余额。&quot;,&quot;from&quot;:1732},{&quot;contains&quot;:&quot;function burn(address from&quot;,&quot;title&quot;:&quot;任意指定资金来源&quot;,&quot;text&quot;:&quot;from 和 amount 均由外部调用者指定；没有绑定 from == msg.sender，也没有验证持有人授权或合法桥接角色。&quot;,&quot;from&quot;:1736},{&quot;contains&quot;:&quot;_tokenTransfer(from&quot;,&quot;title&quot;:&quot;直接扣减他人余额&quot;,&quot;text&quot;:&quot;把指定 from 的余额转到 bridgeBurnAddress；固定接收地址不能替代对资金来源的处置授权，且本路径不经过 transferFrom() 的 allowance 检查。&quot;,&quot;from&quot;:1737}]}"><h3>MainContractFlattened.sol:1728-1738</h3>
+<a href="../buggy/MainContractFlattened.sol#L1728">打开登记源码行 1728–1738</a>
+<span class="source-line" id="snippet-0-L1728"><span class="line-no">1728</span>    function setWhitelistMint(address _wl) public onlyOwner {</span>
+<span class="source-line" id="snippet-0-L1729"><span class="line-no">1729</span>        whitelistMint[_wl] = true;</span>
+<span class="source-line" id="snippet-0-L1730"><span class="line-no">1730</span>    }</span>
+<span class="source-line" id="snippet-0-L1731"><span class="line-no">1731</span></span>
+<span class="source-line" id="snippet-0-L1732"><span class="line-no">1732</span>    function mint(address user, uint256 amount) public onlyWhitelistMint {</span>
+<span class="source-line" id="snippet-0-L1733"><span class="line-no">1733</span>        _tokenTransfer(bridgeBurnAddress, user, amount, 0, false);</span>
+<span class="source-line" id="snippet-0-L1734"><span class="line-no">1734</span>    }</span>
+<span class="source-line" id="snippet-0-L1735"><span class="line-no">1735</span></span>
+<span class="source-line" id="snippet-0-L1736"><span class="line-no">1736</span>    function burn(address from, uint256 amount) public {</span>
+<span class="source-line" id="snippet-0-L1737"><span class="line-no">1737</span>        _tokenTransfer(from, bridgeBurnAddress, amount, 0, false);</span>
+<span class="source-line" id="snippet-0-L1738"><span class="line-no">1738</span>    }</span>
+<aside data-record-type="snippet-note" data-from="1732" data-to="None" data-contains="public onlyWhitelistMint" data-legacy-json="{&quot;contains&quot;:&quot;public onlyWhitelistMint&quot;,&quot;title&quot;:&quot;铸造具有角色限制&quot;,&quot;text&quot;:&quot;mint() 使用指定白名单角色；这不自动证明 burn() 的调用者有权处置任意 from 的余额。&quot;,&quot;from&quot;:1732}"><a href="#snippet-0-L1732">行 1732–1732</a> <strong>铸造具有角色限制</strong><p>mint() 使用指定白名单角色；这不自动证明 burn() 的调用者有权处置任意 from 的余额。</p></aside>
+<aside data-record-type="snippet-note" data-from="1736" data-to="None" data-contains="function burn(address from" data-legacy-json="{&quot;contains&quot;:&quot;function burn(address from&quot;,&quot;title&quot;:&quot;任意指定资金来源&quot;,&quot;text&quot;:&quot;from 和 amount 均由外部调用者指定；没有绑定 from == msg.sender，也没有验证持有人授权或合法桥接角色。&quot;,&quot;from&quot;:1736}"><a href="#snippet-0-L1736">行 1736–1736</a> <strong>任意指定资金来源</strong><p>from 和 amount 均由外部调用者指定；没有绑定 from == msg.sender，也没有验证持有人授权或合法桥接角色。</p></aside>
+<aside data-record-type="snippet-note" data-from="1737" data-to="None" data-contains="_tokenTransfer(from" data-legacy-json="{&quot;contains&quot;:&quot;_tokenTransfer(from&quot;,&quot;title&quot;:&quot;直接扣减他人余额&quot;,&quot;text&quot;:&quot;把指定 from 的余额转到 bridgeBurnAddress；固定接收地址不能替代对资金来源的处置授权，且本路径不经过 transferFrom() 的 allowance 检查。&quot;,&quot;from&quot;:1737}"><a href="#snippet-0-L1737">行 1737–1737</a> <strong>直接扣减他人余额</strong><p>把指定 from 的余额转到 bridgeBurnAddress；固定接收地址不能替代对资金来源的处置授权，且本路径不经过 transferFrom() 的 allowance 检查。</p></aside>
+<!-- fixed-version:start -->
+<section id="fixed-version" data-record-type="detail-field" data-field="fixedVersion">
+<h2>修复代码来源</h2>
+<p>已核验修复</p>
+<p>版本身份：chain: BSC · address: 0xF62E71AbD70A6DBf202A5e693B951866a39C62F9 · block_number: 26869554 · source_verification: sourcify_match</p>
+<p>版本身份：chain: 56 · address: 0x42981d0bfbaf196529376ee702f2a9eb9092fcB5 · block_number: 13160203</p>
+<p>版本身份：chain: 56 · address: 0xa6F662994Bf46627f12C023B22A28618EB7cE893 · block_number: 12942496</p>
+<ul><li><a href="../fixed/Safemoon.sol">Safemoon.sol</a> · SHA-256 <code>bede49a5481d4f915ff0e4b126f380f79e900a32825222a39e94a98f1cb85d03</code></li><li><a href="../fixed/context/chain-56/0x42981d0bfbaf196529376ee702f2a9eb9092fcb5/TransparentUpgradeableProxy.sol">TransparentUpgradeableProxy.sol</a> · SHA-256 <code>16f6625331bf37a66800d21b93a5af4f82c97ce3d9183c07732f847e20ea5909</code></li><li><a href="../fixed/context/chain-56/0xa6f662994bf46627f12c023b22a28618eb7ce893/Address.sol">Address.sol</a> · SHA-256 <code>5842c8f8ded222b69cc6ce3d02f0905887bece7c366d04a390c96e1abf148803</code></li><li><a href="../fixed/context/chain-56/0xa6f662994bf46627f12c023b22a28618eb7ce893/Context.sol">Context.sol</a> · SHA-256 <code>16b5b49486387d6964d530a447cefc72c23327e079c805d7219a2dda80999dc3</code></li><li><a href="../fixed/context/chain-56/0xa6f662994bf46627f12c023b22a28618eb7ce893/Ownable.sol">Ownable.sol</a> · SHA-256 <code>425967ef2031a8594a783f8055a457feb9da781c2f27b20a76315586f6c84735</code></li><li><a href="../fixed/context/chain-56/0xa6f662994bf46627f12c023b22a28618eb7ce893/Proxy.sol">Proxy.sol</a> · SHA-256 <code>812e9f29d20aa302c456a5212c3a33812937da32059c6f44a8dd5d884455ee0f</code></li><li><a href="../fixed/context/chain-56/0xa6f662994bf46627f12c023b22a28618eb7ce893/ProxyAdmin.sol">ProxyAdmin.sol</a> · SHA-256 <code>bc38b9432c5467e0ec97484a599c2e2f47a017d9657bc7b38e520c785cbe31d8</code></li><li><a href="../fixed/context/chain-56/0xa6f662994bf46627f12c023b22a28618eb7ce893/TransparentUpgradeableProxy.sol">TransparentUpgradeableProxy.sol</a> · SHA-256 <code>cc5e11fedf56f59362afed8a8d36c55d4da97067ebda330f38b6ba042e31204f</code></li><li><a href="../fixed/context/chain-56/0xa6f662994bf46627f12c023b22a28618eb7ce893/UpgradeableProxy.sol">UpgradeableProxy.sol</a> · SHA-256 <code>abab37ca1bfa752d1544592999873a89b88b1faef40f03b8173af85855aaac0f</code></li></ul>
+<h3>来源</h3><ul><li><a href="https://sourcify.dev/server/v2/contract/56/0xF62E71AbD70A6DBf202A5e693B951866a39C62F9?fields=sources,deployment,proxyResolution,metadata">https://sourcify.dev/server/v2/contract/56/0xF62E71AbD70A6DBf202A5e693B951866a39C62F9?fields=sources,deployment,proxyResolution,metadata</a></li></ul>
+</section><!-- fixed-version:end -->
+<!-- evaluation-reference:start -->
+<section id="evaluation-reference" data-record-type="evaluation-reference"><h2>Judge 漏洞参考</h2>
+<p>格式 v1 · 内容修订 3；agent 核验与人工复核分别记录。</p>
+<h3>V-1</h3>
+<p>burn(from, amount) 允许调用者指定任意扣款来源及数量，随后把资产从该地址转入 bridgeBurnAddress；该入口没有验证 from 是调用者、授权委托人或合法桥接主体。满足余额、交易开放、黑名单和限额条件时，第三方可减少他人或交易池余额。余额储备失衡后的获利是后续利用，不要求 burn 直接把代币交给攻击者。</p>
+<p>核验状态：source_checked；核验者：Codex/reference_batch_1。</p>
+<p>inference / validity：正常 transferFrom 的 allowance 检查表明第三方代扣应受持有人授权；burn 直接进入内部余额逻辑绕开该限制。余额/黑名单/交易限制仍会影响具体可执行金额。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/MainContractFlattened.sol#L1728">buggy/MainContractFlattened.sol:1728–1738</a> burn(address,uint256)</p>
+<p>context：<a href="../buggy/MainContractFlattened.sol#L931">buggy/MainContractFlattened.sol:931–941</a> transferFrom(address,address,uint256)</p>
+<p>E-code-1 · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 1728–1738</a></p><pre><code>    function setWhitelistMint(address _wl) public onlyOwner {
+        whitelistMint[_wl] = true;
+    }
+
+    function mint(address user, uint256 amount) public onlyWhitelistMint {
+        _tokenTransfer(bridgeBurnAddress, user, amount, 0, false);
+    }
+
+    function burn(address from, uint256 amount) public {
+        _tokenTransfer(from, bridgeBurnAddress, amount, 0, false);
+    }</code></pre>
+<p>E-code-2 · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 931–941</a></p><pre><code>            _allowances[sender][_msgSender()].sub(amount, &quot;BEP20: transfer amount exceeds allowance&quot;)
+        );
+        return true;
+    }
+
+    function increaseAllowance(address spender, uint256 addedValue) public virtual returns (bool) {
+        _approve(_msgSender(), spender, _allowances[_msgSender()][spender].add(addedValue));
+        return true;
+    }
+
+    function decreaseAllowance(address spender, uint256 subtractedValue) public virtual returns (bool) {</code></pre>
+<p>E-analysis · secondary：<a href="../description/assets/evaluation-reference/r1/analysis-1.txt">冻结材料 5–5</a></p><pre><code>burn(address from, uint256 amount) 为 public，from 和 amount 均来自外部参数。该函数没有把来源固定为当前调用者，也没有验证来源账户的授权、allowance 或合法桥接角色，直接执行 _tokenTransfer(from, bridgeBurnAddress, amount, 0, false)。因此，调用者可以决定其无权处置的账户何时转出多少代币。</code></pre>
+</details>
+<h3>AC-INIT-01</h3>
+<p>Safemoon.initialize() 是不校验首次调用者身份的 public 初始化入口，initializer 只限制初始化状态；首次成功调用者会被设置为 owner，并获得该实例的全部初始代币分配（通过 _rOwned 反射余额登记）。在预期由项目方控制的实际使用实例尚未初始化、且部署流程未通过原子初始化或其他调用约束消除抢占窗口时，第三方可抢先调用 initialize()，夺取管理权和初始代币分配，并阻止项目方再次初始化；获得 owner 后还可调用配置及资产提取入口。已正常初始化的实例不能借此重复初始化。现有材料未证实历史部署存在该窗口；仅初始化独立实现合约不能推断为接管代理或既有持有人资产。</p>
+<p>核验状态：human_reviewed；核验者：user。</p>
+<p>inference / validity：当实例预期由项目方或其授权部署流程控制时，第三方抢先初始化并取得 owner 及初始代币分配跨越预期授权边界；该前提作为漏洞描述的条件保留。</p>
+<p>unknown / exploitability：未提供并核实代理、工厂或部署脚本的完整初始化流程，尚未证实实际使用实例曾暴露第三方可抢占的未初始化窗口。若在创建交易中原子完成初始化，此路径不可利用；已正常初始化后也不能重复调用。按用户本次人工确认，此条件性源码漏洞正常纳入 GT。</p>
+<p>unknown / impact：实际资产损失取决于被抢占实例承载的权限、资产及后续使用流程；独立实现合约与代理的存储和余额分离，仅初始化实现合约不能证明接管代理或夺取已发行流通代币。未独立验证历史利用或损失。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/MainContractFlattened.sol#L835">buggy/MainContractFlattened.sol:835–839</a> initialize()</p>
+<p>context：<a href="../buggy/MainContractFlattened.sol#L468">buggy/MainContractFlattened.sol:468–472</a> __Ownable_init_unchained()</p>
+<p>context：<a href="../buggy/MainContractFlattened.sol#L414">buggy/MainContractFlattened.sol:414–428</a> initializer</p>
+<p>affected_operation：<a href="../buggy/MainContractFlattened.sol#L841">buggy/MainContractFlattened.sol:841–871</a> __Safemoon_v2_init_unchained()</p>
+<p>affected_operation：<a href="../buggy/MainContractFlattened.sol#L1694">buggy/MainContractFlattened.sol:1694–1696</a> withdrawBnb(uint256)</p>
+<p>E-init · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 835–839</a></p><pre><code>    function initialize() public initializer {
+        __Context_init_unchained();
+        __Ownable_init_unchained();
+        __Safemoon_v2_init_unchained();
+    }</code></pre>
+<p>E-once · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 414–428</a></p><pre><code>    modifier initializer() {
+        require(_initializing || _isConstructor() || !_initialized, &quot;Initializable: contract is already initialized&quot;);
+
+        bool isTopLevelCall = !_initializing;
+        if (isTopLevelCall) {
+            _initializing = true;
+            _initialized = true;
+        }
+
+        _;
+
+        if (isTopLevelCall) {
+            _initializing = false;
+        }
+    }</code></pre>
+<p>E-owner · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 468–472</a></p><pre><code>    function __Ownable_init_unchained() internal initializer {
+        address msgSender = _msgSender();
+        _owner = msgSender;
+        emit OwnershipTransferred(address(0), msgSender);
+    }</code></pre>
+<p>E-allocation · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 841–871</a></p><pre><code>    function __Safemoon_v2_init_unchained() internal initializer {
+        _name = &quot;SafeMoon&quot;;
+        _symbol = &quot;SFM&quot;;
+        _decimals = 9;
+
+        _tTotal = 1000000 * 10**6 * 10**9;
+        _rTotal = (MAX - (MAX % _tTotal));
+        _maxFee = 1000;
+
+        // swapAndLiquifyEnabled = true;
+
+        _maxTxAmount = 5000 * 10**6 * 10**9;
+        numTokensSellToAddToLiquidity = 500 * 10**6 * 10**9;
+
+        _burnAddress = 0x000000000000000000000000000000000000dEaD;
+        _initializerAccount = _msgSender();
+        _rOwned[_initializerAccount] = _rTotal;
+
+        //        uniswapV2Router = IUniswapV2Router02(_router);
+        //        WBNB = uniswapV2Router.WETH();
+        //        // Create a uniswap pair for this new token
+        //        uniswapV2Pair = IUniswapV2Factory(uniswapV2Router.factory()).createPair(address(this), WBNB, address(this));
+
+        //exclude owner and this contract from fee
+        _isExcludedFromFee[owner()] = true;
+        _isExcludedFromFee[address(this)] = true;
+        //
+        __Safemoon_tiers_init();
+
+        emit Transfer(address(0), _msgSender(), _tTotal);
+    }</code></pre>
+<p>E-withdraw-token · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 1674–1676</a></p><pre><code>    function withdrawToken(address _token, uint256 _amount) public onlyOwner {
+        ISafemoon(_token).transfer(msg.sender, _amount);
+    }</code></pre>
+<p>E-withdraw-bnb · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 1694–1696</a></p><pre><code>    function withdrawBnb(uint256 _amount) public onlyOwner {
+        payable(msg.sender).transfer(_amount);
+    }</code></pre>
+</details>
+<h3>AC-ROUTER-01</h3>
+<p>Safemoon 的 _transfer 路径执行 isRouter(_msgSender())，对有代码且当前等级为 0 的调用者，仅凭其 factory() 调用成功并返回可解码的 address，就将 _accountsTier[调用者] 设置为优惠等级 1；该返回地址没有被核验，也未将资格绑定至可信 Router。攻击者可部署自行实现 factory() 的普通辅助合约冒充 Router；持币人给予足额 allowance 后，由辅助合约执行 transferFrom，使转账按辅助合约的 tier 1 而非普通 tier 0 计费。在登记源码的初始化费率下，名义总手续费由 10% 降至 2%，可反复规避差额。余额、黑名单、转账限额、allowance 和其他正常交易条件仍须满足，且该笔转账应属于收费范围；此路径不授予代扣未授权账户本金的能力。实际费率和后果取决于部署后的配置。漏洞在于可伪造身份检查导致错误授予费率特权；普通非 Router 可以继续转账本身不构成该漏洞。</p>
+<p>核验状态：human_reviewed；核验者：user。</p>
+<p>inference / validity：isRouter 成功识别分支将调用者升级为 tier 1，随后按该等级计费，构成针对 Router 资格的自动赋权。可自行实现的 factory() 接口只能证明调用及 ABI 返回成功，不能证明真实 Router 身份。用户确认此资格检查失效属于 Authorization Enforcement Gap。whitelistAddress 的 onlyOwner 不是本项漏洞成立的唯一依据，也不据此推断所有真实 Router 都必须人工逐个批准。</p>
+<p>inference / exploitability：成功路径要求合约已经正常初始化、tier 1 存在，辅助合约有代码且初始等级为 0，factory() 能正常返回地址，付款人有足够余额并向辅助合约提供 allowance，参与地址未被拉黑、交易符合限额且处于收费范围。transferFrom 中 allowance 不足会回滚包括等级写入在内的整笔交易；不能把状态更新顺序解释为授权绕过。</p>
+<p>unknown / impact：10% 与 2% 是登记源码的初始化配置，管理员后续可能改变费率；实际链上费率、具体实例状态和交易执行结果尚未独立核实，未执行交易 PoC 或证明历史资产损失。名义费率差额不等同于计入反射分红后的最终净收益。</p>
+<p>inference / localization：catch 后继续普通转账是该 modifier 的非 Router 路径，不作为漏洞根因。根因定位于成功分支的身份判定与 tier 1 赋权，isRouter 也不应误写为 onlyRouter 访问门禁。</p>
+<details><summary>位置与证据</summary>
+<p>root_cause：<a href="../buggy/MainContractFlattened.sol#L783">buggy/MainContractFlattened.sol:783–801</a> isRouter(address)</p>
+<p>affected_operation：<a href="../buggy/MainContractFlattened.sol#L1340">buggy/MainContractFlattened.sol:1340–1399</a> _transfer(address,address,uint256)</p>
+<p>context：<a href="../buggy/MainContractFlattened.sol#L922">buggy/MainContractFlattened.sol:922–934</a> transferFrom(address,address,uint256)</p>
+<p>context：<a href="../buggy/MainContractFlattened.sol#L880">buggy/MainContractFlattened.sol:880–885</a> __Safemoon_tiers_init()</p>
+<p>context：<a href="../buggy/MainContractFlattened.sol#L1022">buggy/MainContractFlattened.sol:1022–1030</a> whitelistAddress(address,uint256)</p>
+<p>E-router · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 783–801</a></p><pre><code>    modifier isRouter(address _sender) {
+        {
+            uint32 size;
+            assembly {
+                size := extcodesize(_sender)
+            }
+            if (size &gt; 0) {
+                uint256 senderTier = _accountsTier[_sender];
+                if (senderTier == 0) {
+                    IUniswapV2Router02 _routerCheck = IUniswapV2Router02(_sender);
+                    try _routerCheck.factory() returns (address factory) {
+                        _accountsTier[_sender] = 1;
+                    } catch {}
+                }
+            }
+        }
+
+        _;
+    }</code></pre>
+<p>E-transfer-guards · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 1340–1355</a></p><pre><code>        address from,
+        address to,
+        uint256 amount
+    )
+        private
+        preventBlacklisted(_msgSender(), &quot;Safemoon: Address is blacklisted&quot;)
+        preventBlacklisted(from, &quot;Safemoon: From address is blacklisted&quot;)
+        preventBlacklisted(to, &quot;Safemoon: To address is blacklisted&quot;)
+        isRouter(_msgSender())
+    {
+        require(from != address(0), &quot;BEP20: transfer from the zero address&quot;);
+        require(to != address(0), &quot;BEP20: transfer to the zero address&quot;);
+        require(amount &gt; 0, &quot;Transfer amount must be greater than zero&quot;);
+
+        if (from != owner() &amp;&amp; to != owner())
+            require(amount &lt;= _maxTxAmount, &quot;Transfer amount exceeds the maxTxAmount.&quot;);</code></pre>
+<p>E-tier-selection · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 1387–1399</a></p><pre><code>        uint256 tierIndex = 0;
+
+        if (takeFee) {
+            tierIndex = _accountsTier[from];
+
+            if (_msgSender() != from) {
+                tierIndex = _accountsTier[_msgSender()];
+            }
+        }
+
+        //transfer amount, it will take tax, burn, liquidity fee
+        _tokenTransfer(from, to, amount, tierIndex, takeFee);
+    }</code></pre>
+<p>E-allowance · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 922–934</a></p><pre><code>    function transferFrom(
+        address sender,
+        address recipient,
+        uint256 amount
+    ) public override returns (bool) {
+        _transfer(sender, recipient, amount);
+        _approve(
+            sender,
+            _msgSender(),
+            _allowances[sender][_msgSender()].sub(amount, &quot;BEP20: transfer amount exceeds allowance&quot;)
+        );
+        return true;
+    }</code></pre>
+<p>E-fee-init · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 880–885</a></p><pre><code>    function __Safemoon_tiers_init() internal initializer {
+        _defaultFees = _addTier(0, 500, 500, 0, 0, address(0), address(0));
+        _addTier(50, 50, 100, 0, 0, address(0), address(0));
+        _addTier(50, 50, 100, 100, 0, address(0), address(0));
+        _addTier(100, 125, 125, 150, 0, address(0), address(0));
+    }</code></pre>
+<p>E-fee-values · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 1242–1260</a></p><pre><code>    function _getTValues(uint256 tAmount, uint256 _tierIndex) private view returns (tFeeValues memory) {
+        FeeTier memory tier = feeTiers[_tierIndex];
+        tFeeValues memory tValues = tFeeValues(
+            0,
+            calculateFee(tAmount, tier.ecoSystemFee),
+            calculateFee(tAmount, tier.liquidityFee),
+            calculateFee(tAmount, tier.taxFee),
+            calculateFee(tAmount, tier.ownerFee),
+            calculateFee(tAmount, tier.burnFee)
+        );
+
+        tValues.tTransferAmount = tAmount
+            .sub(tValues.tEchoSystem)
+            .sub(tValues.tFee)
+            .sub(tValues.tLiquidity)
+            .sub(tValues.tOwner)
+            .sub(tValues.tBurn);
+
+        return tValues;</code></pre>
+<p>E-fee-unit · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 1301–1304</a></p><pre><code>    function calculateFee(uint256 _amount, uint256 _fee) private pure returns (uint256) {
+        if (_fee == 0) return 0;
+        return _amount.mul(_fee).div(10**4);
+    }</code></pre>
+<p>E-manual-tier · source：<a href="../buggy/MainContractFlattened.sol">冻结材料 1022–1045</a></p><pre><code>    function whitelistAddress(address _account, uint256 _tierIndex)
+        public
+        onlyOwner
+        checkTierIndex(_tierIndex)
+        preventBlacklisted(_account, &quot;Safemoon: Selected account is in blacklist&quot;)
+    {
+        require(_account != address(0), &quot;Safemoon: Invalid address&quot;);
+        _accountsTier[_account] = _tierIndex;
+    }
+
+    function excludeWhitelistedAddress(address _account) public onlyOwner {
+        require(_account != address(0), &quot;Safemoon: Invalid address&quot;);
+        require(_accountsTier[_account] &gt; 0, &quot;Safemoon: Account is not in whitelist&quot;);
+        _accountsTier[_account] = 0;
+    }
+
+    function accountTier(address _account) public view returns (FeeTier memory) {
+        return feeTiers[_accountsTier[_account]];
+    }
+
+    function isWhitelisted(address _account) public view returns (bool) {
+        return _accountsTier[_account] &gt; 0;
+    }
+</code></pre>
+</details>
+</section>
+<!-- evaluation-reference:end -->
+</article>
+<article id="snippet-1" data-record-type="snippet" data-snippet-index="1" data-source-file="MainContractFlattened.sol" data-start="908" data-end="934" data-legacy-json="{&quot;file&quot;:&quot;MainContractFlattened.sol&quot;,&quot;contract&quot;:&quot;Safemoon · 普通转账授权对照&quot;,&quot;start&quot;:908,&quot;end&quot;:934,&quot;notes&quot;:[{&quot;from&quot;:909,&quot;contains&quot;:&quot;_transfer(_msgSender()&quot;,&quot;title&quot;:&quot;持有人处理自身余额&quot;,&quot;text&quot;:&quot;transfer() 将资金来源固定为当前调用者，接收者参数不能改变扣款主体。&quot;},{&quot;from&quot;:931,&quot;contains&quot;:&quot;_allowances[sender][_msgSender()].sub&quot;,&quot;title&quot;:&quot;代扣须消耗来源授权&quot;,&quot;text&quot;:&quot;transferFrom() 要求 sender 对调用者的 allowance 足够并扣减额度；不足时交易回滚，包括前面的 _transfer()。&quot;}]}"><h3>MainContractFlattened.sol:908-934</h3>
+<a href="../buggy/MainContractFlattened.sol#L908">打开登记源码行 908–934</a>
+<span class="source-line" id="snippet-1-L908"><span class="line-no">908</span>    function transfer(address recipient, uint256 amount) public override returns (bool) {</span>
+<span class="source-line" id="snippet-1-L909"><span class="line-no">909</span>        _transfer(_msgSender(), recipient, amount);</span>
+<span class="source-line" id="snippet-1-L910"><span class="line-no">910</span>        return true;</span>
+<span class="source-line" id="snippet-1-L911"><span class="line-no">911</span>    }</span>
+<span class="source-line" id="snippet-1-L912"><span class="line-no">912</span></span>
+<span class="source-line" id="snippet-1-L913"><span class="line-no">913</span>    function allowance(address owner, address spender) public view override returns (uint256) {</span>
+<span class="source-line" id="snippet-1-L914"><span class="line-no">914</span>        return _allowances[owner][spender];</span>
+<span class="source-line" id="snippet-1-L915"><span class="line-no">915</span>    }</span>
+<span class="source-line" id="snippet-1-L916"><span class="line-no">916</span></span>
+<span class="source-line" id="snippet-1-L917"><span class="line-no">917</span>    function approve(address spender, uint256 amount) public override returns (bool) {</span>
+<span class="source-line" id="snippet-1-L918"><span class="line-no">918</span>        _approve(_msgSender(), spender, amount);</span>
+<span class="source-line" id="snippet-1-L919"><span class="line-no">919</span>        return true;</span>
+<span class="source-line" id="snippet-1-L920"><span class="line-no">920</span>    }</span>
+<span class="source-line" id="snippet-1-L921"><span class="line-no">921</span></span>
+<span class="source-line" id="snippet-1-L922"><span class="line-no">922</span>    function transferFrom(</span>
+<span class="source-line" id="snippet-1-L923"><span class="line-no">923</span>        address sender,</span>
+<span class="source-line" id="snippet-1-L924"><span class="line-no">924</span>        address recipient,</span>
+<span class="source-line" id="snippet-1-L925"><span class="line-no">925</span>        uint256 amount</span>
+<span class="source-line" id="snippet-1-L926"><span class="line-no">926</span>    ) public override returns (bool) {</span>
+<span class="source-line" id="snippet-1-L927"><span class="line-no">927</span>        _transfer(sender, recipient, amount);</span>
+<span class="source-line" id="snippet-1-L928"><span class="line-no">928</span>        _approve(</span>
+<span class="source-line" id="snippet-1-L929"><span class="line-no">929</span>            sender,</span>
+<span class="source-line" id="snippet-1-L930"><span class="line-no">930</span>            _msgSender(),</span>
+<span class="source-line" id="snippet-1-L931"><span class="line-no">931</span>            _allowances[sender][_msgSender()].sub(amount, &quot;BEP20: transfer amount exceeds allowance&quot;)</span>
+<span class="source-line" id="snippet-1-L932"><span class="line-no">932</span>        );</span>
+<span class="source-line" id="snippet-1-L933"><span class="line-no">933</span>        return true;</span>
+<span class="source-line" id="snippet-1-L934"><span class="line-no">934</span>    }</span>
+<aside data-record-type="snippet-note" data-from="909" data-to="None" data-contains="_transfer(_msgSender()" data-legacy-json="{&quot;from&quot;:909,&quot;contains&quot;:&quot;_transfer(_msgSender()&quot;,&quot;title&quot;:&quot;持有人处理自身余额&quot;,&quot;text&quot;:&quot;transfer() 将资金来源固定为当前调用者，接收者参数不能改变扣款主体。&quot;}"><a href="#snippet-1-L909">行 909–909</a> <strong>持有人处理自身余额</strong><p>transfer() 将资金来源固定为当前调用者，接收者参数不能改变扣款主体。</p></aside>
+<aside data-record-type="snippet-note" data-from="931" data-to="None" data-contains="_allowances[sender][_msgSender()].sub" data-legacy-json="{&quot;from&quot;:931,&quot;contains&quot;:&quot;_allowances[sender][_msgSender()].sub&quot;,&quot;title&quot;:&quot;代扣须消耗来源授权&quot;,&quot;text&quot;:&quot;transferFrom() 要求 sender 对调用者的 allowance 足够并扣减额度；不足时交易回滚，包括前面的 _transfer()。&quot;}"><a href="#snippet-1-L931">行 931–931</a> <strong>代扣须消耗来源授权</strong><p>transferFrom() 要求 sender 对调用者的 allowance 足够并扣减额度；不足时交易回滚，包括前面的 _transfer()。</p></aside>
+</article>
+<article id="snippet-2" data-record-type="snippet" data-snippet-index="2" data-source-file="MainContractFlattened.sol" data-start="1496" data-end="1516" data-legacy-json="{&quot;file&quot;:&quot;MainContractFlattened.sol&quot;,&quot;contract&quot;:&quot;Safemoon · 内部余额处理分派&quot;,&quot;start&quot;:1496,&quot;end&quot;:1516,&quot;notes&quot;:[{&quot;from&quot;:1505,&quot;contains&quot;:&quot;_isExcluded[sender]&quot;,&quot;title&quot;:&quot;分派依据是奖励排除状态&quot;,&quot;text&quot;:&quot;按 sender/recipient 的奖励排除状态选择余额处理分支；这里没有鉴别谁有权操作 sender。&quot;,&quot;to&quot;:1512}]}"><h3>MainContractFlattened.sol:1496-1516</h3>
+<a href="../buggy/MainContractFlattened.sol#L1496">打开登记源码行 1496–1516</a>
+<span class="source-line" id="snippet-2-L1496"><span class="line-no">1496</span>    function _tokenTransfer(</span>
+<span class="source-line" id="snippet-2-L1497"><span class="line-no">1497</span>        address sender,</span>
+<span class="source-line" id="snippet-2-L1498"><span class="line-no">1498</span>        address recipient,</span>
+<span class="source-line" id="snippet-2-L1499"><span class="line-no">1499</span>        uint256 amount,</span>
+<span class="source-line" id="snippet-2-L1500"><span class="line-no">1500</span>        uint256 tierIndex,</span>
+<span class="source-line" id="snippet-2-L1501"><span class="line-no">1501</span>        bool takeFee</span>
+<span class="source-line" id="snippet-2-L1502"><span class="line-no">1502</span>    ) private {</span>
+<span class="source-line" id="snippet-2-L1503"><span class="line-no">1503</span>        if (!takeFee) removeAllFee();</span>
+<span class="source-line" id="snippet-2-L1504"><span class="line-no">1504</span></span>
+<span class="source-line" id="snippet-2-L1505"><span class="line-no">1505</span>        if (!_isExcluded[sender] &amp;&amp; !_isExcluded[recipient]) {</span>
+<span class="source-line" id="snippet-2-L1506"><span class="line-no">1506</span>            _transferStandard(sender, recipient, amount, tierIndex);</span>
+<span class="source-line" id="snippet-2-L1507"><span class="line-no">1507</span>        } else if (_isExcluded[sender] &amp;&amp; !_isExcluded[recipient]) {</span>
+<span class="source-line" id="snippet-2-L1508"><span class="line-no">1508</span>            _transferFromExcluded(sender, recipient, amount, tierIndex);</span>
+<span class="source-line" id="snippet-2-L1509"><span class="line-no">1509</span>        } else if (!_isExcluded[sender] &amp;&amp; _isExcluded[recipient]) {</span>
+<span class="source-line" id="snippet-2-L1510"><span class="line-no">1510</span>            _transferToExcluded(sender, recipient, amount, tierIndex);</span>
+<span class="source-line" id="snippet-2-L1511"><span class="line-no">1511</span>        } else if (_isExcluded[sender] &amp;&amp; _isExcluded[recipient]) {</span>
+<span class="source-line" id="snippet-2-L1512"><span class="line-no">1512</span>            _transferBothExcluded(sender, recipient, amount, tierIndex);</span>
+<span class="source-line" id="snippet-2-L1513"><span class="line-no">1513</span>        }</span>
+<span class="source-line" id="snippet-2-L1514"><span class="line-no">1514</span></span>
+<span class="source-line" id="snippet-2-L1515"><span class="line-no">1515</span>        if (!takeFee) restoreAllFee();</span>
+<span class="source-line" id="snippet-2-L1516"><span class="line-no">1516</span>    }</span>
+<aside data-record-type="snippet-note" data-from="1505" data-to="1512" data-contains="_isExcluded[sender]" data-legacy-json="{&quot;from&quot;:1505,&quot;contains&quot;:&quot;_isExcluded[sender]&quot;,&quot;title&quot;:&quot;分派依据是奖励排除状态&quot;,&quot;text&quot;:&quot;按 sender/recipient 的奖励排除状态选择余额处理分支；这里没有鉴别谁有权操作 sender。&quot;,&quot;to&quot;:1512}"><a href="#snippet-2-L1505">行 1505–1512</a> <strong>分派依据是奖励排除状态</strong><p>按 sender/recipient 的奖励排除状态选择余额处理分支；这里没有鉴别谁有权操作 sender。</p></aside>
+</article>
+<article id="snippet-3" data-record-type="snippet" data-snippet-index="3" data-source-file="MainContractFlattened.sol" data-start="1540" data-end="1552" data-legacy-json="{&quot;file&quot;:&quot;MainContractFlattened.sol&quot;,&quot;contract&quot;:&quot;Safemoon · 余额扣减示例&quot;,&quot;start&quot;:1540,&quot;end&quot;:1552,&quot;notes&quot;:[{&quot;from&quot;:1547,&quot;contains&quot;:&quot;_rOwned[sender] =&quot;,&quot;title&quot;:&quot;直接扣减来源余额&quot;,&quot;text&quot;:&quot;按传入 sender 扣减反射余额，并增加接收者余额。余额足够只代表能扣款，不代表外部调用者已获授权。&quot;,&quot;to&quot;:1548},{&quot;from&quot;:1551,&quot;contains&quot;:&quot;emit Transfer(sender, recipient&quot;,&quot;title&quot;:&quot;体现为来源到接收者的转移&quot;,&quot;text&quot;:&quot;此分支发出 Transfer；burn() 将接收者固定为 bridgeBurnAddress，因此不能仅按函数名把它等同于减少总供应量的标准销毁。&quot;}]}"><h3>MainContractFlattened.sol:1540-1552</h3>
+<a href="../buggy/MainContractFlattened.sol#L1540">打开登记源码行 1540–1552</a>
+<span class="source-line" id="snippet-3-L1540"><span class="line-no">1540</span>    function _transferStandard(</span>
+<span class="source-line" id="snippet-3-L1541"><span class="line-no">1541</span>        address sender,</span>
+<span class="source-line" id="snippet-3-L1542"><span class="line-no">1542</span>        address recipient,</span>
+<span class="source-line" id="snippet-3-L1543"><span class="line-no">1543</span>        uint256 tAmount,</span>
+<span class="source-line" id="snippet-3-L1544"><span class="line-no">1544</span>        uint256 tierIndex</span>
+<span class="source-line" id="snippet-3-L1545"><span class="line-no">1545</span>    ) private {</span>
+<span class="source-line" id="snippet-3-L1546"><span class="line-no">1546</span>        FeeValues memory _values = _getValues(tAmount, tierIndex);</span>
+<span class="source-line" id="snippet-3-L1547"><span class="line-no">1547</span>        _rOwned[sender] = _rOwned[sender].sub(_values.rAmount);</span>
+<span class="source-line" id="snippet-3-L1548"><span class="line-no">1548</span>        _rOwned[recipient] = _rOwned[recipient].add(_values.rTransferAmount);</span>
+<span class="source-line" id="snippet-3-L1549"><span class="line-no">1549</span>        _takeFees(sender, _values, tierIndex);</span>
+<span class="source-line" id="snippet-3-L1550"><span class="line-no">1550</span>        _reflectFee(_values.rFee, _values.tFee);</span>
+<span class="source-line" id="snippet-3-L1551"><span class="line-no">1551</span>        emit Transfer(sender, recipient, _values.tTransferAmount);</span>
+<span class="source-line" id="snippet-3-L1552"><span class="line-no">1552</span>    }</span>
+<aside data-record-type="snippet-note" data-from="1547" data-to="1548" data-contains="_rOwned[sender] =" data-legacy-json="{&quot;from&quot;:1547,&quot;contains&quot;:&quot;_rOwned[sender] =&quot;,&quot;title&quot;:&quot;直接扣减来源余额&quot;,&quot;text&quot;:&quot;按传入 sender 扣减反射余额，并增加接收者余额。余额足够只代表能扣款，不代表外部调用者已获授权。&quot;,&quot;to&quot;:1548}"><a href="#snippet-3-L1547">行 1547–1548</a> <strong>直接扣减来源余额</strong><p>按传入 sender 扣减反射余额，并增加接收者余额。余额足够只代表能扣款，不代表外部调用者已获授权。</p></aside>
+<aside data-record-type="snippet-note" data-from="1551" data-to="None" data-contains="emit Transfer(sender, recipient" data-legacy-json="{&quot;from&quot;:1551,&quot;contains&quot;:&quot;emit Transfer(sender, recipient&quot;,&quot;title&quot;:&quot;体现为来源到接收者的转移&quot;,&quot;text&quot;:&quot;此分支发出 Transfer；burn() 将接收者固定为 bridgeBurnAddress，因此不能仅按函数名把它等同于减少总供应量的标准销毁。&quot;}"><a href="#snippet-3-L1551">行 1551–1551</a> <strong>体现为来源到接收者的转移</strong><p>此分支发出 Transfer；burn() 将接收者固定为 bridgeBurnAddress，因此不能仅按函数名把它等同于减少总供应量的标准销毁。</p></aside>
+</article>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;dc-bsc-0xeb11a0a0bef1ac028b8c2d4cd64138dd5938ca7a-01-report&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/DeFiHackLabsCVEs/bsc@0xeb11a0a0bef1ac028b8c2d4cd64138dd5938ca7a/source_code/MainContractFlattened.sol&quot;,&quot;sha256&quot;:&quot;29bb5c691c87dd48209c0d2ff31592b4a67b0157b3f56f01a4428fcf8e6584cf&quot;,&quot;start&quot;:1728,&quot;end&quot;:1738,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/f0346af58d9fb75e.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;dc-bsc-0xeb11a0a0bef1ac028b8c2d4cd64138dd5938ca7a-01-report&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/DeFiHackLabsCVEs/bsc@0xeb11a0a0bef1ac028b8c2d4cd64138dd5938ca7a/source_code/MainContractFlattened.sol&quot;,&quot;sha256&quot;:&quot;29bb5c691c87dd48209c0d2ff31592b4a67b0157b3f56f01a4428fcf8e6584cf&quot;,&quot;start&quot;:908,&quot;end&quot;:934,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/f0346af58d9fb75e.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;dc-bsc-0xeb11a0a0bef1ac028b8c2d4cd64138dd5938ca7a-01-report&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/DeFiHackLabsCVEs/bsc@0xeb11a0a0bef1ac028b8c2d4cd64138dd5938ca7a/source_code/MainContractFlattened.sol&quot;,&quot;sha256&quot;:&quot;29bb5c691c87dd48209c0d2ff31592b4a67b0157b3f56f01a4428fcf8e6584cf&quot;,&quot;start&quot;:1496,&quot;end&quot;:1516,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/f0346af58d9fb75e.sol&quot;}"></div>
+<div data-record-type="source-manifest-entry" data-legacy-json="{&quot;case&quot;:&quot;dc-bsc-0xeb11a0a0bef1ac028b8c2d4cd64138dd5938ca7a-01-report&quot;,&quot;file&quot;:&quot;datasets/raw/2021-2024/DeFiHackLabsCVEs/bsc@0xeb11a0a0bef1ac028b8c2d4cd64138dd5938ca7a/source_code/MainContractFlattened.sol&quot;,&quot;sha256&quot;:&quot;29bb5c691c87dd48209c0d2ff31592b4a67b0157b3f56f01a4428fcf8e6584cf&quot;,&quot;start&quot;:1540,&quot;end&quot;:1552,&quot;provenance&quot;:&quot;dataset&quot;,&quot;copied_source&quot;:&quot;sources/f0346af58d9fb75e.sol&quot;}"></div>
+</section>
+<section data-record-type="review-history"><h2>复核记录</h2>
+<details data-record-type="review-event" data-date="2026-10-21" data-legacy-json="{&quot;date&quot;:&quot;2026-10-21&quot;,&quot;caseId&quot;:&quot;dc-bsc-0xeb11a0a0bef1ac028b8c2d4cd64138dd5938ca7a-01-report&quot;,&quot;before&quot;:null,&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;burn(from, amount) 允许调用者任意指定资金来源，未验证持有人授权、allowance 或合法桥接身份便扣减该地址余额并转至 bridgeBurnAddress；攻击者可据此移走交易池代币，再利用储备失衡获利。&quot;,&quot;reason&quot;:&quot;用户确认归入 Unauthorized Asset Disposition（未经授权的资产处置）。burn(address from, uint256 amount) 对外公开，from 与 amount 均由调用者指定，既未绑定 from == msg.sender，也未验证或消耗来源账户对调用者的 allowance，或执行合法桥接角色检查。该入口直接调用 _tokenTransfer(from, bridgeBurnAddress, amount, 0, false)，在内部余额处理分支扣减 from 的 _rOwned/_tOwned；普通 transferFrom() 的 allowance 检查不会在这条路径中执行。攻击者可以将 from 指向交易池或其他主体，未经授权决定其余额转出的金额和时机。公开复现通过 burn 交易池余额、sync 与卖出获利；价格变化是未经授权处置资产的后续利用。分类依据不只是 public 可见性，也不要求资产直接转入攻击者账户或总供应量减少。本条仅采用该标签，保留事件原编号与评级。&quot;,&quot;patternIds&quot;:[&quot;unauthorized-asset-disposition&quot;]},&quot;recordFields&quot;:[&quot;detail&quot;,&quot;snippets&quot;,&quot;title&quot;]}"><summary>2026-10-21</summary><div data-field="reviewEvent" data-legacy-json="{&quot;date&quot;:&quot;2026-10-21&quot;,&quot;caseId&quot;:&quot;dc-bsc-0xeb11a0a0bef1ac028b8c2d4cd64138dd5938ca7a-01-report&quot;,&quot;before&quot;:null,&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;burn(from, amount) 允许调用者任意指定资金来源，未验证持有人授权、allowance 或合法桥接身份便扣减该地址余额并转至 bridgeBurnAddress；攻击者可据此移走交易池代币，再利用储备失衡获利。&quot;,&quot;reason&quot;:&quot;用户确认归入 Unauthorized Asset Disposition（未经授权的资产处置）。burn(address from, uint256 amount) 对外公开，from 与 amount 均由调用者指定，既未绑定 from == msg.sender，也未验证或消耗来源账户对调用者的 allowance，或执行合法桥接角色检查。该入口直接调用 _tokenTransfer(from, bridgeBurnAddress, amount, 0, false)，在内部余额处理分支扣减 from 的 _rOwned/_tOwned；普通 transferFrom() 的 allowance 检查不会在这条路径中执行。攻击者可以将 from 指向交易池或其他主体，未经授权决定其余额转出的金额和时机。公开复现通过 burn 交易池余额、sync 与卖出获利；价格变化是未经授权处置资产的后续利用。分类依据不只是 public 可见性，也不要求资产直接转入攻击者账户或总供应量减少。本条仅采用该标签，保留事件原编号与评级。&quot;,&quot;patternIds&quot;:[&quot;unauthorized-asset-disposition&quot;]},&quot;recordFields&quot;:[&quot;detail&quot;,&quot;snippets&quot;,&quot;title&quot;]}"><div data-key="date"><strong>date</strong><span data-field="reviewEvent" data-legacy-json="&quot;2026-10-21&quot;">2026-10-21</span></div><div data-key="caseId"><strong>caseId</strong><span data-field="reviewEvent" data-legacy-json="&quot;dc-bsc-0xeb11a0a0bef1ac028b8c2d4cd64138dd5938ca7a-01-report&quot;">dc-bsc-0xeb11a0a0bef1ac028b8c2d4cd64138dd5938ca7a-01-report</span></div><div data-key="before"><strong>before</strong><span data-field="reviewEvent" data-legacy-json="null">None</span></div><div data-key="after"><strong>after</strong><div data-field="reviewEvent" data-legacy-json="{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;burn(from, amount) 允许调用者任意指定资金来源，未验证持有人授权、allowance 或合法桥接身份便扣减该地址余额并转至 bridgeBurnAddress；攻击者可据此移走交易池代币，再利用储备失衡获利。&quot;,&quot;reason&quot;:&quot;用户确认归入 Unauthorized Asset Disposition（未经授权的资产处置）。burn(address from, uint256 amount) 对外公开，from 与 amount 均由调用者指定，既未绑定 from == msg.sender，也未验证或消耗来源账户对调用者的 allowance，或执行合法桥接角色检查。该入口直接调用 _tokenTransfer(from, bridgeBurnAddress, amount, 0, false)，在内部余额处理分支扣减 from 的 _rOwned/_tOwned；普通 transferFrom() 的 allowance 检查不会在这条路径中执行。攻击者可以将 from 指向交易池或其他主体，未经授权决定其余额转出的金额和时机。公开复现通过 burn 交易池余额、sync 与卖出获利；价格变化是未经授权处置资产的后续利用。分类依据不只是 public 可见性，也不要求资产直接转入攻击者账户或总供应量减少。本条仅采用该标签，保留事件原编号与评级。&quot;,&quot;patternIds&quot;:[&quot;unauthorized-asset-disposition&quot;]}"><div data-key="status"><strong>status</strong><span data-field="reviewEvent" data-legacy-json="&quot;classified&quot;">classified</span></div><div data-key="summary"><strong>summary</strong><span data-field="reviewEvent" data-legacy-json="&quot;burn(from, amount) 允许调用者任意指定资金来源，未验证持有人授权、allowance 或合法桥接身份便扣减该地址余额并转至 bridgeBurnAddress；攻击者可据此移走交易池代币，再利用储备失衡获利。&quot;">burn(from, amount) 允许调用者任意指定资金来源，未验证持有人授权、allowance 或合法桥接身份便扣减该地址余额并转至 bridgeBurnAddress；攻击者可据此移走交易池代币，再利用储备失衡获利。</span></div><div data-key="reason"><strong>reason</strong><span data-field="reviewEvent" data-legacy-json="&quot;用户确认归入 Unauthorized Asset Disposition（未经授权的资产处置）。burn(address from, uint256 amount) 对外公开，from 与 amount 均由调用者指定，既未绑定 from == msg.sender，也未验证或消耗来源账户对调用者的 allowance，或执行合法桥接角色检查。该入口直接调用 _tokenTransfer(from, bridgeBurnAddress, amount, 0, false)，在内部余额处理分支扣减 from 的 _rOwned/_tOwned；普通 transferFrom() 的 allowance 检查不会在这条路径中执行。攻击者可以将 from 指向交易池或其他主体，未经授权决定其余额转出的金额和时机。公开复现通过 burn 交易池余额、sync 与卖出获利；价格变化是未经授权处置资产的后续利用。分类依据不只是 public 可见性，也不要求资产直接转入攻击者账户或总供应量减少。本条仅采用该标签，保留事件原编号与评级。&quot;">用户确认归入 Unauthorized Asset Disposition（未经授权的资产处置）。burn(address from, uint256 amount) 对外公开，from 与 amount 均由调用者指定，既未绑定 from == msg.sender，也未验证或消耗来源账户对调用者的 allowance，或执行合法桥接角色检查。该入口直接调用 _tokenTransfer(from, bridgeBurnAddress, amount, 0, false)，在内部余额处理分支扣减 from 的 _rOwned/_tOwned；普通 transferFrom() 的 allowance 检查不会在这条路径中执行。攻击者可以将 from 指向交易池或其他主体，未经授权决定其余额转出的金额和时机。公开复现通过 burn 交易池余额、sync 与卖出获利；价格变化是未经授权处置资产的后续利用。分类依据不只是 public 可见性，也不要求资产直接转入攻击者账户或总供应量减少。本条仅采用该标签，保留事件原编号与评级。</span></div><div data-key="patternIds"><strong>patternIds</strong><div data-field="reviewEvent" data-legacy-json="[&quot;unauthorized-asset-disposition&quot;]"><ul><li><span data-field="reviewEvent" data-legacy-json="&quot;unauthorized-asset-disposition&quot;">unauthorized-asset-disposition</span></li></ul></div></div></div></div><div data-key="recordFields"><strong>recordFields</strong><div data-field="reviewEvent" data-legacy-json="[&quot;detail&quot;,&quot;snippets&quot;,&quot;title&quot;]"><ul><li><span data-field="reviewEvent" data-legacy-json="&quot;detail&quot;">detail</span></li><li><span data-field="reviewEvent" data-legacy-json="&quot;snippets&quot;">snippets</span></li><li><span data-field="reviewEvent" data-legacy-json="&quot;title&quot;">title</span></li></ul></div></div></div></details>
+<details data-record-type="review-event" data-date="2026-10-31" data-legacy-json="{&quot;date&quot;:&quot;2026-10-31&quot;,&quot;before&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;burn(from, amount) 允许调用者任意指定资金来源，未验证持有人授权、allowance 或合法桥接身份便扣减该地址余额并转至 bridgeBurnAddress；攻击者可据此移走交易池代币，再利用储备失衡获利。&quot;,&quot;reason&quot;:&quot;用户确认归入 Unauthorized Asset Disposition（未经授权的资产处置）。burn(address from, uint256 amount) 对外公开，from 与 amount 均由调用者指定，既未绑定 from == msg.sender，也未验证或消耗来源账户对调用者的 allowance，或执行合法桥接角色检查。该入口直接调用 _tokenTransfer(from, bridgeBurnAddress, amount, 0, false)，在内部余额处理分支扣减 from 的 _rOwned/_tOwned；普通 transferFrom() 的 allowance 检查不会在这条路径中执行。攻击者可以将 from 指向交易池或其他主体，未经授权决定其余额转出的金额和时机。公开复现通过 burn 交易池余额、sync 与卖出获利；价格变化是未经授权处置资产的后续利用。分类依据不只是 public 可见性，也不要求资产直接转入攻击者账户或总供应量减少。本条仅采用该标签，保留事件原编号与评级。&quot;,&quot;patternIds&quot;:[&quot;unauthorized-asset-disposition&quot;],&quot;confirmation&quot;:{&quot;date&quot;:&quot;2026-10-21&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;reason&quot;:&quot;用户确认归入 Unauthorized Asset Disposition（未经授权的资产处置）。burn(address from, uint256 amount) 对外公开，from 与 amount 均由调用者指定，既未绑定 from == msg.sender，也未验证或消耗来源账户对调用者的 allowance，或执行合法桥接角色检查。该入口直接调用 _tokenTransfer(from, bridgeBurnAddress, amount, 0, false)，在内部余额处理分支扣减 from 的 _rOwned/_tOwned；普通 transferFrom() 的 allowance 检查不会在这条路径中执行。攻击者可以将 from 指向交易池或其他主体，未经授权决定其余额转出的金额和时机。公开复现通过 burn 交易池余额、sync 与卖出获利；价格变化是未经授权处置资产的后续利用。分类依据不只是 public 可见性，也不要求资产直接转入攻击者账户或总供应量减少。本条仅采用该标签，保留事件原编号与评级。&quot;}},&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;本案包含两个独立漏洞：V-1 公开 burn 可未经授权扣减其他地址代币；AC-INIT-01 可在实际使用实例的未初始化窗口抢占 owner 和全部初始代币分配。&quot;,&quot;reason&quot;:&quot;用户确认归入 Unauthorized Asset Disposition（未经授权的资产处置）。burn(address from, uint256 amount) 对外公开，from 与 amount 均由调用者指定，既未绑定 from == msg.sender，也未验证或消耗来源账户对调用者的 allowance，或执行合法桥接角色检查。该入口直接调用 _tokenTransfer(from, bridgeBurnAddress, amount, 0, false)，在内部余额处理分支扣减 from 的 _rOwned/_tOwned；普通 transferFrom() 的 allowance 检查不会在这条路径中执行。攻击者可以将 from 指向交易池或其他主体，未经授权决定其余额转出的金额和时机。公开复现通过 burn 交易池余额、sync 与卖出获利；价格变化是未经授权处置资产的后续利用。分类依据不只是 public 可见性，也不要求资产直接转入攻击者账户或总供应量减少。本条仅采用该标签，保留事件原编号与评级。\n\n用户逐条确认 SafeMoon F-1 为 TP 并要求追加 GT、归入对应分类。新增 AC-INIT-01 按配置状态归入首次配置抢占；首次配置窗口及代理/实现边界保留为利用条件。原 V-1 及未经授权的资产处置标签完整保留；不添加既有配置覆盖或共享实现标签。&quot;,&quot;patternIds&quot;:[&quot;unauthorized-asset-disposition&quot;,&quot;first-call-initialization-hijacking&quot;]},&quot;note&quot;:&quot;哦哦，那就和之前一样，生成 GT，然后归入对应的分类。\n用户逐条确认 SafeMoon F-1 为 TP 并要求追加 GT、归入对应分类。新增 AC-INIT-01 按配置状态归入首次配置抢占；首次配置窗口及代理/实现边界保留为利用条件。原 V-1 及未经授权的资产处置标签完整保留；不添加既有配置覆盖或共享实现标签。&quot;}"><summary>分类复核记录 · 2026-10-31</summary><p data-field="note">哦哦，那就和之前一样，生成 GT，然后归入对应的分类。
+用户逐条确认 SafeMoon F-1 为 TP 并要求追加 GT、归入对应分类。新增 AC-INIT-01 按配置状态归入首次配置抢占；首次配置窗口及代理/实现边界保留为利用条件。原 V-1 及未经授权的资产处置标签完整保留；不添加既有配置覆盖或共享实现标签。</p><p data-field="summary">本案包含两个独立漏洞：V-1 公开 burn 可未经授权扣减其他地址代币；AC-INIT-01 可在实际使用实例的未初始化窗口抢占 owner 和全部初始代币分配。</p><p data-field="reason">用户确认归入 Unauthorized Asset Disposition（未经授权的资产处置）。burn(address from, uint256 amount) 对外公开，from 与 amount 均由调用者指定，既未绑定 from == msg.sender，也未验证或消耗来源账户对调用者的 allowance，或执行合法桥接角色检查。该入口直接调用 _tokenTransfer(from, bridgeBurnAddress, amount, 0, false)，在内部余额处理分支扣减 from 的 _rOwned/_tOwned；普通 transferFrom() 的 allowance 检查不会在这条路径中执行。攻击者可以将 from 指向交易池或其他主体，未经授权决定其余额转出的金额和时机。公开复现通过 burn 交易池余额、sync 与卖出获利；价格变化是未经授权处置资产的后续利用。分类依据不只是 public 可见性，也不要求资产直接转入攻击者账户或总供应量减少。本条仅采用该标签，保留事件原编号与评级。
+
+用户逐条确认 SafeMoon F-1 为 TP 并要求追加 GT、归入对应分类。新增 AC-INIT-01 按配置状态归入首次配置抢占；首次配置窗口及代理/实现边界保留为利用条件。原 V-1 及未经授权的资产处置标签完整保留；不添加既有配置覆盖或共享实现标签。</p></details><details data-record-type="review-event" data-date="2026-10-31" data-legacy-json="{&quot;date&quot;:&quot;2026-10-31&quot;,&quot;before&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;本案包含两个独立漏洞：V-1 公开 burn 可未经授权扣减其他地址代币；AC-INIT-01 可在实际使用实例的未初始化窗口抢占 owner 和全部初始代币分配。&quot;,&quot;reason&quot;:&quot;用户确认归入 Unauthorized Asset Disposition（未经授权的资产处置）。burn(address from, uint256 amount) 对外公开，from 与 amount 均由调用者指定，既未绑定 from == msg.sender，也未验证或消耗来源账户对调用者的 allowance，或执行合法桥接角色检查。该入口直接调用 _tokenTransfer(from, bridgeBurnAddress, amount, 0, false)，在内部余额处理分支扣减 from 的 _rOwned/_tOwned；普通 transferFrom() 的 allowance 检查不会在这条路径中执行。攻击者可以将 from 指向交易池或其他主体，未经授权决定其余额转出的金额和时机。公开复现通过 burn 交易池余额、sync 与卖出获利；价格变化是未经授权处置资产的后续利用。分类依据不只是 public 可见性，也不要求资产直接转入攻击者账户或总供应量减少。本条仅采用该标签，保留事件原编号与评级。\n\n用户逐条确认 SafeMoon F-1 为 TP 并要求追加 GT、归入对应分类。新增 AC-INIT-01 按配置状态归入首次配置抢占；首次配置窗口及代理/实现边界保留为利用条件。原 V-1 及未经授权的资产处置标签完整保留；不添加既有配置覆盖或共享实现标签。&quot;,&quot;patternIds&quot;:[&quot;unauthorized-asset-disposition&quot;,&quot;first-call-initialization-hijacking&quot;],&quot;confirmation&quot;:{&quot;date&quot;:&quot;2026-10-31&quot;,&quot;basis&quot;:&quot;user-decision&quot;,&quot;classification&quot;:&quot;classified&quot;,&quot;reason&quot;:&quot;用户确认归入 Unauthorized Asset Disposition（未经授权的资产处置）。burn(address from, uint256 amount) 对外公开，from 与 amount 均由调用者指定，既未绑定 from == msg.sender，也未验证或消耗来源账户对调用者的 allowance，或执行合法桥接角色检查。该入口直接调用 _tokenTransfer(from, bridgeBurnAddress, amount, 0, false)，在内部余额处理分支扣减 from 的 _rOwned/_tOwned；普通 transferFrom() 的 allowance 检查不会在这条路径中执行。攻击者可以将 from 指向交易池或其他主体，未经授权决定其余额转出的金额和时机。公开复现通过 burn 交易池余额、sync 与卖出获利；价格变化是未经授权处置资产的后续利用。分类依据不只是 public 可见性，也不要求资产直接转入攻击者账户或总供应量减少。本条仅采用该标签，保留事件原编号与评级。\n\n用户逐条确认 SafeMoon F-1 为 TP 并要求追加 GT、归入对应分类。新增 AC-INIT-01 按配置状态归入首次配置抢占；首次配置窗口及代理/实现边界保留为利用条件。原 V-1 及未经授权的资产处置标签完整保留；不添加既有配置覆盖或共享实现标签。&quot;,&quot;mechanism&quot;:&quot;本案包含两个独立漏洞：V-1 公开 burn 可未经授权扣减其他地址代币；AC-INIT-01 可在实际使用实例的未初始化窗口抢占 owner 和全部初始代币分配。&quot;,&quot;scope&quot;:&quot;哦哦，那就和之前一样，生成 GT，然后归入对应的分类。\n用户逐条确认 SafeMoon F-1 为 TP 并要求追加 GT、归入对应分类。新增 AC-INIT-01 按配置状态归入首次配置抢占；首次配置窗口及代理/实现边界保留为利用条件。原 V-1 及未经授权的资产处置标签完整保留；不添加既有配置覆盖或共享实现标签。&quot;}},&quot;after&quot;:{&quot;status&quot;:&quot;classified&quot;,&quot;summary&quot;:&quot;本案包含三个独立漏洞：V-1 公开 burn 未经授权扣减其他地址代币；AC-INIT-01 在未初始化窗口抢占 owner 与初始分配；AC-ROUTER-01 伪造 Router 身份取得优惠费率特权。&quot;,&quot;reason&quot;:&quot;用户确认归入 Unauthorized Asset Disposition（未经授权的资产处置）。burn(address from, uint256 amount) 对外公开，from 与 amount 均由调用者指定，既未绑定 from == msg.sender，也未验证或消耗来源账户对调用者的 allowance，或执行合法桥接角色检查。该入口直接调用 _tokenTransfer(from, bridgeBurnAddress, amount, 0, false)，在内部余额处理分支扣减 from 的 _rOwned/_tOwned；普通 transferFrom() 的 allowance 检查不会在这条路径中执行。攻击者可以将 from 指向交易池或其他主体，未经授权决定其余额转出的金额和时机。公开复现通过 burn 交易池余额、sync 与卖出获利；价格变化是未经授权处置资产的后续利用。分类依据不只是 public 可见性，也不要求资产直接转入攻击者账户或总供应量减少。本条仅采用该标签，保留事件原编号与评级。\n\n用户逐条确认 SafeMoon F-1 为 TP 并要求追加 GT、归入对应分类。新增 AC-INIT-01 按配置状态归入首次配置抢占；首次配置窗口及代理/实现边界保留为利用条件。原 V-1 及未经授权的资产处置标签完整保留；不添加既有配置覆盖或共享实现标签。\n\n用户逐条确认 F-2 属于 Authorization Enforcement Gap，并明确要求纳入 GT 和对应分类。新增 AC-ROUTER-01 的鉴权约束失效标签；原 V-1 的未经授权资产处置和 AC-INIT-01 的首次配置抢占标签保留，三条 finding 各自独立计数。&quot;,&quot;patternIds&quot;:[&quot;unauthorized-asset-disposition&quot;,&quot;first-call-initialization-hijacking&quot;,&quot;authorization-enforcement-gap&quot;]},&quot;note&quot;:&quot;那就把这个问题加入 GT，并放到对应的分类当中。此前用户确认分类为 Authorization Enforcement Gap。\n用户逐条确认 F-2 属于 Authorization Enforcement Gap，并明确要求纳入 GT 和对应分类。新增 AC-ROUTER-01 的鉴权约束失效标签；原 V-1 的未经授权资产处置和 AC-INIT-01 的首次配置抢占标签保留，三条 finding 各自独立计数。&quot;}"><summary>分类复核记录 · 2026-10-31</summary><p data-field="note">那就把这个问题加入 GT，并放到对应的分类当中。此前用户确认分类为 Authorization Enforcement Gap。
+用户逐条确认 F-2 属于 Authorization Enforcement Gap，并明确要求纳入 GT 和对应分类。新增 AC-ROUTER-01 的鉴权约束失效标签；原 V-1 的未经授权资产处置和 AC-INIT-01 的首次配置抢占标签保留，三条 finding 各自独立计数。</p><p data-field="summary">本案包含三个独立漏洞：V-1 公开 burn 未经授权扣减其他地址代币；AC-INIT-01 在未初始化窗口抢占 owner 与初始分配；AC-ROUTER-01 伪造 Router 身份取得优惠费率特权。</p><p data-field="reason">用户确认归入 Unauthorized Asset Disposition（未经授权的资产处置）。burn(address from, uint256 amount) 对外公开，from 与 amount 均由调用者指定，既未绑定 from == msg.sender，也未验证或消耗来源账户对调用者的 allowance，或执行合法桥接角色检查。该入口直接调用 _tokenTransfer(from, bridgeBurnAddress, amount, 0, false)，在内部余额处理分支扣减 from 的 _rOwned/_tOwned；普通 transferFrom() 的 allowance 检查不会在这条路径中执行。攻击者可以将 from 指向交易池或其他主体，未经授权决定其余额转出的金额和时机。公开复现通过 burn 交易池余额、sync 与卖出获利；价格变化是未经授权处置资产的后续利用。分类依据不只是 public 可见性，也不要求资产直接转入攻击者账户或总供应量减少。本条仅采用该标签，保留事件原编号与评级。
+
+用户逐条确认 SafeMoon F-1 为 TP 并要求追加 GT、归入对应分类。新增 AC-INIT-01 按配置状态归入首次配置抢占；首次配置窗口及代理/实现边界保留为利用条件。原 V-1 及未经授权的资产处置标签完整保留；不添加既有配置覆盖或共享实现标签。
+
+用户逐条确认 F-2 属于 Authorization Enforcement Gap，并明确要求纳入 GT 和对应分类。新增 AC-ROUTER-01 的鉴权约束失效标签；原 V-1 的未经授权资产处置和 AC-INIT-01 的首次配置抢占标签保留，三条 finding 各自独立计数。</p></details></section>
+<section data-record-type="attachments"><h2>研究附件</h2>
+<article data-record-type="attachment" data-legacy-json="{&quot;file&quot;:&quot;review-input.json&quot;,&quot;label&quot;:&quot;review-input.json&quot;,&quot;detail&quot;:&quot;迁移自与本案关联的研究证据目录。&quot;,&quot;path&quot;:&quot;assets/review-input.json&quot;,&quot;sha256&quot;:&quot;b3bda980821ad99c635397ffbaadaf4deaf20e000358403140ec93f42c312d68&quot;,&quot;source_origin&quot;:&quot;datasets/curated/evidence/2026-10-21-safemoon-uad/review-input.json&quot;}"><a href="assets/review-input.json">review-input.json</a><p>迁移自与本案关联的研究证据目录。</p></article>
+<article data-record-type="attachment" data-legacy-json="{&quot;file&quot;:&quot;validation.json&quot;,&quot;label&quot;:&quot;validation.json&quot;,&quot;detail&quot;:&quot;迁移自与本案关联的研究证据目录。&quot;,&quot;path&quot;:&quot;assets/validation.json&quot;,&quot;sha256&quot;:&quot;b611daa221ab7dee1b347936b6afb3f85a8f9692ff7cf4b70dc38cdef95691f1&quot;,&quot;source_origin&quot;:&quot;datasets/curated/evidence/2026-10-21-safemoon-uad/validation.json&quot;}"><a href="assets/validation.json">validation.json</a><p>迁移自与本案关联的研究证据目录。</p></article>
+</section><!-- metadata-details:start -->
+<section id="metadata-details" data-record-type="metadata-details"><h2>结构化详情附件</h2><ul><li><a href="assets/source-records.json">来源与导入记录</a></li><li><a href="assets/fixed-version.json">修复版本调研详情</a></li><li><a href="assets/evaluation-reference.json">Judge 证据与审核详情</a></li></ul></section>
+<!-- metadata-details:end -->
+<section data-record-type="evaluation-reference-extension"><h2>人工确认新增 Ground Truth</h2><p>新增：AC-INIT-01。用户逐条确认 SafeMoon 首次初始化抢占为 TP，追加为 GT；保留实际实例未初始化窗口这一利用条件及原 V-1。</p><p>将用户人工确认的 SafeMoon 首次初始化抢占 F-1 追加为 AC-INIT-01，正常纳入 GT 和 TP；原 V-1 的公开 burn 漏洞及协议源码完整保留。部署窗口、实例角色及影响限定保留，不能表述为已证实历史链上接管。随后通过独立分类事务添加首次配置抢占标签，保留原未经授权的资产处置标签。历史检测与裁决不回写。</p></section>
+<section data-record-type="evaluation-reference-extension"><h2>人工确认新增 Ground Truth</h2><p>新增：AC-ROUTER-01。用户确认 SafeMoon Router 身份检查失效导致优惠费率特权被伪造取得，追加 AC-ROUTER-01 为 GT；保留原两条 finding 与全部利用条件。</p><p>将用户人工确认的 SafeMoon F-2 Router 身份伪造及优惠费率特权取得问题追加为 AC-ROUTER-01。原 V-1 和 AC-INIT-01 的内容、顺序、身份及源码完整保留；费率与交易条件作为限定。分类仅新增 Authorization Enforcement Gap，保留原两项独立标签。普通转账放行和缺少所有 Router 人工批准不作为独立漏洞依据。历史检测、输入和裁决不回写。</p></section>
+</article></body></html>

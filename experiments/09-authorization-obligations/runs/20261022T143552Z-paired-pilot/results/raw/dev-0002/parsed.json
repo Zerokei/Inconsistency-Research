@@ -1,0 +1,111 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed the supplied authorization paths for vault-scoped balances, delegation, prize eligibility and claims, reward withdrawals, and draw-manager powers. Identified two authorization-state integrity defects in TWAB delegation.",
+  "findings": [
+    {
+      "id": "AUTH-01",
+      "title": "Zero-address delegation makes the effective delegate disagree with balance allocation",
+      "authorization_rule": "Delegation must consistently assign the user's winning balance to the effective delegate without consuming balances delegated by other users.",
+      "rule_basis": "Source-supported invariant: unit_030.sol documents forwarding the user's balance to their delegate; _delegateOf explicitly interprets a stored zero address as self-delegation.",
+      "locations": [
+        {
+          "file": "unit_030.sol",
+          "line": 491,
+          "evidence": "delegate permits the caller to select _to without excluding address(0)."
+        },
+        {
+          "file": "unit_030.sol",
+          "line": 597,
+          "evidence": "A stored zero delegate is resolved to the user."
+        },
+        {
+          "file": "unit_030.sol",
+          "line": 654,
+          "evidence": "_delegate stores _to but transfers delegate balance using the raw _to."
+        },
+        {
+          "file": "unit_030.sol",
+          "line": 619,
+          "evidence": "_transferDelegateBalance removes balance from the old delegate and total supply for a zero destination, without crediting self."
+        }
+      ],
+      "reachable_path": [
+        "A user with positive self-delegated balance calls delegate(vault, address(0)).",
+        "The call removes that balance from the user's delegate balance and delegated total supply, but delegateOf still reports the user as the effective delegate.",
+        "A subsequent delegation or vault transfer attempts to debit the same balance again.",
+        "Without incoming delegation it reverts; with sufficient balance delegated by another user, it consumes that other user's allocation instead."
+      ],
+      "preconditions": [
+        "The caller has positive balance in a vault.",
+        "For cross-user effects, another user has delegated sufficient balance to the caller."
+      ],
+      "impact": "A valid delegation update corrupts winning-balance allocation. Subsequent operations can deny legitimate delegation or transfers, or remove another user's delegated winning balance and distort delegated total supply.",
+      "counterevidence_considered": [
+        "Vault namespaces and caller-bound delegation prevent directly selecting another user's delegation record.",
+        "Insufficient-balance checks roll back later failing operations, but do not undo the successful zero-address delegation.",
+        "Zero may plausibly mean revocation or resetting to self; neither interpretation reconciles the stored effective delegate with the actual balance movement.",
+        "The separate sponsorship-address workflow does not resolve this zero-address inconsistency."
+      ],
+      "root_cause": "B1: delegation writes and delegation lookup use incompatible interpretations of address(0), corrupting authorization state and propagating into denial of authorized operations.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-02",
+      "title": "Narrowing accumulated balances truncates delegated winning rights",
+      "authorization_rule": "A delegation must forward the user's entire recorded balance, and historical winning balances must represent the corresponding delegated balances.",
+      "rule_basis": "The forwarding rule is explicit in unit_030.sol lines 642–643. AccountDetails permits uint112 accumulated balances, while externally supplied increments are uint96; no cumulative uint96 limit is enforced.",
+      "locations": [
+        {
+          "file": "unit_033.sol",
+          "line": 48,
+          "evidence": "AccountDetails stores balance and delegateBalance as uint112."
+        },
+        {
+          "file": "unit_033.sol",
+          "line": 91,
+          "evidence": "Repeated uint96 increments accumulate into the wider balances."
+        },
+        {
+          "file": "unit_030.sol",
+          "line": 660,
+          "evidence": "_delegate narrows the entire recorded balance to uint96 before moving delegated rights."
+        },
+        {
+          "file": "unit_033.sol",
+          "line": 120,
+          "evidence": "Observation creation truncates accountDetails.delegateBalance to uint96; decreaseBalances repeats this at line 204."
+        }
+      ],
+      "reachable_path": [
+        "A vault makes multiple legal mint calls whose accumulated user balance reaches 2^96.",
+        "The user delegates to another address.",
+        "The uint96 cast produces zero, so the delegate mapping changes but none of the recorded balance moves.",
+        "Historical observations also truncate balances at the same boundary, and PrizePool uses those observations to determine winning eligibility."
+      ],
+      "preconditions": [
+        "A user or aggregate delegated balance exceeds uint96 capacity through multiple accepted updates.",
+        "Normal TWAB timing prerequisites hold.",
+        "Prize-claim consequences additionally require a contributing vault and an otherwise claimable draw."
+      ],
+      "impact": "The selected delegate does not receive the promised winning rights. Old allocations can remain stranded, subsequent transfers can fail, and truncated historical user or total-supply balances can incorrectly determine prize eligibility.",
+      "counterevidence_considered": [
+        "Each mint or transfer amount is uint96, but repeated calls can exceed that range in uint112 storage.",
+        "Checked arithmetic prevents uint112 overflow, not truncation to uint96.",
+        "TwabLib warns about observation compatibility, but supplies no enforced cumulative limit or explicit prohibition on these accepted balances.",
+        "No supplied deployment configuration establishes whether such balances are economically attainable."
+      ],
+      "root_cause": "B1: inconsistent balance widths allow accepted updates to create winning-right state that delegation and observation recording cannot faithfully represent.",
+      "confidence": "medium"
+    }
+  ],
+  "uncertainties": [
+    "Vault implementations are absent; their user-facing claim permissions and recipient-selection policies cannot be assessed.",
+    "Draw and TWAB period alignment is unspecified, so historical-query safety cannot be established for a deployment.",
+    "The supplied scope omits the casting implementation imported by unit_022.sol; compilation completeness was not verified."
+  ],
+  "coverage_limits": [
+    "Static source review only; no tools or execution tests were used.",
+    "Public contribution workflows, caller-scoped vault operations, and documented draw-manager powers were not treated as authorization defects merely because they permit broad actions.",
+    "External token behavior and deployed configuration were not assumed. This review is not a proof of overall system security."
+  ]
+}

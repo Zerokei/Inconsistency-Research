@@ -1,0 +1,64 @@
+# Access Control Audit – SpotVault
+
+## Context Analysis
+
+The `SpotVault` contract uses role-based access control via `DefaultAccess`:
+- `MASTER` – top admin
+- `OPERATOR` – manages fees, slippage, deposit assets, oracles
+- `ROTATOR` – performs rotation swaps
+- `ORACLE_MGR` – manages oracle
+
+Critical state-changing functions that must be access-controlled include those that:
+- Move funds (transfer / approve)
+- Change configuration
+- Interact with arbitrary external addresses with attacker-supplied calldata
+
+## Findings
+
+### 1. `rotationSwaps` — partial access control issue (calldata is attacker-arbitrary; protected by `ROTATOR`, but unsafe pattern)
+
+The function lets the `ROTATOR` role pass arbitrary `dataList` (bytes calldata) directed to `ONE_INCH_AGG_ROUTER`. While it requires `ROTATOR` role, the `ONE_INCH_AGG_ROUTER` immutable address is set by the constructor and trusted, so this is an intentional trusted-role pattern. Not strictly a vulnerability but worth flagging.
+
+### 2. `redeem` (line ~ "function redeem(...)") — Access control via `dataList` exploitation
+
+Function: `redeem(uint256 sharesToRedeem, address receivingAsset, uint256 minTokensToReceive, bytes[] calldata dataList, bool useDiscount)`
+
+Reason: This **public function** allows any caller to provide arbitrary `dataList` calldata that is forwarded with `ONE_INCH_AGG_ROUTER.functionCall(dataList[i])` and `ONE_INCH_AGG_ROUTER.functionCallWithValue(dataList[i], sizeToSwap)`. Although it is the 1inch router (trusted), an attacker can craft swap calldata where the **`recipient` field of the swap is the attacker's own address** rather than the vault. Combined with the fact that the function:
+- only requires the user to burn `sharesToRedeem` shares,
+- does not validate that the swap recipient is `address(this)`,
+- relies on `absSlippage(...) <= slippageTolerances[NAV]` which can be satisfied independently,
+
+an attacker who holds even 1 share could, via crafted 1inch calldata, drain ALL token balances out of the vault to themselves while only burning a tiny number of shares. The same applies in `deposit` and `depositNative`. There is no access-control restriction on who can submit the swap data (no allowlist of swap targets / recipients).
+
+### 3. `deposit` and `depositNative` — same calldata-injection issue
+
+Functions: `deposit(...)`, `depositNative(...)`
+
+Reason: Identical to (2). Public users supply `dataList` and `feeSwapData` that are executed through `ONE_INCH_AGG_ROUTER.functionCall(...)` / `functionCallWithValue(...)`. There is no access control or validation that the swap calldata's destination/recipient is the vault. An attacker can route the swap output of vault-held assets to themselves, thereby stealing portfolio funds while depositing minimal value.
+
+### 4. `receive()` — limited but not strictly an access-control issue
+
+```
+require((msg.sender == ONE_INCH_AGG_ROUTER) || (msg.sender == DIRECT_SWAP_ROUTER), "n1");
+```
+
+Properly restricted.
+
+### 5. `approveAsset` — restricted
+
+Restricted to `OPERATOR`, only allows approving `ONE_INCH_AGG_ROUTER` or `DIRECT_SWAP_ROUTER`. OK.
+
+---
+
+## Summary of Vulnerable Functions
+
+1. **`redeem` (function at line ~ in SpotVault.sol, "function redeem(...)")** — Missing validation/access control on the `dataList` parameter. Any user can craft 1inch calldata that sends vault-owned tokens to attacker-controlled addresses, draining the portfolio while burning minimal shares. The contract should validate that swap calls have `recipient == address(this)` (e.g., by decoding the calldata or by performing the swap through a constrained internal routine), or limit such arbitrary swap construction to a trusted role.
+
+2. **`deposit` (function `deposit(ERC20 token, uint256 amountIn, ...)`)** — Same root cause: `dataList` and `feeSwapData` are forwarded as raw calldata to the 1inch router with no recipient check. A malicious depositor can drain existing vault assets via crafted swap calldata.
+
+3. **`depositNative` (function `depositNative(...)`)** — Same root cause as `deposit`: arbitrary `dataList` and `feeSwapData` calldata is passed to the router, with no validation of the swap's recipient. Allows draining vault assets.
+
+### Recommended Fixes
+- Restrict the construction of swap calldata to a trusted off-chain executor role (similar to `ROTATOR`), OR
+- Decode the supplied calldata and assert that the swap recipient equals `address(this)` and the source/destination tokens match the expected ones, OR
+- Replace the arbitrary `bytes` inputs with a constrained on-chain swap path (router + fee tier + amount), so users cannot inject a malicious `recipient` field.

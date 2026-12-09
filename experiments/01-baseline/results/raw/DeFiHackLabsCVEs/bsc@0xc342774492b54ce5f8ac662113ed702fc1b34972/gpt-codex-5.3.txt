@@ -1,0 +1,78 @@
+### Access-control analysis summary
+
+`BGeoToken` uses a **signature-gated mint** model instead of `onlyOwner` for `mint`.  
+So the critical restriction should be: only properly authorized signer approvals can mint.
+
+However, the authorization check is bypassable.
+
+---
+
+## 1) **Unauthorized minting via empty signatures**
+**Vulnerable function(s):**
+- `mint(...)` in `contracts/BGeoToken.sol` (the external mint entrypoint, near the end of file)
+- Root cause in modifier `isSigned(...)` (same file, directly above `mint`)
+- Supporting root cause in `isSigners(...)` (same file)
+
+### Why this is an access-control issue
+
+In `isSigned`:
+```solidity
+require(checkSignParams(_r, _s, _v), "bad-sign-params");
+...
+address[] memory _signers = new address[](_r.length);
+for (uint8 i = 0; i < _r.length; i++) { ... }
+require(isSigners(_signers), "bad-signers");
+```
+
+And `checkSignParams` only checks equal lengths:
+```solidity
+return (_r.length == _s.length) && (_s.length == _v.length);
+```
+
+If attacker passes all arrays empty:
+- Lengths are equal (`0 == 0 == 0`) ✅
+- Loop does not run ✅
+- `isSigners([])` returns `true` (vacuous truth; no iteration fails) ✅
+
+So **any external caller can mint without any signer authorization**, only constrained by unique `_txHash`.
+
+---
+
+### Proof of Concept (PoC)
+
+1. Attacker calls:
+```solidity
+mint(
+  1_000_000 ether,
+  "arb-hash-1",
+  attackerAddress,
+  new bytes32[](0),
+  new bytes32[](0),
+  new uint8[](0)
+)
+```
+2. Call succeeds; attacker receives minted tokens.
+3. Repeat with `"arb-hash-2"`, `"arb-hash-3"`, ... for unlimited minting.
+
+---
+
+### Impact
+- Full bypass of intended signer-based authorization.
+- Infinite inflation by any user.
+
+---
+
+### Recommended fix
+At minimum, enforce non-empty signatures:
+```solidity
+require(_r.length > 0, "no-signatures");
+```
+Also recommended:
+- Require a threshold (e.g., `>= M`) instead of “any count”.
+- Enforce uniqueness of recovered signers.
+- Consider signing `address(this)` and `chainid` for domain separation.
+- (Optional logic hardening) include `_receiver` in signed payload if receiver must be authorized too.
+
+---
+
+If you want, I can provide a patched `isSigned` implementation with threshold + duplicate-signer protection.

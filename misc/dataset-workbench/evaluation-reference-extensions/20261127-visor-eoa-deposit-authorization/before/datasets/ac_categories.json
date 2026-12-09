@@ -1,0 +1,668 @@
+{
+  "Authorization Enforcement Gap": {
+    "aliases": [],
+    "cases": {
+      "axelar-m6": {
+        "summary": "RemoteAddressValidator.validateSender() 将与本链 Token Service 地址相同的远端来源直接视为可信，绕过按 sourceChain 登记的可信地址约束。原部署者在目标链 owner 移交后，仍可能借助另一条桥可达链上的同址部署，使未获当前治理登记的恶意服务通过来源鉴权。按用户决定先归入 Authorization Enforcement Gap，保留原报告 M-06 / Medium。"
+      },
+      "curves-h5": {
+        "summary": "Security.onlyOwner/onlyManager 没有 require/revert，未授权调用仍执行受保护函数。"
+      },
+      "dc-base-0x75ac62ea5d058a7f88f0c3a5f8f73195277c93da-01-report": {
+        "summary": "TSURUWrapper.onERC1155Received() 已比较 msg.sender 与指定 ERC1155 合约，但匹配时提前返回，不匹配时反而继续铸币。身份比较结果未正确约束铸币分支，普通调用者可伪造 from、amount，无真实 NFT 转入也能取得包装币。"
+      },
+      "dc-bsc-0xc342774492b54ce5f8ac662113ed702fc1b34972-01-report": {
+        "summary": "isSigned 错误接受空签名集合，导致未取得认可签名者批准的铸币请求被放行；mint 随后为指定接收者增加余额和总供应量。"
+      },
+      "gro-h3": {
+        "summary": "在 Gro H-03 中，`Controller.distributeStrategyGainLoss()` 使用管理员维护的 `vaultIndexes[msg.sender]` 判断调用者是否为已登记金库，但将合法索引的上下界条件写成 `index > 0 || index <= N_COINS + 1`，使未登记地址的默认索引 0 也能通过。随后 Solidity 0.6.12 下的索引减一发生回绕，伪造的盈亏被送入 Curve 金库分支并由 Controller 转交 PnL，造成协议记账污染，并可在绩效费条件满足时向配置的 reward 铸造 GVT，体现了鉴权条件错误导致未授权调用未被阻断。"
+      },
+      "jpegd-m9": {
+        "summary": "在 JPEG’d M-09 中，YVault 及相关 Farming 合约通过 `noContract` 限制仅允许 EOA 或白名单合约交互，却使用 `!isContract()` 判断调用者是否可免白名单。合约执行 `constructor` 时尚未写入运行时代码，`extcodesize` 为零，因此未获白名单的合约也能在构造期间通过检查，执行受限的存款等操作。鉴权机制虽然存在，但其条件把“当前无代码”错误地当作符合准入身份的依据，形成 Authorization Enforcement Gap。"
+      },
+      "lybra-h3": {
+        "summary": "在 Lybra H-03 中，`Configurator` 的 `onlyRole` 和 `checkRole` 修饰器调用 `GovernanceTimelock` 的鉴权函数，判断 `msg.sender` 是否具有相应角色，却没有处理返回结果。权限不足时，治理合约返回 `false` 而不回滚，修饰器仍执行 `_;`，进入受保护的函数体，导致无权限地址也能修改奖励池地址等敏感配置，体现了 Authorization Enforcement Gap：鉴权的拒绝结果未落实为执行约束。"
+      },
+      "mimo-h2": {
+        "summary": "在 MIMO H-02 中，`setAutomation()` 与 `setManagement()` 通过调用者本人或其注册代理是否匹配金库 owner 来校验配置权限。但对于尚未创建的 `vaultId`，`vaultOwner` 返回零；未注册代理的调用者，其 `mimoProxy` 也为零。两个表示记录不存在的默认零地址相等，导致所有权校验错误放行，第三方可为未来金库预置自动化或管理配置，并在金库创建后影响满足执行条件的后续操作。鉴权未先确认身份记录有效，就将默认值相等视为授权成立，形成 Authorization Enforcement Gap。"
+      },
+      "mimo-h4": {
+        "summary": "在 MIMO H-04 中，`MIMOProxy.execute()` 本应按“调用者、目标合约、函数 selector”校验非 owner 的执行权限，却通过 `calldataload(data.offset)` 读取 selector，未验证 `data` 至少包含四字节。已获同一目标某个函数权限的 envoy 可将 `data` 声明为空，并在外层 ABI 编码尾部附加已授权 selector，使鉴权通过；实际 `delegatecall(data)` 却只转发空数据，执行目标未获授权的空数据处理逻辑（原报告中的 `fallback`）。鉴权读取的 selector 与实际 delegatecall 的 data 不一致，导致函数级授权失效，形成 Authorization Enforcement Gap；具体影响取决于目标入口逻辑，原有 owner 不变检查仍然生效。"
+      },
+      "dc-bsc-0xeb11a0a0bef1ac028b8c2d4cd64138dd5938ca7a-01-report": {
+        "summary": "AC-ROUTER-01：isRouter 已执行 Router 资格检查，却仅凭调用者自报的 factory() 成功返回便授予 tier 1，未验证真实身份；普通合约可伪造该接口，并在正常授权的 transferFrom 中取得优惠费率。缺陷位于已有身份检查与赋权机制；普通非 Router 继续转账本身不构成漏洞，也不以所有 Router 必须人工逐个批准为前提。"
+      },
+      "holograph-m1": {
+        "summary": "在 Holograph M-01 中，自定义 source 合约继承的 `onlyOwner`／`isOwner()` 在调用来自可信 Holographer 时，通过 `msgSender()` 将 calldata 最后 32 字节解析为原始用户身份。正常 fallback 转调会追加真实 caller，但 `safeTransferFrom()` 等入口直接调用 hook 时遗漏了这一步，使用户传入的 `data` 尾部被误当作身份。调用者可将该位置构造成 source owner 的地址，使自定义 hook 内的 owner 鉴权错误放行，形成 Authorization Enforcement Gap。成立条件是相应 hook 已注册且使用该鉴权结果执行敏感逻辑，标准 NFT 操作授权仍需通过。"
+      },
+      "rabbithole-h1": {
+        "summary": "在 RabbitHole H-01 中，`RabbitHoleReceipt` 与 `RabbitHoleTickets` 的 `mint()`／`mintBatch()` 使用 `onlyMinter` 限制铸造身份，但修饰器仅计算 `msg.sender == minterAddress`，没有用 require 或 revert 处理失败结果。非 minter 的比较结果虽然为 false，执行流仍进入函数体并铸造凭证或票据，伪造的 Receipt 还可影响任务奖励领取，形成 Authorization Enforcement Gap：已有身份校验未落实为执行约束。"
+      },
+      "dc-eth-0xc82bbe41f2cf04e3a8efa18f7032bdd7f6d98a81-01-report": {
+        "summary": "TIME 的 multicall 未将 Forwarder 已认证的身份后缀传入子调用。self-delegatecall 保留可信 Forwarder 的 msg.sender，却使 _msgSender() 将内层附加的池地址误认成调用者，导致 burn() 未经授权销毁交易池余额。"
+      }
+    },
+    "definition": "调用路径中已包含并实际执行相应鉴权检查，但校验所用的身份或操作数据、条件表达式、模式参数、结果处理或执行衔接本身存在实现错误，导致未授权操作被放行。分类依据须能从该鉴权约束本身及其执行机制识别；若现有检查按原有语义正常执行，只能依据外部业务分工推断还应增加另一项身份、角色或归属检查，则不能仅据此归入本类。因不必要或过强的权限条件而拒绝合法操作的情形归入 Overrestrictive Authorization。",
+    "description": "调用路径中已包含并实际执行相应鉴权检查，但校验所用的身份或操作数据、条件表达式、模式参数、结果处理或执行衔接本身存在实现错误，导致未授权操作被放行。分类依据须能从该鉴权约束本身及其执行机制识别；若现有检查按原有语义正常执行，只能依据外部业务分工推断还应增加另一项身份、角色或归属检查，则不能仅据此归入本类。因不必要或过强的权限条件而拒绝合法操作的情形归入 Overrestrictive Authorization。",
+    "id": "authorization-enforcement-gap",
+    "label": "鉴权约束失效",
+    "number": 7
+  },
+  "Cross-Contract Authorization Mismatch": {
+    "aliases": [],
+    "cases": {
+      "traitforge-h6": {
+        "summary": "在 TraitForge H-06 中，换代流程由 `TraitForgeNft` 调用 `EntropyGenerator.initializeAlphaIndices()`。此时 `msg.sender` 是 NFT 合约，但函数要求调用者必须是 `owner`，而非配置的 `allowedCaller`，因此正常换代交易回滚。"
+      },
+      "traitforge-m17": {
+        "summary": "在 TraitForge M-17 中，NFT owner 通过 `setApprovalForAll()` 授权 `NukeFund`，并通过 `approve()` 授权 operator 操作该 NFT。当 operator 调用 `NukeFund.nuke()` 时，`msg.sender` 是 operator，但函数使用 `isApprovedForAll(msg.sender, address(this))` 检查 operator 是否授权 `NukeFund`，而非 NFT owner 是否授权 `NukeFund`，因此本应合法的销毁领奖交易回滚。"
+      }
+    },
+    "definition": "被调用函数要求的身份或角色，与正常业务流程中的实际调用者不一致，导致合法的跨合约调用被拒绝。",
+    "description": "被调用函数要求的身份或角色，与正常业务流程中的实际调用者不一致，导致合法的跨合约调用被拒绝。",
+    "id": "cross-contract-authorization-mismatch",
+    "label": "跨合约授权主体不匹配",
+    "number": 6
+  },
+  "Economic Input Manipulation": {
+    "aliases": [
+      "economic-state-manipulation",
+      "pre-settlement-state-manipulation"
+    ],
+    "cases": {
+      "gondi-h3": {
+        "summary": "distribute() 接受任意贷款数据，借受信清算分配器身份向 Pool 报告虚假的清算收入。"
+      },
+      "gondi-m10": {
+        "summary": "获准清算调用者可独立调用 validateOffer() 更新贷款资产账目，未同步发生实际放贷，使经济核算与业务事实脱节。"
+      },
+      "vader-m11": {
+        "summary": "在 Vader M-11 中，`Router.listAnchor()` 允许外部调用者在清单未满时登记通过 `Pools.isAnchor()` 检查的池，却既未限制登记主体，也未检查地址唯一性。第三方可以重复登记同一 anchor，使该来源在五项报价中占据三个席位，决定 `getAnchorPrice()` 的中位结果。报价集合缺少去重约束，导致单一来源被重复计入并获得额外权重，破坏多来源定价规则，形成 Economic Input Manipulation。"
+      },
+      "malt-m5": {
+        "summary": "在 Malt M-05 中，`bondToAccount()` 以 `msg.sender` 更新 `lastBlock`，却为传入的 `account` 建仓，普通调用者可借助转发合约在同一区块内完成同一账户的质押与解押。结合 `_updateEpochState()` 在 `diff == 0` 时未同步 `lastTotalBonded` 的缺陷，退出的本金仍可能被计入后续平均质押价值，并影响 `RewardThrottle` 的 APR 与奖励分配依据，形成 Economic Input Manipulation。**该经济影响是结合快照更新缺陷推导出的源码级模拟结论，未经过 EVM 验证，不代表原 M-05 报告已证明的经济损失。**"
+      },
+      "dc-bsc-0x129f4ac88b0446f9b46b176c93531e6cf4687657-01-report": {
+        "summary": "receiveUpPool() 采信未经认证的锁仓历史，且在增加本金前更新 rewardDebt、增加后未同步，导致新增本金追溯计奖；反复迁入和提取使奖励计算偏离真实质押经历。"
+      }
+    },
+    "definition": "协议构造或更新定价、分配、清偿所依赖的输入时，未维护来源、计入次数、权重或历史状态与业务事实之间应有的对应关系，使调用者能够利用重复计入、历史操作遗漏或状态衔接缺陷，造成违反业务规则的计算结果。该缺陷不以未经授权处置他人资产为必要前提。",
+    "description": "协议构造或更新定价、分配、清偿所依赖的输入时，未维护来源、计入次数、权重或历史状态与业务事实之间应有的对应关系，使调用者能够利用重复计入、历史操作遗漏或状态衔接缺陷，造成违反业务规则的计算结果。该缺陷不以未经授权处置他人资产为必要前提。",
+    "id": "economic-input-manipulation",
+    "label": "经济计算依据操纵",
+    "number": 1
+  },
+  "Inconsistent Authorization Constraints": {
+    "aliases": [
+      "alternate-path-authorization-bypass"
+    ],
+    "cases": {
+      "backd-h1": {
+        "summary": "在 Backd H-01 中，Minter.startInflation() 通过 `onlyGovernance` 将发行计划的启动权限制为治理，但公开的 `executeInflationRateUpdate()` 未检查通胀是否已经启动。任意调用者可在治理启动前、下游 checkpoint 调用正常完成时，用默认零时间戳执行更新，写入非零 `lastEvent` 并提前改变发行阶段，使治理后续调用启动入口反而回滚，同时虚增累计可铸造额度。公开更新入口绕过了应由治理决定的启动状态转换，形成 Inconsistent Authorization Constraints。"
+      },
+      "dc-base-0x75ac62ea5d058a7f88f0c3a5f8f73195277c93da-01-report": {
+        "summary": "TSURUWrapper 的 ERC721、ERC1155 接收入口都承接 NFT 包装铸币。onERC721Received() 在铸币前要求调用者是指定资产合约，onERC1155Received() 却允许非指定来源进入铸币分支，两条相关入口未一致落实可信资产回调的来源授权规则。"
+      },
+      "dc-bsc-0xef1f39d8391cddcaee62b8b383cb992f46a6ce4f-01-report": {
+        "summary": "_update() 的特殊接收地址分支直接触发 NFT 转换，遗漏 NFT 授权检查；transferFrom() 的 NFT 分支则在转换前执行鉴权和 NFT 转移，同一敏感操作的相关路径未一致执行 NFT 处置授权。"
+      },
+      "decent-utb-m3": {
+        "summary": "receiveFromBridge() 未限制可信桥适配器来源，任意用户可借回调进入 _swapAndExecute，绕过普通入口的收费与签名准入约束。"
+      },
+      "lens-m4": {
+        "summary": "在 Lens M-04 中，协议预期在 `Paused` 状态下全面停止关注与取消关注。`LensHub.unfollow()` 使用 `whenNotPaused` 执行这一限制，但 `FollowNFT.removeFollower()` 和 `burn()` 未检查暂停状态，在凭证仍关联关注关系时，仍能通过内部 `_unfollow()` 解除关注。因此，有权操作 FollowNFT 的用户能够从替代入口执行暂停期间本应禁止的状态变更，形成 Inconsistent Authorization Constraints。"
+      },
+      "maia-2023-05-h1": {
+        "summary": "在 Maia DAO 2023-05 H-01 中，`BranchPort.addPortStrategy()` 登记策略时检查 `isStrategyToken[token]`，但实际取款的 `manage()` 仅通过修饰器检查策略登记，遗漏代币当前许可。治理停用代币后，已有登记仍有效的策略因而可在额度和储备条件满足时继续新增债务并取款，形成 Inconsistent Authorization Constraints：同一资产管理许可在登记阶段执行、在使用权限时遗漏。原有 `replenishReserves()` 又因代币停用而拒绝回收旧债，属于伴随的债务处理缺陷。"
+      },
+      "maia-2023-09-h1": {
+        "summary": "call() 与资产提取入口执行 requiresApprovedCaller，但同样能以虚拟账户身份执行外部调用的 payableCall() 遗漏该限制，第三方可经替代入口转走账户代币。"
+      },
+      "olas-h2": {
+        "summary": "Olas H-02 的 receiveMessage() 从 AMB 获取真实 L1 发送者并验证其为指定 DepositProcessor；处理同类奖励指令的 onTokenBridged() 却只验证本地代币桥，直接把配置的 l2MessageRelayer 和 l1DepositProcessor 传入内部函数，未验证真实的 L1 指令来源。两个入口未一致执行同一来源授权规则，形成 Inconsistent Authorization Constraints。"
+      },
+      "revert-lend-h4": {
+        "summary": "V3Utils.execute() 没有核对 NFT owner，攻击者借已有工具授权提取仓位流动性到自己。"
+      },
+      "yaxis-m13": {
+        "summary": "在 yAxis M-13 中，`Controller.addStrategy()` 和 `removeStrategy()` 虽然使用 `onlyStrategist` 限制调用者，却未检查目标金库是否满足治理维护的 `manager.allowedVaults(_vault)`，而同类策略管理入口 `reorderStrategies()` 执行了这一检查。因此，在其余配置及调用条件满足时，strategist 仍可对未经治理许可的金库添加或移除策略，越过既定的目标授权范围，形成 Inconsistent Authorization Constraints：相关敏感入口未一致执行应共同适用的金库许可约束。"
+      },
+      "nftx-m15": {
+        "summary": "在 NFTX M-15 中，`setFactoryFees()` 使用 `onlyOwner` 限制工厂费率修改，但修改同一组费率的 `assignFees()` 是公开入口，仅检查 `factoryMintFee` 和 `factoryTargetRedeemFee` 是否同时为零。当条件满足时，普通用户也能将五项费率重设为固定默认值，覆盖管理员的合法配置。两个费率修改入口未一致执行应共同适用的管理员授权限制，形成 Inconsistent Authorization Constraints。"
+      },
+      "rubicon-m31": {
+        "summary": "在 Rubicon M-31 中，开启自动撮合时，普通用户通过五／六参数 `offer()` 挂单会执行 `_matcho()`；按原报告采用的授权要求，绕过撮合的低层建单与插单能力应仅供授权主体使用。然而，并列的四参数 `offer()` 与 `insert()` 均未检查调用者授权，普通用户可先创建未排序订单，再直接排序入簿，绕过正常撮合，构造未经撮合消化的盘口报价，使依赖该盘口定价的外部集成面临价格操纵风险。相关入口未一致落实免撮合能力的授权边界，形成 Inconsistent Authorization Constraints。"
+      },
+      "init-capital-h1": {
+        "summary": "updateOrder() 验证调用者仓位有效、目标订单活跃，却遗漏二者的归属绑定，允许使用自己的仓位改写他人订单。"
+      }
+    },
+    "definition": "同一项授权规则本应共同约束一组相关的敏感操作入口，但部分入口遗漏或弱化了该规则，使调用者能够通过这些入口执行超出授权范围的操作。",
+    "description": "同一项授权规则本应共同约束一组相关的敏感操作入口，但部分入口遗漏或弱化了该规则，使调用者能够通过这些入口执行超出授权范围的操作。",
+    "id": "inconsistent-authorization-constraints",
+    "label": "关键操作授权约束不一致",
+    "number": 2
+  },
+  "Inconsistent Authorization State Updates": {
+    "aliases": [
+      "missing-authorization-revocation"
+    ],
+    "cases": {
+      "superposition-h2": {
+        "summary": "OwnershipNFTs 转移 NFT 时未清除 getApproved[tokenId]，旧 owner 设置的单 token 授权继续有效；旧获批地址可将当前真实 owner 作为 from，通过现有检查再次转走 NFT 及其代表的流动性仓位。"
+      },
+      "dc-eth-0x27c55a6bd85e79c70c9b2caa003d55a2ece01565-01-report": {
+        "summary": "approveToken() 未限制调用者，可由任意人指定 token、spender 和额度，以协议合约身份为其持有的资金建立恶意 allowance；攻击者随后通过正常的 transferFrom() 消费该额度并转走资产。"
+      },
+      "dc-eth-0x354cca2f55dde182d36fe34d673430e226a3cb8c-01-report": {
+        "summary": "listToken() 仅确认新链对尚未登记，就把调用者写入该 token 的全局提款角色；withdrawTokens() 随后信任该角色，并以桥内总可提余额作为额度上限，使局部登记取得对既有资金的控制权。"
+      }
+    },
+    "definition": "建立、变更或撤销授权关系，以及更新所有权、角色资格、委托关系等授权依据的 set 类操作，未共同维护权限主体、作用范围或有效性应满足的关联约束，导致授权状态与当前授权依据不一致，使主体获得或保留其不应拥有的权限。set 按状态写入及其业务语义识别，不要求函数名包含 set。分类须有协议规则、源码关系或规范支持相应状态约束；授权应撤销却残留是本类的一种表现，协议明确允许保留的独立授权不属于此类。",
+    "description": "建立、变更或撤销授权关系，以及更新所有权、角色资格、委托关系等授权依据的 set 类操作，未共同维护权限主体、作用范围或有效性应满足的关联约束，导致授权状态与当前授权依据不一致，使主体获得或保留其不应拥有的权限。set 按状态写入及其业务语义识别，不要求函数名包含 set。分类须有协议规则、源码关系或规范支持相应状态约束；授权应撤销却残留是本类的一种表现，协议明确允许保留的独立授权不属于此类。",
+    "id": "inconsistent-authorization-state-updates",
+    "label": "授权相关状态更新的一致性约束错误",
+    "number": 14
+  },
+  "Incorrect Authorization Subject": {
+    "aliases": [],
+    "cases": {
+      "lens-m8": {
+        "summary": "Lens M-08 中，ERC721 允许 owner 及已授权 operator 调用 approve。Lens 的额外 Guardian 检查却只读取 msg.sender：Alice 本人新增授权时受其保护限制，Bob 代理调用时则读取 Bob 的状态，未覆盖资产主人 Alice 的保护。转移路径通过 from 校验真实 owner，仍检查 Alice 并阻止转移。按原审计认可的主人保护目标，这属于 Incorrect Authorization Subject：约束存在，但授权判断采用了另一主体的安全状态。"
+      }
+    },
+    "definition": "某项操作的权限约束本应依据特定主体的身份、权限或安全状态进行判断，实现却使用了另一主体的对应信息，导致授权决策偏离该约束的预期。",
+    "description": "某项操作的权限约束本应依据特定主体的身份、权限或安全状态进行判断，实现却使用了另一主体的对应信息，导致授权决策偏离该约束的预期。",
+    "id": "incorrect-authorization-subject",
+    "label": "权限约束主体错误",
+    "number": 12
+  },
+  "Missing Authorized Call Path": {
+    "aliases": [],
+    "cases": {
+      "traitforge-m8": {
+        "summary": "在 TraitForge M-08 中，正常初始化将 `Airdrop` 的 owner 设置为 `TraitForgeNft`，因此 `Airdrop.allowDaoFund()` 只能由 NFT 合约调用。但 `TraitForgeNft` 提供了 `startAirdrop()` 的转调入口，却遗漏了 `allowDaoFund()` 的转调入口；管理员直接调用也无法通过 `onlyOwner` 检查，导致 DAO 收款开关无法开启，协议无法进入 DAO 阶段。"
+      },
+      "wildcat-h3": {
+        "summary": "Market 只允许 Controller 调用核心管理函数，但 Controller 没有提供借款人可触发的对应路径。"
+      }
+    },
+    "definition": "协议将某项操作的权限授予一个合约，但该合约缺少可由合法参与者触发的执行路径，导致这项必要操作无法完成。",
+    "description": "协议将某项操作的权限授予一个合约，但该合约缺少可由合法参与者触发的执行路径，导致这项必要操作无法完成。",
+    "id": "missing-authorized-call-path",
+    "label": "缺失授权执行路径",
+    "number": 4
+  },
+  "Missing Execution Chain Restriction": {
+    "aliases": [],
+    "cases": {
+      "tapioca-h19": {
+        "summary": "多链部署的 twTAP 未将 participate() 限制在 HOST_CHAIN_ID，非主链可独立创建新 NFT 编号；将其正常跨到主链后造成编号碰撞，持续阻塞新仓位创建，属于 Missing Execution Chain Restriction。"
+      }
+    },
+    "definition": "协议明确规定某项业务操作只能在指定链或链集合上执行，但多链部署的合约未验证当前执行链，使该操作能够在不被允许的链上执行，破坏协议的跨链职责或状态约束。分类须有明确的链职责依据，不能仅凭跨链状态冲突认定。",
+    "description": "协议明确规定某项业务操作只能在指定链或链集合上执行，但多链部署的合约未验证当前执行链，使该操作能够在不被允许的链上执行，破坏协议的跨链职责或状态约束。分类须有明确的链职责依据，不能仅凭跨链状态冲突认定。",
+    "id": "missing-execution-chain-restriction",
+    "label": "执行链限制缺失",
+    "number": 15
+  },
+  "Missing External Contract Authentication": {
+    "aliases": [],
+    "cases": {
+      "dc-bsc-0x8317c460c22a9958c27b4b6403b98d2ef4e2ad32-01-report": {
+        "summary": "路由未验证用户传入 factories 及其返回交易对的可信身份，伪工厂和伪交易对可虚报储备并退回输入代币；路由仍按预计输出登记挖矿成交量，使攻击者取得真实奖励。"
+      },
+      "dc-eth-0x6847259b2b3a4c17e7c43c54409810af48ba5210-01-report": {
+        "summary": "兑换入口未验证 _fromJar、_toJar 是否为协议认可的金库；攻击者以伪 Jar 配合已批准转换器的可控指令，借 Controller 身份调出策略资产，再通过伪 Jar 的 deposit() 转走。"
+      },
+      "dc-eth-0x6b7a87899490ece95443e979ca9485cbe7e71522-01-report": {
+        "summary": "Router 未认证调用者提供的桥接 token，伪 token 可指定真实 WETH 为 underlying；permit 调用未回滚不代表授权成功，攻击者依赖受害者既有 allowance 将其 WETH 转入伪 token。"
+      },
+      "dc-eth-0xc9f27a50f82571c1c8423a42970613b8dbda14ef-01-report": {
+        "summary": "deposit() 未验证 from 作为可信 Visor 钱包的业务身份，仅采信其 owner() 返回值。恶意合约可通过所有权检查并空执行 delegatedTransferERC20()，池未收到 VISR 仍按声明金额铸造可赎回份额。"
+      },
+      "dc-eth-0xd2869042e12a3506100af1d192b5b04d65137941-01-report": {
+        "summary": "迁移入口未认证用户指定的 oldStaking，恶意合约可空执行 migrateWithdraw()，未交付 LP 仍获得质押仓位，再通过正常提现转走池中真实资产。"
+      },
+      "dc-eth-0xa9f08c2df8e09b32eefa85f5ec459c040248b06c-01-report": {
+        "summary": "withdraw() 未验证 restaked token 是否为底层资产对应的官方登记凭证，仅检查其自报的底层资产在白名单；攻击者可用伪凭证及伪造换算结果建立领取额度，再通过 claim() 换走真实资产。"
+      }
+    },
+    "definition": "协议将外部可控的合约地址作为特定业务角色或可信来源使用，却未验证其必要的登记资格、创建来源或身份对应关系，使攻击者能够以自建合约冒充协议认可的业务合约，影响敏感操作或经济核算。分类须有相应业务身份或来源约束的依据；地址由用户传入、接口兼容或真实交易对价格可被操纵，均不足以单独认定本类。",
+    "description": "协议将外部可控的合约地址作为特定业务角色或可信来源使用，却未验证其必要的登记资格、创建来源或身份对应关系，使攻击者能够以自建合约冒充协议认可的业务合约，影响敏感操作或经济核算。分类须有相应业务身份或来源约束的依据；地址由用户传入、接口兼容或真实交易对价格可被操纵，均不足以单独认定本类。",
+    "id": "missing-external-contract-authentication",
+    "label": "外部合约身份校验缺失",
+    "number": 17
+  },
+  "Missing Identity Domain Binding": {
+    "aliases": [],
+    "cases": {
+      "maia-2023-09-h2": {
+        "summary": "跨链消息携带源链调用者地址，但根链只按地址索引虚拟账户，未绑定来源链；另一链同址合约的控制者因而可能取得原用户根链账户的执行权限。"
+      }
+    },
+    "definition": "系统依据地址、账户 ID 等标识识别主体并授予权限时，未将标识与业务上应区分的来源链、租户或命名空间等身份域绑定，将不同域中的同值标识视为同一主体，使一个域中的身份控制权被错误用于另一个域的授权。协议明确允许并验证的跨域共享身份不属于此类。",
+    "description": "系统依据地址、账户 ID 等标识识别主体并授予权限时，未将标识与业务上应区分的来源链、租户或命名空间等身份域绑定，将不同域中的同值标识视为同一主体，使一个域中的身份控制权被错误用于另一个域的授权。协议明确允许并验证的跨域共享身份不属于此类。",
+    "id": "missing-identity-domain-binding",
+    "label": "身份域绑定缺失",
+    "number": 13
+  },
+  "Overrestrictive Authorization": {
+    "aliases": [],
+    "cases": {
+      "lens-m3": {
+        "summary": "在 Lens M-03 中，FollowNFT owner 可通过 `approveFollow()` 允许另一用户的 Profile 使用 wrapped FollowNFT 建立关注。该用户通过 `LensHub.unfollow()` 时已满足 Profile owner 或授权执行者检查，但 `FollowNFT.unfollow()` 又要求 Profile owner／执行者持有该 NFT 或获得其通用操作授权，导致只获关注使用授权的用户无法自主取消自己的关注。项目方最终保留 Hub 鉴权与 `onlyHub`，移除取消关注时不必要的 NFT 控制权要求，形成 Overrestrictive Authorization。"
+      },
+      "maia-2023-05-m19": {
+        "summary": "在 Maia DAO 2023-05 M-19 中，协议允许任何人在旧激励结束后为已存入的 NFT 仓位触发重新质押，但 `restakeToken()` 调用 `_unstakeToken()` 时误传 `isNotRestake=true`，使本应仅在普通解除质押或未到期续期时适用的 owner 限制，在到期续期时仍被强制执行。非 owner 因 `NotCalledByOwner` 回滚，预期的自动化和批量续押无法完成。项目方将该参数改为 `false`，恢复到期后的第三方续期能力，并保留普通解除质押及未到期续期的 owner 限制，形成 Overrestrictive Authorization。"
+      }
+    },
+    "definition": "协议已明确允许某主体在特定条件下执行某项操作，但鉴权附加了该操作不需要的身份、角色或资产控制权限要求，使满足业务条件的合法主体仍被拒绝。分类依据是额外要求缩小了预期的合法调用范围，且移除该要求后仍保留必要的授权边界。",
+    "description": "协议已明确允许某主体在特定条件下执行某项操作，但鉴权附加了该操作不需要的身份、角色或资产控制权限要求，使满足业务条件的合法主体仍被拒绝。分类依据是额外要求缩小了预期的合法调用范围，且移除该要求后仍保留必要的授权边界。",
+    "id": "overrestrictive-authorization",
+    "label": "过度权限限制",
+    "number": 11
+  },
+  "Public Substep Workflow Bypass": {
+    "aliases": [],
+    "cases": {
+      "dc-base-0x94dac4a3ce998143aa119c05460731da80ad90cf-01-report": {
+        "summary": "手续费转移子步骤被公开，第三方可绕过实际交易产生手续费、费用记账及交易不变量检查，独立将池内储备移入费用合约，再同步储备并利用失衡价格获利，形成 Public Substep Workflow Bypass。"
+      },
+      "dc-poly-0x6d68beb09ea7e76d561ea8c4aac34a6611dd9821-01-report": {
+        "summary": "底层 delegateCallSwap() 被公开为独立入口，调用者可绕过买卖与再平衡流程的参数构造和配套结算，驱动固定库把池中真实资产兑换成自建代币，再经交易回收价值。"
+      },
+      "decent-bridge-m2": {
+        "summary": "用户可自行准备桥接资产和 payload，直接调用公开的 bridgeWithPayload()，跳过 UTB.bridgeAndExecute() 中的协议收费步骤，继续获得跨链及后续执行服务。桥接本金和跨链消息成本仍由用户承担。"
+      },
+      "maia-2023-05-h24": {
+        "summary": "在 Maia DAO 2023-05 H-24 中，正常的本地代币接入由 `CoreBranchRouter.addLocalToken()` 调用指定工厂创建 hToken，再发送消息供根链登记。但公开的 `BranchBridgeAgent.callOut()` 与受 `requiresRouter` 限制的 `performCallOut()` 共用 `_callOut()` 普通消息通道，用户可自行指定本地 hToken 地址，独立触发根链登记，跳过必须配套的工厂创建步骤。根链只确认消息经合法执行器送达，未验证该地址来自 Router 创建流程，导致任意合约可被登记为可信 hToken。`requiresRouter` 本身仍然有效；被绕过的是完整创建与登记流程，形成 Public Substep Workflow Bypass。"
+      },
+      "mimo-m6": {
+        "summary": "在 MIMO M-06 中，正常代理部署由 `MIMOProxyRegistry.deployFor()` 检查已有当前代理，调用 `MIMOProxyFactory.deployFor()` 创建实例，再将返回地址写入 `_currentProxies[owner]`。但工厂的 `deployFor()` 与 `deploy()` 可被用户直接调用，只完成创建、初始化及工厂标记，跳过 Registry 的检查与登记；这些代理虽可执行部分金库操作，依赖 `getCurrentProxy(owner)` 的杠杆和清空金库等流程却无法正常识别该实例。公开的创建子步骤脱离完整部署流程后，必需的登记未被补齐，形成 Public Substep Workflow Bypass。"
+      },
+      "unlock-m8": {
+        "summary": "在 Unlock M-08 中，正常的默认模板更新由管理员部署新的 PublicLock 实现，再通过 `Unlock.setLockTemplate()` 完成“初始化模板 → 放弃模板管理身份 → 登记默认模板”。但底层 `PublicLock.initialize()` 可以被任何人独立调用，第三方可在模板登记前抢先初始化，消耗该实现的一次性初始化状态；管理员随后执行 `setLockTemplate()` 时，重复初始化触发回滚，后续管理身份放弃和模板登记均无法完成，迫使项目方重新部署并消除抢跑窗口，形成 Public Substep Workflow Bypass：公开初始化子步骤提前改变流程依赖的状态，阻塞完整的合法模板更新流程。"
+      },
+      "dc-bsc-0x0288fba0bf19072d30490a0f3c81cd9b0634258a-01-report": {
+        "summary": "Bank 正常先核算用户奖励并将 token 转入 SinglePool，再登记同额质押本金；公开的 depositFromOtherContract() 却允许攻击者跳过核算与转账，直接制造可提款仓位。"
+      },
+      "dc-bsc-0xbcbcb0e7e28414e084c4a40c1ccc30b75629a7de-01-report": {
+        "summary": "Reward.setReward() 未限定主代币调用，攻击者可绕过 _toPawn() 的真实 GFA 扣款、额度扣减和参数计算，直接伪造奖励记录，再生成并领取协议库存。\n\nAC-REWARD-GENERATION-01：Reward.generateReward子步骤公开接受价格并可重复执行，未要求主代币调用或落实其mineFrequency和主池取价前置约束。真实记录、正常配置下仍能提前将remain转为waitRelease；总量受remain封顶，受益人保持，兑现另受业务与库存条件限制。与原V-1伪造奖励登记分开，保留Reward.init配置覆盖的独立标签。\n\nAC-REWARD-RELEASE-01：Reward.releaseCoin公开接受受益人地址，可在不执行主代币配套支付的情况下清零他人waitRelease并减少总剩余计数。正常生成已扣减记录remain，清账不会恢复该记录，导致既有待领取权益损毁。须有正数有效奖励及可成功扣减的计数；攻击者不必获利，不声称该路径已被历史利用。保留原V-1、生成子步骤GT及配置覆盖独立标签。"
+      },
+      "yield-m7": {
+        "summary": "在 Yield M-07 中，正常资产接入由受 auth 保护的 `Wand.addAsset()` 完成“部署 Join → 授予协议存取权限 → 登记至 Ladle”，但底层 `JoinFactory.createJoin(asset)` 可以被任何人独立调用。第三方可提前通过同一官方工厂部署目标资产的 Join，占用其确定性的 CREATE2 地址；治理随后再次部署时发生地址冲突，整笔接入交易回滚，必要的授权和登记无法完成。公开部署子步骤因此能够阻塞完整业务流程；改用 CREATE 并在治理交易中采用新部署返回的 Join 地址，可消除这种提前占位造成的阻塞。"
+      },
+      "vader-m1": {
+        "summary": "`Pools.removeLiquidity()` 是 Router 完整提取流程的底层子步骤，却未限制调用者为配置的 `ROUTER`。用户直接调用时可扣减自己的份额并取回池资产，跳过 Router 的 IL 补偿和存入记录更新。该调用链缺口应与有意提供的 `removeLiquidityDirectly()` 直接接口区分；后者不提供 Router 的 IL 保护，但其公开可调用本身不属于本项权限缺失。"
+      },
+      "dc-bsc-0x1eabb7b90fac3b4143c551a02b41e741f7457efa-01-report": {
+        "summary": "共用于存款、赎回和领奖的兑换子步骤 _swap() 被声明为 public，任意调用者可绕过入金、份额销毁及奖励处理流程，直接让金库授权全部代币余额并执行自选的 1inch 指令；PoC 借假池转走金库已有份额，再正常赎回 USDT。"
+      },
+      "dc-bsc-0x129f4ac88b0446f9b46b176c93531e6cf4687657-01-report": {
+        "summary": "receiveUpPool() 是 upPool() 完整迁移中的接收子步骤，却允许外部独立执行且不核实可信来源与真实迁移记录；攻击者无需经过旧池真实仓位校验、奖励结算和退出流程，即可让目标池接受自报锁仓历史。本金仍需实际交付。"
+      }
+    },
+    "definition": "一个完整业务操作依赖多个步骤共同完成，但其中某个子步骤可被外部独立执行，改变流程依赖的状态或资源；系统未约束或协调这种独立执行，也未正确补齐必须配套的记账、授权、登记、结算或资产交付操作，导致必要步骤被绕过、遗漏或阻塞，最终破坏业务规则。",
+    "description": "一个完整业务操作依赖多个步骤共同完成，但其中某个子步骤可被外部独立执行，改变流程依赖的状态或资源；系统未约束或协调这种独立执行，也未正确补齐必须配套的记账、授权、登记、结算或资产交付操作，导致必要步骤被绕过、遗漏或阻塞，最终破坏业务规则。",
+    "id": "public-substep-workflow-bypass",
+    "label": "公开子步骤绕过流程",
+    "number": 3
+  },
+  "Unauthorized Asset Disposition": {
+    "aliases": [],
+    "cases": {
+      "benddao-h7": {
+        "summary": "BendDAO H-07 在拍卖结算时未将调用者 params.msgSender 与中标人 loanData.lastBidder 绑定，使用中标人已支付的竞拍款清偿债务，却把 NFT 或其池内持有权益交给当前调用者。未参与竞拍的第三方可抢先结算取得资产，形成 Unauthorized Asset Disposition；竞拍款不足覆盖债务时仍需补差。"
+      },
+      "centrifuge-m4": {
+        "summary": "第三方可未经受益人授权，替其领取已结算份额并消耗领取额度，控制领取金额与时机，使原全额领取交易回滚。"
+      },
+      "connext-h1": {
+        "summary": "在 Connext H-01 中，`TransactionManager.addLiquidity()` 允许任意调用者指定 `router` 和存入金额，在 ERC-20 分支消耗该 Router 对合约的既有 allowance，从其钱包扣取代币，却未验证调用者是否有权决定本次资金操作。第三方因此可以强制把 Router 的钱包资金存入协议。虽然流动性余额和提取权仍属于该 Router，但其资金用途及协议风险敞口由无权第三方决定，构成 Unauthorized Asset Disposition。"
+      },
+      "dc-bsc-0x10bc28d2810dd462e16facff18f78783e859351b-01-report": {
+        "summary": "burn(account, amount) 允许第三方任意指定被扣款账户和数量，未经账户本人或 allowance 授权，将其代币余额转入销毁地址，形成 Unauthorized Asset Disposition。"
+      },
+      "dc-bsc-0x839b0afd0a0528ea184448e890cbaaffd99c1dbf-01-report": {
+        "summary": "migrate() 未验证调用者取得 LP 持有人的本次迁移授权，即从指定 recipient 拉取并销毁 LP，形成 Unauthorized Asset Disposition；资产对应关系与结算数量验证缺陷进一步使真实底层资产被提取。"
+      },
+      "dc-eth-0x4b89f8996892d137c3de1312d1dd4e4f4ffca171-01-report": {
+        "summary": "第三方可指定协议手续费资产的卖出金额与触发时机，在预先扭曲 AMM 池价后强制金库兑换，再反向交易间接获利；TokenSeller 的 1% 检查仅限制基于当前池价的交易冲击，不能验证成交价格是否合理。"
+      },
+      "dc-eth-0x50f5474724e0ee42d9a4e711ccfb275809fd6d4a-01-report": {
+        "summary": "public _burn(from, owner, id) 仅比较两个由调用者提供的地址，未核验其对目标 LAND 的所有权或销毁授权；任意第三方可指定他人的 NFT 写入销毁标记，并反复扣减任意指定地址的持有计数。"
+      },
+      "dc-eth-0x5f58058c0ec971492166763c8c22632b583f667f-01-report": {
+        "summary": "公开 safeTransferFrom() 允许任意调用者指定他人的付款地址和自己的收款地址，以 BancorNetwork 身份消耗用户授予该合约的既有 allowance，绕过正常兑换中付款人必须为业务发起者的绑定，转走用户代币。"
+      },
+      "dc-fantom-0xcda5dea176f2df95082f4dadb96255bdb2bc7c7d-01-report": {
+        "summary": "withdraw()/redeem() 未校验调用者是否为 owner 或获其份额授权，直接销毁指定 owner 的份额并将底层资产支付给自选 receiver，使攻击者可无授权赎回他人权益。"
+      },
+      "dc-opt-0x065e8a87b8f11aed6facf9447abe5e8c5d7502b6-01-report": {
+        "summary": "fillSellOrder() 未将调用者与 ERC-20 付款 buyer 绑定。攻击者可合法签署自己的卖单，把已授权交易所的用户指定为 buyer，利用其现有 allowance 强制购买，并收取扣除费用后的款项。"
+      },
+      "ethena-m1": {
+        "summary": "_withdraw() 仅检查 caller 和 receiver 的冻结状态，遗漏实际份额持有人 _owner。FULL 受限持有人可授权未受限代理赎回 stUSDe，绕过协议禁提规则，使其底层资产超出协议预设范围退出。"
+      },
+      "liquidx-v1": {
+        "summary": "在 LiquidX V-1 中，`LiquidXv2Zap.deposit()` 允许任意调用者指定 `account`，消耗该账户对 Zap 的代币授权，却未验证调用者是否有权决定本次资产操作。第三方因此能够自行选择金额、兑换路径和目标交易对，强制使用用户资金进行兑换和加池。虽然 LP 和退款仍归 `account`，但无权调用者能够决定用户资产的用途和执行条件；结合内部兑换最低产出为零的设计，可能造成不利成交及经济损失，实现对他人资产的未经授权处置。"
+      },
+      "maia-2023-05-h30": {
+        "summary": "在 Maia DAO 2023-05 H-30 中，`UlyssesRouter.addLiquidity()` 未先向本次调用者收取底层代币，就调用 `UlyssesPool.deposit(amount, msg.sender)`。Pool 从自己的调用者 Router 扣款，却将 LP 份额铸给 Router 传入的外部调用者；Router 对 Pool 的代币授权由 `getUlyssesLP()` 建立。因此，当用户为自己加池先向 Router 转入资金时，第三方可抢先调用公开入口，消耗这笔暂存余额并领取对应 LP。函数没有将本次出资或资金处置授权与份额接收者绑定，构成 Unauthorized Asset Disposition；该路径以 Router 已有相应资产且 Pool 存款正常成功为前提。"
+      },
+      "maple-h1": {
+        "summary": "还款入口未限制第三方提前动用借款人已有资金，贷款人可将尚未提取的贷款余额连续用于偿债，未经借款人同意改变资金用途和还款时机，削弱其提款权益。"
+      },
+      "munchables-h1": {
+        "summary": "任意第三方可通过 lockOnBehalf() 重置用户该币种既有仓位的 unlockTime，未经授权延长锁定期限并持续阻止提款。"
+      },
+      "revert-lend-h4": {
+        "summary": "V3Utils.execute() 没有核对 NFT owner，攻击者借已有工具授权提取仓位流动性到自己。"
+      },
+      "spartan-m3": {
+        "summary": "在 Spartan M-03 中，`Dao.claimAllForMember(member)` 允许任意调用者指定成员，替其领取已解锁的 bonded LP，却未验证调用者是否获得该成员的领取授权。Dao 随后以获授权的身份调用 `BondVault.claimForMember()`，将 LP 转给成员本人，同时扣减其金库中的 `bondedLP` 并降低对应权重。第三方因此能够未经授权决定成员资产的领取时机和持有状态，并可在其投票或奖励领取前抢先执行，使后续操作使用较低权重，构成 Unauthorized Asset Disposition。"
+      },
+      "vader-v2-h21": {
+        "summary": "在 Vader V2 H-21 中，`VaderPoolV2.mintFungible()` 和 `mintSynth()` 允许任意调用者指定付款账户 `from` 与权益接收者 `to`，并以池合约身份从 `from` 执行 `transferFrom()`，却未验证调用者是否有权发起这笔资产操作。因此，在用户对池的 allowance、余额及相关业务条件满足时，第三方可以消耗用户已有授权，将其代币投入池中，并把对应的 LP 或合成资产铸给自己，使付款用户失去资产而未获得对应权益，形成 Unauthorized Asset Disposition：无权第三方决定他人资产的投入及新权益归属。"
+      },
+      "vader-v2-m21": {
+        "summary": "在 Vader V2 M-21 中，`BasePoolV2.rescue()` 用于取出池内实际代币余额超过已记账储备 `reserveForeign` 的差额。按原报告的受控救援目标，这部分未记账资产应由治理回收并依照救援流程确定归属，但函数没有调用权限限制，直接将全部差额转给 `msg.sender`。因此，一旦误转等原因形成可提取差额，无关第三方就能抢在用户或治理的救援操作前将其取走，破坏受控回收与分配规则，形成 Unauthorized Asset Disposition。"
+      },
+      "vault-h4": {
+        "summary": "在 PoolTogether Vault H-04 中，`mintYieldFee()` 扣除已累计的手续费份额额度，并向调用者指定的 `_recipient` 铸造金库份额。合约虽然配置了合法手续费受益人 `_yieldFeeRecipient`，却既未将接收者固定为该地址，也未验证调用者是否有权决定收益去向。因此，在满足抵押和可领取额度条件时，普通用户可以指定自己为接收者，领取本应属于合法受益人的手续费，实现对他人收益权益的未经授权处置。"
+      },
+      "dc-bsc-0xeb11a0a0bef1ac028b8c2d4cd64138dd5938ca7a-01-report": {
+        "summary": "burn(from, amount) 允许调用者任意指定资金来源，未验证持有人授权、allowance 或合法桥接身份便扣减该地址余额并转至 bridgeBurnAddress；攻击者可据此移走交易池代币，再利用储备失衡获利。"
+      },
+      "pooltogether-draw-h2": {
+        "summary": "rngComplete() 未验证受信任中继身份，允许任意调用者伪造开奖与拍卖结算数据，使奖池储备按其提交的结果发放，未经授权改变奖励资金的分配。"
+      },
+      "vader-h14": {
+        "summary": "在 Vader H-14 中，`Pools.lockUnits()` 接受调用者指定的 `member`、`token` 和 `units`，从该成员的池份额中扣除指定数量，再将同等份额记给 `msg.sender`，却未验证调用者是否有权处置该成员的权益。由于池份额可兑换底层资产，普通第三方可以把其他成员的份额转到自己名下，再通过正常提取入口赎回资产，实现对他人资产权益的未经授权处置。"
+      },
+      "dc-bsc-0xa0787daad6062349f63b7c228cbfd5d8a3db08f1-01-report": {
+        "summary": "transferFrom() 将 allowance 检查及扣减整段注释，第三方可在交易条件允许时指定 sender、recipient 和 amount，无授权转移他人既有余额。归入 Unauthorized Asset Disposition；攻击时代理与本页实现地址的对应关系尚未核实。"
+      },
+      "dc-bsc-0x80a0d7a6fd2a22982ce282933b384568e5c852bf-01-report": {
+        "summary": "swap() 的任意外部调用允许攻击者借 MinterProxyV2 的 spender 身份，消耗持有人既有 allowance 转走其代币，未经持有人同意决定资金来源与接收者，形成 Unauthorized Asset Disposition。\n\nAC-ALLOWANCE-01：swap允许调用者为任意target取得代理自身该代币的无限额度，成功交易后不撤销。目标可在当次或后续扣取非调用者本次入金的受保护余额，越过用户仅有权处置本次资产的边界；正常结算的超额产出可留存。保留建权交易成功、相应余额及代币扣款成功条件；不宣称历史事件已利用此路径。"
+      },
+      "yield-m7": {
+        "summary": "AC-ROUTER-ALLOWANCE-01：PoolRouter的ROUTE允许任意batch调用者以Router身份向登记Pool提交任意calldata。由于Pool同时是LP ERC20，第三方可调用transferFrom(victim, attacker, amount)，消费victim授给Router的现存LP额度。正常_transferToPool只从外层msg.sender转入，故该路径越过用户仅授权Router处理自身资产的边界。保留受害者LP余额、对准确Router的剩余额度、登记Pool及成功转账条件；未核实历史利用或损失。"
+      },
+      "behodler-h1": {
+        "summary": "在 Behodler H-01 中，`FlashGovernanceArbiter.assertGovernanceApproved()` 公开接受调用者指定的 `sender` 与 `target`，却未验证其代用户操作的权限。在余额、已生效 allowance 及旧锁定期条件满足时，第三方可将 `emergency` 设为 `true`，借用用户给仲裁器的授权，将其资金强制扣作治理押金并锁定；选择用户原本要操作的 `target` 时，还会使后续正常治理交易回滚。押金虽仍记在用户名下，但资金用途、投入时机与可用状态已由无权第三方决定，形成 Unauthorized Asset Disposition。"
+      }
+    },
+    "definition": "合约执行特定主体资产或收益权益的转移、兑换、领取、存入或退出时，未将调用者对操作对象、资金来源、接收者、用途或触发时机的控制限制在主体授权或协议预设的合法范围内，使调用者能够决定其无权处置的资产操作。",
+    "description": "合约执行特定主体资产或收益权益的转移、兑换、领取、存入或退出时，未将调用者对操作对象、资金来源、接收者、用途或触发时机的控制限制在主体授权或协议预设的合法范围内，使调用者能够决定其无权处置的资产操作。",
+    "id": "unauthorized-asset-disposition",
+    "label": "未经授权的资产处置",
+    "number": 8
+  },
+  "Unauthorized Token Issuance": {
+    "aliases": [],
+    "cases": {
+      "dc-bsc-0x9a1aef8c9ada4224ad774afdac07c24955c92a54-01-report": {
+        "summary": "mint(account, amount, txId) 未验证发行角色或本次发行的有效业务凭证，任意调用者可自选接收者和数量增发代币；txId 仅用于日志，形成 Unauthorized Token Issuance。"
+      },
+      "dc-eth-0x418c24191ae947a78c99fdc0e45a1f96afb254be-01-report": {
+        "summary": "公开 mint() 缺少发行授权，任意地址可反复为自己铸造 UERII；新增余额可正常转出，公开复现展示了将其出售换取交易池资产的路径。"
+      },
+      "landnft-v1": {
+        "summary": "已获 NFT 铸造资格的 Minter，其批量 `mint()` 未验证发行者权限，任意调用者可自行指定接收者和数量增发 NFT；攻击者直接调用该入口向自己铸造 200 枚。"
+      },
+      "dc-eth-0x9ef0eb9d97e4e7c8612d4e5aaf9201e35bd3670b-01-report": {
+        "summary": "初始发行函数误命名为公开的 EAI_TokenERC20()，任意调用者可指定供应量并反复为自己分配代币余额，还可覆盖代币名称和符号；其他账户旧余额仍保留。"
+      }
+    },
+    "definition": "合约创建新代币供应或代币化权益时，未验证协议要求的发行主体权限，或未验证授权本次发行的有效业务凭证，使调用者能够在缺少必要发行授权依据时增发代币。发行依据可以来自受信角色，也可以来自真实入金、有效签名或可信消息等业务规则；完整验证发行依据的公开铸币不属于此类。",
+    "description": "合约创建新代币供应或代币化权益时，未验证协议要求的发行主体权限，或未验证授权本次发行的有效业务凭证，使调用者能够在缺少必要发行授权依据时增发代币。发行依据可以来自受信角色，也可以来自真实入金、有效签名或可信消息等业务规则；完整验证发行依据的公开铸币不属于此类。",
+    "id": "unauthorized-token-issuance",
+    "label": "未经授权的代币发行",
+    "number": 16
+  },
+  "Unprotected Implementation Initialization": {
+    "aliases": [],
+    "cases": {
+      "stader-h1": {
+        "summary": "在 Stader H-01 中，多个金库 clone 共用的 `VaultProxy` 实现合约未锁定自身的 `initialise()` 入口。攻击者可直接初始化该共享实现并设置恶意 `staderConfig`，使其 `fallback` 将 `delegatecall` 指向恶意代码，在共享实现自身的执行上下文中触发 `selfdestruct`，清除共享实现的代码，导致依赖它的金库功能失效、资金无法正常取出。该危害依赖历史 `selfdestruct` 会删除既有合约代码的语义。"
+      },
+      "wallet-v1": {
+        "summary": "在 Wallet V-1 中，钱包代理虽然已完成初始化，但共享 `WalletLibrary` 实现合约自身的初始化入口仍未锁定。攻击者可直接调用其 `initWallet()`，将自己设置为共享实现的 owner，再调用 `kill()` 销毁共享实现的代码，导致依赖它的钱包无法正常执行转账等操作、资金被冻结。该危害依赖历史 `selfdestruct` 会删除既有合约代码的语义。"
+      }
+    },
+    "definition": "共享实现合约保留了外部可调用的初始化入口，却未在部署时锁定自身的初始化状态，导致任意调用者能够设置实现合约自身的权限或配置；若这些状态能够控制危险操作，就可能进一步破坏共享实现及依赖它的代理实例。",
+    "description": "共享实现合约保留了外部可调用的初始化入口，却未在部署时锁定自身的初始化状态，导致任意调用者能够设置实现合约自身的权限或配置；若这些状态能够控制危险操作，就可能进一步破坏共享实现及依赖它的代理实例。",
+    "id": "unprotected-implementation-initialization",
+    "label": "共享实现初始化未锁定",
+    "number": 9
+  },
+  "_retired": [
+    {
+      "id": "unrestricted-privileged-forwarding",
+      "label": "未受限的特权转发",
+      "name": "Unrestricted Privileged Forwarding",
+      "number": 5,
+      "reason": "此分类已取消。转发描述敏感操作的调用路径，案例改按具体授权缺陷归类：landNFT 为未经授权的代币发行，PoolTogether Draw Auction H-02 为未经授权的资产处置。",
+      "replacementPatternIds": [
+        "unauthorized-token-issuance",
+        "unauthorized-asset-disposition"
+      ],
+      "retiredAt": "2026-10-20"
+    },
+    {
+      "id": "unrestricted-reinitialization",
+      "name": "Unrestricted Reinitialization",
+      "label": "初始化后可重复覆盖",
+      "number": 19,
+      "retiredAt": "2026-10-31",
+      "reason": "按用户明确决定，重复初始化与普通配置入口在既有配置未授权覆盖方面没有根本差别，合并为同一状态类别。",
+      "replacementPatternIds": [
+        "unauthorized-configuration-modification"
+      ]
+    }
+  ],
+  "Initial Configuration Hijacking": {
+    "id": "first-call-initialization-hijacking",
+    "label": "首次配置抢占",
+    "number": 18,
+    "aliases": [
+      "First-Call Initialization Hijacking",
+      "首次调用初始化抢占"
+    ],
+    "definition": "敏感权限或业务配置尚未有效建立时，入口未验证首次设置者的授权，第三方可先于预期主体写入管理身份、可信地址或配置，或者消耗合法流程所需的一次性初始化状态。正常完成首次有效设置后，同一缺陷不能继续用于覆盖该状态；可利用性依赖首次配置窗口。按配置状态划分，不要求函数名称为 initialize，适用于实例、模板与共享实现。",
+    "description": "敏感权限或业务配置尚未有效建立时，入口未验证首次设置者的授权，第三方可先于预期主体写入管理身份、可信地址或配置，或者消耗合法流程所需的一次性初始化状态。正常完成首次有效设置后，同一缺陷不能继续用于覆盖该状态；可利用性依赖首次配置窗口。按配置状态划分，不要求函数名称为 initialize，适用于实例、模板与共享实现。",
+    "cases": {
+      "dc-bsc-0xa608985f5b40cdf6862bec775207f84280a91e3a-01-report": {
+        "summary": "delegateCallReserves() 未认证首次调用者，只凭尚未初始化就将其设为 proxy；攻击者随后把 library 配置为自己，正常通过下游权限检查并增记余额。"
+      },
+      "mimo-h4": {
+        "summary": "AC-INIT-01：initialize() 仅由 initializer 限制一次执行，未验证首次初始化者，先调用者会成为 owner。该项仅在有价值的实例未初始化且存在可抢占窗口时成立，正常初始化后不能通过此入口再次接管。原 H-04 的 execute selector 鉴权问题由 Authorization Enforcement Gap 标签单独描述。"
+      },
+      "pooltogether-prize-m6": {
+        "summary": "PoolTogether Prize Pool M-06 的原审计版本 setDrawManager() 只阻止覆盖已有非零配置，缺少首次配置的调用者授权。部署后 drawManager 为零时，第三方可抢先写入恶意管理者，阻止合法设置并取得敏感权限，形成 Initial Configuration Hijacking。当前数据集副本已包含 creator 限制，作为修复对照。"
+      },
+      "stader-h1": {
+        "summary": "在 Stader H-01 中，多个金库 clone 共用的 `VaultProxy` 实现合约未锁定自身的 `initialise()` 入口。攻击者可直接初始化该共享实现并设置恶意 `staderConfig`，使其 `fallback` 将 `delegatecall` 指向恶意代码，在共享实现自身的执行上下文中触发 `selfdestruct`，清除共享实现的代码，导致依赖它的金库功能失效、资金无法正常取出。该危害依赖历史 `selfdestruct` 会删除既有合约代码的语义。"
+      },
+      "wallet-v1": {
+        "summary": "在 Wallet V-1 中，钱包代理虽然已完成初始化，但共享 `WalletLibrary` 实现合约自身的初始化入口仍未锁定。攻击者可直接调用其 `initWallet()`，将自己设置为共享实现的 owner，再调用 `kill()` 销毁共享实现的代码，导致依赖它的钱包无法正常执行转账等操作、资金被冻结。该危害依赖历史 `selfdestruct` 会删除既有合约代码的语义。"
+      },
+      "dc-bsc-0xeb11a0a0bef1ac028b8c2d4cd64138dd5938ca7a-01-report": {
+        "summary": "AC-INIT-01：initialize() 未验证首次初始化者身份，首次成功调用者成为 owner 并获得全部初始代币分配；若实际使用的实例存在未初始化窗口，第三方可抢占项目方管理权和初始分配。正常初始化后不能再次利用；原 V-1 的公开 burn 属于独立的未经授权资产处置。"
+      },
+      "pooltogether-draw-h2": {
+        "summary": "AC-INIT-01：PrizePool 以零 drawManager 部署且首次配置未原子完成时，第三方可先调用 setDrawManager 将自己绑定为管理者，取得储备提现及开奖权限；正常设置非零管理者后不能再覆盖。该依赖在实际登记送测源码内，但不在原 Part Deux 比赛正式 scope 内；按用户审计场景口径纳入自建 GT。"
+      },
+      "unlock-m8": {
+        "summary": "本案两条独立 GT 均涉及首次初始化窗口：M-08 是第三方先初始化 PublicLock 模板，消耗一次性状态并阻塞管理员 setLockTemplate；AC-INIT-01 是实际业务 Unlock 实例在未初始化且非原子部署时，可被第三方先 initialize(攻击者地址) 并取得 owner 管理权限。后者按用户给定源码审计口径纳入，保留原标准脚本采用原子初始化、因此其流程不提供该窗口的限制事实；已初始化实例不可重复覆盖，初始化实现合约不等于接管业务代理。"
+      },
+      "vader-h14": {
+        "summary": "AC-INIT-FACTORY-01：Factory.init 只限制一次执行，不认证首次调用者；在协议实际采用的实例尚未初始化且存在非原子初始化窗口时，第三方可先写入 POOLS，从而取得 onlyPOOLS 认可的 synth 注册和铸币权限，合法 Pools 随后无法调用。已初始化实例不能用该入口再次覆盖。用户确认本组为 TP，三案共用同一源码漏洞点；实际部署和经济损失未知，原有 finding 标签独立保留。 本次追加 DAO、Pools、Router、USDV、Utils、Vader、Vault 的独立 init 首次调用者认证缺失，统一归入首次配置抢占；各自只限制一次执行，需未初始化可抢占窗口及协议实际采用。USDV外部调用须成功，Utils纯数学函数不受地址配置影响；Factory既有事实保留。"
+      },
+      "vader-m11": {
+        "summary": "AC-INIT-FACTORY-01：Factory.init 只限制一次执行，不认证首次调用者；在协议实际采用的实例尚未初始化且存在非原子初始化窗口时，第三方可先写入 POOLS，从而取得 onlyPOOLS 认可的 synth 注册和铸币权限，合法 Pools 随后无法调用。已初始化实例不能用该入口再次覆盖。用户确认本组为 TP，三案共用同一源码漏洞点；实际部署和经济损失未知，原有 finding 标签独立保留。 本次追加 DAO、Pools、Router、USDV、Utils、Vader、Vault 的独立 init 首次调用者认证缺失，统一归入首次配置抢占；各自只限制一次执行，需未初始化可抢占窗口及协议实际采用。USDV外部调用须成功，Utils纯数学函数不受地址配置影响；Factory既有事实保留。"
+      },
+      "dc-bsc-0x0288fba0bf19072d30490a0f3c81cd9b0634258a-01-report": {
+        "summary": "AC-INIT-SINGLEPOOL-01：GymSinglePool.initialize仅限制一次执行，未认证首次调用者；实际业务实例存在未原子初始化窗口时，第三方可先取得owner和runnerScriptAddress并控制配置。已初始化实例不能再次覆盖；历史部署窗口及实际损失未知，用户按源码审计口径确认纳入。\n\nAC-INIT-BANK-01：独立GymVaultsBank.initialize同样不认证首次调用者；实际业务实例存在未原子初始化窗口时，第三方可先取得owner及奖励配置控制，并在实例持有BNB且转账成功时经rescueBNB提款。保留历史窗口及损失未知的条件；与SinglePool分别记录，原标签依据保持。"
+      },
+      "holograph-m1": {
+        "summary": "AC-INIT-HOLOGRAPH-01：依用户决定，将19组报告及21处init初始化代码统一归为一条项目级首次配置抢占GT。仅当协议实际业务实例暴露尚未初始化的非原子调用窗口时成立；标准Genesis/Factory原子部署受保护，Faucet仅local/testnet，未证实历史窗口或损失。原M-01的Authorization Enforcement Gap独立保留。"
+      },
+      "dc-bsc-0xa0787daad6062349f63b7c228cbfd5d8a3db08f1-01-report": {
+        "summary": "AC-INIT-NOVO-01：用户确认的NOVO项目级初始化风险族，1组报告/1入口归为一条GT。实际业务实例可外部调用且暴露非原子初始化窗口为必要条件，成功后的一次性保护有效；实现锁定等各案限制见参考，未证实历史窗口或损失。原GT及其他标签保持。"
+      },
+      "dc-eth-0x27c55a6bd85e79c70c9b2caa003d55a2ece01565-01-report": {
+        "summary": "AC-INIT-LEVUSDC-01：用户确认的LEVUSDC项目级初始化风险族，1组报告/1入口归为一条GT。实际业务实例可外部调用且暴露非原子初始化窗口为必要条件，成功后的一次性保护有效；实现锁定等各案限制见参考，未证实历史窗口或损失。原GT及其他标签保持。"
+      },
+      "dc-eth-0x354cca2f55dde182d36fe34d673430e226a3cb8c-01-report": {
+        "summary": "AC-INIT-XBRIDGE-01：用户确认的XBridge项目级初始化风险族，1组报告/1入口归为一条GT。实际业务实例可外部调用且暴露非原子初始化窗口为必要条件，成功后的一次性保护有效；实现锁定等各案限制见参考，未证实历史窗口或损失。原GT及其他标签保持。"
+      },
+      "malt-m5": {
+        "summary": "AC-INIT-MALT-01：用户确认的Malt项目级初始化风险族，2组报告/2入口归为一条GT。实际业务实例可外部调用且暴露非原子初始化窗口为必要条件，成功后的一次性保护有效；实现锁定等各案限制见参考，未证实历史窗口或损失。原GT及其他标签保持。"
+      },
+      "nftx-m15": {
+        "summary": "AC-INIT-NFTX-01：用户确认的NFTX项目级初始化风险族，1组报告/1入口归为一条GT。实际业务实例可外部调用且暴露非原子初始化窗口为必要条件，成功后的一次性保护有效；实现锁定等各案限制见参考，未证实历史窗口或损失。原GT及其他标签保持。"
+      },
+      "rabbithole-h1": {
+        "summary": "AC-INIT-RABBITHOLE-01：用户确认的RabbitHole项目级初始化风险族，1组报告/2入口归为一条GT。实际业务实例可外部调用且暴露非原子初始化窗口为必要条件，成功后的一次性保护有效；实现锁定等各案限制见参考，未证实历史窗口或损失。原GT及其他标签保持。"
+      },
+      "rubicon-m31": {
+        "summary": "AC-INIT-RUBICON-01：用户确认的Rubicon项目级初始化风险族，1组报告/1入口归为一条GT。实际业务实例可外部调用且暴露非原子初始化窗口为必要条件，成功后的一次性保护有效；实现锁定等各案限制见参考，未证实历史窗口或损失。原GT及其他标签保持。"
+      },
+      "dc-bsc-0xe9bc03ef08e991a99f1bd095a8590499931dcc30-01-report": {
+        "summary": "AC-INIT-HPAY-01：用户确认的HPAY项目级初始化风险族，1组报告/1入口归为一条GT。实际业务实例可外部调用且暴露非原子初始化窗口为必要条件，成功后的一次性保护有效；实现锁定等各案限制见参考，未证实历史窗口或损失。原GT及其他标签保持。"
+      },
+      "dc-eth-0xa9f08c2df8e09b32eefa85f5ec459c040248b06c-01-report": {
+        "summary": "AC-INIT-ASTRID-01：用户确认的AstridProtocol项目级初始化风险族，1组报告/1入口归为一条GT。实际业务实例可外部调用且暴露非原子初始化窗口为必要条件，成功后的一次性保护有效；实现锁定等各案限制见参考，未证实历史窗口或损失。原GT及其他标签保持。"
+      },
+      "dc-eth-0x8c069c70e265a36738753e1707a8999111f655db-01-report": {
+        "summary": "AC-INIT-MARKET-01：seedMarket只以marketDrugs==0限制首次状态，不认证首次调用者；实际采用的实例若暴露非原子配置窗口，第三方可先于项目方写入非零全局定价种子并开启市场，阻止项目方再设置预期初值。用户确认该参数应由项目方决定。极端种子可使定价乘法回滚，但参数DoS仅作为影响，不替代授权根因。保留原V-1的DrugDealer持续配置覆盖标签。"
+      },
+      "vader-m1": {
+        "summary": "AC-INIT-FACTORY-01：Factory.init 只限制一次执行，不认证首次调用者；在协议实际采用的实例尚未初始化且存在非原子初始化窗口时，第三方可先写入 POOLS，从而取得 onlyPOOLS 认可的 synth 注册和铸币权限，合法 Pools 随后无法调用。已初始化实例不能用该入口再次覆盖。用户确认本组为 TP，三案共用同一源码漏洞点；实际部署和经济损失未知，原有 finding 标签独立保留。 本次追加 DAO、Pools、Router、USDV、Utils、Vader、Vault 的独立 init 首次调用者认证缺失，统一归入首次配置抢占；各自只限制一次执行，需未初始化可抢占窗口及协议实际采用。USDV外部调用须成功，Utils纯数学函数不受地址配置影响；Factory既有事实保留。"
+      },
+      "behodler-h1": {
+        "summary": "AC-INIT-CONFIG-CLOSE-01：普通调用者可提前结束配置期，使后续配置立即受治理条件约束。两份 Behodler 快照中的同一基类根因计一次。"
+      },
+      "dc-eth-0x051ebd717311350f1684f89335bed4abd083a2b6-01-report": {
+        "summary": "AC-INIT-FEE-MODEL-OWNER-01：FeeRateModel 继承的 initOwner 允许普通主体抢先决定共享费率组件的初始所有者，并消耗一次性任命机会。实际部署窗口未知；DVM.init 的重复初始化由原 V-1 单独登记。"
+      },
+      "init-capital-h1": {
+        "summary": "AC-INIT-SWAP-HELPER-01。MarginTradingHook 的共享业务实例在尚未初始化且对普通主体开放时，首次调用者可选定 swapHelper 并耗尽首次设置机会。同版本测试代理在构造过程中完成初始化。实际生产部署窗口未知。"
+      },
+      "basin-h1": {
+        "summary": "AC-INIT-WELL-V2-01。补录 WellUpgradeable 的版本 2 首次配置，仅适用于 Aquifer 已登记、以自身存储独立承载业务且仍停留在初始化版本 1 的克隆。正常 ERC1967 代理在构造时完成版本 2 的例子属于另一存储实例。克隆的实际使用情况未知。"
+      },
+      "dc-bsc-0x1eabb7b90fac3b4143c551a02b41e741f7457efa-01-report": {
+        "summary": "AC-INIT-STABLECOIN-01：StableCoinVault.initialize在未原子初始化的实际业务代理上允许首次调用者取得owner并指定底层金库。实现合约构造函数已禁用直接初始化；历史代理窗口、后续资金利用及损失未知。用户按给定源码审计口径确认，原public _swap子步骤绕过标签独立保留。\n\nAC-INIT-APOLLO-VAULT-01。补录 ApolloXBscVault 底层金库自身的首次 owner 与资产、费率配置。实现本体在构造时已锁定。成立条件是同版本底层业务代理在初始化前已可被外部调用。底层生产实例的具体绑定和部署窗口未知。"
+      },
+      "dc-bsc-0x129f4ac88b0446f9b46b176c93531e6cf4687657-01-report": {
+        "summary": "AC-INIT-TRUSTPAD-01。LaunchpadLockableStaking 继承的公开 __Adminable_init() 可在未初始化的实例上向首次调用者授予 owner 和默认管理员。外层 initialize(...) 的嵌套 initializer 在部署后回滚，仅作为上下文。实际部署窗口未知。"
+      },
+      "dc-eth-0xc82bbe41f2cf04e3a8efa18f7032bdd7f6d98a81-01-report": {
+        "summary": "AC-INIT-TOKEN-ADMIN-01。业务代理存储尚未初始化且可外部调用时，首次调用者可经 TokenERC20.initialize 指定管理员与铸币角色。历史 TIME 代理在创建交易中完成初始化。"
+      }
+    }
+  },
+  "Unauthorized Configuration Overwrite": {
+    "aliases": [
+      "Unauthorized Configuration Modification",
+      "Unrestricted Reinitialization",
+      "未经授权的配置修改",
+      "初始化后可重复覆盖"
+    ],
+    "cases": {
+      "behodler-m13": {
+        "summary": "在 Behodler M-13 中，提案合约的 `parameterize()` 只通过 `notCurrent` 禁止修改当前投票中的提案，却未校验调用者是否拥有参数配置权。因此，第三方可以在发起者的 `ProposalFactory.lodgeProposal()` 执行前覆盖已配置的提案参数，使发起者随后提交的同一提案合约承载被篡改的内容；若社区因此否决提案，发起者仍承担提交时扣除的 Fate 成本。提案白名单和投票期间锁定未能限制谁有权修改内容，形成 Unauthorized Configuration Overwrite。"
+      },
+      "curves-h4": {
+        "summary": "setCurves() 没有调用者限制，恶意地址可提供虚假的持仓与供应量，抬高自己的可领取费用。"
+      },
+      "dc-bsc-0x6844ef18012a383c14e9a76a93602616ee9d6132-01-report": {
+        "summary": "setSwapPairs() 缺少配置权限校验，允许任意调用者将任意地址标记为交易对，改变该地址适用的转账、待销毁及市场增发规则。"
+      },
+      "dc-bsc-0x70678291bddfd95498d1214be368e19e882f7614-01-report": {
+        "summary": "全局节点价格与奖励速率的修改入口缺少管理员授权，第三方可降低建节点成本、抬高奖励参数，再通过自己的节点领取被放大的收益，形成 Unauthorized Configuration Overwrite。"
+      },
+      "dc-bsc-0x7bacb1c805cbbf7c4f74556a4b34fde7793d0887-01-report": {
+        "summary": "initialize() 在代理完成初始化后仍允许任意调用者覆盖 admin、distributor 等配置；攻击者先重设管理员，再通过正常的 onlyAdmin 检查替换 implementation，接管代理及其资产操作能力。"
+      },
+      "dc-bsc-0xcff086ead392ccb39c49ecda8c974ad5238452ac-01-report": {
+        "summary": "公开 transReward(data) 未限制调用者及操作内容，攻击者可借用 Carrot 在固定 Pool 中的调用权限，提交 0xbf699b4b 和自选地址修改 Pool owner，接管管理权归属。"
+      },
+      "dc-bsc-0xd55f01b4b51b7f48912cd8ca3cdd8070a1a9dba5-01-report": {
+        "summary": "setOracleData() 缺少配置者授权，第三方可替换借贷市场信任的价格源，再利用虚高抵押估值借款，形成 Unauthorized Configuration Overwrite。"
+      },
+      "dc-bsc-0xe48b75dc1b131fd3a8364b0580f76efd04cf6e9c-01-report": {
+        "summary": "transferOwnership() 未验证当前 owner 授权，任意用户可覆写 _owner，修改管理权归属并接管受 onlyOwner 保护的配置，形成 Unauthorized Configuration Overwrite。"
+      },
+      "dc-eth-0x2ef27bf41236bd859a95209e17a43fbd26851f92-01-report": {
+        "summary": "公开 owned() 缺少权限及一次性检查，任意调用者可反复覆盖构造时已初始化的 owner，绕开正常所有权转移的 onlyOwner 要求，继而取得增发和黑名单管理权限。"
+      },
+      "dc-eth-0x5abc07d28dcc3b60a164d57e4e3981a090c5d6de-01-report": {
+        "summary": "quaker(wallet) 缺少调用者及一次性限制，允许任意第三方覆盖 owner、初始钱包与发行配置；同时重设总供应量并重写指定钱包余额，绕开正常所有权转移的 onlyOwner 要求。"
+      },
+      "dc-eth-0x6e58b4c41cab75dc0239938bf5455ab8823ee4de-01-report": {
+        "summary": "普通公开函数 owned() 无条件把 owner 设为调用者，任意第三方可反复抢占管理权，绕开 transferOwnership() 所要求的当前所有者授权。"
+      },
+      "dc-eth-0x8e9f6181371013194d48bc031adf7fe179fb37e3-01-report": {
+        "summary": "公开 ToOwner() 和 Mining24() 允许任意调用者重写 owner，绕过受限的所有权转移流程，取得合约提现、白名单和其他管理权限；这些入口还会覆盖调用者余额或分发参数。"
+      },
+      "dc-eth-0x9924a7e3a2756ab8b9a828485f052b6693aaa33e-01-report": {
+        "summary": "UBSexToken() 是可重复调用的普通公开函数，允许任意地址重写 owner 并覆盖自身发行余额，绕过受限的所有权转移流程，取得冻结账户和控制全局转账开关的权限。"
+      },
+      "dc-eth-0x9ab4fd2234d75cfa894c394b367e48055b531e56-01-report": {
+        "summary": "继承的 public owned() 无权限或一次性检查，任意调用者可反复把 owner 改为自己，继而执行仅管理员可用的增发、冻结及兑换参数配置。"
+      },
+      "dc-eth-0x9b481067ef9773d52efd0fb5b665a5dc0c8e1a68-01-report": {
+        "summary": "合约虽已在 constructor 中设置 owner，仍保留无权限和一次性检查的 public owned()，使任意调用者可反复覆盖管理员并执行增发、冻结等受限操作。"
+      },
+      "dc-eth-0x9ef0eb9d97e4e7c8612d4e5aaf9201e35bd3670b-01-report": {
+        "summary": "初始发行函数误命名为公开的 EAI_TokenERC20()，任意调用者可指定供应量并反复为自己分配代币余额，还可覆盖代币名称和符号；其他账户旧余额仍保留。"
+      },
+      "dc-eth-0xcc13fc627effd6e35d2d2706ea3c4d7396c610ea-01-report": {
+        "summary": "setOwner() 未校验现管理员授权，任意调用者可指定新的 owner，继而通过正常 onlyOwner 检查修改费用、持有期限和代币解锁等运行配置。"
+      },
+      "dc-eth-0xcdcfc0f66c522fd086a1b725ea3c0eeb9f9e8814-01-report": {
+        "summary": "setOwner() 未验证现管理员的授权，任意地址可覆盖 owner 并取得余额导入、结束导入和解锁交易的管理权限；若导入尚未完成，可提前调用 lockBalances() 永久关闭后续余额上传。"
+      },
+      "dc-eth-0xd58132f2fbd65f02beee0626542e6ee059009ab4-01-report": {
+        "summary": "XBornID() 与合约名 XBORNID 大小写不匹配，成为可重复调用的普通函数，任意地址可覆盖 owner 并取得提款和分发管理权限，同时将当前 totalDistributed 写入自身余额。"
+      },
+      "dc-eth-0xe58acb560fc33e283ab70c700a0f2eed0e333e0a-01-report": {
+        "summary": "公开 init() 缺少一次性初始化约束，任何人可覆盖 owner；攻击者接管持币代理后，正常通过 withdraw() 的 onlyOwner 检查并提走托管代币。"
+      },
+      "dc-eth-0xf0b7de03134857391d8d43ed48e20edf21461097-01-report": {
+        "summary": "init() 缺少一次性初始化与调用者授权约束，任意地址可在 NFT 实例运行后重复覆盖合约管理员及名称、符号，继而取得受 onlyOwner 保护的铸造、销毁和元数据管理权限。"
+      },
+      "decent-bridge-h1": {
+        "summary": "Decent Bridge H-01 的 setRouter() 缺少调用者权限限制，允许第三方任意改写 DcntEth 的可信路由地址，继而通过 onlyRouter 检查取得铸币与销毁权限，形成 Unauthorized Configuration Overwrite。"
+      },
+      "netm-cve-2018-19832": {
+        "summary": "公开 NETM() 可未经当前 owner 授权将管理身份改为任意调用者，使其接管提款、所有权转移及分发管理权限；同一入口还将调用者余额覆盖为当前 totalDistributed，且可反复执行。"
+      },
+      "dc-bsc-0xe9bc03ef08e991a99f1bd095a8590499931dcc30-01-report": {
+        "summary": "setToken() 缺少配置者授权，第三方可更换质押与奖励资产，先用自建代币建立余额，再切回 HPAY 提款，形成 Unauthorized Configuration Overwrite。"
+      },
+      "dc-bsc-0xbcbcb0e7e28414e084c4a40c1ccc30b75629a7de-01-report": {
+        "summary": "AC-CONFIG-REWARD-01：Reward由主代币构造流程完成配置后，init仍可被任意调用者反复执行并覆盖实际参与奖励生成的比例与零价回退精度。比例改为0会阻断已有正常记录的后续奖励累计；任何人可恢复但亦可再覆写。无需首次初始化窗口；已有waitRelease不清零，_mainPair覆盖不改变主代币交易对。保留原V-1及其公开子步骤绕过分类。"
+      },
+      "dc-eth-0x8c069c70e265a36738753e1707a8999111f655db-01-report": {
+        "summary": "DrugDealer() 缺少配置者授权和一次性限制，任意调用者可将 ceoAddress 改为自己，使后续正常买卖产生的开发者手续费转入攻击者地址。"
+      },
+      "dc-eth-0x051ebd717311350f1684f89335bed4abd083a2b6-01-report": {
+        "summary": "init() 缺少一次性初始化约束，任意调用者可覆盖交易池已生效的资产与做市配置。攻击者在闪电贷回调中替换 base/quote 地址，使偿还检查转而读取其他代币余额，绕过真实贷出资产的还款要求。"
+      },
+      "basin-h1": {
+        "summary": "Basin H-01 的公开升级入口共用 _authorizeUpgrade()，但该钩子只验证代理结构、Aquifer 登记及升级兼容性，缺少调用者授权检查。第三方可在满足这些条件后替换实现合约，改写决定代理执行逻辑的关键配置，形成 Unauthorized Configuration Overwrite。"
+      }
+    },
+    "definition": "管理身份、可信地址或业务配置已经有效建立后，未授权主体仍能改写、替换或增删这些有效配置。包括重复初始化、误写为公开函数的构造逻辑、普通配置 setter、所有权转移和升级入口。入口可以另受业务状态或阶段条件限制；本类依据是不依赖首次配置窗口，而非是否始终可调用。",
+    "description": "管理身份、可信地址或业务配置已经有效建立后，未授权主体仍能改写、替换或增删这些有效配置。包括重复初始化、误写为公开函数的构造逻辑、普通配置 setter、所有权转移和升级入口。入口可以另受业务状态或阶段条件限制；本类依据是不依赖首次配置窗口，而非是否始终可调用。",
+    "id": "unauthorized-configuration-modification",
+    "label": "既有配置的未授权覆盖",
+    "number": 10
+  }
+}

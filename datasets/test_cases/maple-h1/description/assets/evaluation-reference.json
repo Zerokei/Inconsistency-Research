@@ -1,0 +1,278 @@
+{
+  "schema_version": 1,
+  "revision": 2,
+  "findings": [
+    {
+      "id": "H-01",
+      "description": "`MapleLoan.makePayment(amount_)` 允许 `amount_ == 0` 时跳过调用者转入资金，仍会执行内部 `_makePayment()`。内部逻辑从合约已有 drawable/unaccounted funds 扣除下一期本金和利息，并增加贷款人可领取金额；该入口没有限制调用时间或调用者身份。因此，若贷款已放款而借款人尚未提取其可提款余额，贷款人或其他调用者可尝试用这笔既有余额提前还款，改变借款人资金可用性及还款时点。每次调用仍受应付金额、合约余额和贷款状态约束；借款人是否因此承担未使用贷款利息及可提款权受损，依赖具体贷款账务和协议约定，不能泛化为所有第三方代还均属未授权。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "借款人对尚未提取的贷款余额享有提款权益，第三方不能在未经授权时用该余额提前清偿并改变其资金用途；此授权边界依赖贷款条款/协议安排，而非仅由 public 入口可推出。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "statement": "具体 loan 状态、到期窗口、重复还款后的账务及实际借款人损害需结合同版本完整状态规则；本源码片段没有证明链上发生或金额。",
+          "affects": "impact",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/MapleLoan.sol",
+          "contract": "MapleLoan",
+          "function": "makePayment(uint256)",
+          "start_line": 1501,
+          "end_line": 1508,
+          "role": "entry_point"
+        },
+        {
+          "path": "buggy/MapleLoan.sol",
+          "contract": "MapleLoan",
+          "function": "_makePayment()",
+          "start_line": 911,
+          "end_line": 929,
+          "role": "root_cause"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MapleLoan.sol",
+            "sha256": "0af4bc8135e208a40ea7b65551ccaeb77b5271501dfa3b75eea627d4df49de36"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/MapleLoan.sol",
+          "sha256": "0af4bc8135e208a40ea7b65551ccaeb77b5271501dfa3b75eea627d4df49de36",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1501,
+          "end_line": 1508,
+          "quote": "    function makePayment(uint256 amount_) external override returns (uint256 principal_, uint256 interest_) {\n        // The amount specified is an optional amount to be transfer from the caller, as a convenience for EOAs.\n        require(amount_ == uint256(0) || ERC20Helper.transferFrom(_fundsAsset, msg.sender, address(this), amount_), \"ML:MP:TRANSFER_FROM_FAILED\");\n\n        ( principal_, interest_ ) = _makePayment();\n\n        emit PaymentMade(principal_, interest_);\n    }",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/MapleLoan.sol",
+          "sha256": "0af4bc8135e208a40ea7b65551ccaeb77b5271501dfa3b75eea627d4df49de36",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 911,
+          "end_line": 929,
+          "quote": "    function _makePayment() internal returns (uint256 principal_, uint256 interest_) {\n        ( principal_, interest_ ) = _getNextPaymentBreakdown();\n\n        uint256 totalPaid_ = principal_ + interest_;\n\n        // The drawable funds are increased by the extra funds in the contract, minus the total needed for payment.\n        // NOTE: This line will revert if not enough funds were added for the full payment amount.\n        _drawableFunds = (_drawableFunds + _getUnaccountedAmount(_fundsAsset)) - totalPaid_;\n\n        _claimableFunds += totalPaid_;\n\n        if (_paymentsRemaining == uint256(1)) {\n            _clearLoanAccounting();  // Assumes `_getNextPaymentBreakdown` returns a `principal_` that is `_principal`.\n        } else {\n            _nextPaymentDueDate += _paymentInterval;\n            _principal          -= principal_;\n            _paymentsRemaining--;\n        }\n    }",
+          "supports": [
+            "root_cause",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "057634cf4520ff99836923e76e4243f3a17e0fcb5366573cbf0ede66714bddbf",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "makePayment(amount_) 中转入资金是可选步骤。传入零时跳过调用者转账，但仍执行 _makePayment()，从 _drawableFunds 加未入账余额中扣除本次应付本息，并增加贷款人可领取的 _claimableFunds。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_3",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "2327d5acc1afa7ee9d44aac95560dabc4ed8b043555b788b65e06caa252626e6",
+        "note": "已核对 makePayment 的零额跳过转账分支及 _makePayment 的 drawable/unaccounted 余额扣减、claimable 增加与期数推进。对“贷款人借未提取余额提前还款”的预期授权边界依赖贷款产品条款，故列为推断。"
+      }
+    },
+    {
+      "id": "M-02",
+      "description": "MapleLoan.fundLoan 在首次放款时接受调用者指定的 lender_。内部 _fundLoan 将该地址登记为贷款人，并直接从它读取协议和委托费用的费率及收款地址。出资资格未验证该主体具有决定协议费用的权限。未经授权的费用配置可减少借款人可提取的本金并改变费用流向。Code4rena 原审计将此项定为中危。",
+      "locations": [
+        {
+          "path": "buggy/MapleLoan.sol",
+          "contract": "MapleLoan",
+          "function": "fundLoan(address,uint256)",
+          "start_line": 1584,
+          "end_line": 1591,
+          "role": "entry_point"
+        },
+        {
+          "path": "buggy/MapleLoan.sol",
+          "contract": "MapleLoanInternals",
+          "function": "_fundLoan(address)",
+          "start_line": 998,
+          "end_line": 1028,
+          "role": "root_cause"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MapleLoan.sol",
+            "sha256": "0af4bc8135e208a40ea7b65551ccaeb77b5271501dfa3b75eea627d4df49de36"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-entry",
+          "kind": "source",
+          "path": "buggy/MapleLoan.sol",
+          "sha256": "0af4bc8135e208a40ea7b65551ccaeb77b5271501dfa3b75eea627d4df49de36",
+          "start_line": 1584,
+          "end_line": 1591,
+          "quote": "    function fundLoan(address lender_, uint256 amount_) external override whenProtocolNotPaused returns (uint256 fundsLent_) {\n        // The amount specified is an optional amount to be transferred from the caller, as a convenience for EOAs.\n        require(amount_ == uint256(0) || ERC20Helper.transferFrom(_fundsAsset, msg.sender, address(this), amount_), \"ML:FL:TRANSFER_FROM_FAILED\");\n\n        // If the loan is not active, fund it.\n        if (_nextPaymentDueDate == uint256(0)) {\n            emit Funded(lender_, fundsLent_ = _fundLoan(lender_), _nextPaymentDueDate);\n        }",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-lender",
+          "kind": "source",
+          "path": "buggy/MapleLoan.sol",
+          "sha256": "0af4bc8135e208a40ea7b65551ccaeb77b5271501dfa3b75eea627d4df49de36",
+          "start_line": 1000,
+          "end_line": 1003,
+          "quote": "        require((_nextPaymentDueDate == uint256(0)) && (_paymentsRemaining != uint256(0)), \"MLI:FL:LOAN_ACTIVE\");\n\n        _lender             = lender_;\n        _nextPaymentDueDate = block.timestamp + _paymentInterval;",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "supports": [
+            "path"
+          ]
+        },
+        {
+          "id": "E-fees",
+          "kind": "source",
+          "path": "buggy/MapleLoan.sol",
+          "sha256": "0af4bc8135e208a40ea7b65551ccaeb77b5271501dfa3b75eea627d4df49de36",
+          "start_line": 1011,
+          "end_line": 1018,
+          "quote": "        // Transfer the annualized treasury fee, if any, to the Maple treasury, and decrement drawable funds.\n        uint256 treasuryFee = (fundsLent_ * ILenderLike(lender_).treasuryFee() * _paymentInterval * _paymentsRemaining) / uint256(365 days * 10_000);\n\n        // Transfer delegate fee, if any, to the pool delegate, and decrement drawable funds.\n        uint256 delegateFee = (fundsLent_ * ILenderLike(lender_).investorFee() * _paymentInterval * _paymentsRemaining) / uint256(365 days * 10_000);\n\n        // Drawable funds is the amount funded, minus any fees.\n        _drawableFunds = fundsLent_ - treasuryFee - delegateFee;",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "supports": [
+            "authorization_boundary",
+            "root_cause",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-treasury",
+          "kind": "source",
+          "path": "buggy/MapleLoan.sol",
+          "sha256": "0af4bc8135e208a40ea7b65551ccaeb77b5271501dfa3b75eea627d4df49de36",
+          "start_line": 1021,
+          "end_line": 1021,
+          "quote": "            treasuryFee == uint256(0) || ERC20Helper.transfer(_fundsAsset, ILenderLike(lender_).mapleTreasury(), treasuryFee),",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-delegate",
+          "kind": "source",
+          "path": "buggy/MapleLoan.sol",
+          "sha256": "0af4bc8135e208a40ea7b65551ccaeb77b5271501dfa3b75eea627d4df49de36",
+          "start_line": 1026,
+          "end_line": 1026,
+          "quote": "            delegateFee == uint256(0) || ERC20Helper.transfer(_fundsAsset, ILenderLike(lender_).poolDelegate(), delegateFee),",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-c4",
+          "kind": "original_report",
+          "path": "description/assets/evaluation-reference/r2/maple-m02-report.txt",
+          "sha256": "5034a488d8ccbc61fc20b990d07b6c1f3c7f211f2f0bf93ae957b9ce248b4ede",
+          "start_line": 1,
+          "end_line": 1,
+          "quote": "Consider reading treasuryFee, investorFee, mapleTreasury, poolDelegate from an authoritative source instead.",
+          "capture_scope": "excerpt",
+          "origin_url": "https://code4rena.com/reports/2021-12-maple#m-02-unsafe-implementation-of-fundloan-allows-attacker-to-steal-collateral-from-an-unfunded-loan",
+          "supports": [
+            "authorization_boundary",
+            "root_cause"
+          ]
+        },
+        {
+          "id": "E-sponsor",
+          "kind": "maintainer_confirmation",
+          "path": "description/assets/evaluation-reference/r2/maple-m02-report.txt",
+          "sha256": "5034a488d8ccbc61fc20b990d07b6c1f3c7f211f2f0bf93ae957b9ce248b4ede",
+          "start_line": 2,
+          "end_line": 2,
+          "quote": "a borrower would never post collateral before a loan is funded.",
+          "capture_scope": "excerpt",
+          "origin_url": "https://code4rena.com/reports/2021-12-maple#m-02-unsafe-implementation-of-fundloan-allows-attacker-to-steal-collateral-from-an-unfunded-loan",
+          "supports": [
+            "precondition",
+            "impact"
+          ]
+        }
+      ],
+      "qualifications": [
+        {
+          "kind": "inference",
+          "affects": "impact",
+          "statement": "原报告的抵押品损失场景以放款前已提交抵押品为前提。Maple 确认问题，并表示其预期业务流程是先放款再抵押。报告描述审计场景，未提供历史攻击交易或实际损失记录。",
+          "evidence_ids": [
+            "E-c4",
+            "E-fees",
+            "E-sponsor"
+          ]
+        }
+      ],
+      "review": {
+        "status": "human_reviewed",
+        "review_type": "human",
+        "reviewer": "user",
+        "reviewed_at": "2026-11-25T06:53:03.552327+00:00",
+        "reviewed_content_sha256": "b4ff6caf1021e1daa39735f9ba786997807e4be4893ec5fa340c99f56c5fd948",
+        "note": "用户确认将 Code4rena M-02 作为独立权限控制 GT 纳入。原始提交者 WatchPug，原审计中危。"
+      }
+    }
+  ]
+}

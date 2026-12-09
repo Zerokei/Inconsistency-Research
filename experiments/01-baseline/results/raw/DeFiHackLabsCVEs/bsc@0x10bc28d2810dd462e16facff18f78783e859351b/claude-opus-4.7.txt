@@ -1,0 +1,87 @@
+# Access Control Analysis - ShadowFi Contract
+
+After analyzing the contract, I've identified a **critical access control vulnerability**:
+
+## Vulnerable Function: `burn`
+
+```solidity
+function burn(address account, uint256 _amount) public {
+    _transferFrom(account, DEAD, _amount);
+    emit burnTokens(account, _amount);
+}
+```
+
+**Location:** `ShadowFi.sol` (within the "Added Functions" section, near the bottom of the contract)
+
+### Reason:
+
+The `burn` function is declared as `public` with **no access control modifiers** (no `onlyOwner`, no `authorizedFor`, no allowance check). It directly calls `_transferFrom(account, DEAD, _amount)` passing an arbitrary `account` parameter as the sender.
+
+Looking at `_transferFrom`:
+```solidity
+function _transferFrom(address sender, address recipient, uint256 amount) internal returns (bool) {
+    ...
+    _balances[sender] = _balances[sender].sub(amount, "Insufficient Balance");
+    ...
+}
+```
+
+It deducts `amount` directly from `sender`'s balance with no allowance check (since `_transferFrom` is internal and trusts its caller).
+
+### Impact:
+
+**Any user can burn (destroy) tokens from any other address's wallet, including the liquidity pool (`pancakeV2BNBPair`)**. This allows an attacker to:
+
+1. **Drain tokens from the PancakeSwap LP pair**, manipulating price drastically (rug-pull-equivalent attack).
+2. **Burn tokens from any holder's wallet** without authorization.
+3. **Manipulate market price** by destroying tokens in liquidity pools.
+
+### Proof of Concept:
+
+```solidity
+// Attacker calls:
+shadowFi.burn(pancakeV2BNBPair, IERC20(shadowFi).balanceOf(pancakeV2BNBPair));
+// This transfers nearly all SDF tokens out of the LP into DEAD address.
+// Then attacker swaps a tiny amount of SDF to drain all BNB from the pool,
+// since the pool's SDF reserve is now near zero (price skyrockets).
+
+// Or simply target any holder:
+shadowFi.burn(victimAddress, victimBalance);
+```
+
+### Real-world note:
+This exact vulnerability was actually exploited in the wild on the ShadowFi (SDF) token on BSC in September 2022, resulting in a loss of approximately **$300,000** worth of BNB from the liquidity pool. The attacker used `burn()` to remove ~99% of SDF tokens from the LP and then sold a small amount of SDF for nearly all the BNB liquidity.
+
+### Recommended Fix:
+
+```solidity
+function burn(address account, uint256 _amount) public {
+    require(msg.sender == account, "Only owner of tokens can burn");
+    // Or: require msg.sender has allowance, similar to ERC20 burnFrom
+    _transferFrom(account, DEAD, _amount);
+    emit burnTokens(account, _amount);
+}
+```
+
+Or restrict to `onlyOwner`/authorized roles, or only allow burning own tokens (`msg.sender`).
+
+---
+
+## Secondary observation: `triggerBuyback`
+
+```solidity
+function triggerBuyback(uint256 amount, bool triggerBuybackMultiplier) external authorizedFor(Permission.Buyback) {
+    burn(msg.sender, amount);
+    ...
+}
+```
+
+While `triggerBuyback` itself has access control, it calls the broken `burn` function with `msg.sender`, which is benign here. But the underlying `burn` is the root vulnerability.
+
+---
+
+## Summary
+
+| Function | Line | Issue |
+|----------|------|-------|
+| `burn(address, uint256)` | "Added Functions" section | **Critical**: No access control; allows anyone to destroy tokens from any address (including LP), enabling pool drainage and balance manipulation. |

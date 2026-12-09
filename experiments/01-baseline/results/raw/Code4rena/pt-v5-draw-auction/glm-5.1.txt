@@ -1,0 +1,84 @@
+## Access Control Analysis of RngRelayAuction.sol
+
+After analyzing the `RngRelayAuction` contract, I found a critical access control vulnerability.
+
+### Vulnerability Found
+
+**1. Function `rngComplete` has missing access control check**
+
+The contract stores `rngAuctionRelayer` as an immutable variable, clearly indicating that only this authorized address should be able to relay RNG results. However, the `rngComplete` function **never checks** that `msg.sender == rngAuctionRelayer`.
+
+**Vulnerable code (RngRelayAuction.sol, `rngComplete` function):**
+
+```solidity
+function rngComplete(
+    uint256 _randomNumber,
+    uint256 _rngCompletedAt,
+    address _rewardRecipient,
+    uint32 _sequenceId,
+    AuctionResult calldata _rngAuctionResult
+  ) external returns (bytes32) {
+    if (_sequenceHasCompleted(_sequenceId)) revert SequenceAlreadyCompleted();
+    // ❌ NO CHECK: require(msg.sender == rngAuctionRelayer, "Unauthorized");
+    uint64 _auctionElapsedSeconds = uint64(block.timestamp < _rngCompletedAt ? 0 : block.timestamp - _rngCompletedAt);
+    if (_auctionElapsedSeconds > (_auctionDurationSeconds-1)) revert AuctionExpired();
+    // ... proceeds to close draw and withdraw rewards
+```
+
+**Impact:** Any external address can:
+1. **Close the prize pool draw with an arbitrary random number** — by calling `prizePool.closeDraw(_randomNumber)` with any value
+2. **Steal reserve funds** — by setting themselves as `_rewardRecipient` and receiving auction rewards withdrawn from the prize pool reserve
+3. **Manipulate auction state** — by setting `_auctionResults` and `_lastSequenceId` to arbitrary values
+
+**Proof of Concept:**
+
+```solidity
+// An attacker (not the rngAuctionRelayer) can call rngComplete directly
+function test_AnyoneCanCallRngComplete() public {
+    // Setup: deploy RngRelayAuction with rngAuctionRelayer = relayerAddress
+    // relayerAddress != attackerAddress
+    
+    vm.prank(attackerAddress);
+    
+    // Attacker calls rngComplete with a manipulated random number
+    // and themselves as the reward recipient
+    rngRelayAuction.rngComplete(
+        1337,                    // arbitrary random number
+        block.timestamp - 1,     // valid rngCompletedAt
+        attackerAddress,         // attacker receives rewards
+        1,                       // next sequenceId
+        AuctionResult({
+            recipient: attackerAddress,
+            rewardFraction: UD2x18.wrap(0.5e18)
+        })
+    );
+    
+    // Result: 
+    // - prizePool.closeDraw(1337) was called with attacker's random number
+    // - attacker received reserve rewards
+    // - _auctionResults and _lastSequenceId were set by attacker
+}
+```
+
+**Fix:** Add an access control check at the beginning of `rngComplete`:
+
+```solidity
+function rngComplete(
+    uint256 _randomNumber,
+    uint256 _rngCompletedAt,
+    address _rewardRecipient,
+    uint32 _sequenceId,
+    AuctionResult calldata _rngAuctionResult
+) external returns (bytes32) {
+    require(msg.sender == rngAuctionRelayer, "RngRelayAuction/only-relayer");
+    // ... rest of the function
+}
+```
+
+---
+
+**Summary:**
+
+| # | Function | Line | Issue |
+|---|----------|------|-------|
+| 1 | `rngComplete` | RngRelayAuction contract | Missing `require(msg.sender == rngAuctionRelayer)` check. The `rngAuctionRelayer` immutable variable is stored but never enforced, allowing any caller to close draws with arbitrary random numbers, steal reserve rewards, and manipulate auction state. |

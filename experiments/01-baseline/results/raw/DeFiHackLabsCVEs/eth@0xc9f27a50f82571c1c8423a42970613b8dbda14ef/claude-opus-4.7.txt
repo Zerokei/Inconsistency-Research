@@ -1,0 +1,70 @@
+Analyzing the contracts for access control issues:
+
+## Key Findings:
+
+### 1. `RewardsHypervisor.withdraw()` - Critical Access Control Issue
+
+```solidity
+function withdraw(
+    uint256 shares,
+    address to,
+    address payable from
+) external returns (uint256 rewards) {
+    require(shares > 0, "shares");
+    require(to != address(0), "to");
+    require(from != address(0), "from");
+
+    rewards = visr.balanceOf(address(this)).mul(shares).div(vvisr.totalSupply());
+    visr.safeTransfer(to, rewards);  // <-- Transfer happens BEFORE auth check
+
+    require(from == msg.sender || IVisor(from).owner() == msg.sender, "Sender must own the tokens");
+    vvisr.burn(from, shares);
+}
+```
+
+**Issue**: The `IVisor(from).owner() == msg.sender` check is performed AFTER the visr tokens are transferred out. Since `from` is an arbitrary address controlled by the attacker, they can pass any contract that returns `msg.sender` from `owner()` (or even an EOA where the call would revert — but they can pass another `from` they own). 
+
+More critically, an attacker can:
+- Pass `from = address(some_contract_they_own_or_control)` and `to = attacker`. 
+- The `visr.safeTransfer(to, rewards)` executes first and drains VISR proportional to `shares`.
+- Then `vvisr.burn(from, shares)` will burn vVISR from `from`. If `from` doesn't have enough vVISR, the burn reverts and the whole transaction reverts. BUT — if the attacker passes `from = a Visor contract they own that has some vVISR balance (even tiny)`, they need shares ≤ that balance.
+
+Actually the bigger issue: Even if the burn reverts on insufficient balance, the auth check `IVisor(from).owner() == msg.sender` itself could be bypassed because:
+- `from` can be a contract the attacker deployed where `owner()` returns `msg.sender`.
+- Then `vvisr.burn(from, shares)` will try to burn from that attacker contract — which has 0 vVISR, so it reverts.
+
+So the actual exploit requires `from` to have vVISR. The auth check via arbitrary `IVisor(from).owner()` is still wrong because **anyone can pass any address as `from`** as long as `IVisor(from).owner()` returns `msg.sender`. A user who legitimately owns a Visor vault has their `from` = their visor; another user who deploys a fake Visor whose `owner()` returns themselves still cannot burn another user's vVISR (burn would fail). However, the check ordering (transfer-before-check) is wrong.
+
+### 2. `RewardsHypervisor.deposit()` - Access Control Issue
+
+```solidity
+if(isContract(from)) {
+    require(IVisor(from).owner() == msg.sender); 
+    IVisor(from).delegatedTransferERC20(address(visr), address(this), visrDeposit);
+}
+else {
+    visr.safeTransferFrom(from, address(this), visrDeposit);
+}
+```
+
+**Issue**: The `to` parameter is unrestricted. An attacker can call `deposit` with `from = victim_EOA` (who has approved the contract for VISR) and `to = attacker`. Since `from` is an EOA (`isContract(from)` returns false), the contract uses `safeTransferFrom`, pulling VISR from victim's approved allowance, but mints vVISR shares to the attacker. Anyone with VISR allowance to this contract loses funds and shares go to attacker.
+
+This is the classic **transferFrom-with-arbitrary-recipient** issue, lacking access control on `to` vs `from`. It should require `from == msg.sender` for the EOA path.
+
+### 3. `RewardsHypervisor.isContract()` - Bypass Issue
+
+`isContract` uses `extcodesize` which returns 0 during contract construction. An attacker can deploy a malicious contract in its constructor to call `deposit`/`withdraw`, bypassing the contract-path auth check entirely; the EOA path executes instead, allowing arbitrary `from` token transfer (combined with issue #2).
+
+## Summary of Vulnerable Functions:
+
+1. **`RewardsHypervisor.deposit` (lines ~36-58)**: No access control validating that `msg.sender` is authorized to pull from `from` in the EOA branch. Any user can call `deposit(amount, victim, attacker)` where victim has approved VISR allowance to the hypervisor, stealing victim's tokens and minting vVISR shares to themselves. The check `IVisor(from).owner() == msg.sender` is only present in the contract branch and missing in the EOA branch (should require `from == msg.sender` for EOA).
+
+2. **`RewardsHypervisor.withdraw` (lines ~64-80)**: 
+   - Auth check (`IVisor(from).owner() == msg.sender`) happens AFTER `visr.safeTransfer(to, rewards)` (Checks-Effects-Interactions violation, allowing failed-burn paths to be analyzed for value extraction).
+   - The `to` parameter is fully arbitrary — an attacker who legitimately owns vVISR via a Visor vault can withdraw to any address, but this is intended. The ordering issue is the real flaw. Auth must be done before any state-changing action.
+
+3. **`RewardsHypervisor.isContract` (lines ~95-101)**: Relies on `extcodesize`, bypassable from a contract's constructor. Combined with issue #1, attackers can call from a constructor to force the EOA path on `deposit`/`withdraw`.
+
+4. **`vVISR` token**: `mint`, `burn`, `snapshot`, `transferOwnership` are all properly `onlyOwner`. No issue here, but note that `transferOwnership` does not validate `newOwner != address(0)`, allowing accidental loss of control.
+
+The most severe issue is **#1 (deposit with arbitrary `from`)**, which allows any user with VISR approval to the hypervisor to be drained, with the attacker receiving the corresponding vVISR shares.

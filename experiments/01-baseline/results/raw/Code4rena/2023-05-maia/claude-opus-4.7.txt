@@ -1,0 +1,64 @@
+Looking at the contracts, I'll analyze each for access control issues.
+
+## Analysis
+
+### BranchPort.sol
+- All admin functions properly use modifiers (`onlyOwner`, `requiresCoreRouter`, `requiresBridgeAgent`, `requiresBridgeAgentFactory`, `requiresPortStrategy`).
+- `setCoreRouter` uses `requiresCoreRouter` - looks correct.
+
+### CoreBranchRouter.sol
+- **`addGlobalToken`** (line ~XXX): Permissionless, callable by anyone. It triggers a cross-chain `performCallOut` with arbitrary `_globalAddress`, `_toChain`, `_remoteExecutionGas`, `_rootExecutionGas`. The function lacks access control. While it requires payment for gas, it's documented as "permissionless".
+- **`addLocalToken`**: Permissionless by design (creates new local token).
+
+### RootBridgeAgent.sol
+- `sweep()` checks `msg.sender == daoAddress`.
+- `forceRevert` uses `requiresLocalBranchBridgeAgent`.
+- `approveBranchBridgeAgent` uses `requiresManager`.
+- `syncBranchBridgeAgent` uses `requiresPort`.
+- **`depositGasAnycallConfig`**: payable, anyone can deposit gas - intended.
+- `bridgeIn` and `bridgeInMultiple` use `requiresAgentExecutor`.
+- `callOut`, `callOutAndBridge`, `callOutAndBridgeMultiple` use `requiresRouter`.
+- **`retrySettlement`**: No access control, but `_retrySettlement` doesn't check ownership of the settlement; anyone can retry someone else's settlement. However, the gas they provide is used. This may be intentional. But notice that `userFeeInfo` is set globally — if `initialGas == 0` (i.e., not in a remote call), anyone can call `retrySettlement` with arbitrary `_remoteExecutionGas`.
+
+Actually, looking at `retrySettlement`:
+```solidity
+function retrySettlement(uint32 _settlementNonce, uint128 _remoteExecutionGas) external payable {
+    if (initialGas == 0) {
+        userFeeInfo.depositedGas = uint128(msg.value);
+        userFeeInfo.gasToBridgeOut = _remoteExecutionGas;
+    }
+    _retrySettlement(_settlementNonce);
+}
+```
+This is missing the `lock` modifier (unlike `redeemSettlement`). But more importantly, anyone can call this for any settlement.
+
+### UlyssesRouter.sol
+- All operations use `msg.sender` properly.
+
+### UniswapV3Staker.sol
+- `createIncentiveFromGauge`: Checks `gaugePool[msg.sender]` is a registered gauge.
+- `withdrawToken`: Checks `deposit.owner != msg.sender`.
+- `unstakeToken(IncentiveKey, uint256)`: Calls `_unstakeToken(key, tokenId, true)`. In `_unstakeToken`, it checks `if ((isNotRestake || block.timestamp < endTime) && owner != msg.sender) revert NotCalledByOwner();`. So before endTime only owner can unstake — OK.
+- **`restakeToken`**: Calls `_unstakeToken(incentiveId, tokenId, true)` then `_stakeToken`. Wait — the parameter passed is `true` for `isNotRestake`, but the function name is `restakeToken`! This means the restake is treated as NOT a restake, requiring owner check before endTime. Let me re-check... Yes `_unstakeToken(incentiveId, tokenId, true)` passes `isNotRestake=true`, which means the owner check is enforced. The function is called `restakeToken` but treats it as a regular unstake. This appears to be a bug but not access control per se.
+
+Actually wait - the comment says "anyone can call restakeToken if the block time is after the end time of the incentive" but the parameter `isNotRestake=true` means it's NOT being treated as a restake. This breaks the intended behavior — `restakeToken` should pass `false` for `isNotRestake`, allowing anyone to call it.
+
+- **`updateGauges`**, **`updateBribeDepot`**, **`updatePoolMinimumWidth`**: Permissionless updates from factory state. OK.
+
+### Most critical: CoreBranchRouter `addGlobalToken`
+Looking at parameter type mismatch: Interface declares `uint256 _toChain` but implementation uses `uint24 _toChain`. This is a function signature mismatch but not access control.
+
+Let me focus on the clearer access control issues:
+
+## Output
+
+1. **Function `setCoreRouter` in BranchPort.sol** (line ~XXX). Reason: The function is protected by `requiresCoreRouter`, meaning only the current core router can change itself. However, this is by design (core router rotates itself). Not a bug.
+
+2. **Function `restakeToken` in UniswapV3Staker.sol**. Reason: The function name implies it should allow re-staking (which based on the comment in `_unstakeToken` "anyone can call restakeToken if the block time is after the end time of the incentive" should pass `false` as `isNotRestake`). However, the implementation passes `true` for `isNotRestake`, which forces the owner check to always be enforced regardless of whether the incentive ended. This effectively prevents anyone other than the owner from restaking expired positions — bypassing the intended permissionless restake mechanic for ended incentives. This is an access control logic bug where the wrong access flag is being passed.
+
+3. **Function `retrySettlement` in RootBridgeAgent.sol** (line ~XXX). Reason: The function lacks any access control (no check that the caller owns the settlement and no `lock` modifier as in `redeemSettlement`). Anyone can call `retrySettlement` for any settlement nonce with arbitrary `_remoteExecutionGas`. Combined with the global `userFeeInfo` storage write, an attacker can:
+   - Trigger settlements for other users.
+   - Potentially set bad `gasToBridgeOut` values via the global `userFeeInfo` if state is read elsewhere.
+   It should at minimum verify `msg.sender == getSettlement[_settlementNonce].owner` (or owner's virtual account) similar to `redeemSettlement`.
+
+4. **Function `addGlobalToken` in CoreBranchRouter.sol**. Reason: This is permissionless by design according to docs, but it allows any user to trigger arbitrary cross-chain `performCallOut` calls with attacker-chosen `_globalAddress`, `_toChain`, `_remoteExecutionGas`, `_rootExecutionGas`. While documented as "permissionless add", spam calls can drain protocol gas budgets at the AnyCall layer because the cross-chain message must be paid by `msg.value`. The lack of any per-token deduplication or rate-limiting check (e.g., verifying the global token is not already deployed on `_toChain`) means it can be abused for griefing. Should add a check that the global token is not already added to `_toChain`.

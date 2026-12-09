@@ -1,0 +1,77 @@
+Based on my analysis of the provided smart contracts, I've identified the following access control issues:
+
+## 1. `Pool.confirmBaseInterestAllocator` - Critical Access Control Bypass
+
+**Function:** `confirmBaseInterestAllocator` (Pool.sol, approximately line 870-885)
+
+**Issue:** This function lacks the `onlyOwner` modifier. When `getBaseInterestAllocator` is `address(0)` (the initial state after deployment), all validation checks inside the `if (cachedAllocator != address(0))` block are skipped. This allows any external address to call this function and set an arbitrary address as the base interest allocator, granting that address unlimited approval (`type(uint256).max`) to spend the pool's assets.
+
+```solidity
+function confirmBaseInterestAllocator(address _newBaseInterestAllocator) external {
+    address cachedAllocator = getBaseInterestAllocator;
+    if (cachedAllocator != address(0)) {
+        // These checks are SKIPPED when cachedAllocator == address(0)!
+        if (getPendingBaseInterestAllocatorSetTime + UPDATE_WAITING_TIME > block.timestamp) {
+            revert TooSoonError();
+        }
+        if (getPendingBaseInterestAllocator != _newBaseInterestAllocator) {
+            revert InvalidInputError();
+        }
+        IBaseInterestAllocator(cachedAllocator).transferAll();
+        asset.approve(cachedAllocator, 0);
+    }
+    // Attacker's address gets max approval and becomes the allocator
+    asset.approve(_newBaseInterestAllocator, type(uint256).max);
+    getBaseInterestAllocator = _newBaseInterestAllocator;
+    // ...
+}
+```
+
+**Proof of Concept:**
+```solidity
+// Attacker calls this immediately after Pool deployment (before owner sets base interest allocator)
+pool.confirmBaseInterestAllocator(attackerAddress);
+
+// Since getBaseInterestAllocator == address(0), all checks are bypassed
+// Now attackerAddress has:
+// 1. Unlimited approval to spend pool's assets
+// 2. Is set as the base interest allocator
+
+// Attacker can then drain the pool:
+ERC20(pool.asset()).transferFrom(address(pool), attackerAddress, pool.asset().balanceOf(address(pool)));
+```
+
+**Reason:** The function should require `onlyOwner` or at minimum, should enforce the timelock and pending allocator validation even when `getBaseInterestAllocator == address(0)`. The two-step pattern (request + confirm) should apply universally, not just when replacing an existing allocator.
+
+---
+
+## 2. `LiquidationDistributor.distribute` - Missing Access Control
+
+**Function:** `distribute` (LiquidationDistributor.sol, line ~680)
+
+**Issue:** The `distribute` function is `external` with no access control modifier. Anyone can call it with arbitrary loan data, which triggers `loanLiquidation` calls on any address registered as a loan manager in the `ILoanManagerRegistry`.
+
+```solidity
+function distribute(uint256 _proceeds, IMultiSourceLoan.Loan calldata _loan) external {
+    // No access control check!
+    // ...
+    _handleLoanManagerCall(_tranche, total);
+    // ...
+}
+
+function _handleLoanManagerCall(IMultiSourceLoan.Tranche calldata _tranche, uint256 _sent) private {
+    if (getLoanManagerRegistry.isLoanManager(_tranche.lender)) {
+        LoanManager(_tranche.lender).loanLiquidation(
+            _tranche.loanId,
+            _tranche.principalAmount,
+            _tranche.aprBps,
+            _tranche.accruedInterest,
+            0,
+            _sent,
+            _tranche.startTime
+        );
+    }
+}
+```
+
+**Reason:** The function should restrict callers to authorized liquidators only. Without access control, any external address can invoke `loanLiquidation` on registered loan managers with arbitrary parameters, potentially manipulating their accounting state.

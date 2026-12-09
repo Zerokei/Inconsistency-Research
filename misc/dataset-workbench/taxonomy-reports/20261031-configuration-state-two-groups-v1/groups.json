@@ -1,0 +1,332 @@
+{
+  "schema_version": 1,
+  "count_unit": "case memberships; cross labels do not multiply GT findings",
+  "groups": [
+    {
+      "id": "first-call-initialization-hijacking",
+      "name": "Initial Configuration Hijacking",
+      "label": "首次配置抢占",
+      "definition": "敏感权限或业务配置尚未有效建立时，入口未验证首次设置者的授权，第三方可先于预期主体写入管理身份、可信地址或配置，或者消耗合法流程所需的一次性初始化状态。正常完成首次有效设置后，同一缺陷不能继续用于覆盖该状态；可利用性依赖首次配置窗口。按配置状态划分，不要求函数名称为 initialize，适用于实例、模板与共享实现。",
+      "case_count": 6,
+      "members": [
+        {
+          "case_id": "dc-bsc-0xa608985f5b40cdf6862bec775207f84280a91e3a-01-report",
+          "project": "NGFSToken",
+          "finding_ids": [
+            "V-1"
+          ],
+          "summary": "delegateCallReserves() 未认证首次调用者，只凭尚未初始化就将其设为 proxy；攻击者随后把 library 配置为自己，正常通过下游权限检查并增记余额。",
+          "other_pattern_ids": []
+        },
+        {
+          "case_id": "mimo-h4",
+          "project": "MIMO",
+          "finding_ids": [
+            "AC-INIT-01"
+          ],
+          "summary": "AC-INIT-01：initialize() 仅由 initializer 限制一次执行，未验证首次初始化者，先调用者会成为 owner。该项仅在有价值的实例未初始化且存在可抢占窗口时成立，正常初始化后不能通过此入口再次接管。原 H-04 的 execute selector 鉴权问题由 Authorization Enforcement Gap 标签单独描述。",
+          "other_pattern_ids": [
+            "authorization-enforcement-gap"
+          ]
+        },
+        {
+          "case_id": "pooltogether-prize-m6",
+          "project": "PoolTogether Prize Pool",
+          "finding_ids": [
+            "M-06"
+          ],
+          "summary": "PoolTogether Prize Pool M-06 的原审计版本 setDrawManager() 只阻止覆盖已有非零配置，缺少首次配置的调用者授权。部署后 drawManager 为零时，第三方可抢先写入恶意管理者，阻止合法设置并取得敏感权限，形成 Initial Configuration Hijacking。当前数据集副本已包含 creator 限制，作为修复对照。",
+          "other_pattern_ids": []
+        },
+        {
+          "case_id": "stader-h1",
+          "project": "Stader",
+          "finding_ids": [
+            "H1"
+          ],
+          "summary": "在 Stader H-01 中，多个金库 clone 共用的 `VaultProxy` 实现合约未锁定自身的 `initialise()` 入口。攻击者可直接初始化该共享实现并设置恶意 `staderConfig`，使其 `fallback` 将 `delegatecall` 指向恶意代码，在共享实现自身的执行上下文中触发 `selfdestruct`，清除共享实现的代码，导致依赖它的金库功能失效、资金无法正常取出。该危害依赖历史 `selfdestruct` 会删除既有合约代码的语义。",
+          "other_pattern_ids": [
+            "unprotected-implementation-initialization"
+          ]
+        },
+        {
+          "case_id": "unlock-m8",
+          "project": "Unlock",
+          "finding_ids": [
+            "M-08"
+          ],
+          "summary": "在 Unlock M-08 中，正常的默认模板更新由管理员部署新的 PublicLock 实现，再通过 `Unlock.setLockTemplate()` 完成“初始化模板 → 放弃模板管理身份 → 登记默认模板”。但底层 `PublicLock.initialize()` 可以被任何人独立调用，第三方可在模板登记前抢先初始化，消耗该实现的一次性初始化状态；管理员随后执行 `setLockTemplate()` 时，重复初始化触发回滚，后续管理身份放弃和模板登记均无法完成，迫使项目方重新部署并消除抢跑窗口，形成 Public Substep Workflow Bypass：公开初始化子步骤提前改变流程依赖的状态，阻塞完整的合法模板更新流程。",
+          "other_pattern_ids": [
+            "public-substep-workflow-bypass"
+          ]
+        },
+        {
+          "case_id": "wallet-v1",
+          "project": "WalletLibrary",
+          "finding_ids": [
+            "V-1"
+          ],
+          "summary": "在 Wallet V-1 中，钱包代理虽然已完成初始化，但共享 `WalletLibrary` 实现合约自身的初始化入口仍未锁定。攻击者可直接调用其 `initWallet()`，将自己设置为共享实现的 owner，再调用 `kill()` 销毁共享实现的代码，导致依赖它的钱包无法正常执行转账等操作、资金被冻结。该危害依赖历史 `selfdestruct` 会删除既有合约代码的语义。",
+          "other_pattern_ids": [
+            "unprotected-implementation-initialization"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "unauthorized-configuration-modification",
+      "name": "Unauthorized Configuration Overwrite",
+      "label": "既有配置的未授权覆盖",
+      "definition": "管理身份、可信地址或业务配置已经有效建立后，未授权主体仍能改写、替换或增删这些有效配置。包括重复初始化、误写为公开函数的构造逻辑、普通配置 setter、所有权转移和升级入口。入口可以另受业务状态或阶段条件限制；本类依据是不依赖首次配置窗口，而非是否始终可调用。",
+      "case_count": 27,
+      "members": [
+        {
+          "case_id": "basin-h1",
+          "project": "Basin",
+          "finding_ids": [
+            "H-01"
+          ],
+          "summary": "Basin H-01 的公开升级入口共用 _authorizeUpgrade()，但该钩子只验证代理结构、Aquifer 登记及升级兼容性，缺少调用者授权检查。第三方可在满足这些条件后替换实现合约，改写决定代理执行逻辑的关键配置，形成 Unauthorized Configuration Overwrite。",
+          "other_pattern_ids": []
+        },
+        {
+          "case_id": "behodler-m13",
+          "project": "Behodler",
+          "finding_ids": [
+            "M-13"
+          ],
+          "summary": "在 Behodler M-13 中，提案合约的 `parameterize()` 只通过 `notCurrent` 禁止修改当前投票中的提案，却未校验调用者是否拥有参数配置权。因此，第三方可以在发起者的 `ProposalFactory.lodgeProposal()` 执行前覆盖已配置的提案参数，使发起者随后提交的同一提案合约承载被篡改的内容；若社区因此否决提案，发起者仍承担提交时扣除的 Fate 成本。提案白名单和投票期间锁定未能限制谁有权修改内容，形成 Unauthorized Configuration Overwrite。",
+          "other_pattern_ids": []
+        },
+        {
+          "case_id": "curves-h4",
+          "project": "Curves",
+          "finding_ids": [
+            "H-04"
+          ],
+          "summary": "setCurves() 没有调用者限制，恶意地址可提供虚假的持仓与供应量，抬高自己的可领取费用。",
+          "other_pattern_ids": []
+        },
+        {
+          "case_id": "dc-bsc-0x6844ef18012a383c14e9a76a93602616ee9d6132-01-report",
+          "project": "AISPACE",
+          "finding_ids": [
+            "V-1"
+          ],
+          "summary": "setSwapPairs() 缺少配置权限校验，允许任意调用者将任意地址标记为交易对，改变该地址适用的转账、待销毁及市场增发规则。",
+          "other_pattern_ids": []
+        },
+        {
+          "case_id": "dc-bsc-0x70678291bddfd95498d1214be368e19e882f7614-01-report",
+          "project": "AurumNodePool",
+          "finding_ids": [
+            "V-1"
+          ],
+          "summary": "全局节点价格与奖励速率的修改入口缺少管理员授权，第三方可降低建节点成本、抬高奖励参数，再通过自己的节点领取被放大的收益，形成 Unauthorized Configuration Overwrite。",
+          "other_pattern_ids": []
+        },
+        {
+          "case_id": "dc-bsc-0x7bacb1c805cbbf7c4f74556a4b34fde7793d0887-01-report",
+          "project": "OpenLeverage · RewardVaultDelegator / RewardVault",
+          "finding_ids": [
+            "V-1"
+          ],
+          "summary": "initialize() 在代理完成初始化后仍允许任意调用者覆盖 admin、distributor 等配置；攻击者先重设管理员，再通过正常的 onlyAdmin 检查替换 implementation，接管代理及其资产操作能力。",
+          "other_pattern_ids": []
+        },
+        {
+          "case_id": "dc-bsc-0xcff086ead392ccb39c49ecda8c974ad5238452ac-01-report",
+          "project": "Carrot Token",
+          "finding_ids": [
+            "V-1"
+          ],
+          "summary": "公开 transReward(data) 未限制调用者及操作内容，攻击者可借用 Carrot 在固定 Pool 中的调用权限，提交 0xbf699b4b 和自选地址修改 Pool owner，接管管理权归属。",
+          "other_pattern_ids": []
+        },
+        {
+          "case_id": "dc-bsc-0xd55f01b4b51b7f48912cd8ca3cdd8070a1a9dba5-01-report",
+          "project": "SimplePriceOracle · Rikkei",
+          "finding_ids": [
+            "V-1"
+          ],
+          "summary": "setOracleData() 缺少配置者授权，第三方可替换借贷市场信任的价格源，再利用虚高抵押估值借款，形成 Unauthorized Configuration Overwrite。",
+          "other_pattern_ids": []
+        },
+        {
+          "case_id": "dc-bsc-0xe48b75dc1b131fd3a8364b0580f76efd04cf6e9c-01-report",
+          "project": "ROIToken",
+          "finding_ids": [
+            "V-1"
+          ],
+          "summary": "transferOwnership() 未验证当前 owner 授权，任意用户可覆写 _owner，修改管理权归属并接管受 onlyOwner 保护的配置，形成 Unauthorized Configuration Overwrite。",
+          "other_pattern_ids": []
+        },
+        {
+          "case_id": "dc-bsc-0xe9bc03ef08e991a99f1bd095a8590499931dcc30-01-report",
+          "project": "HPAY · MintableAutoCompundRelockBonus",
+          "finding_ids": [
+            "V-1"
+          ],
+          "summary": "setToken() 缺少配置者授权，第三方可更换质押与奖励资产，先用自建代币建立余额，再切回 HPAY 提款，形成 Unauthorized Configuration Overwrite。",
+          "other_pattern_ids": []
+        },
+        {
+          "case_id": "dc-eth-0x051ebd717311350f1684f89335bed4abd083a2b6-01-report",
+          "project": "DODO VendingMachine",
+          "finding_ids": [
+            "V-1"
+          ],
+          "summary": "init() 缺少一次性初始化约束，任意调用者可覆盖交易池已生效的资产与做市配置。攻击者在闪电贷回调中替换 base/quote 地址，使偿还检查转而读取其他代币余额，绕过真实贷出资产的还款要求。",
+          "other_pattern_ids": []
+        },
+        {
+          "case_id": "dc-eth-0x2ef27bf41236bd859a95209e17a43fbd26851f92-01-report",
+          "project": "MorphToken",
+          "finding_ids": [
+            "V-1"
+          ],
+          "summary": "公开 owned() 缺少权限及一次性检查，任意调用者可反复覆盖构造时已初始化的 owner，绕开正常所有权转移的 onlyOwner 要求，继而取得增发和黑名单管理权限。",
+          "other_pattern_ids": []
+        },
+        {
+          "case_id": "dc-eth-0x5abc07d28dcc3b60a164d57e4e3981a090c5d6de-01-report",
+          "project": "BOMBBA",
+          "finding_ids": [
+            "V-1"
+          ],
+          "summary": "quaker(wallet) 缺少调用者及一次性限制，允许任意第三方覆盖 owner、初始钱包与发行配置；同时重设总供应量并重写指定钱包余额，绕开正常所有权转移的 onlyOwner 要求。",
+          "other_pattern_ids": []
+        },
+        {
+          "case_id": "dc-eth-0x6e58b4c41cab75dc0239938bf5455ab8823ee4de-01-report",
+          "project": "BTC2X / B2X",
+          "finding_ids": [
+            "V-1"
+          ],
+          "summary": "普通公开函数 owned() 无条件把 owner 设为调用者，任意第三方可反复抢占管理权，绕开 transferOwnership() 所要求的当前所有者授权。",
+          "other_pattern_ids": []
+        },
+        {
+          "case_id": "dc-eth-0x8c069c70e265a36738753e1707a8999111f655db-01-report",
+          "project": "EtherCartel",
+          "finding_ids": [
+            "V-1"
+          ],
+          "summary": "DrugDealer() 缺少配置者授权和一次性限制，任意调用者可将 ceoAddress 改为自己，使后续正常买卖产生的开发者手续费转入攻击者地址。",
+          "other_pattern_ids": []
+        },
+        {
+          "case_id": "dc-eth-0x8e9f6181371013194d48bc031adf7fe179fb37e3-01-report",
+          "project": "Cryptbond",
+          "finding_ids": [
+            "V-1"
+          ],
+          "summary": "公开 ToOwner() 和 Mining24() 允许任意调用者重写 owner，绕过受限的所有权转移流程，取得合约提现、白名单和其他管理权限；这些入口还会覆盖调用者余额或分发参数。",
+          "other_pattern_ids": []
+        },
+        {
+          "case_id": "dc-eth-0x9924a7e3a2756ab8b9a828485f052b6693aaa33e-01-report",
+          "project": "BAFCToken",
+          "finding_ids": [
+            "V-1"
+          ],
+          "summary": "UBSexToken() 是可重复调用的普通公开函数，允许任意地址重写 owner 并覆盖自身发行余额，绕过受限的所有权转移流程，取得冻结账户和控制全局转账开关的权限。",
+          "other_pattern_ids": []
+        },
+        {
+          "case_id": "dc-eth-0x9ab4fd2234d75cfa894c394b367e48055b531e56-01-report",
+          "project": "RobotBTC",
+          "finding_ids": [
+            "V-1"
+          ],
+          "summary": "继承的 public owned() 无权限或一次性检查，任意调用者可反复把 owner 改为自己，继而执行仅管理员可用的增发、冻结及兑换参数配置。",
+          "other_pattern_ids": []
+        },
+        {
+          "case_id": "dc-eth-0x9b481067ef9773d52efd0fb5b665a5dc0c8e1a68-01-report",
+          "project": "ERCDDAToken / DDQ",
+          "finding_ids": [
+            "V-1"
+          ],
+          "summary": "合约虽已在 constructor 中设置 owner，仍保留无权限和一次性检查的 public owned()，使任意调用者可反复覆盖管理员并执行增发、冻结等受限操作。",
+          "other_pattern_ids": []
+        },
+        {
+          "case_id": "dc-eth-0x9ef0eb9d97e4e7c8612d4e5aaf9201e35bd3670b-01-report",
+          "project": "EAI_TokenERC",
+          "finding_ids": [
+            "V-1"
+          ],
+          "summary": "初始发行函数误命名为公开的 EAI_TokenERC20()，任意调用者可指定供应量并反复为自己分配代币余额，还可覆盖代币名称和符号；其他账户旧余额仍保留。",
+          "other_pattern_ids": [
+            "unauthorized-token-issuance"
+          ]
+        },
+        {
+          "case_id": "dc-eth-0xcc13fc627effd6e35d2d2706ea3c4d7396c610ea-01-report",
+          "project": "Aurora IDXM",
+          "finding_ids": [
+            "V-1"
+          ],
+          "summary": "setOwner() 未校验现管理员授权，任意调用者可指定新的 owner，继而通过正常 onlyOwner 检查修改费用、持有期限和代币解锁等运行配置。",
+          "other_pattern_ids": []
+        },
+        {
+          "case_id": "dc-eth-0xcdcfc0f66c522fd086a1b725ea3c0eeb9f9e8814-01-report",
+          "project": "Aurora DAO / AURA",
+          "finding_ids": [
+            "V-1"
+          ],
+          "summary": "setOwner() 未验证现管理员的授权，任意地址可覆盖 owner 并取得余额导入、结束导入和解锁交易的管理权限；若导入尚未完成，可提前调用 lockBalances() 永久关闭后续余额上传。",
+          "other_pattern_ids": []
+        },
+        {
+          "case_id": "dc-eth-0xd58132f2fbd65f02beee0626542e6ee059009ab4-01-report",
+          "project": "AIRDROPX BORN / XBORNID",
+          "finding_ids": [
+            "V-1"
+          ],
+          "summary": "XBornID() 与合约名 XBORNID 大小写不匹配，成为可重复调用的普通函数，任意地址可覆盖 owner 并取得提款和分发管理权限，同时将当前 totalDistributed 写入自身余额。",
+          "other_pattern_ids": []
+        },
+        {
+          "case_id": "dc-eth-0xe58acb560fc33e283ab70c700a0f2eed0e333e0a-01-report",
+          "project": "FLIX / LinearVesting",
+          "finding_ids": [
+            "V-1"
+          ],
+          "summary": "公开 init() 缺少一次性初始化约束，任何人可覆盖 owner；攻击者接管持币代理后，正常通过 withdraw() 的 onlyOwner 检查并提走托管代币。",
+          "other_pattern_ids": []
+        },
+        {
+          "case_id": "dc-eth-0xf0b7de03134857391d8d43ed48e20edf21461097-01-report",
+          "project": "88mph / NFT",
+          "finding_ids": [
+            "V-1"
+          ],
+          "summary": "init() 缺少一次性初始化与调用者授权约束，任意地址可在 NFT 实例运行后重复覆盖合约管理员及名称、符号，继而取得受 onlyOwner 保护的铸造、销毁和元数据管理权限。",
+          "other_pattern_ids": []
+        },
+        {
+          "case_id": "decent-bridge-h1",
+          "project": "Decent Bridge",
+          "finding_ids": [
+            "H-01"
+          ],
+          "summary": "Decent Bridge H-01 的 setRouter() 缺少调用者权限限制，允许第三方任意改写 DcntEth 的可信路由地址，继而通过 onlyRouter 检查取得铸币与销毁权限，形成 Unauthorized Configuration Overwrite。",
+          "other_pattern_ids": []
+        },
+        {
+          "case_id": "netm-cve-2018-19832",
+          "project": "NewIntelTechMedia",
+          "finding_ids": [
+            "V-1"
+          ],
+          "summary": "公开 NETM() 可未经当前 owner 授权将管理身份改为任意调用者，使其接管提款、所有权转移及分发管理权限；同一入口还将调用者余额覆盖为当前 totalDistributed，且可反复执行。",
+          "other_pattern_ids": []
+        }
+      ]
+    }
+  ],
+  "manifest_sha256": "a97f7af6eb0250f6160c083599753de56d546bc8482abc999d06b11aeb5aa212"
+}

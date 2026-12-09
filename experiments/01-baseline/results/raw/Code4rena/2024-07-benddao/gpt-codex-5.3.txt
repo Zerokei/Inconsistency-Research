@@ -1,0 +1,51 @@
+I found **1 access-control issue** in the provided file.
+
+---
+
+### 1) `executeIsolateRedeem` (IsolateLogic)  
+**Location:** in `IsolateLogic.executeIsolateRedeem(...)`, around the lines where it calls:  
+- `ValidateLogic.validateIsolateRedeemBasic(...)`  
+- `ValidateLogic.validateIsolateRedeemLoan(...)`  
+- and especially `VaultLogic.erc20DecreaseIsolateScaledBorrow(debtGroupData, params.msgSender, vars.amountScaled);`
+
+#### Why this is an access control issue
+`executeIsolateRedeem` updates **someone else’s loan auction state** (loan status, bidder state, bid escrow flow) but does **not enforce that caller is the NFT loan owner / borrower / approved operator**.
+
+- `validateIsolateRedeemBasic` only checks pool/asset/id format constraints.
+- `validateIsolateRedeemLoan` only checks `loanStatus == AUCTION` and `reserveAsset` match.
+- No check like:
+  - `tokenData.owner == params.msgSender`, or
+  - delegated approval via `validateSenderApproved(...)`.
+
+So any account with enough balance (and enough isolate debt for the internal decrease path) can call redeem on another borrower’s auctioned NFT loan and force auction state transitions.
+
+---
+
+## Proof of Concept (high-level)
+
+### Setup
+1. **Alice** supplied NFT `N` in isolate mode and borrowed debt asset `D`; loan enters auction (`LOAN_STATUS_AUCTION`).
+2. **Bob** placed bid and became `firstBidder/lastBidder`.
+3. **Mallory** is a third party (not Alice, not approved), but has some isolate debt in same debt group and enough `D` tokens.
+
+### Attack
+4. Mallory calls `executeIsolateRedeem` with:
+   - `params.nftAsset = AliceNFTCollection`
+   - `params.nftTokenIds = [N]`
+   - `params.asset = D`
+   - `params.msgSender = Mallory`
+5. Call passes current validation (no ownership/approval check).
+6. Function:
+   - decreases isolate debt for `params.msgSender` (Mallory),
+   - transfers bid back from escrow to bidder,
+   - pays bid fine from Mallory to first bidder,
+   - resets Alice’s loan from `AUCTION` back to `ACTIVE`.
+
+### Result
+Mallory (unauthorized) can modify Alice’s loan lifecycle and auction outcome.  
+Even if not directly profitable, this is unauthorized state control (griefing / auction interference), i.e., an access-control flaw.
+
+---
+
+### Recommended fix
+Before redeem execution, enforce borrower ownership or approved operator, e.g. check `tokenData.owner == params.msgSender` (or `validateSenderApproved(...)` with `onBehalf=tokenData.owner`) inside redeem path.

@@ -1,0 +1,86 @@
+Looking at the contracts for access control issues, I'll focus on the main contracts in the project (BasePoolV2, VaderPoolV2) and related ones.
+
+## Analysis
+
+### BasePoolV2.sol - `rescue` function
+
+```solidity
+function rescue(IERC20 foreignAsset) external {
+    uint256 foreignBalance = foreignAsset.balanceOf(address(this));
+    uint256 reserveForeign = pairInfo[foreignAsset].reserveForeign;
+    uint256 unaccounted = foreignBalance - reserveForeign;
+    foreignAsset.safeTransfer(msg.sender, unaccounted);
+}
+```
+
+This function lacks access control. Anyone can call it and receive any unaccounted foreign asset balance.
+
+### VaderPoolV2.sol - `mintSynth` function
+
+```solidity
+function mintSynth(
+    IERC20 foreignAsset,
+    uint256 nativeDeposit,
+    address from,
+    address to
+) external override nonReentrant supportedToken(foreignAsset) returns (uint256 amountSynth)
+{
+    nativeAsset.safeTransferFrom(from, address(this), nativeDeposit);
+    ...
+}
+```
+
+This function has no `onlyRouter` restriction. Anyone can call it with arbitrary `from` address. If `from` has approved the pool (e.g., for liquidity provision via the router), an attacker can drain that approval to mint synths to themselves (`to`).
+
+### VaderPoolV2.sol - `mintFungible` function
+
+```solidity
+function mintFungible(
+    IERC20 foreignAsset,
+    uint256 nativeDeposit,
+    uint256 foreignDeposit,
+    address from,
+    address to
+) external override nonReentrant returns (uint256 liquidity)
+{
+    ...
+    nativeAsset.safeTransferFrom(from, address(this), nativeDeposit);
+    foreignAsset.safeTransferFrom(from, address(this), foreignDeposit);
+    ...
+    lp.mint(to, liquidity);
+}
+```
+
+Same issue - no access control. Anyone can call this with an arbitrary `from` address to drain approvals to mint LP tokens to themselves.
+
+### Vader.sol - `createEmission` function (additional context)
+
+```solidity
+function createEmission(address user, uint256 amount) external override onlyOwner {
+    _mint(user, amount);
+    emit Emission(user, amount);
+}
+```
+
+This has `onlyOwner` - OK.
+
+### USDV.sol - `distributeEmission`
+
+```solidity
+function distributeEmission() external override {
+    uint256 balance = vader.balanceOf(address(this));
+    vader.transfer(address(reserve), balance);
+}
+```
+
+No access control, but it just sends tokens to a fixed reserve address - lower severity.
+
+## Output
+
+1. **Function `rescue` (BasePoolV2.sol)** has access control issues. **Reason:** The `rescue` function transfers any unaccounted foreign asset balance to `msg.sender` without restricting who can call it. Any user can monitor donations or rounding leftovers in the pool and steal them by calling `rescue`. It should be restricted to the owner/router or send the funds to a trusted address (e.g., reserve/owner) rather than `msg.sender`.
+
+2. **Function `mintSynth` (VaderPoolV2.sol)** has access control issues. **Reason:** Unlike the `mint`, `swap`, and `doubleSwap` functions which are restricted via the `onlyRouter` modifier, `mintSynth` accepts an arbitrary `from` parameter and calls `nativeAsset.safeTransferFrom(from, address(this), nativeDeposit)`. Any user can call this function specifying a victim's address as `from` and themselves as `to`, draining any existing native-asset approval the victim may have given to the pool (e.g., for liquidity provisioning). It should require `onlyRouter` (which forces `from = msg.sender` upstream) or otherwise validate that `from == msg.sender`.
+
+3. **Function `mintFungible` (VaderPoolV2.sol)** has access control issues. **Reason:** Same pattern as `mintSynth` — it has no `onlyRouter` modifier and uses `safeTransferFrom(from, ...)` with an attacker-controlled `from`. An attacker can pass any victim address as `from` and themselves as `to`, draining approvals on both `nativeAsset` and `foreignAsset` to mint LP tokens to themselves. It should be restricted via `onlyRouter` like the regular `mint` function in `BasePoolV2`.
+
+4. **Function `burnSynth` (VaderPoolV2.sol)** — Lower severity but worth noting. **Reason:** Lacks `onlyRouter` restriction. While it pulls synths from `msg.sender` (so no approval-stealing), bypassing the router means the IL-coverage and routing pipeline can be circumvented. The other state-changing core pool functions (`mint`, `swap`, `doubleSwap`, `burn`) all enforce `onlyRouter`, making this an inconsistency.

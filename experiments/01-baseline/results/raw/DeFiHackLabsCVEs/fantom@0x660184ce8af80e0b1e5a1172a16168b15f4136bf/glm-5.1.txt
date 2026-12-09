@@ -1,0 +1,73 @@
+Based on my analysis of the `GrimBoostVault` contract, I've identified the following access control issues:
+
+## Access Control Issues Found
+
+### 1. Function `depositFor` (Missing access control and token validation)
+
+**Location:** GrimBoostVault.sol, lines at the end of the contract (also in MainContractFlattened.sol)
+
+```solidity
+function depositFor(address token, uint _amount,address user ) public {
+    uint256 _pool = balance();
+    IERC20(token).safeTransferFrom(msg.sender, address(this), _amount);
+    earn();
+    uint256 _after = balance();
+    _amount = _after.sub(_pool);
+    uint256 shares = 0;
+    if (totalSupply() == 0) {
+        shares = _amount;
+    } else {
+        shares = (_amount.mul(totalSupply())).div(_pool);
+    }
+    _mint(user, shares);
+}
+```
+
+**Issues:**
+- **No access control**: Any external address can call this function
+- **No validation that `token == address(want())`**: The `token` parameter allows depositing any arbitrary ERC20 token, not just the vault's designated `want` token
+- **Arbitrary minting to any user**: The `user` parameter allows minting shares to any address
+
+**Proof of Concept:**
+```javascript
+// Attacker deposits a worthless token and gets vault shares minted
+const worthlessToken = await SomeWorthlessToken.new();
+await worthlessToken.approve(vault.address, amount);
+
+// Attacker deposits worthless token but vault calculates shares based on 
+// balance() which only tracks the legitimate "want" token
+await vault.depositFor(worthlessToken.address, amount, attackerAddress);
+
+// Or attacker can mint shares to any victim address with worthless tokens
+await vault.depositFor(worthlessToken.address, amount, victimAddress);
+```
+
+### 2. Function `earn` (Missing access control)
+
+**Location:** GrimBoostVault.sol
+
+```solidity
+function earn() public {
+    uint _bal = available();
+    IERC20(want()).safeTransfer(address(strategy), _bal);
+    IStrategy(strategy).deposit();
+}
+```
+
+**Issue:** No access control - anyone can call this function to move vault funds to the strategy. This can be exploited for sandwich attacks or to force deposits at unfavorable times.
+
+**Proof of Concept:**
+```javascript
+// Attacker can front-run a large deposit by calling earn() first
+// This moves all vault tokens to the strategy, potentially affecting 
+// share price calculations for legitimate depositors
+await vault.earn();
+```
+
+---
+
+**Summary:**
+
+1. **Function `depositFor`** - Has access control issues because: (a) It lacks any access control modifier, allowing any caller to invoke it; (b) It doesn't validate that the `token` parameter equals `address(want())`, enabling deposits of arbitrary/worthless tokens; (c) It allows minting shares to any arbitrary `user` address. This should be restricted with `onlyOwner` or similar, and should enforce `require(token == address(want()))`.
+
+2. **Function `earn`** - Has an access control issue because it's public without any restriction, allowing anyone to trigger fund transfers from the vault to the strategy. This should be restricted to only be called internally or by authorized roles.

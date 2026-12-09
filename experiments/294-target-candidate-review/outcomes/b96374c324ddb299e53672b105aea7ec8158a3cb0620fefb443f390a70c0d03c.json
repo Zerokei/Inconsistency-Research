@@ -1,0 +1,89 @@
+{
+  "detector": "A2",
+  "status": "confirmed",
+  "stages": [
+    {
+      "stage": "decider",
+      "request_sha256": "fe67b597cbdc6d294014ce9975917ac38f52fa4d0c8bfe4990bcbf8e4fde4251",
+      "cache_key": "c92b6c5b344f427e16f5b55ed60366365c28b7146f6cd7c9a8ac66732f4c680c",
+      "model": "perplexity/pplx-decider-v1.3:free",
+      "source": "cache",
+      "choice": "concern",
+      "gate": {
+        "action": "review",
+        "requires_complete_context": true,
+        "context_incomplete": false,
+        "context_truncated": false
+      }
+    },
+    {
+      "stage": "taint",
+      "model": "gpt-6-luna",
+      "request_sha256": "83870d989cd2ed2726247f232b897ea376a03df69fc01a51ce5757b970d7d3ab",
+      "cache_key": "6b2b5a8288500b2a0beac0c81905b924f2c960a506a4116c9edacf797be630fc",
+      "transport": "curl",
+      "max_output_tokens": 20000,
+      "reasoning": {
+        "effort": "high"
+      },
+      "transport_attempts": [
+        {
+          "curl_exit": 0,
+          "http": 200,
+          "uploaded": 47639,
+          "tls": 0.104574
+        }
+      ],
+      "source": "live"
+    }
+  ],
+  "answer": {
+    "task_id": "xcc116-2ff2f57789dc2c8b7b94daa1",
+    "effects": [
+      {
+        "effect": "Reward 记录的待释放额度及相关账本被提前或按调用者指定价格推进：对 rewardKeys 中 remain 非零的记录，generateReward 增加 waitRelease、historyTotal、history 和 _totalMineCnt，并减少对应 remain。调用本身不转移代币；受影响者是这些记录对应的奖励主体，而非必然是调用者。",
+        "obligation": "这项奖励推进在正常流程中受两项独立约束：一是须经 BEP20Token 的周期触发，且矿池余额非零；二是计算价格取自主交易对储备，而非由任意调用者决定。实例职责关系和状态用途支持这些约束：BEP20Token 创建 Reward 并持有其 private 引用，Pawn 流程写入奖励记录，后续代币转账流程触发奖励计算。结论限于绕过这些已显示的业务条件，不推断某个部署者或用户享有未见源码规定的权限。",
+        "authorized_sources": "BEP20Token 构造时 new Reward 并调用 init；其 _mineCoin 在 _tokenOperation 的频率条件满足后，先检查 distributor 余额，再以 _getPrice() 的主交易对储备价格调用 generateReward。Pawn 流程通过 setReward 建立待分配记录。这些共同支持正常推进应依赖 token 流程、周期、矿池和其计算出的价格，而不只是因为观察到一个调用点。",
+        "current_checks": "generateReward 是 public；入口没有调用者校验、周期校验、矿池余额校验或价格与主交易对价格的比较。coinPrice 为零时仅改用固定默认值，不会验证非零输入。正常上游的周期、余额和价格检查见 _tokenOperation、_mineCoin、_getPrice；同一 Reward 入口没有等价检查。相关写入若后续交易回滚则不持久，但满足算术及记录条件的独立调用可提交。",
+        "entry_difference": "相同配置和初始奖励记录下，正常上游只在周期到期且矿池余额非零时，以储备价格计算；独立调用可以在这些条件不满足时提交，并可传入与储备价格不同的 coinPrice。若记录 remain 非零且参数、比率与算术状态使 release 非零，入口会直接改变所有相关记录；较低的正 coinPrice 可使计算的 release 增大，最大仍受 remain 限制。调用者不因此自动成为奖励受益人。",
+        "repair_and_legal_paths": "将该状态转换限制为经可信绑定的 BEP20Token 实例调用，并确保价格由该实例可信计算或验证，可阻止独立入口绕过条件，同时保留现有 _mineCoin → generateReward 路径。Reward 当前没有显示可供该入口使用的授权 token 地址；需在创建或受控配置时绑定。此修复只覆盖本入口；public 的 init 和 setReward 仍是其他可写入口，需另行审查。",
+        "conditions_or_gaps": "确认范围是源码支持的条件性效果，不是实际部署或已发生交易的结论。需要相容配置、已存在且 remain 非零的记录以及可安全完成计算的参数；若要体现可操纵额度，还需调用者输入价格产生的 release 大于正常储备价格对应值。源码显示 Reward 由 BEP20Token 创建并被其 private 引用，但未提供部署状态或授权配置事实；init、setReward 也是 public，因此不据此断言所有业务写权限都已被排他保护。",
+        "verdict": "confirmed",
+        "evidence_ids": [
+          "evidence-0001",
+          "evidence-0002",
+          "evidence-0004",
+          "evidence-0005",
+          "evidence-0006",
+          "evidence-0009",
+          "evidence-0011",
+          "evidence-0016",
+          "evidence-0020",
+          "evidence-0021"
+        ]
+      },
+      {
+        "effect": "在特定池余额和价格条件下，独立推进可使合法主体之后的领取操作少于账面待释放额：领取路径把 waitRelease 限为 distributor 的当前余额，却随后清零该主体的全部 waitRelease，只转出余额上限。未支付部分因此不会保留在 waitRelease 中；这是领取金额不足，不是交易必然回滚或整个领取功能不可用。",
+        "obligation": "Pawn 流程为主体建立带 remain 的 Reward 记录；正常矿池触发为其逐步形成 waitRelease。对同一主体的后续合法领取，记录的待释放额应与实际支付相匹配，否则清零会抹去未支付部分。此处无需假设主体取得额外权限：主体只需满足 token 领取分支自身的条件。",
+        "authorized_sources": "正常发行路径由 BEP20Token 的 _mineCoin 调用 Reward.generateReward；记录可由 _toPawn 的 setReward 为相应 sender 建立。随后 BEP20Token._transfer 在收款地址为本代币合约且 amount 等于 releaseAmount 时读取该 sender 的 waitRelease，并执行释放及代币转账。",
+        "current_checks": "_transfer 会把拟支付额限制为 min(waitRelease, distributor 余额)，但紧接着调用的 releaseCoin 无条件将该 sender 的 waitRelease 置零，并返回完整旧额度；上游只转出受余额限制的金额。余额不足时没有要求全额支付或保留差额的检查。claim 交易在满足余额等前提时可成功提交并清零状态，而非因短付自动回滚。",
+        "entry_difference": "从相同初始状态比较：设该主体初始 waitRelease 为零，记录 remain 足够，正常上游储备价格产生额度 r；独立调用者传入较低但可安全计算的正价格，使额度达到 R，且 r ≤ 矿池余额 P < R。正常路径后续领取可支付 r 并清零 r；独立路径后续同一主体通过同一 token 对象领取时，只支付 P，却清零 R。若 R 已耗尽该记录的 remain，之后没有该记录的剩余额度可补回这笔差额。领取主体还须满足 _transfer 的实际前提，例如 hasStart 已开启、未被黑名单阻止、余额足以完成 releaseAmount 转账，且领取分支可达。",
+        "repair_and_legal_paths": "限制 generateReward 的调用者并约束价格，可消除独立入口相对正常储备价格造成的差异；但要避免领取短付，还须让释放状态只清除实际支付额，或在余额不足以全额支付时回滚并保留待领额。public 的 releaseCoin(sender) 还允许独立调用者直接清除任意 sender 的待释放额，因此仅修复 generateReward 不能解决所有待领状态损失路径。",
+        "conditions_or_gaps": "这是源码条件性对比，并非实际部署事件。需要适用的奖励配置与记录、独立价格令 R 大于正常价格下的 r、且矿池余额落在上述区间；还须满足后续领取前提。正常上游若自身的储备价格也产生超过矿池余额的待释放额，会遭遇相同的短付问题；因此该入口归因仅限其绕过价格来源而造成的差异，剩余短付机制属于释放逻辑本身。",
+        "verdict": "confirmed",
+        "evidence_ids": [
+          "evidence-0001",
+          "evidence-0002",
+          "evidence-0006",
+          "evidence-0007",
+          "evidence-0008",
+          "evidence-0013",
+          "evidence-0014",
+          "evidence-0016",
+          "evidence-0018",
+          "evidence-0021"
+        ]
+      }
+    ]
+  }
+}

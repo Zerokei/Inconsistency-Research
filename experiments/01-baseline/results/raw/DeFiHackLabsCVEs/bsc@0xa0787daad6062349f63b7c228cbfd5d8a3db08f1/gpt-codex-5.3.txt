@@ -1,0 +1,66 @@
+Identified **access control / authorization** issues:
+
+---
+
+### 1) `NOVO.transferFrom` — **missing allowance check (critical unauthorized token transfer)**  
+- **File:** `MainContractFlattened.sol` and `NOVO.sol`  
+- **Function:** `transferFrom(address sender, address recipient, uint256 amount)`  
+- **Lines:** around the `transferFrom` block in `NOVO` (the section where `_approve(...sub(amount...))` is commented out).
+
+#### Why this is vulnerable
+`transferFrom` performs `_transfer(sender, recipient, amount)` but **does not verify nor decrease allowance**.  
+The standard allowance enforcement is commented out:
+
+```solidity
+// _approve(
+//     sender,
+//     _msgSender(),
+//     _allowances[sender][_msgSender()].sub(
+//         amount,
+//         "BEP20: transfer amount exceeds allowance"
+//     )
+// );
+```
+
+So any external caller can move tokens from arbitrary `sender` (subject only to balance/lock checks), which is a direct authorization bypass.
+
+#### PoC
+1. Victim `Alice` holds NOVO tokens and has never approved attacker.
+2. Attacker calls:
+   ```solidity
+   novo.transferFrom(Alice, Attacker, 1_000_000 * 1e9);
+   ```
+3. Transfer succeeds (if Alice has enough unlocked balance), despite zero allowance.
+
+Impact: arbitrary theft of user funds; also enables draining pre-launch owner balance via `transferFrom(owner, attacker, ...)` because `_tokenTransfer` only checks `sender == owner` when trading is disabled, not caller authorization.
+
+---
+
+### 2) `initialize(...)` functions — **initialization takeover risk if left uninitialized**
+- **File:** `MainContractFlattened.sol` and `NOVO.sol`
+- **Functions:**  
+  - `NovoNFT.initialize(address _novo)`  
+  - `NOVO.initialize(address _router)`  
+- **Lines:** around each contract’s public `initialize` function.
+
+#### Why this is vulnerable
+Both are `public initializer` and set ownership through `__Ownable_init()` / `__Ownable_init_unchained()`, which assigns owner to `msg.sender`.  
+If deployment/upgrade flow leaves contract (or proxy) uninitialized, any attacker can call `initialize` first and become owner.
+
+There is no constructor calling `_disableInitializers()` on implementation contracts.
+
+#### PoC
+1. Deploy implementation/proxy but do not initialize atomically.
+2. Attacker front-runs and calls:
+   - `NOVO.initialize(router)` or
+   - `NovoNFT.initialize(novoAddr)`
+3. Attacker becomes owner and can call privileged functions (`setMigrationAddress`, fee controls, blacklist, pause, addresses, etc.).
+
+> Note: if your deployment process guarantees atomic initialization via proxy constructor data, risk is mitigated operationally. But code-level hardening is still recommended.
+
+---
+
+## Summary of vulnerable functions
+1. **`NOVO.transferFrom`** (allowance logic removed) — critical auth bypass.  
+2. **`NOVO.initialize`** (public initializer takeover risk if uninitialized).  
+3. **`NovoNFT.initialize`** (public initializer takeover risk if uninitialized).

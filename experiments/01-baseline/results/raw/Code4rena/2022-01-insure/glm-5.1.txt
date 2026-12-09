@@ -1,0 +1,57 @@
+# Access Control Audit Findings
+
+After analyzing the provided smart contracts, I identified the following access control issues:
+
+---
+
+## 1. Vault.offsetDebt — Missing `onlyMarket` Modifier
+
+**Function:** `offsetDebt` (Vault.sol, lines ~193-206)
+
+**Reason:** The `offsetDebt` function allows any address with sufficient attributions to reduce any target's debt balance. This function lacks the `onlyMarket` modifier that is consistently applied to peer functions like `borrowValue` and `transferDebt`. An attacker who obtains attributions (e.g., via `transferAttribution`) could manipulate debt accounting by offsetting debts of arbitrary target addresses, bypassing the intended compensation flow that should only be executed by registered market contracts (IndexTemplate and PoolTemplate call this during `compensate()` and `resume()` respectively).
+
+**Proof of Concept:**
+```solidity
+// Attacker obtains attributions through transferAttribution (e.g., from a buggy/exploited market)
+// Then calls offsetDebt to reduce any target's debt without going through proper channels
+vault.transferAttribution(attackerAttributions, attackerAddress); // if market sends attributions to EOA
+vault.offsetDebt(debtAmount, targetMarket); // attacker reduces target's debt arbitrarily
+```
+
+---
+
+## 2. Vault.withdrawValue — Missing `onlyMarket` Modifier
+
+**Function:** `withdrawValue` (Vault.sol, lines ~143-163)
+
+**Reason:** The `withdrawValue` function allows any address with sufficient attributions to withdraw underlying tokens from the vault to any recipient. This function lacks the `onlyMarket` modifier that is applied to the corresponding deposit functions `addValue` and `addValueBatch`. An attacker who obtains attributions could drain tokens from the vault. In the intended design, only registered market contracts (CDSTemplate, IndexTemplate, PoolTemplate) should be able to withdraw value, as they manage the lifecycle of deposited funds.
+
+**Proof of Concept:**
+```solidity
+// If an EOA somehow receives attributions (via transferAttribution)
+// They can directly withdraw underlying tokens
+vault.withdrawValue(amount, attackerAddress);
+// This bypasses the market-level withdrawal logic (lockup periods, withdrawal requests, etc.)
+```
+
+---
+
+## 3. Vault.transferValue — Missing `onlyMarket` Modifier
+
+**Function:** `transferValue` (Vault.sol, lines ~165-178)
+
+**Reason:** The `transferValue` function allows any address with sufficient attributions to transfer value (by moving attributions) to any destination address. This function lacks the `onlyMarket` modifier. In the intended design, only registered markets should transfer value — for example, `CDSTemplate.compensate()` calls `vault.transferValue()` to compensate insolvent indices. An attacker with attributions could redirect value to arbitrary addresses, disrupting the vault's accounting and potentially stealing funds that should belong to legitimate markets.
+
+**Proof of Concept:**
+```solidity
+// Attacker with attributions transfers value to their own address
+vault.transferValue(amount, attackerAddress);
+// The attacker now holds attributions that represent real underlying value
+// They can then call withdrawValue or withdrawAttribution to extract tokens
+```
+
+---
+
+## Summary
+
+All three issues stem from the same root cause: **inconsistent application of the `onlyMarket` modifier** across Vault functions. The deposit functions (`addValue`, `addValueBatch`), borrowing functions (`borrowValue`), and debt transfer (`transferDebt`) all properly restrict access to registered markets. However, the withdrawal and value-manipulation functions (`withdrawValue`, `transferValue`, `offsetDebt`) omit this critical access check, creating an inconsistency that could be exploited if attributions ever reach non-market addresses (e.g., through `transferAttribution` which also lacks `onlyMarket`).

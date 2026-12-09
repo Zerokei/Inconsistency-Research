@@ -1,0 +1,177 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed the 30 supplied Solidity units, focusing on owner and runner powers, bank delegation, user-bound deposits and withdrawals, reward consumption, and staking lifecycle transitions. Found three supported authorization or authorized-operation defects.",
+  "findings": [
+    {
+      "id": "AUTH-01",
+      "title": "Bank rewards can be claimed repeatedly without consuming the entitlement",
+      "authorization_rule": "Payment of an accrued reward must consume that reward entitlement so the same accrual cannot authorize another payment.",
+      "rule_basis": "Explicit rewardDebt documentation describes pending rewards and debt updates after settlement. Other claim paths update rewardDebt unconditionally after _claim.",
+      "locations": [
+        {
+          "file": "unit_009.sol",
+          "line": 29,
+          "evidence": "The documented pending-reward formula subtracts user.rewardDebt, and settlement updates that debt."
+        },
+        {
+          "file": "unit_009.sol",
+          "line": 286,
+          "evidence": "claimUserBnbReward calls _claim before checking accumulated strategy gains."
+        },
+        {
+          "file": "unit_009.sol",
+          "line": 295,
+          "evidence": "The rewardDebt update at line 320 is inside the accumulated >= 100 branch."
+        },
+        {
+          "file": "unit_009.sol",
+          "line": 534,
+          "evidence": "_claim computes pending using rewardDebt and transfers rewards without changing rewardDebt."
+        }
+      ],
+      "reachable_path": [
+        "A user deposits and acquires positive shares.",
+        "Block rewards accrue while strategy value minus recorded investment remains between 0 and 99.",
+        "Call claimUserBnbReward(pid, user); _claim pays the pending reward.",
+        "The accumulated >= 100 branch is skipped, leaving rewardDebt unchanged.",
+        "Repeat the call, including within the same block, to pay the same reward entitlement again."
+      ],
+      "preconditions": [
+        "The user has positive shares and positive pending rewards.",
+        "The investment query succeeds and accumulated strategy gains are nonnegative and below 100.",
+        "The bank has reward tokens, and the configured token and relationship calls succeed."
+      ],
+      "impact": "The beneficiary and referral recipients can receive repeated payments for the same accrual, consuming reward reserves beyond their recorded entitlement.",
+      "counterevidence_considered": [
+        "Permissionless claiming for another beneficiary may be intentional; the defect does not depend on restricting the caller.",
+        "The beneficiary remains _user, so this is not recipient substitution.",
+        "Other claim paths update rewardDebt, but claimUserBnbReward does not invoke those updates.",
+        "No callback or reentrancy is required.",
+        "Transfer failures revert, but successful funded payments commit with unchanged debt."
+      ],
+      "root_cause": "B1: successful reward consumption fails to maintain the consumable entitlement state when the separate strategy-gain threshold is not met.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-02",
+      "title": "Repeated unlock conversion can disable pool operations",
+      "authorization_rule": "An eligible deposit can transition from active locked stake to unlocked stake; an already-unlocked or finished deposit must not be counted as newly unlocked again.",
+      "rule_basis": "Source-supported lifecycle inference: stakePeriod == 0 denotes unlocked stake, is_finished denotes withdrawn deposits, and withdrawal subtracts active unlocked principal once. The upgrade exception permits eligible early unlocking, not repeated creation of unlocked principal.",
+      "locations": [
+        {
+          "file": "unit_023.sol",
+          "line": 719,
+          "evidence": "switchToUnlocked checks only depositTimestamp eligibility, not stakePeriod or is_finished."
+        },
+        {
+          "file": "unit_023.sol",
+          "line": 726,
+          "evidence": "Every invocation sets stakePeriod to zero and adds depositTokens to totalGymnetUnlocked."
+        },
+        {
+          "file": "unit_023.sol",
+          "line": 602,
+          "evidence": "pendingReward returns zero immediately for already-unlocked or finished deposits, allowing repeated conversion to pass _claim."
+        },
+        {
+          "file": "unit_023.sol",
+          "line": 627,
+          "evidence": "updatePool subtracts totalGymnetUnlocked from totalGymnetLocked using checked arithmetic."
+        },
+        {
+          "file": "unit_023.sol",
+          "line": 453,
+          "evidence": "Every public withdrawal calls updatePool before processing the user's deposit."
+        }
+      ],
+      "reachable_path": [
+        "A user owns a positive deposit whose timestamp satisfies unlockedTimestampQualification.",
+        "Call switchToUnlocked once, then repeatedly for the same deposit.",
+        "Subsequent calls receive zero pending rewards and add the same principal to totalGymnetUnlocked again.",
+        "Once totalGymnetUnlocked exceeds totalGymnetLocked, updatePool underflows whenever block.number exceeds lastRewardBlock.",
+        "Deposits, withdrawals, and ordinary claim paths that invoke updatePool revert."
+      ],
+      "preconditions": [
+        "The configured upgrade cutoff admits at least one positive user deposit.",
+        "Any initial pending-reward settlement succeeds.",
+        "The user repeats conversion enough times to exceed totalGymnetLocked."
+      ],
+      "impact": "An ordinary eligible depositor can block other users' otherwise valid withdrawals and claims, even when their locks have expired and the pool is funded.",
+      "counterevidence_considered": [
+        "The deposit is correctly bound to msg.sender; access to another user's record is unnecessary.",
+        "The timestamp exception legitimately allows early unlocking, but does not prevent repeated conversion.",
+        "The later underflow does not roll back earlier successful switchToUnlocked transactions.",
+        "The same entry point also accepts finished deposits.",
+        "Privileged configuration interventions are not an ordinary user completion path."
+      ],
+      "root_cause": "B3: the conversion admission policy omits the active-and-locked lifecycle conditions. Repeated acceptance corrupts participation totals and propagates into B7 failures of authorized operations.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-03",
+      "title": "Single-pool withdrawals depend on an unrelated self-allowance",
+      "authorization_rule": "An owner of an unfinished, matured deposit must be able to withdraw funded principal without requiring an unrelated depositor to establish the pool's token allowance.",
+      "rule_basis": "The contract explicitly promises asset withdrawal and checks deposit ownership, maturity, and completion. The supplied ERC20 interface specifies that transferFrom spends allowance, initially zero.",
+      "locations": [
+        {
+          "file": "unit_023.sol",
+          "line": 467,
+          "evidence": "_withdraw selects the caller's deposit and checks maturity and is_finished."
+        },
+        {
+          "file": "unit_023.sol",
+          "line": 483,
+          "evidence": "Principal is returned with token.safeTransferFrom(address(this), msg.sender, depositDetails.depositTokens)."
+        },
+        {
+          "file": "unit_023.sol",
+          "line": 339,
+          "evidence": "Ordinary deposits transfer tokens into the pool but do not approve the pool to spend its own balance."
+        },
+        {
+          "file": "unit_023.sol",
+          "line": 393,
+          "evidence": "The only self-approval is in bank-only _autoDeposit, which sets allowance to that unrelated deposit amount."
+        },
+        {
+          "file": "unit_018.sol",
+          "line": 43,
+          "evidence": "Allowance is initially zero; transferFrom uses and deducts the caller's allowance as documented at lines 68–71."
+        }
+      ],
+      "reachable_path": [
+        "A user makes an ordinary deposit into an active pool.",
+        "The deposit matures, with adequate pool funds and successful reward processing.",
+        "The user calls withdraw(depositId).",
+        "The pool calls transferFrom with itself as both token owner and spender.",
+        "An allowance-enforcing token rejects the transfer when the pool-to-itself allowance is insufficient, rolling back withdrawal."
+      ],
+      "preconditions": [
+        "The token applies the supplied interface's allowance semantics to transferFrom, including self-spending.",
+        "The deposit is unfinished and mature, or migration permits withdrawal.",
+        "The pool-to-itself allowance is below the principal amount, as occurs with ordinary deposits and no prior auto-deposit.",
+        "Other withdrawal prerequisites are satisfied."
+      ],
+      "impact": "Fully funded, authorized withdrawals can fail. Users cannot approve on behalf of the pool; unrelated bank deposits can temporarily supply allowance, but withdrawals consume it and later auto-deposits overwrite it.",
+      "counterevidence_considered": [
+        "The self-approval in _autoDeposit provides a conditional workaround, so withdrawals are not universally impossible.",
+        "A user's approval grants spending over the user's tokens, not the pool's tokens.",
+        "No alternative principal-withdrawal or general self-approval entry point is supplied.",
+        "Tokens that exempt self-spending may avoid this failure; the actual token implementation was not supplied."
+      ],
+      "root_cause": "B7: the principal-return path unnecessarily requires a separate token allowance that the ordinary deposit lifecycle does not establish.",
+      "confidence": "medium"
+    }
+  ],
+  "uncertainties": [
+    "Proxy deployment and initialization sequencing were not supplied; public initializers alone do not establish a deployed takeover.",
+    "Token, strategy, relationship, and farming implementations are absent. Callback-based attacks and their internal authorization cannot be established from interfaces alone.",
+    "Bank withdrawal divides by strategy sharesTotal after withdrawing. A strategy that removes all remaining shares could make final redemption revert, but its precise share-removal behavior is not supplied.",
+    "Permissionless claimUserBnbReward and public maintenance functions may be intentional workflows; their visibility alone was not treated as a violation."
+  ],
+  "coverage_limits": [
+    "Source-only review using the supplied import resolution; no tools, compilation, or execution tests.",
+    "Owner configuration, migration, rescue, and delegated runner powers were treated as trusted within their evidenced scope.",
+    "No deployment state, external implementation behavior, or broader business requirements were assumed."
+  ]
+}

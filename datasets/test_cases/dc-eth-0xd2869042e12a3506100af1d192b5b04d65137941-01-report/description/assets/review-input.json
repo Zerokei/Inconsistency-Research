@@ -1,0 +1,252 @@
+{
+  "caseId": "dc-eth-0xd2869042e12a3506100af1d192b5b04d65137941-01-report",
+  "status": "classified",
+  "patternIds": [
+    "missing-external-contract-authentication"
+  ],
+  "summary": "迁移入口未认证用户指定的 oldStaking，恶意合约可空执行 migrateWithdraw()，未交付 LP 仍获得质押仓位，再通过正常提现转走池中真实资产。",
+  "reason": "按用户确认，仅归入 Missing External Contract Authentication。migrateStake(oldStaking, amount)（L1133–1136）把用户提供的地址当作能验证旧仓位并交付LP的可信旧质押合约，调用其migrateWithdraw(msg.sender, amount)后直接_applyStake登记调用者仓位，没有认证迁移来源资格，也未独立核验真实LP入账。攻击者自建合约可空实现migrateWithdraw，让调用成功返回而不扣旧仓位、不交付LP，随后通过正常withdrawAll取走已有池资产。源码的用户自助迁移注释（L1125–1131）、真实旧合约migrateWithdraw（L1147–1148）及owner登记migrator的机制明确了该地址承担的业务角色，归类依据不只是地址可控或接口兼容。真实旧合约的onlyMigrator检查的是其调用者新合约N，不能反向认证新合约所接受的oldStaking；恶意合约也不会被接口转换强制执行真实旧合约中的检查。_applyStake只创建账面权益，实际LP由后续提现支付，提现端已绑定调用者。可信来源登记是可行修复之一；独立核验到账也可阻止假付款记账，不声称原项目已有官方白名单或已核验项目方补丁。本次保留原源码、PoC、候选身份及旧模型材料，不另加其他Pattern，未重跑EVM，仅保存本地网站，不发布。",
+  "record": {
+    "title": "未认证旧质押合约，空执行迁出即可获仓位并提现",
+    "snippets": [
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "StaxLPStaking",
+        "start": 1124,
+        "end": 1136,
+        "notes": [
+          {
+            "from": 1133,
+            "contains": "function migrateStake",
+            "title": "用户自助迁入，需认证旧合约身份",
+            "text": "注释说明用户调用新合约迁移自己的仓位，公开入口符合用途。缺少的是对oldStaking可信迁移来源资格的验证，不应直接把用户调用改成onlyOwner。"
+          },
+          {
+            "from": 1134,
+            "contains": ".migrateWithdraw(msg.sender, amount)",
+            "title": "外部地址可伪装成旧质押合约",
+            "text": "oldStaking由调用者提供，按StaxLPStaking接口强制转换不认证实现。恶意合约可实现空migrateWithdraw并成功返回，既不检查旧仓位，也不转入LP。"
+          },
+          {
+            "from": 1135,
+            "contains": "_applyStake(msg.sender, amount)",
+            "title": "未交付LP仍建立可提现权益",
+            "text": "回调返回后直接按声明金额记入调用者仓位，没有独立核对LP到账。_applyStake只修改账本，不直接转钱；后续withdrawAll才转出真实LP。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "StaxLPStaking · 真实旧合约的迁出端",
+        "start": 1138,
+        "end": 1154,
+        "notes": [
+          {
+            "from": 1147,
+            "to": 1148,
+            "contains": "_withdrawFor(staker, msg.sender, amount, true, staker);",
+            "title": "真实旧合约把LP转给新合约",
+            "text": "在旧合约O中执行时，msg.sender是新合约N，staker参数才是用户U。旧仓位扣减后LP由O转给N，旧奖励另付U。恶意oldStaking不必执行这份实现。"
+          },
+          {
+            "from": 1151,
+            "to": 1153,
+            "contains": "require(msg.sender == migrator",
+            "title": "认证的是新合约，不能反向认证旧合约",
+            "text": "onlyMigrator由真实旧合约执行，检查新合约N是否被允许迁出。它不能保证新合约收到的oldStaking地址O可信，也不能约束攻击者自写合约的行为。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "StaxLPStaking · 实际入金、仓位登记与提现",
+        "start": 1013,
+        "end": 1055,
+        "notes": [
+          {
+            "from": 1017,
+            "to": 1018,
+            "contains": "stakingToken.safeTransferFrom(msg.sender, address(this), _amount);",
+            "title": "正常质押先收LP，再记仓位",
+            "text": "stakeFor先从付款者收取LP，成功后才_applyStake。迁移入口把这项交付交给oldStaking完成，却未认证其可信身份，也未独立核验到账。"
+          },
+          {
+            "from": 1021,
+            "to": 1024,
+            "contains": "_balances[_for] += _amount;",
+            "title": "登记可提现仓位，不发生转账",
+            "text": "这里只增加_totalSupply和用户_balances。伪旧合约空返回后，调用者获得的是无真实LP支持的账面权益。"
+          },
+          {
+            "from": 1034,
+            "to": 1040,
+            "contains": "stakingToken.safeTransfer(toAddress, amount);",
+            "title": "账面仓位最终兑换真实LP",
+            "text": "_withdrawFor检查并扣减账面仓位，再从本池余额支付LP；若仓位先前被伪造，付款会消耗池内其他用户存入的资产。"
+          },
+          {
+            "from": 1053,
+            "to": 1054,
+            "contains": "_withdrawFor(msg.sender, msg.sender, _balances[msg.sender], claim, msg.sender);",
+            "title": "正常提现入口兑现虚假权益",
+            "text": "withdrawAll正确绑定调用者和收款人。攻击者无需绕过提现端身份检查，只需提现自己通过伪迁移获得的虚假仓位。"
+          }
+        ]
+      },
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "StaxLPStaking · 旧合约管理员登记迁移目的地",
+        "start": 1119,
+        "end": 1122,
+        "notes": [
+          {
+            "from": 1119,
+            "to": 1121,
+            "contains": "function setMigrator(address _migrator) external onlyOwner",
+            "title": "目的地由旧合约owner登记",
+            "text": "正常迁移前，旧合约owner把新合约设为migrator。此配置属于旧合约实例，仅授权向新合约迁出，并不为新合约认证所有用户传入的迁移来源。"
+          }
+        ]
+      }
+    ],
+    "detail": {
+      "background": [
+        "StaxLPStaking允许用户将旧质押合约中的仓位迁入当前合约：旧合约扣减用户旧仓位并把LP交给新合约，新合约再登记等额仓位；旧合约已有奖励直接付给用户。",
+        "源码明确描述用户自行调用migrateStake(oldStaking, amount)，因此用户公开调用符合用途。当前合约在这次迁入中是新合约N，oldStaking是被信任能验证旧仓位、交付LP的来源O；二者各自保存自己的状态。"
+      ],
+      "roles": [
+        {
+          "actor": "用户U",
+          "role": "调用新合约N，迁移自己在旧合约O中的真实仓位。用户可以选择迁移数量，不能自行伪造作为记账依据的旧仓位与资金交付。"
+        },
+        {
+          "actor": "真实旧质押合约O",
+          "role": "按onlyMigrator认可新合约N，扣减用户U的旧仓位，将LP转给N，并把旧奖励付给U。"
+        },
+        {
+          "actor": "新质押合约N",
+          "role": "接收真实迁入LP后为U登记新仓位；需要认证其采信的迁移来源，或通过独立收款验证消除对外部声明的信任。"
+        },
+        {
+          "actor": "攻击者控制的伪旧合约F",
+          "role": "实现同名空migrateWithdraw并成功返回，冒充可交付迁移资金的旧质押合约，使N为攻击者增加无LP支持的仓位。"
+        }
+      ],
+      "description": [
+        "**归入 Missing External Contract Authentication（外部合约身份校验缺失）。** migrateStake把用户指定的oldStaking直接作为可信旧质押合约，未认证其来源资格，就以外部调用成功为依据创建可提现仓位。",
+        "正常调用链是U调用N.migrateStake(O, amount)，再由N调用O.migrateWithdraw(U, amount)。在N中msg.sender是U；进入O后msg.sender变成N，而用户身份通过staker参数传递。真实O的onlyMigrator检查N是否为其登记的迁移目的地，随后检查U的旧余额，将LP从O交给N。",
+        "这个检查不能保证传入的O是真实可信的旧合约。StaxLPStaking(oldStaking)只是按接口调用，不会认证目标实现，也不会强制执行真实合约中的onlyMigrator。攻击者可指定自建F，在F中把migrateWithdraw实现为空函数，完全跳过旧仓位检查和LP交付，调用仍成功返回。",
+        "迁出回调返回后，N立即执行_applyStake(msg.sender, amount)。该内部函数只增加_totalSupply与用户_balances，不发生转账；但它建立了可在本池提现的账面权益。迁入入口没有独立核验LP余额增加了amount，因此恶意回调能够制造虚假仓位。",
+        "攻击者随后调用withdrawAll(false)。提现入口已把仓位主体与收款人绑定到msg.sender，_withdrawFor也检查并扣减其账面余额；这些检查正常通过，因为上游已为攻击者写入虚假余额。随后N把池中真实LP付给攻击者，消耗的是原有资金。",
+        "归类依据是未经认证的外部合约被赋予证明旧仓位与交付资产的可信业务角色，并以可控行为影响经济核算。migrateStake允许用户调用符合源码用途；不能将其笼统改述成管理员入口缺少onlyOwner，也不能声称旧合约的onlyMigrator检查被直接绕过。",
+        "公开PoC将攻击者自身合约作为oldStaking，提供空migrateWithdraw，再调用withdrawAll(false)，直接展示未交付LP仍记仓并提现的路径。本次保留原PoC与原源码，未重跑fork、历史RPC或核验项目方最终补丁；只保存本地网站，不发布。"
+      ],
+      "steps": [
+        "攻击者部署实现空migrateWithdraw(address,uint256)的合约F，不准备真实旧仓位或迁入LP。",
+        "调用目标N的migrateStake(F, amount)，把自建合约作为可信旧质押来源。",
+        "F成功返回而不交付LP；N随即_applyStake，为攻击者登记声明数量的质押仓位。",
+        "攻击者调用withdrawAll(false)，凭虚假账面仓位从N取走真实LP。"
+      ],
+      "fix": [
+        "认证可被采信的旧质押来源，例如由受控管理流程登记允许迁入的旧合约，并在migrateStake中检查oldStaking。这里是源码推导的修复方向，没有证据确认项目当时已有某份官方白名单。",
+        "在迁移回调前后独立核验stakingToken实际到账，并仅依据真实交付建立仓位；独立收款验证也可以消除对任意外部付款实现的信任。对回调与记账过程应配套重入保护，不能仅依赖外部调用成功。",
+        "保留用户自助迁移的正常语义，不将migrateStake机械限制为onlyOwner或onlyMigrator。这些是建议，未核验项目方最终修复。"
+      ],
+      "operationComparison": {
+        "title": "迁移中的调用身份、LP交付与权益登记",
+        "context": "设U为用户、N为新合约、O为真实旧合约。正常迁移中本金由O转给N；_applyStake只记账，提现时才由N给U支付LP。",
+        "columns": [
+          "阶段",
+          "调用者与业务对象",
+          "资金或权益变化",
+          "源码依据"
+        ],
+        "rows": [
+          {
+            "values": [
+              "正常旧合约迁出",
+              "N调用O.migrateWithdraw(U, amount)；O检查N的migrator资格。",
+              "O扣减U旧仓位，把真实LP给N；旧奖励另付U。"
+            ],
+            "evidence": [
+              {
+                "snippet": 1,
+                "line": 1147,
+                "label": "真实迁出函数"
+              },
+              {
+                "snippet": 1,
+                "line": 1152,
+                "label": "认证新合约"
+              }
+            ]
+          },
+          {
+            "values": [
+              "新合约登记仓位",
+              "N执行_applyStake(U, amount)。",
+              "只增加账面仓位，不转钱；该余额随后可以提现。"
+            ],
+            "evidence": [
+              {
+                "snippet": 0,
+                "line": 1135,
+                "label": "迁入后记账"
+              },
+              {
+                "snippet": 2,
+                "line": 1023,
+                "label": "增加用户仓位"
+              }
+            ]
+          },
+          {
+            "values": [
+              "恶意来源空执行",
+              "攻击者指定F，F无需执行真实O的任何检查。",
+              "没有LP交付，N仍依据成功返回登记虚假仓位。"
+            ],
+            "evidence": [
+              {
+                "snippet": 0,
+                "line": 1134,
+                "label": "未认证外部来源"
+              },
+              {
+                "snippet": 0,
+                "line": 1135,
+                "label": "直接登记权益"
+              }
+            ]
+          },
+          {
+            "values": [
+              "正常提现兑现权益",
+              "U调用N.withdrawAll(false)。",
+              "N依据已被伪造的账面余额，把池中真实LP付给U。"
+            ],
+            "evidence": [
+              {
+                "snippet": 2,
+                "line": 1054,
+                "label": "绑定调用者"
+              },
+              {
+                "snippet": 2,
+                "line": 1040,
+                "label": "实际LP转出"
+              }
+            ]
+          }
+        ]
+      },
+      "primarySources": [
+        {
+          "label": "DeFiHackLabs · 原始复现",
+          "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2022-10/Templedao_exp.sol",
+          "detail": "保留原始复现：以攻击者合约充当oldStaking，空执行migrateWithdraw，随后withdrawAll(false)取走LP。本次未重新运行链上fork。"
+        }
+      ]
+    }
+  }
+}

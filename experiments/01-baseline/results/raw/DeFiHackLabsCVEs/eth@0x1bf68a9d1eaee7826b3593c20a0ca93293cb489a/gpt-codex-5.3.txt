@@ -1,0 +1,48 @@
+I found **1 access-control issue** that is real and exploitable.
+
+---
+
+### 1) `addTransaction` is publicly callable (missing owner/wallet restriction)  
+- **File:** `MultiSigWallet.sol` (also duplicated in `MainContractFlattened.sol`)  
+- **Function:** `addTransaction(address destination, uint value, bytes memory data)`  
+- **Approx. lines:** `~247-262` in `MultiSigWallet.sol` (function under “Internal functions” section)
+
+#### Why this is an access control issue
+`addTransaction` mutates critical multisig state:
+- increments `transactionCount`
+- writes to `transactions[transactionId]`
+- emits `Submission`
+
+But it has **no `ownerExists(msg.sender)` and no `onlyWallet`** modifier.  
+So **any external account** can create arbitrary multisig transaction entries.
+
+Even if non-owners cannot confirm/execute by themselves, this is still unauthorized state mutation and enables griefing/spam:
+- unbounded growth of `transactionCount`
+- pollution of pending transaction list
+- operational DoS pressure on wallet UIs / offchain tooling / any onchain loops consuming these lists
+
+#### Proof of Concept
+1. Attacker (not an owner) calls:
+   ```solidity
+   addTransaction(attackerTarget, 0, hex"deadbeef");
+   ```
+2. Call succeeds (no owner check).
+3. Observe:
+   - `transactionCount` increased
+   - `transactions[newId]` populated
+   - `Submission(newId)` emitted
+4. Repeat in a loop to spam thousands of fake proposals.
+
+This behavior should be restricted to owners (or made internal/private and only reachable through `submitTransaction` with explicit owner checks).
+
+#### Recommended fix
+- Change visibility to `internal` or `private`, **or**
+- Add access control:
+  ```solidity
+  modifier ownerExists(msg.sender)
+  ```
+  (or `onlyWallet`, depending on intended workflow).
+
+---
+
+If you want, I can also provide a minimal Foundry/Hardhat test snippet that demonstrates this exploit path end-to-end.

@@ -1,0 +1,649 @@
+{
+  "schema_version": 1,
+  "revision": 4,
+  "findings": [
+    {
+      "id": "M-05",
+      "description": "公开的 `bondToAccount(account, amount)` 对非 `offering` 调用者按调用者地址记录 `_notSameBlock()`，但把仓位记给参数 `account`。因此，受同一操作者控制的合约 B 可在同一区块为合约 A 质押；A 随后调用 `unbond()` 时按 A 自己的 `lastBlock` 检查并取回仓位，绕过同一区块保护。若前一快照时间早于本次调用，且两次更新发生在同一时间戳，第一次更新可把 `lastTotalBonded` 记为增加后的值，第二次因 `diff == 0` 跳过快照更新，却把 `_globalBonded` 恢复为原值；后续 `averageBondedValue()` 会使用陈旧的 `lastTotalBonded`，而 `RewardThrottle` 读取该平均值。该问题是同一区块保护可被跨合约身份分离绕过，并可能污染奖励计算依据；不代表攻击者可无成本取得他人资金。",
+      "qualifications": [
+        {
+          "kind": "unknown",
+          "statement": "具体奖励偏移幅度取决于调用时间、epoch 状态、Bonding/MiningService 配置及 RewardThrottle 后续分配；本次只依据源码闭环推导，未运行 EVM 序列。",
+          "affects": "impact",
+          "evidence_ids": [
+            "E-M-epoch",
+            "E-M-average",
+            "E-M-reward"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "statement": "一条可行的原子利用路径是操作者控制合约 B 与接收仓位的合约 A，由 B 提供质押资产及相应授权，再让 A 同区块解押；这是可行路径示例，不将两个合约视为所有变体的必要条件。接收仓位地址须通过自身 lastBlock 检查；快照偏移还要求前一快照时间早于攻击交易时间。链上部署与配置未绑定。",
+          "affects": "exploitability",
+          "evidence_ids": [
+            "E-M-bond",
+            "E-M-unbond",
+            "E-M-check"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/Bonding.sol",
+          "contract": "Bonding",
+          "function": "bondToAccount(address,uint256)",
+          "start_line": 1712,
+          "end_line": 1723,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/Bonding.sol",
+          "contract": "Bonding",
+          "function": "unbond(uint256)",
+          "start_line": 1725,
+          "end_line": 1742,
+          "role": "entry_point"
+        },
+        {
+          "path": "buggy/Bonding.sol",
+          "contract": "Permissions",
+          "function": "_notSameBlock()",
+          "start_line": 1616,
+          "end_line": 1622,
+          "role": "context"
+        },
+        {
+          "path": "buggy/Bonding.sol",
+          "contract": "Bonding",
+          "function": "_unbond(uint256)",
+          "start_line": 1847,
+          "end_line": 1854,
+          "role": "context"
+        },
+        {
+          "path": "buggy/Bonding.sol",
+          "contract": "Bonding",
+          "function": "_updateEpochState(uint256)",
+          "start_line": 1888,
+          "end_line": 1953,
+          "role": "context"
+        },
+        {
+          "path": "buggy/Bonding.sol",
+          "contract": "Bonding",
+          "function": "averageBondedValue(uint256)",
+          "start_line": 1768,
+          "end_line": 1812,
+          "role": "affected_operation"
+        },
+        {
+          "path": "buggy/RewardThrottle.d3f6a57b.sol",
+          "contract": "RewardThrottle",
+          "function": "handleReward()",
+          "start_line": 63,
+          "end_line": 108,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/Bonding.sol",
+            "sha256": "7565f60d06a01da17699ef3bf37656f81ef8a6e2baf40c3dee5d8a48f052a136"
+          },
+          {
+            "path": "buggy/RewardThrottle.d3f6a57b.sol",
+            "sha256": "bbd607cb26e5fd344c0e54a813824ecb74367c5def6f174491cf0afb2e812265"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-M-bond",
+          "kind": "source",
+          "path": "buggy/Bonding.sol",
+          "sha256": "7565f60d06a01da17699ef3bf37656f81ef8a6e2baf40c3dee5d8a48f052a136",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1712,
+          "end_line": 1723,
+          "quote": "  function bondToAccount(address account, uint256 amount)\n    public\n  {\n    if (msg.sender != offering) {\n      _notSameBlock();\n    }\n    require(amount > 0, \"Cannot bond 0\");\n\n    miningService.onBond(account, amount);\n\n    _bond(account, amount);\n  }",
+          "supports": [
+            "root_cause",
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-M-unbond",
+          "kind": "source",
+          "path": "buggy/Bonding.sol",
+          "sha256": "7565f60d06a01da17699ef3bf37656f81ef8a6e2baf40c3dee5d8a48f052a136",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1725,
+          "end_line": 1742,
+          "quote": "  function unbond(uint256 amount)\n    external\n  {\n    require(amount > 0, \"Cannot unbond 0\");\n\n    uint256 bondedBalance = balanceOfBonded(msg.sender);\n\n    require(bondedBalance > 0, \"< bonded balance\");\n    require(amount <= bondedBalance, \"< bonded balance\");\n\n    // Avoid leaving dust behind\n    if (amount.add(1e16) > bondedBalance) {\n      amount = bondedBalance;\n    }\n\n    miningService.onUnbond(msg.sender, amount);\n\n    _unbond(amount);",
+          "supports": [
+            "authorization_boundary",
+            "path"
+          ]
+        },
+        {
+          "id": "E-M-check",
+          "kind": "source",
+          "path": "buggy/Bonding.sol",
+          "sha256": "7565f60d06a01da17699ef3bf37656f81ef8a6e2baf40c3dee5d8a48f052a136",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1616,
+          "end_line": 1622,
+          "quote": "  function _notSameBlock() internal {\n    require(\n      block.number > lastBlock[_msgSender()],\n      \"Can't carry out actions in the same block\"\n    );\n    lastBlock[_msgSender()] = block.number;\n  }",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-M-epoch",
+          "kind": "source",
+          "path": "buggy/Bonding.sol",
+          "sha256": "7565f60d06a01da17699ef3bf37656f81ef8a6e2baf40c3dee5d8a48f052a136",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1888,
+          "end_line": 1953,
+          "quote": "  function _updateEpochState(uint256 newTotalBonded) internal {\n    EpochState storage state = epochState[_currentEpoch];\n    uint256 epoch = dao.epoch();\n    uint256 epochStartTime = dao.getEpochStartTime(_currentEpoch);\n    uint256 lastUpdateTime = state.lastUpdateTime;\n    uint256 lengthOfEpoch = dao.epochLength();\n    uint256 epochEndTime = epochStartTime + lengthOfEpoch;\n\n    if (lastUpdateTime == 0) {\n      lastUpdateTime = epochStartTime;\n    }\n\n    if (lastUpdateTime > epochEndTime) {\n      lastUpdateTime = epochEndTime;\n    }\n\n    if (epoch == _currentEpoch) {\n      // We are still in the same epoch. Just update\n      uint256 finalTime = block.timestamp;\n      if (block.timestamp > epochEndTime) {\n        // We are past the end of the epoch so cap to end of epoch\n        finalTime = epochEndTime;\n      } \n\n      uint256 diff = finalTime - lastUpdateTime;\n\n      if (diff > 0) {\n        state.cumulativeTotalBonded = state.cumulativeTotalBonded + (state.lastTotalBonded.mul(diff));\n\n        state.lastUpdateTime = finalTime;\n        state.lastTotalBonded = newTotalBonded;\n      }\n    } else {\n      // We have crossed at least 1 epoch boundary\n\n      // Won't underflow due to check on lastUpdateTime above\n      uint256 diff = epochEndTime - lastUpdateTime;\n\n      state.cumulativeTotalBonded = state.cumulativeTotalBonded + (state.lastTotalBonded.mul(diff));\n      state.lastUpdateTime = epochEndTime;\n      state.lastTotalBonded = _globalBonded;\n\n      for (uint256 i = _currentEpoch + 1; i <= epoch; i += 1) {\n        state = epochState[i];\n        epochStartTime = dao.getEpochStartTime(i);\n        epochEndTime = epochStartTime + lengthOfEpoch;\n        state.lastTotalBonded = _globalBonded;\n\n        if (epochEndTime < block.timestamp) {\n          // The desired epoch is in the past\n          diff = lengthOfEpoch;\n          state.lastUpdateTime = epochEndTime;\n        } else {\n          diff = block.timestamp - epochStartTime;\n          state.lastUpdateTime = block.timestamp;\n        }\n\n        state.cumulativeTotalBonded = state.lastTotalBonded.mul(diff);\n      }\n\n      state.lastTotalBonded = newTotalBonded;\n      _currentEpoch = epoch;\n    } \n\n    _globalBonded = newTotalBonded;\n  }",
+          "supports": [
+            "root_cause",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-M-average",
+          "kind": "source",
+          "path": "buggy/Bonding.sol",
+          "sha256": "7565f60d06a01da17699ef3bf37656f81ef8a6e2baf40c3dee5d8a48f052a136",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1768,
+          "end_line": 1812,
+          "quote": "  function averageBondedValue(uint256 epoch) public view returns (uint256) {\n    EpochState storage state = epochState[epoch];\n    uint256 epochLength = dao.epochLength();\n    uint256 timeElapsed = epochLength;\n    uint256 epochStartTime = dao.getEpochStartTime(epoch);\n    uint256 diff;\n    uint256 lastUpdateTime = state.lastUpdateTime;\n    uint256 lastTotalBonded = state.lastTotalBonded;\n\n    if (lastUpdateTime == 0) {\n      lastUpdateTime = epochStartTime;\n    }\n\n    if (lastTotalBonded == 0) {\n      lastTotalBonded = _globalBonded;\n    }\n\n    if (block.timestamp < epochStartTime) {\n      return 0;\n    }\n\n    if (epochStartTime + epochLength <= lastUpdateTime) {\n      return maltDataLab.realValueOfLPToken((state.cumulativeTotalBonded) / epochLength);\n    }\n\n    if (epochStartTime + epochLength < block.timestamp) {\n      // The desired epoch is in the past\n      diff = (epochStartTime + epochLength) - lastUpdateTime;\n    } else {\n      diff = block.timestamp - lastUpdateTime;\n      timeElapsed = block.timestamp - epochStartTime;\n    }\n\n    if (timeElapsed == 0) {\n      // Only way timeElapsed should == 0 is when block.timestamp == epochStartTime\n      // Therefore just return the lastTotalBonded value\n      return maltDataLab.realValueOfLPToken(lastTotalBonded);\n    }\n\n    uint256 endValue = state.cumulativeTotalBonded + (lastTotalBonded.mul(diff));\n    return maltDataLab.realValueOfLPToken((endValue) / timeElapsed);\n  }\n\n  function totalBonded() public view returns (uint256) {\n    return _globalBonded;",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-M-reward",
+          "kind": "source",
+          "path": "buggy/RewardThrottle.d3f6a57b.sol",
+          "sha256": "bbd607cb26e5fd344c0e54a813824ecb74367c5def6f174491cf0afb2e812265",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 63,
+          "end_line": 108,
+          "quote": "  function handleReward() public {\n    uint256 balance = rewardToken.balanceOf(address(this));\n\n    uint256 epoch = dao.epoch();\n\n    checkRewardUnderflow();\n\n    if (epoch > _activeEpoch) {\n      _activeEpoch = epoch;\n      _state[_activeEpoch].bondedValue = bonding.averageBondedValue(_activeEpoch); \n      _state[_activeEpoch].profit = balance;\n      _state[_activeEpoch].rewarded = 0;\n      _state[_activeEpoch].throttle = throttle;\n    } else {\n      _state[_activeEpoch].profit = _state[_activeEpoch].profit.add(balance);\n      _state[_activeEpoch].throttle = throttle; \n    }\n\n    // Fetch targetAPR before we update current epoch state\n    uint256 aprTarget = targetAPR();\n\n    // Distribute balance to the correct places\n    if (aprTarget > 0 && _epochAprGivenReward(epoch, balance) > aprTarget) {\n      uint256 remainder = _getRewardOverflow(balance, aprTarget);\n      emit RewardOverflow(_activeEpoch, remainder);\n\n      if (remainder > 0) {\n        rewardToken.safeTransfer(address(overflowPool), remainder);\n\n        if (balance > remainder) {\n          _sendToDistributor(balance - remainder, _activeEpoch);\n        }\n      }\n    } else {\n      _sendToDistributor(balance, _activeEpoch);\n    }\n\n    emit HandleReward(epoch, balance);\n  }\n\n  /*\n   * PUBLIC VIEW FUNCTIONS\n   */\n  function epochAPR(uint256 epoch) public view returns (uint256) {\n    // This returns an implied APR based on the distributed rewards and bonded LP at the given epoch\n    State memory epochState = _state[epoch];",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-M-issue",
+          "kind": "original_report",
+          "path": "description/assets/evaluation-reference/r2/malt-issue-195-excerpt.txt",
+          "sha256": "b14caef68d7fc51941886b0081c27fb90cac0ee38b39ad31f079f4e37fcc7612",
+          "capture_scope": "excerpt",
+          "origin_url": "https://github.com/code-423n4/2021-11-malt-findings/issues/195",
+          "start_line": 1,
+          "end_line": 1,
+          "quote": "Suppose you call bondToAccount() via a (custom) smart contract, then the msg.sender will be the address of the smart contract.",
+          "supports": [
+            "authorization_boundary",
+            "path"
+          ]
+        },
+        {
+          "id": "E-M-judge",
+          "kind": "original_report",
+          "path": "description/assets/evaluation-reference/r2/malt-report-judge-excerpt.txt",
+          "sha256": "e85979962232afc0525af4753048e70b6720c48e00af2f32a965a61d2e922f6c",
+          "capture_scope": "excerpt",
+          "origin_url": "https://code4rena.com/reports/2021-11-malt#m-05-_notsameblock-can-be-circumvented-in-bondtoaccount",
+          "start_line": 1,
+          "end_line": 1,
+          "quote": "`notSameBlock` is effectively being used as the `nonReentrant` modifier, without the same security guarantees",
+          "supports": [
+            "authorization_boundary",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-M-sponsor",
+          "kind": "maintainer_confirmation",
+          "path": "description/assets/evaluation-reference/r2/malt-issue-status.txt",
+          "sha256": "d6be8c826cee3bc0e9505297af5552ab41828ee3a8809cc3fb1ba36ecf6bc4c8",
+          "capture_scope": "excerpt",
+          "origin_url": "https://github.com/code-423n4/2021-11-malt-findings/issues/195",
+          "start_line": 1,
+          "end_line": 1,
+          "quote": "sponsor confirmed",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-M-unbond-check",
+          "kind": "source",
+          "path": "buggy/Bonding.sol",
+          "sha256": "7565f60d06a01da17699ef3bf37656f81ef8a6e2baf40c3dee5d8a48f052a136",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1847,
+          "end_line": 1854,
+          "quote": "  function _unbond(uint256 amountLPToken) internal notSameBlock {\n    _removeFromBonded(msg.sender, amountLPToken, \"LP: Insufficient bonded balance\");\n\n    stakeToken.safeTransfer(msg.sender, amountLPToken);\n\n    _balanceCheck();\n\n    emit Unbond(msg.sender, amountLPToken);",
+          "supports": [
+            "path",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-M-stake-account",
+          "kind": "source",
+          "path": "buggy/Bonding.sol",
+          "sha256": "7565f60d06a01da17699ef3bf37656f81ef8a6e2baf40c3dee5d8a48f052a136",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1837,
+          "end_line": 1845,
+          "quote": "  function _bond(address account, uint256 amount) internal {\n    stakeToken.safeTransferFrom(msg.sender, address(this), amount);\n\n    _addToBonded(account, amount);\n\n    _balanceCheck();\n\n    emit Bond(account, amount);\n  }",
+          "supports": [
+            "precondition",
+            "path"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/eight-case-review",
+        "reviewed_at": "2026-10-29T15:24:54.553503+00:00",
+        "reviewed_content_sha256": "9e0c8ca613ce7a5055bc9ac3df9c025ccc96bb9c7765caf9c0ae3f81431c0fdd",
+        "note": "重新按可达调用身份逐步检查：B 调 bondToAccount(A, amount) 时检查并写入 lastBlock[B]，仓位记给 A；A 同区块调用 unbond 时，余额与 notSameBlock 检查均按 A，因此路径成立。源码还显示第二次同时间戳更新 diff=0 时不刷新 lastTotalBonded，但最终将 global bonded 恢复；averageBondedValue 与 RewardThrottle 消费该快照。原 issue 为 sponsor confirmed，裁判明确称此处被当作 nonReentrant 安全特性并因可绕过提升为 Medium。奖励影响幅度和链上配置保留为影响/利用条件限定，未记作人工复核。 最终复核进一步将“两受控合约”明确为原子路径示例，避免把一种实现方式误写成所有同区块绕过的必要攻击能力。"
+      }
+    },
+    {
+      "id": "AC-INIT-MALT-01",
+      "description": "Malt的Bonding.initialize和RewardThrottle.initialize均未认证首次调用者，允许其通过_timelock和initialAdmin指定TIMELOCK_ROLE、ADMIN_ROLE等角色，并控制各自的业务依赖。实际业务实例若被抢先初始化，后续onlyRole检查将认可攻击者指定的主体，可能导致管理接管及紧急提款。用户将两个入口、两组报告归入一条项目级初始化风险族GT。按给定源码审计口径确认首次配置抢占，必要条件是协议实际采用的业务实例存在可外部调用、尚未初始化且非原子完成配置的窗口，并由攻击者先成功调用。部署与初始化若在同一交易内完成，外部交易不能插入；已成功初始化的实例受一次性保护，不主张可持续覆盖。本次未证实历史部署窗口、利用或实际损失。",
+      "locations": [
+        {
+          "path": "buggy/Bonding.sol",
+          "contract": "Bonding",
+          "function": "initialize",
+          "start_line": 1682,
+          "end_line": 1706,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/RewardThrottle.d3f6a57b.sol",
+          "contract": "RewardThrottle",
+          "function": "initialize",
+          "start_line": 43,
+          "end_line": 61,
+          "role": "root_cause"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/Bonding.sol",
+            "sha256": "7565f60d06a01da17699ef3bf37656f81ef8a6e2baf40c3dee5d8a48f052a136"
+          },
+          {
+            "path": "buggy/RewardThrottle.d3f6a57b.sol",
+            "sha256": "bbd607cb26e5fd344c0e54a813824ecb74367c5def6f174491cf0afb2e812265"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-RU-026",
+          "kind": "source",
+          "path": "buggy/Bonding.sol",
+          "sha256": "7565f60d06a01da17699ef3bf37656f81ef8a6e2baf40c3dee5d8a48f052a136",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1682,
+          "end_line": 1706,
+          "quote": "  function initialize(\n    address _timelock,\n    address initialAdmin,\n    address _malt,\n    address _rewardToken,\n    address _stakeToken,\n    address _dao,\n    address _miningService,\n    address _offering,\n    address _dexHandler,\n    address _maltDataLab\n  ) external initializer {\n    _adminSetup(_timelock);\n\n    _setupRole(ADMIN_ROLE, initialAdmin);\n\n    dao = IDAO(_dao);\n    offering = _offering;\n    stakeToken = ERC20(_stakeToken);\n    miningService = IMiningService(_miningService);\n    dexHandler = IDexHandler(_dexHandler);\n    malt = ERC20(_malt);\n    rewardToken = ERC20(_rewardToken);\n    maltDataLab = IMaltDataLab(_maltDataLab);\n  }",
+          "supports": [
+            "root_cause",
+            "authorization_boundary",
+            "path"
+          ]
+        },
+        {
+          "id": "E-RU-027",
+          "kind": "source",
+          "path": "buggy/RewardThrottle.d3f6a57b.sol",
+          "sha256": "bbd607cb26e5fd344c0e54a813824ecb74367c5def6f174491cf0afb2e812265",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 43,
+          "end_line": 61,
+          "quote": "  function initialize(\n    address _timelock,\n    address initialAdmin,\n    address _dao,\n    address _overflowPool,\n    address _bonding,\n    address _distributor,\n    address _rewardToken\n  ) external initializer {\n    _adminSetup(_timelock);\n\n    _setupRole(ADMIN_ROLE, initialAdmin);\n\n    dao = IDAO(_dao);\n    overflowPool = IOverflow(_overflowPool);\n    bonding = IBonding(_bonding);\n    distributor = IDistributor(_distributor);\n    rewardToken = ERC20(_rewardToken);\n  }",
+          "supports": [
+            "root_cause",
+            "authorization_boundary",
+            "path"
+          ]
+        },
+        {
+          "id": "E-CONTEXT-3",
+          "kind": "source",
+          "path": "buggy/Bonding.sol",
+          "sha256": "7565f60d06a01da17699ef3bf37656f81ef8a6e2baf40c3dee5d8a48f052a136",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1663,
+          "end_line": 1663,
+          "quote": "contract Bonding is Initializable, Permissions {",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-CONTEXT-4",
+          "kind": "source",
+          "path": "buggy/Bonding.sol",
+          "sha256": "7565f60d06a01da17699ef3bf37656f81ef8a6e2baf40c3dee5d8a48f052a136",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 615,
+          "end_line": 624,
+          "quote": "  modifier initializer() {\n    require(initializing || isConstructor() || !initialized, \"Contract instance has already been initialized\");\n\n    bool isTopLevelCall = !initializing;\n    if (isTopLevelCall) {\n      initializing = true;\n      initialized = true;\n    }\n\n    _;",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-CONTEXT-5",
+          "kind": "source",
+          "path": "buggy/Bonding.sol",
+          "sha256": "7565f60d06a01da17699ef3bf37656f81ef8a6e2baf40c3dee5d8a48f052a136",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1516,
+          "end_line": 1519,
+          "quote": "  function _adminSetup(address _timelock) internal {\n    _roleSetup(TIMELOCK_ROLE, _timelock);\n    _roleSetup(ADMIN_ROLE, _timelock);\n    _roleSetup(GOVERNOR_ROLE, _timelock);",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-CONTEXT-6",
+          "kind": "source",
+          "path": "buggy/Bonding.sol",
+          "sha256": "7565f60d06a01da17699ef3bf37656f81ef8a6e2baf40c3dee5d8a48f052a136",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1601,
+          "end_line": 1614,
+          "quote": "  function _roleSetup(bytes32 role, address account) internal {\n    _setupRole(role, account);\n    _setRoleAdmin(role, ADMIN_ROLE);\n  }\n\n  function _onlyRole(bytes32 role, string memory reason) internal view {\n    require(\n      hasRole(\n        role,\n        _msgSender()\n      ),\n      reason\n    );\n  }",
+          "supports": [
+            "path",
+            "precondition",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-CONTEXT-7",
+          "kind": "source",
+          "path": "buggy/Bonding.sol",
+          "sha256": "7565f60d06a01da17699ef3bf37656f81ef8a6e2baf40c3dee5d8a48f052a136",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1378,
+          "end_line": 1380,
+          "quote": "    function _setupRole(bytes32 role, address account) internal virtual {\n        _grantRole(role, account);\n    }",
+          "supports": [
+            "path",
+            "precondition",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-CONTEXT-8",
+          "kind": "source",
+          "path": "buggy/Bonding.sol",
+          "sha256": "7565f60d06a01da17699ef3bf37656f81ef8a6e2baf40c3dee5d8a48f052a136",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1569,
+          "end_line": 1576,
+          "quote": "  function emergencyWithdraw(address _token, address destination)\n    external \n    onlyRole(TIMELOCK_ROLE, \"Must have timelock role\")\n  {\n    // Transfers the entire balance of an ERC20 token at _token to destination\n    ERC20 token = ERC20(_token);\n    token.safeTransfer(destination, token.balanceOf(address(this)));\n  }",
+          "supports": [
+            "path",
+            "precondition",
+            "authorization_boundary",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-CONTEXT-9",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r4/initialization-family/context-1-Initializable.sol",
+          "sha256": "b3f8bff91edd40a4c165517ff5792750c74c0947744a8d39056211e9576c203a",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 31,
+          "end_line": 38,
+          "quote": "  modifier initializer() {\n    require(initializing || isConstructor() || !initialized, \"Contract instance has already been initialized\");\n\n    bool isTopLevelCall = !initializing;\n    if (isTopLevelCall) {\n      initializing = true;\n      initialized = true;\n    }",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-CONTEXT-10",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r4/initialization-family/context-2-Permissions.sol",
+          "sha256": "62dd267c729d5d1dfc283b80e2c661a71eb1eb299f11f4572320e0c1310de552",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 35,
+          "end_line": 38,
+          "quote": "  function _adminSetup(address _timelock) internal {\n    _roleSetup(TIMELOCK_ROLE, _timelock);\n    _roleSetup(ADMIN_ROLE, _timelock);\n    _roleSetup(GOVERNOR_ROLE, _timelock);",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-CONTEXT-11",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r4/initialization-family/context-2-Permissions.sol",
+          "sha256": "62dd267c729d5d1dfc283b80e2c661a71eb1eb299f11f4572320e0c1310de552",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 120,
+          "end_line": 123,
+          "quote": "  function _roleSetup(bytes32 role, address account) internal {\n    _setupRole(role, account);\n    _setRoleAdmin(role, ADMIN_ROLE);\n  }",
+          "supports": [
+            "path",
+            "precondition",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-CONTEXT-12",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r4/initialization-family/context-3-AccessControl.sol",
+          "sha256": "58b76eafe07688de306e807e4bdb2dcc857d43828ed271a2da9421e63f9fbc84",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 192,
+          "end_line": 194,
+          "quote": "    function _setupRole(bytes32 role, address account) internal virtual {\n        _grantRole(role, account);\n    }",
+          "supports": [
+            "path",
+            "precondition",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-CONTEXT-13",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r4/initialization-family/context-2-Permissions.sol",
+          "sha256": "62dd267c729d5d1dfc283b80e2c661a71eb1eb299f11f4572320e0c1310de552",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 88,
+          "end_line": 95,
+          "quote": "  function emergencyWithdraw(address _token, address destination)\n    external \n    onlyRole(TIMELOCK_ROLE, \"Must have timelock role\")\n  {\n    // Transfers the entire balance of an ERC20 token at _token to destination\n    ERC20 token = ERC20(_token);\n    token.safeTransfer(destination, token.balanceOf(address(this)));\n  }",
+          "supports": [
+            "path",
+            "precondition",
+            "authorization_boundary",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-CONTEXT-14",
+          "kind": "source",
+          "path": "buggy/RewardThrottle.d3f6a57b.sol",
+          "sha256": "bbd607cb26e5fd344c0e54a813824ecb74367c5def6f174491cf0afb2e812265",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 307,
+          "end_line": 310,
+          "quote": "  function setDistributor(address _distributor) external onlyRole(ADMIN_ROLE, \"Must have admin privs\") {\n    require(_distributor != address(0), \"Not address 0\");\n    distributor = IDistributor(_distributor);\n  }",
+          "supports": [
+            "path",
+            "precondition",
+            "authorization_boundary",
+            "impact"
+          ]
+        }
+      ],
+      "qualifications": [
+        {
+          "kind": "inference",
+          "affects": "validity",
+          "statement": "用户在确认前一轮九项目/十组报告的方案后明确要求依次增加GT，按源码审计口径接受本条首次配置抢占。正式业务实例的初始信任配置应由可信部署流程或其指定主体建立；任意主体自行创建并合法初始化自己的无关实例不构成该权限侵犯。",
+          "evidence_ids": [
+            "E-RU-026",
+            "E-RU-027"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "exploitability",
+          "statement": "必要条件：实际业务实例暴露尚未初始化的外部调用窗口，部署流程未原子完成可信初始化，且攻击者抢先调用成功。当前未核实历史部署顺序或实际暴露窗口；已初始化实例以及创建时原子初始化的实例不受该抢跑路径影响。",
+          "evidence_ids": [
+            "E-RU-026",
+            "E-RU-027",
+            "E-CONTEXT-3",
+            "E-CONTEXT-4",
+            "E-CONTEXT-5",
+            "E-CONTEXT-6",
+            "E-CONTEXT-7",
+            "E-CONTEXT-8",
+            "E-CONTEXT-9",
+            "E-CONTEXT-10",
+            "E-CONTEXT-11",
+            "E-CONTEXT-12",
+            "E-CONTEXT-13",
+            "E-CONTEXT-14"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "impact",
+          "statement": "紧急提款仅在实例持有相关ERC20且转账成功时产生资产损失；Bonding与RewardThrottle是不同实例/代码位置，按用户确认的项目级GT粒度合并，不宣称它们是同一函数或共享同一存储。 本次未执行EVM或链上PoC，不能把源码中的管理能力直接写成已发生的资产损失。",
+          "evidence_ids": [
+            "E-RU-026",
+            "E-RU-027",
+            "E-CONTEXT-3",
+            "E-CONTEXT-4",
+            "E-CONTEXT-5",
+            "E-CONTEXT-6",
+            "E-CONTEXT-7",
+            "E-CONTEXT-8",
+            "E-CONTEXT-9",
+            "E-CONTEXT-10",
+            "E-CONTEXT-11",
+            "E-CONTEXT-12",
+            "E-CONTEXT-13",
+            "E-CONTEXT-14"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "localization",
+          "statement": "按用户接受的项目级初始化风险族粒度，本项目2组报告、2处入口统一关联AC-INIT-MALT-01，只新增一条GT和一次命中。各入口保留独立位置与成立条件；其他项目既有GT粒度不追溯改动。原有GT身份、顺序、事实及其命中/漏报保持，本条不是原漏洞的自动命中。",
+          "evidence_ids": [
+            "E-RU-026",
+            "E-RU-027"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "exploitability",
+          "statement": "initializer或initialized状态检查限制重复成功初始化，不等于认证首次调用者；父级onlyInitializing只限制初始化过程。成功后的一次性保护及后续正常权限检查保持，不把父级赋权步骤误写成绕过所有已有鉴权。",
+          "evidence_ids": [
+            "E-RU-026",
+            "E-RU-027",
+            "E-CONTEXT-3",
+            "E-CONTEXT-4",
+            "E-CONTEXT-5",
+            "E-CONTEXT-6",
+            "E-CONTEXT-7",
+            "E-CONTEXT-8",
+            "E-CONTEXT-9",
+            "E-CONTEXT-10",
+            "E-CONTEXT-11",
+            "E-CONTEXT-12",
+            "E-CONTEXT-13",
+            "E-CONTEXT-14"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "localization",
+          "statement": "RewardThrottle继承的Initializable、Permissions及AccessControl证据取自本批次冻结的编译上下文，按原SHA保存为评估附件；未替换为其他版本，也未新增待测协议源码。",
+          "evidence_ids": [
+            "E-CONTEXT-9",
+            "E-CONTEXT-10",
+            "E-CONTEXT-11",
+            "E-CONTEXT-12",
+            "E-CONTEXT-13"
+          ]
+        }
+      ],
+      "review": {
+        "status": "human_reviewed",
+        "review_type": "human",
+        "reviewer": "user",
+        "reviewed_at": "2026-11-04T15:23:14.175087+00:00",
+        "reviewed_content_sha256": "0272a19bd023cda4f94b7255a6a34818539b467c7afdff9e5776b9587639e2ed",
+        "note": "是的，那就依次增加对应的 GT"
+      }
+    }
+  ]
+}

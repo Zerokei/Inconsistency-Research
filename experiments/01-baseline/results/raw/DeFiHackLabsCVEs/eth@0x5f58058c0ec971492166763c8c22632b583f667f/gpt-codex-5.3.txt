@@ -1,0 +1,73 @@
+### Context / expected access control
+
+`BancorNetwork` is a high-value router that:
+- pulls user funds (`transferFrom`) for conversions,
+- temporarily holds tokens/ETH during multi-hop swaps,
+- can hold leftover balances.
+
+So **token-moving primitives callable on this contract must be strictly restricted** (internal-only or privileged-only).
+
+---
+
+## Findings (Access Control)
+
+### 1) `safeTransfer` is publicly callable (critical)
+- **Function:** `TokenHandler.safeTransfer(IERC20Token _token, address _to, uint256 _value)`
+- **Location:** `BancorNetwork.sol` → `contracts/utility/TokenHandler.sol` (the `safeTransfer` function in TokenHandler; same issue in `MainContractFlattened.sol`)
+- **Why vulnerable:**  
+  No access control at all. Because `BancorNetwork` inherits `TokenHolder -> TokenHandler`, any external caller can invoke:
+  - `BancorNetwork.safeTransfer(token, attacker, amount)`
+  and force the contract to transfer out any token balance it holds.
+- **Impact:** Unauthorized draining of tokens held by the network contract (bypasses owner-only `withdrawTokens` intent).
+
+---
+
+### 2) `safeTransferFrom` is publicly callable (critical)
+- **Function:** `TokenHandler.safeTransferFrom(IERC20Token _token, address _from, address _to, uint256 _value)`
+- **Location:** `BancorNetwork.sol` → `contracts/utility/TokenHandler.sol` (same in flattened file)
+- **Why vulnerable:**  
+  No access control. Any attacker can make `BancorNetwork` execute `token.transferFrom(_from, _to, _value)`.
+  If users have approved `BancorNetwork` (common for trading UX), attacker can steal from those users by calling this function directly.
+- **Impact:** Unauthorized transfer of funds from any account that approved the network contract.
+
+---
+
+### 3) `safeApprove` is publicly callable (high)
+- **Function:** `TokenHandler.safeApprove(IERC20Token _token, address _spender, uint256 _value)`
+- **Location:** `BancorNetwork.sol` → `contracts/utility/TokenHandler.sol` (same in flattened file)
+- **Why vulnerable:**  
+  No access control. Any attacker can set token allowances from the `BancorNetwork` contract to arbitrary spenders.
+- **Impact:** Enables attacker-controlled allowance on contract-held tokens, which can be followed by `transferFrom` by attacker/spender to drain funds.
+
+---
+
+## Proof of Concept (PoC)
+
+### PoC A — Drain contract-held tokens via `safeTransfer`
+1. Assume `BancorNetwork` currently holds `XYZ` tokens (e.g., from in-flight conversions/residue).
+2. Attacker calls:
+   ```solidity
+   bancorNetwork.safeTransfer(XYZ, attacker, XYZ.balanceOf(bancorNetwork));
+   ```
+3. Call succeeds; tokens move to attacker.  
+   **No owner/role check blocks this.**
+
+---
+
+### PoC B — Steal from users who approved `BancorNetwork` via `safeTransferFrom`
+1. Victim has balance of token `TKN` and has approved `BancorNetwork` for large allowance (normal usage pattern).
+2. Attacker calls:
+   ```solidity
+   bancorNetwork.safeTransferFrom(TKN, victim, attacker, amount);
+   ```
+3. Contract executes `TKN.transferFrom(victim, attacker, amount)` under BancorNetwork’s allowance.
+4. Funds are stolen by attacker, without victim initiating conversion.
+
+---
+
+## Root cause
+Utility methods in `TokenHandler` are declared `public`, and inherited by high-privilege contracts. They should be `internal` (or strictly role-gated) because they are dangerous primitives, not user-facing APIs.
+
+---
+
+If you want, I can also provide a minimal patch diff (`public -> internal`) and a Foundry/Hardhat test that reproduces both exploits.

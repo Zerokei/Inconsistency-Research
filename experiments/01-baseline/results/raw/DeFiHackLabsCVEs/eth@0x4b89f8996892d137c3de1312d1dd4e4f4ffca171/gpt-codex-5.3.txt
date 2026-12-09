@@ -1,0 +1,38 @@
+I found **2 potential access-control issues** in `ProtocolFeeVault` (present in both files; code is duplicated).
+
+> Note: these may be intentional “permissionless keeper” design choices, but from a strict access-control perspective they are sensitive treasury operations callable by anyone.
+
+---
+
+1. **Function `fundDAO`**  
+   - **Location:** `ProtocolFeeVault.sol` (and same in `MainContractFlattened.sol`), around the `function fundDAO() external nonReentrant` block (near the end of the contract, after `claimStakingReward`).
+   - **Issue:** Missing role restriction (`onlyOwner` or dedicated keeper role).  
+   - **Reason:** Any external account can trigger:
+     - transfer of DAO share of LRC to `daoAddress` (or `owner` if DAO unset),
+     - burning of LRC,
+     - updates to accounting state (`claimedBurn`, `claimedDAOFund`).
+     These are treasury/governance-sensitive actions and should normally be role-gated.
+
+   **PoC (unauthorized caller):**
+   1. Owner deploys vault, sets addresses, vault receives LRC fees.
+   2. Attacker EOA (not owner/DAO) calls `fundDAO()`.
+   3. Call succeeds; LRC is transferred/burned and claimed counters advance.
+
+---
+
+2. **Function `sellTokenForLRC(address token, uint amount)`**  
+   - **Location:** `ProtocolFeeVault.sol` (and same in `MainContractFlattened.sol`), around the `function sellTokenForLRC(...) external nonReentrant` block.
+   - **Issue:** Missing role restriction (`onlyOwner` or dedicated operator role).  
+   - **Reason:** Any external account can initiate disposal of vault-held non-LRC assets/ETH:
+     - transfers specified token/ETH amount out of vault to `tokenSellerAddress` (or `owner` if seller unset),
+     - optionally triggers external sell call.
+     This is an operationally privileged treasury function and is callable by arbitrary users.
+
+   **PoC (unauthorized caller):**
+   1. Vault holds non-LRC token `TKN` or ETH.
+   2. Attacker EOA calls `sellTokenForLRC(TKN, vaultBalanceOfTKN)` (or with `token=address(0)` for ETH).
+   3. Call succeeds and assets are moved out according to config, despite caller having no privileged role.
+
+---
+
+If you want, I can also provide this as a formal finding table (severity, impact, recommendation, and patched code snippets with `onlyOwner` / `onlyKeeper`).

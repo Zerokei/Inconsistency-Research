@@ -1,0 +1,61 @@
+After analyzing the provided smart contracts, I've identified the following access control issues:
+
+## Issue 1: `AbstractVaultV2.claimRewardsFromVaultToPortfolioVault` - Missing Access Control
+
+**Function:** `claimRewardsFromVaultToPortfolioVault` (in AbstractVaultV2, used by ApolloXBscVault)
+
+**Location:** `contracts/interfaces/AbstractVaultV2.sol`, lines ~155-162
+
+**Reason:** The function `claimRewardsFromVaultToPortfolioVault` is declared as `public virtual` with no access control modifier (such as `onlyOwner` or a role-based check). It iterates over the `claimableRewards` parameter and transfers tokens from the contract to `msg.sender` for each entry. Since any external address can call this function with arbitrary `claimableRewards` data (specifying any token address and any amount), an attacker can drain any ERC20 tokens held by the vault contract.
+
+While the `ApolloXBscVault.claim()` function correctly calls `getClaimableRewards()` internally to compute legitimate rewards before calling `super.claimRewardsFromVaultToPortfolioVault(claimableRewards)`, the `claimRewardsFromVaultToPortfolioVault` function itself is independently callable with attacker-controlled parameters.
+
+**Proof of Concept:**
+```javascript
+// Attacker directly calls claimRewardsFromVaultToPortfolioVault on ApolloXBscVault
+// with arbitrary reward data to drain tokens
+const claimableRewards = [
+  { token: USDT_ADDRESS, amount: await USDT.balanceOf(vault.address) }
+];
+await vault.claimRewardsFromVaultToPortfolioVault(claimableRewards);
+// All USDT from the vault is transferred to the attacker (msg.sender)
+```
+
+---
+
+## Issue 2: `BasePortfolioV2._swap` - Public Visibility Allows Arbitrary Token Drain
+
+**Function:** `_swap`
+
+**Location:** `contracts/BasePortfolioV2.sol`, lines ~345-357
+
+**Reason:** The function `_swap` is declared as `public` instead of `internal`. By convention, functions prefixed with `_` in Solidity are intended to be internal helper functions. This function:
+1. Calls `SafeERC20.forceApprove` to approve the `oneInchAggregatorAddress` to spend the **entire balance** of `tokenForSwap` held by the contract.
+2. Makes a low-level `.call()` to the aggregator with arbitrary `aggregatorData` provided by the caller.
+
+An attacker can call `_swap` directly with:
+- A `tokenForSwap` that the contract holds (e.g., USDT, ALP, APX)
+- A maliciously crafted `aggregatorData` that instructs the aggregator to transfer tokens to the attacker instead of performing a legitimate swap
+
+This allows the attacker to drain any ERC20 tokens held by the portfolio contract.
+
+**Proof of Concept:**
+```javascript
+// Attacker calls _swap directly on the portfolio contract
+const usdtBalance = await USDT.balanceOf(portfolio.address);
+// Craft aggregatorData that transfers tokens to attacker
+const maliciousData = encodeSwapToAttacker(USDT_ADDRESS, attackerAddress, usdtBalance);
+await portfolio._swap(USDT_ADDRESS, maliciousData);
+// The contract approves the aggregator for the full USDT balance,
+// then calls the aggregator with attacker-controlled data,
+// resulting in USDT being transferred to the attacker
+```
+
+---
+
+## Summary
+
+| # | Function | File | Line | Issue |
+|---|----------|------|------|-------|
+| 1 | `claimRewardsFromVaultToPortfolioVault` | AbstractVaultV2.sol | ~155-162 | Missing access control - any caller can drain vault tokens by passing arbitrary `claimableRewards` parameters |
+| 2 | `_swap` | BasePortfolioV2.sol | ~345-357 | Public visibility instead of internal - allows arbitrary token drain via malicious aggregator call data |

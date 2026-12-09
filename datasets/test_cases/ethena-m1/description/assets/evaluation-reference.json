@@ -1,0 +1,130 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "findings": [
+    {
+      "id": "M-01",
+      "description": "_withdraw() 对 caller 与 receiver 检查 FULL_RESTRICTED_STAKER_ROLE，却没有同样检查实际份额持有人 _owner。若受限持有人此前授权未受限代理，代理可发起提款并把资产给未受限 receiver，绕过按持有人身份禁止赎回的限制；该路径要求有效 allowance、可提款份额及其他提款条件成立。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "已核对三种身份参数和底层限制条件；受限角色用途及授权主体保护目标按源码策略推断，实际账户状态未验证。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-code-1",
+            "E-analysis"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/StakedUSDe.sol",
+          "contract": "StakedUSDe",
+          "function": "_withdraw(address,address,address,uint256,uint256)",
+          "start_line": 3472,
+          "end_line": 3498,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/StakedUSDe.sol",
+          "contract": "StakedUSDe",
+          "function": "_spendAllowance(address,address,uint256)",
+          "start_line": 1430,
+          "end_line": 1442,
+          "role": "context"
+        },
+        {
+          "path": "buggy/StakedUSDe.sol",
+          "contract": "StakedUSDe",
+          "function": "withdraw(uint256,address,address)",
+          "start_line": 3003,
+          "end_line": 3027,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/StakedUSDe.sol",
+            "sha256": "3dc555e85fcc1005a15a5459dc64947fe6ad8abfe4fcad8dd522c5749b41eaab"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/StakedUSDe.sol",
+          "sha256": "3dc555e85fcc1005a15a5459dc64947fe6ad8abfe4fcad8dd522c5749b41eaab",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3472,
+          "end_line": 3498,
+          "quote": "  function _withdraw(address caller, address receiver, address _owner, uint256 assets, uint256 shares)\n    internal\n    override\n    nonReentrant\n    notZero(assets)\n    notZero(shares)\n  {\n    if (hasRole(FULL_RESTRICTED_STAKER_ROLE, caller) || hasRole(FULL_RESTRICTED_STAKER_ROLE, receiver)) {\n      revert OperationNotAllowed();\n    }\n\n    super._withdraw(caller, receiver, _owner, assets, shares);\n    _checkMinShares();\n  }\n\n  /**\n   * @dev Hook that is called before any transfer of tokens. This includes\n   * minting and burning. Disables transfers from or to of addresses with the FULL_RESTRICTED_STAKER_ROLE role.\n   */\n\n  function _beforeTokenTransfer(address from, address to, uint256) internal virtual override {\n    if (hasRole(FULL_RESTRICTED_STAKER_ROLE, from) && to != address(0)) {\n      revert OperationNotAllowed();\n    }\n    if (hasRole(FULL_RESTRICTED_STAKER_ROLE, to)) {\n      revert OperationNotAllowed();\n    }",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/StakedUSDe.sol",
+          "sha256": "3dc555e85fcc1005a15a5459dc64947fe6ad8abfe4fcad8dd522c5749b41eaab",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1430,
+          "end_line": 1442,
+          "quote": "/**\n * @dev Interface of the ERC4626 \"Tokenized Vault Standard\", as defined in\n * https://eips.ethereum.org/EIPS/eip-4626[ERC-4626].\n *\n * _Available since v4.7._\n */\ninterface IERC4626 is IERC20, IERC20Metadata {\n    event Deposit(address indexed sender, address indexed owner, uint256 assets, uint256 shares);\n\n    event Withdraw(\n        address indexed sender,\n        address indexed receiver,\n        address indexed owner,",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/StakedUSDe.sol",
+          "sha256": "3dc555e85fcc1005a15a5459dc64947fe6ad8abfe4fcad8dd522c5749b41eaab",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 3003,
+          "end_line": 3027,
+          "quote": "    function withdraw(uint256 assets, address receiver, address owner) public virtual override returns (uint256) {\n        require(assets <= maxWithdraw(owner), \"ERC4626: withdraw more than max\");\n\n        uint256 shares = previewWithdraw(assets);\n        _withdraw(_msgSender(), receiver, owner, assets, shares);\n\n        return shares;\n    }\n\n    /** @dev See {IERC4626-redeem}. */\n    function redeem(uint256 shares, address receiver, address owner) public virtual override returns (uint256) {\n        require(shares <= maxRedeem(owner), \"ERC4626: redeem more than max\");\n\n        uint256 assets = previewRedeem(shares);\n        _withdraw(_msgSender(), receiver, owner, assets, shares);\n\n        return assets;\n    }\n\n    /**\n     * @dev Internal conversion function (from assets to shares) with support for rounding direction.\n     */\n    function _convertToShares(uint256 assets, Math.Rounding rounding) internal view virtual returns (uint256) {\n        return assets.mulDiv(totalSupply() + 10 ** _decimalsOffset(), totalAssets() + 1, rounding);\n    }",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "9375ee43b61cef9bc606d8afe2028419b242b5c8aaf121a718cfe100d17c9d71",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "StakedUSDe 使用 FULL_RESTRICTED_STAKER_ROLE 限制账户转移和赎回质押份额。ERC4626 允许获得 allowance 的 caller 代 owner 赎回，并将底层资产支付给指定 receiver，因此调用者、资产接收者和份额持有人可以是不同地址。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_2",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "10ce714ee7e24e6e05593bc562d771586d853ff5cd5ad46078de13ba529d1c32",
+        "note": "已核对三种身份参数和底层限制条件；受限角色用途及授权主体保护目标按源码策略推断，实际账户状态未验证。"
+      }
+    }
+  ]
+}

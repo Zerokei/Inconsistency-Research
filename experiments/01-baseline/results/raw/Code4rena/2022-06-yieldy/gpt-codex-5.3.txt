@@ -1,0 +1,51 @@
+### Access Control Findings
+
+1. **Function: `initialize`** (`Yieldy.sol`, in `contract Yieldy`, declaration `function initialize(...) external initializer`)
+   - **Issue type:** Unrestricted privileged initialization (first-caller takeover risk)
+   - **Why this is an access control issue:**  
+     `initialize` is `external` and has no caller restriction besides `initializer` (one-time guard).  
+     The first caller receives `ADMIN_ROLE` via:
+     ```solidity
+     _setupRole(ADMIN_ROLE, msg.sender);
+     ```
+     If deployment does **not** atomically initialize the proxy, any attacker can call `initialize` first and become admin.
+
+---
+
+### Proof of Concept (PoC)
+
+**Precondition:** Proxy is deployed but `initialize` was not called in the same transaction (or init data omitted).
+
+1. Attacker calls:
+   ```solidity
+   initialize("Yieldy", "YLD", 18);
+   ```
+2. Attacker now has `ADMIN_ROLE`.
+3. Attacker calls:
+   ```solidity
+   initializeStakingContract(attackerControlledAddress);
+   ```
+   This grants attacker-controlled address:
+   - `MINTER_BURNER_ROLE`
+   - `REBASE_ROLE`
+4. Using these roles, attacker can:
+   - `mint(...)` arbitrary supply,
+   - `burn(...)` user balances,
+   - `rebase(...)` manipulate supply dynamics.
+
+**Impact:** Full protocol/token privilege takeover.
+
+---
+
+### Recommendation
+
+- Ensure proxy is initialized atomically at deployment (constructor `_data` in proxy).
+- Add implementation constructor to disable initializers:
+  ```solidity
+  /// @custom:oz-upgrades-unsafe-allow constructor
+  constructor() {
+      _disableInitializers();
+  }
+  ```
+- Operationally enforce deployment scripts that never leave proxy uninitialized.
+

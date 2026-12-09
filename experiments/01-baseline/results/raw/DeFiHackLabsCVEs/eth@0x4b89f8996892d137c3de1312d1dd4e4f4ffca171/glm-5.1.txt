@@ -1,0 +1,38 @@
+## Access Control Analysis
+
+After analyzing the `ProtocolFeeVault` contract, I've identified the following access control issue:
+
+### Vulnerability: `sellTokenForLRC` - Missing Access Control
+
+**Function:** `sellTokenForLRC` (ProtocolFeeVault.sol)
+
+**Issue:** The `sellTokenForLRC` function is `external` with only a `nonReentrant` modifier but **no access control** (e.g., `onlyOwner`). Any external address can call this function and specify any `token` (except LRC) and any `amount`, causing the contract to transfer its tokens or ETH to the `tokenSellerAddress` or `owner`.
+
+While the tokens are sent to the designated recipient (not the caller), this still allows any attacker to:
+1. **Force-drain all non-LRC tokens and ETH** from the contract at any time
+2. **Deprive the owner of control** over when and how much to sell
+3. **Manipulate the timing** of token sales, potentially causing unfavorable trade conditions
+
+**Proof of Concept:**
+```javascript
+// Attacker can drain all ETH and non-LRC tokens from the vault
+const vault = await ProtocolFeeVault.at(vaultAddress);
+
+// Drain all ETH from the vault
+let ethBalance = await web3.eth.getBalance(vaultAddress);
+await vault.sellTokenForLRC(ZERO_ADDRESS, ethBalance, { from: attacker });
+
+// Drain all of any non-LRC token from the vault
+let tokenBalance = await someToken.balanceOf(vaultAddress);
+await vault.sellTokenForLRC(someToken.address, tokenBalance, { from: attacker });
+```
+
+**Comparison with other functions:**
+- `updateSettings` — properly protected with `onlyOwner`
+- `claimStakingReward` — properly protected with `require(msg.sender == userStakingPoolAddress)`
+- `fundDAO` — public by design (distributes fixed percentages, no caller-controlled amounts)
+- `sellTokenForLRC` — **no access control**, caller controls both `token` and `amount` parameters
+
+---
+
+**1. Function `sellTokenForLRC` has the access control issue.** Reason: The function allows any external address to trigger the transfer of arbitrary amounts of non-LRC tokens or ETH from the contract. The caller controls the `amount` parameter, enabling anyone to drain the contract's non-LRC assets. It should be protected by `onlyOwner` (or an equivalent role), matching the pattern used by `updateSettings`, since the owner should control when and how much of the contract's assets are sold.

@@ -1,0 +1,540 @@
+{
+  "caseId": "dc-bsc-0x1eabb7b90fac3b4143c551a02b41e741f7457efa-01-report",
+  "status": "classified",
+  "patternIds": [
+    "public-substep-workflow-bypass"
+  ],
+  "summary": "共用于存款、赎回和领奖的兑换子步骤 _swap() 被声明为 public，任意调用者可绕过入金、份额销毁及奖励处理流程，直接让金库授权全部代币余额并执行自选的 1inch 指令；PoC 借假池转走金库已有份额，再正常赎回 USDT。",
+  "reason": "用户确认归入 Public Substep Workflow Bypass（公开子步骤绕过流程）。源码中的 deposit() → _getToken() → _swap()、redeem() → _returnRedeemInDesiredTokenToUser() → _swap()，以及 claim() → _claimAllTheRewardsInThisVault() → _returnRewardsInPreferredToken() → _swap() 表明，_swap 是完整业务流程共用的兑换子步骤；调用者资金转入、份额核销、奖励处理和记账由外层负责。该子步骤却为 public，允许任意账户脱离上述业务入口独立执行，且不会补齐这些配套操作。原始 ALP PoC 直接调用 _swap(ALP_APO, unoswapTo calldata)，由金库先授权固定 1inch 路由，再以金库身份执行攻击者指定的全部余额、接收者和假池路径，将已有份额转给攻击者后赎回 USDT。归类依据是可独立执行的子步骤绕过完整业务要求，不是仅凭下划线命名、public 可见性或存在跨合约调用。本条仅采用该标签；正常调用路径的交易参数范围仍需另行检查，不能据此声称仅改 internal 已完成全部安全修复。",
+  "record": {
+    "project": "ALP / StableCoinVault",
+    "audit": "DeFiHackLabsCVEs/bsc@0x1eabb7b90fac3b4143c551a02b41e741f7457efa",
+    "ref": "V-1",
+    "severity": "—",
+    "dataset": "DeFiHackLabsCVEs",
+    "candidateKeys": [
+      "DeFiHackLabsCVEs/bsc@0x1eabb7b90fac3b4143c551a02b41e741f7457efa#entry-01"
+    ],
+    "title": "公开兑换子步骤绕过存入、赎回和领奖的完整业务流程",
+    "snippets": [
+      {
+        "file": "MainContractFlattened.sol",
+        "contract": "BasePortfolioV2 · 可独立调用的兑换子步骤",
+        "start": 4335,
+        "end": 4353,
+        "notes": [
+          {
+            "from": 4338,
+            "contains": ") public returns",
+            "title": "业务子步骤被公开",
+            "text": "任何账户均可独立调用；没有要求先入金、核算赎回份额或处理奖励权益。"
+          },
+          {
+            "from": 4342,
+            "contains": "tokenForSwap.balanceOf(address(this))",
+            "title": "授权金库全部余额",
+            "text": "approve 的资产持有人是金库／代理，额度取其当前余额，与调用者本次业务金额没有绑定。"
+          },
+          {
+            "from": 4345,
+            "contains": "address(oneInchAggregatorAddress).call",
+            "title": "以金库身份执行外部指令",
+            "text": "tokenForSwap 与 aggregatorData 由外部指定。1inch 看到的调用者是金库，攻击者可以借此指挥金库资金的路由。",
+            "to": 4346
+          },
+          {
+            "from": 4349,
+            "contains": "succ,",
+            "title": "只要求调用成功",
+            "text": "后续仅解码返回的 uint256；该子步骤没有独立补齐入金、份额销毁或奖励记账，也没有核验实际兑换所得。"
+          }
+        ]
+      },
+      {
+        "file": "contracts/BasePortfolioV2.sol",
+        "contract": "正常存款入口 · 完整业务操作",
+        "start": 226,
+        "end": 241,
+        "notes": [
+          {
+            "from": 228,
+            "contains": ") public updateRewards whenNotPaused nonReentrant",
+            "title": "存款入口承担完整流程",
+            "text": "先更新奖励并执行暂停／重入保护，随后收款、投入下游金库并铸造对应份额。"
+          },
+          {
+            "from": 235,
+            "contains": ") = _getToken(depositData);",
+            "title": "经收款辅助函数进入兑换",
+            "text": "_getToken() 会先从当前调用者转入 depositData.amount，再决定是否调用 _swap()。"
+          },
+          {
+            "from": 241,
+            "contains": "_mintShares(depositData, portfolioSharesToBeMinted)",
+            "title": "与份额登记配套",
+            "text": "存款兑换属于收款、投入和铸造份额组成的完整流程。"
+          }
+        ]
+      },
+      {
+        "file": "contracts/BasePortfolioV2.sol",
+        "contract": "存款子路径 · 先收款后兑换",
+        "start": 384,
+        "end": 400,
+        "notes": [
+          {
+            "from": 387,
+            "contains": "SafeERC20.safeTransferFrom",
+            "title": "先收取调用者资金",
+            "text": "从 msg.sender 向本合约转入 depositData.amount；直接调用 _swap() 不会执行该步骤。",
+            "to": 392
+          },
+          {
+            "from": 393,
+            "contains": "depositData.aggregatorData.length > 0",
+            "title": "按需进入兑换子步骤",
+            "text": "只有聚合器数据非空才调用 _swap(tokenIn, aggregatorData)，随后由存款入口继续投入及份额登记。",
+            "to": 396
+          }
+        ]
+      },
+      {
+        "file": "contracts/BasePortfolioV2.sol",
+        "contract": "正常赎回入口 · 资产与份额核销",
+        "start": 244,
+        "end": 271,
+        "notes": [
+          {
+            "from": 249,
+            "contains": "uint256 vaultShares = Math.mulDiv",
+            "title": "按本次赎回份额计算资产",
+            "text": "依据 redeemData.amount 和总份额计算要从下游金库赎回的数量。",
+            "to": 253
+          },
+          {
+            "from": 260,
+            "contains": ") = vaults[i].redeem(vaultShares, redeemData);",
+            "title": "先取得赎回所得",
+            "text": "下游赎回后，再通过 _returnRedeemInDesiredTokenToUser() 决定是否兑换并转给接收者。",
+            "to": 267
+          },
+          {
+            "from": 270,
+            "contains": "_burn(msg.sender, redeemData.amount)",
+            "title": "销毁当前调用者的份额",
+            "text": "金库赎回与用户份额销毁处于同一笔交易；份额不足导致回滚。直接 _swap() 绕过这段核销。"
+          }
+        ]
+      },
+      {
+        "file": "contracts/BasePortfolioV2.sol",
+        "contract": "赎回子路径 · 按需兑换所得资产",
+        "start": 449,
+        "end": 466,
+        "notes": [
+          {
+            "from": 456,
+            "contains": "aggregatorData.length > 0",
+            "title": "兑换服务于赎回流程",
+            "text": "存在聚合器数据时调用 _swap(tokenOutFromRedeem, aggregatorData)，否则直接转出 redeemAmount。",
+            "to": 457
+          },
+          {
+            "from": 458,
+            "contains": "SafeERC20.safeTransfer",
+            "title": "兑换之后继续交付资产",
+            "text": "返回正常赎回流程交付期望代币，最终由外层销毁调用者份额。"
+          }
+        ]
+      },
+      {
+        "file": "contracts/BasePortfolioV2.sol",
+        "contract": "正常领奖入口 · 调用者份额与奖励路径",
+        "start": 273,
+        "end": 310,
+        "notes": [
+          {
+            "from": 278,
+            "contains": "getClaimableRewards(payable(msg.sender))",
+            "title": "以当前调用者查询权益",
+            "text": "正常领奖入口先查询调用者可领取的奖励。"
+          },
+          {
+            "from": 279,
+            "contains": "uint256 userShares = balanceOf(msg.sender)",
+            "title": "检查调用者持有份额",
+            "text": "无份额时返回；独立调用 _swap() 不会执行该判断。",
+            "to": 282
+          },
+          {
+            "from": 301,
+            "contains": "_claimAllTheRewardsInThisVault",
+            "title": "进入奖励处理流程",
+            "text": "奖励领取经下游 claim、可选兑换及奖励记录更新完成。",
+            "to": 308
+          }
+        ]
+      },
+      {
+        "file": "contracts/BasePortfolioV2.sol",
+        "contract": "领奖子路径 · claim、兑换和记账",
+        "start": 468,
+        "end": 528,
+        "notes": [
+          {
+            "from": 476,
+            "contains": "try vaults[vaultIdx].claim()",
+            "title": "先从下游领取奖励",
+            "text": "正常流程先取得下游奖励，再按奖励代币处理用户领取。"
+          },
+          {
+            "from": 486,
+            "contains": "_returnRewardsInPreferredToken",
+            "title": "进入可选奖励兑换",
+            "text": "把奖励代币、接收者和 useDump 传给奖励交付辅助函数。",
+            "to": 492
+          },
+          {
+            "from": 493,
+            "contains": "_resetUserRewardsOfInvestedProtocols",
+            "title": "兑换与奖励记录更新配套",
+            "text": "奖励处理完成后调用记录重置函数。直接 _swap() 不会进入这一流程。",
+            "to": 497
+          },
+          {
+            "from": 521,
+            "contains": "_swap(rewardToken, valutClaimData.aggregatorData)",
+            "title": "useDump 为 true 才兑换",
+            "text": "兑换只是奖励领取的一个分支；useDump 为 false 时按用户奖励记录直接转账。"
+          }
+        ]
+      },
+      {
+        "file": "ALP_exp.sol",
+        "contract": "原始 PoC · 跳过业务入口直接调用 _swap",
+        "start": 38,
+        "end": 83,
+        "notes": [
+          {
+            "from": 41,
+            "contains": "Vun(0xD188492217F09D18f2B0ecE3F8948015981e961a)",
+            "title": "PoC 指向持有资金的代理",
+            "text": "原始复现调用此金库代理；本条登记地址 0x1eabb7… 是其当前解析到的 StableCoinVault 实现。"
+          },
+          {
+            "from": 45,
+            "contains": "36_727_073",
+            "title": "原始复现的攻击前状态",
+            "text": "公开 PoC 使用该 BSC 分叉区块，本轮仅阅读源码及已保存交易回执，未重跑。"
+          },
+          {
+            "from": 51,
+            "contains": "ALP_APO.balanceOf(address(VUN))",
+            "title": "目标是金库已有的份额资产",
+            "text": "读取的是金库持有的 ALP_APO 余额，并未先通过金库存款或赎回入口取得操作这笔余额的依据。"
+          },
+          {
+            "from": 53,
+            "contains": "pools[0] =",
+            "title": "将攻击者伪装成交易池",
+            "text": "编码池参数的低 160 位为攻击者测试合约地址，用来接收路由先行转出的输入代币。"
+          },
+          {
+            "from": 54,
+            "contains": "VUN._swap(",
+            "title": "直接调用公开子步骤",
+            "text": "绕过 deposit()、redeem()、claim()，直接选择代币并构造传给 1inch 的调用数据。",
+            "to": 64
+          },
+          {
+            "from": 57,
+            "contains": "unoswapTo(address,address,uint256,uint256,uint256[])",
+            "title": "指令包含金额、接收者和假池",
+            "text": "指定全部金库余额、攻击者接收者、最低兑换所得为零及伪造交易池。",
+            "to": 62
+          },
+          {
+            "from": 74,
+            "contains": "ALP_APO.redeem(VUN_balance, r)",
+            "title": "拿到份额后正常赎回",
+            "text": "攻击者取得金库持有的 ALP_APO 份额后，将其赎回成 USDT；此处 redeem 的对象不是被绕过的上层金库。"
+          },
+          {
+            "from": 78,
+            "contains": "function swap(",
+            "title": "假池接口使外部调用完成",
+            "text": "空的 swap() 与返回固定储备的 getReserves() 配合 minReturn = 0，让调用无需真实交付有价值的兑换所得即可完成。",
+            "to": 82
+          }
+        ],
+        "origin": "site",
+        "path": "content/supplemental-source/alp/ALP_exp.sol",
+        "provenance": "public-reproduction",
+        "sourceUrl": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2024-03/ALP_exp.sol"
+      },
+      {
+        "file": "AggregationRouterV5.sol",
+        "contract": "1inch · 从当前调用者向第一个交易池扣款",
+        "start": 2888,
+        "end": 2900,
+        "notes": [
+          {
+            "from": 2895,
+            "contains": "caller()",
+            "title": "路由看到的调用者是金库",
+            "text": "金库通过 call 发起 unoswapTo()，此处 caller() 取金库地址，成为 transferFrom 的资金来源。"
+          },
+          {
+            "from": 2896,
+            "contains": "and(rawPair, _ADDRESS_MASK)",
+            "title": "接收者来自第一个池参数",
+            "text": "池地址从外部调用数据解析；PoC 把它设置为攻击者合约。"
+          },
+          {
+            "from": 2899,
+            "contains": "call(gas(), srcToken",
+            "title": "使用正常 allowance 执行扣款",
+            "text": "路由调用代币 transferFrom(金库, 第一个池, amount)，消费金库刚刚给路由建立的授权。"
+          }
+        ],
+        "origin": "site",
+        "path": "content/supplemental-source/alp/AggregationRouterV5.sol",
+        "provenance": "verified-contract",
+        "sourceUrl": "https://sourcify.dev/server/v2/contract/56/0x1111111254eeb25477b68fb85ed929f73a960582?fields=all"
+      }
+    ],
+    "evidenceFiles": [
+      {
+        "file": "flow-evidence.json",
+        "label": "调用路径、原始 PoC 与交易日志核验记录",
+        "detail": "保存三条正常路径、PoC 地址编码、真实交易的授权与转账日志，以及历史代理核验和复现执行范围。"
+      }
+    ],
+    "detail": {
+      "background": [
+        "StableCoinVault 继承 BasePortfolioV2，为存入、赎回和奖励领取提供完整业务入口。兑换由共享的 _swap() 辅助步骤完成；资金转入、资产投入、用户份额铸造或销毁、奖励权益处理和记录更新，分布在各自业务流程中。",
+        "存款通过 _getToken() 先从 msg.sender 收取资金，再按需兑换、投入下游金库并铸造份额；赎回先取得对应资产、按需兑换并交付，最终销毁调用者份额；领奖先处理调用者份额及奖励，再按需兑换并更新奖励记录。",
+        "**应维护的流程边界：兑换子步骤应由完整业务入口在相应资金和权益处理过程中触发，不能让任意账户跳过这些操作，独立指挥金库的存量资产。** 本案依据来自调用关系及资金处理职责，不依赖函数名带下划线这一命名习惯。",
+        "公开 PoC 将本事件称为 ALP，调用持有 ALP_APO 份额代币的金库代理 0xD188492217F09D18f2B0ecE3F8948015981e961a；候选地址 0x1eabb7… 的验证合约名为 StableCoinVault。两者地址用途不同，不能把实现地址当作 PoC 的资产持有者。"
+      ],
+      "roles": [
+        {
+          "actor": "存款、赎回或领奖用户",
+          "role": "通过相应业务入口完成入金、份额核销或奖励权益处理，并在该业务允许的范围内触发兑换。"
+        },
+        {
+          "actor": "StableCoinVault／金库代理",
+          "role": "持有协议资金及下游份额，运行完整业务流程，并以自身身份向 1inch 授权和发出兑换调用。"
+        },
+        {
+          "actor": "固定的 1inch 聚合器",
+          "role": "按金库作为调用者提供的指令执行路由，使用金库对它的 allowance；无法据此判断最初外部发起者的业务权益。"
+        },
+        {
+          "actor": "ALP_APO 份额金库",
+          "role": "发行金库持有的份额代币。攻击者拿到这些份额后可正常赎回 USDT；它与被绕过的上层金库不是同一对象。"
+        },
+        {
+          "actor": "攻击者／伪造交易池",
+          "role": "直接调用公开 _swap()，跳过完整业务流程，并在聚合器参数中将自有合约伪装成交易池以接收金库资产。"
+        }
+      ],
+      "description": [
+        "_swap(IERC20 tokenForSwap, bytes aggregatorData) 为 public，无调用者或业务流程校验。它既是 deposit()、redeem()、claim() 的共享兑换子步骤，又能被任意账户从外部独立调用；独立调用不会执行这些入口中的收款、份额核销、奖励处理和记账。",
+        "正常存款路径为 deposit() → _getToken() → _swap()：_getToken() 先转入调用者的 depositData.amount，兑换后外层继续 _diversify() 和 _mintShares()。正常赎回路径为 redeem() → _returnRedeemInDesiredTokenToUser() → _swap()：按赎回份额取得下游资产、可选兑换和交付，最后 _burn(msg.sender, redeemData.amount)，份额不足会使整笔交易回滚。",
+        "正常领奖路径为 claim() → _claimAllTheRewardsInThisVault() → _returnRewardsInPreferredToken() → _swap()。外层查询当前用户奖励并在无份额时返回，之后调用下游 claim；useDump 为 true 才进入兑换分支，随后继续更新奖励记录。这些配套步骤不会由独立 _swap() 补做。",
+        "独立执行时，调用者可选择 tokenForSwap 和整个 aggregatorData。_swap() 首先以金库身份将该代币的全部当前余额授权给 oneInchAggregatorAddress，随后以金库身份对同一聚合器执行低级 call。资金来源是金库已有余额，而非本次调用者已转入或凭份额取得的金额。",
+        "PoC 读取上层金库持有的 ALP_APO 全部余额，直接调用 _swap()，将 calldata 设为 unoswapTo(attacker, ALP_APO, balance, 0, pools)，并把攻击者合约编码为交易池。1inch 的正常路径先执行 transferFrom(金库, 第一个池, amount)；因此金库的份额代币进入攻击者伪造的池。此处 1inch 的调用者是金库，代币合约检查的是金库对 1inch 的授权，攻击者无需修改固定 spender。",
+        "攻击者提供假的 getReserves() 和空的 swap()，并将最低兑换所得设为零，使聚合器调用完成而无需向金库交付有价值的兑换所得。_swap() 只检查调用成功并解码返回值，没有独立的业务配套操作或实际入账验证。攻击者取得份额后，再对 ALP_APO 正常 redeem()，最终得到 USDT。",
+        "**归类为 Public Substep Workflow Bypass（公开子步骤绕过流程）。** 根因是应受完整业务操作协调的兑换子步骤被公开，并且独立执行时没有补齐外层承担的资金和权益处理。资产被转走是后续影响；归类不只依赖 public 属性、函数名称或跨合约调用结构。",
+        "本次确认的是原始 PoC 展示的直接调用路径。三处正常调用同样只向 _swap() 传入代币和聚合器数据，没有独立的业务金额参数；因此，将其改为 internal 关闭直接入口后，正常路径中金额、接收者及路由与本次业务的绑定仍需另行检查。"
+      ],
+      "steps": [
+        "攻击者不进入上层金库的 deposit()、redeem() 或 claim()，先读取其 ALP_APO 份额代币余额。",
+        "构造 1inch unoswapTo() 指令，将金额设为上层金库全部份额余额、最低兑换所得设为零，并将攻击者合约伪装为第一个交易池。",
+        "直接调用公开 _swap(ALP_APO, aggregatorData)。金库授权固定 1inch 路由，并以自身身份执行该指令，全程绕过上层金库的入金、份额销毁和奖励处理步骤。",
+        "路由按正常 allowance 从金库向假池 transferFrom()。攻击者的 getReserves()/swap() 接口让调用完成，金库失去原有份额资产。",
+        "攻击者以新取得的 ALP_APO 份额执行该份额金库的正常赎回，取得 USDT。"
+      ],
+      "fix": [
+        "将共享辅助函数 _swap() 改为 internal（或在适合的封装中使用 private），由 deposit()、redeem()、claim() 等完整业务入口触发，关闭原始 PoC 直接跳过流程调用兑换子步骤的路径。该建议来自职责及调用关系，不是按下划线命名机械判断。",
+        "保留各业务入口的入金、份额核销和奖励记录处理，并将兑换的 token、金额、接收者、目标资产和路由限定在本次合法业务范围。按本次所需额度授权，并检查实际资产流入；固定聚合器地址及 call 返回成功不能替代这些约束。",
+        "不要将简单加 onlyOwner 当作共享用户流程的通用修复：这些内部调用保留原始用户的 msg.sender，可能使普通用户存款、赎回或领奖被拒绝。应先明确辅助函数仅由完整流程调用的边界。",
+        "验证普通账户无法独立执行 _swap()，并检查合法三条流程仍能完成。上述为源码推导的修复建议；本轮未核验项目方最终补丁，未重跑 fork／EVM 复现，也未独立确认攻击块的代理实现槽位。"
+      ],
+      "operationComparison": {
+        "title": "完整业务流程与独立兑换子步骤对照",
+        "context": "三条正常路径把兑换与入金、份额或奖励处理组合执行；原始 PoC 直接进入 _swap()，不会补齐外层步骤。表中正常路径的存在不等于已验证其所有聚合器参数约束充分。",
+        "columns": [
+          "入口",
+          "到 _swap() 的路径",
+          "配套业务操作或被绕过的步骤",
+          "源码依据"
+        ],
+        "rows": [
+          {
+            "values": [
+              "deposit()",
+              "deposit → _getToken → _swap",
+              "先从当前调用者收取 amount，兑换后投入下游金库并铸造份额。"
+            ],
+            "evidence": [
+              {
+                "snippet": 1,
+                "line": 235,
+                "label": "存款调度"
+              },
+              {
+                "snippet": 2,
+                "line": 387,
+                "label": "先收取资金"
+              },
+              {
+                "snippet": 2,
+                "line": 396,
+                "label": "按需兑换"
+              },
+              {
+                "snippet": 1,
+                "line": 241,
+                "label": "铸造份额"
+              }
+            ]
+          },
+          {
+            "values": [
+              "redeem()",
+              "redeem → _returnRedeemInDesiredTokenToUser → _swap",
+              "按份额取得下游赎回资产、按需兑换和交付，最终销毁调用者份额；不足时交易回滚。"
+            ],
+            "evidence": [
+              {
+                "snippet": 3,
+                "line": 260,
+                "label": "取得赎回资产"
+              },
+              {
+                "snippet": 3,
+                "line": 261,
+                "label": "交付路径"
+              },
+              {
+                "snippet": 4,
+                "line": 457,
+                "label": "可选兑换"
+              },
+              {
+                "snippet": 3,
+                "line": 270,
+                "label": "销毁调用者份额"
+              }
+            ]
+          },
+          {
+            "values": [
+              "claim()",
+              "claim → _claimAllTheRewardsInThisVault → _returnRewardsInPreferredToken → _swap",
+              "查询用户奖励并检查持有份额；领取下游奖励，useDump 为 true 时兑换，随后更新奖励记录。"
+            ],
+            "evidence": [
+              {
+                "snippet": 5,
+                "line": 279,
+                "label": "份额条件"
+              },
+              {
+                "snippet": 5,
+                "line": 301,
+                "label": "奖励处理"
+              },
+              {
+                "snippet": 6,
+                "line": 476,
+                "label": "下游领取"
+              },
+              {
+                "snippet": 6,
+                "line": 521,
+                "label": "可选兑换"
+              },
+              {
+                "snippet": 6,
+                "line": 493,
+                "label": "记录更新"
+              }
+            ]
+          },
+          {
+            "values": [
+              "PoC 直接调用 _swap()",
+              "攻击者 → 金库._swap → 1inch.unoswapTo",
+              "没有入金、上层份额核销或奖励处理；直接让金库授权全部余额并向自选假池转出份额资产。"
+            ],
+            "evidence": [
+              {
+                "snippet": 7,
+                "line": 54,
+                "label": "独立调用子步骤"
+              },
+              {
+                "snippet": 0,
+                "line": 4342,
+                "label": "使用金库全部余额"
+              },
+              {
+                "snippet": 0,
+                "line": 4345,
+                "label": "金库身份执行"
+              },
+              {
+                "snippet": 8,
+                "line": 2895,
+                "label": "扣款来源为金库"
+              },
+              {
+                "snippet": 8,
+                "line": 2896,
+                "label": "转入外部指定池"
+              }
+            ]
+          }
+        ]
+      },
+      "primarySources": [
+        {
+          "label": "DeFiHackLabs · ALP 原始攻击复现",
+          "url": "https://github.com/SunWeb3Sec/DeFiHackLabs/blob/main/src/test/2024-03/ALP_exp.sol",
+          "detail": "复现使用 BSC 区块 36,727,073，直接调用金库代理 _swap()，经假池取得 ALP_APO 份额后赎回 USDT。本地保留完整 83 行原始文件；本轮未执行复现。"
+        },
+        {
+          "label": "Sourcify · StableCoinVault 实现验证源码",
+          "url": "https://sourcify.dev/server/v2/contract/56/0x1eabb7b90fac3b4143c551a02b41e741f7457efa?fields=all",
+          "detail": "创建及运行时字节码均 exact_match；38 个原始源文件与冻结数据逐字节一致。实际入口为 _swap(address,bytes)，不是外部接口中的 swap()。"
+        },
+        {
+          "label": "Sourcify · PoC 金库代理解析",
+          "url": "https://sourcify.dev/server/v2/contract/56/0xD188492217F09D18f2B0ecE3F8948015981e961a?fields=all",
+          "detail": "本轮查询解析为 EIP1967Proxy，当前实现为候选 StableCoinVault 地址。当前映射不代替攻击块历史槽位核验；历史 RPC 查询失败，未据此声称已独立确认攻击时映射。"
+        },
+        {
+          "label": "Sourcify · 1inch AggregationRouterV5 验证源码",
+          "url": "https://sourcify.dev/server/v2/contract/56/0x1111111254eeb25477b68fb85ed929f73a960582?fields=all",
+          "detail": "对应真实交易中获得授权的路由地址；核对 _unoswap() 将 caller() 的输入代币 transferFrom 到首个池地址的路径。"
+        },
+        {
+          "label": "原始 PoC 所附攻击交易",
+          "url": "https://app.blocksec.com/explorer/tx/bsc/0x9983ca8eaee9ee69629f74537eaf031272af75f1e5a7725911d8b06df17c67ca",
+          "detail": "已保存 BNB Chain RPC 成功交易回执：区块 36,727,074，日志显示金库对固定路由建立授权，随后 ALP_APO 从金库转到攻击合约。此处不将回执等同于已重放或完整 trace。"
+        },
+        {
+          "label": "候选记录所附原始来源",
+          "url": "https://web3sec.notion.site/c582b99cd7a84be48d972ca2126a2a1f?v=4671590619bd4b2ab16a15256e4fbba1&p=da0734ed5ebb4d1f8d8dd1bc635ad541&pm=s",
+          "detail": "保留候选登记的原始事件来源，便于追溯。分析以已核对的源码、公开 PoC 与交易回执为依据。"
+        }
+      ]
+    }
+  },
+  "evidence": {
+    "verification": "2026-10-21 用户确认 Public Substep Workflow Bypass。核对 _swap 三处内部调用、父入口资金／份额／奖励处理、完整原始 ALP PoC、验证路由源码及既有交易回执。38 个实现源文件与冻结输入逐字节一致；未重跑 EVM、未核验最终补丁，攻击块历史代理槽位未独立确认。"
+  }
+}

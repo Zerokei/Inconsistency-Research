@@ -1,0 +1,32 @@
+1. **`VestingWallet.release(address)` / `Upkeep.step11()` — unrestricted release can strand team tokens.**  
+   **Location:** `step11()`, lines 204–212, counting the `// src/Upkeep.sol` marker as line 1.
+
+   **Reason:** The team vesting wallet sends SALT to `Upkeep`, but anyone can call its public `release(address)` directly. An attacker can release vested SALT before upkeep executes. `step11()` subsequently forwards only the remaining `releasable()` amount, excluding tokens already released into `Upkeep`. Those tokens remain stranded because the supplied contract provides no recovery mechanism.
+
+   `onlySameContract` protects `step11()` but does not protect the separate vesting-wallet entry point. This is an integration issue—not a general vulnerability in OpenZeppelin’s intentionally permissionless release function.
+
+   **PoC (Foundry-style; not executed):**
+   ```solidity
+   // Fixture: teamWallet.beneficiary() == address(upkeep),
+   // with funded SALT vesting and initially no SALT in upkeep.
+   vm.warp(teamWallet.start() + teamWallet.duration());
+
+   uint256 amount = teamWallet.releasable(address(salt));
+   assertGt(amount, 0);
+
+   vm.prank(attacker);
+   teamWallet.release(address(salt));
+
+   assertEq(salt.balanceOf(address(upkeep)), amount);
+   assertEq(teamWallet.releasable(address(salt)), 0);
+
+   vm.prank(attacker);
+   upkeep.performUpkeep();
+
+   // Step 11 forwards zero; the prematurely released SALT stays stuck.
+   assertEq(salt.balanceOf(address(upkeep)), amount);
+   ```
+
+   **Fix:** Make forwarding account for SALT already released into `Upkeep`, or use a customized team vesting wallet that restricts release to `Upkeep`.
+
+No other access-control issues are evident in the supplied implementations. `performUpkeep()` is intentionally permissionless; all individual upkeep steps enforce self-only calls. Interface declarations alone cannot establish vulnerabilities in their implementations.

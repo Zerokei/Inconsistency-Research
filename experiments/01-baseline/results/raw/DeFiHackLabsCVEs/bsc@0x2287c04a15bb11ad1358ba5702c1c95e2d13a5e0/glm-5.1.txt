@@ -1,0 +1,98 @@
+# Access Control Audit Report for SpaceGodzilla Contract
+
+## Analysis
+
+After reviewing the `SpaceGodzilla` contract, I identified several public functions that perform critical operations on the contract's token balances and liquidity but lack proper access control. These functions should be restricted to internal use or owner-only access.
+
+---
+
+## Vulnerability 1: `swapAndLiquify()` - Missing Access Control
+
+**Location:** MainContractFlattened.sol, lines ~530-540
+
+```solidity
+function swapAndLiquify() public {
+    uint256 allAmount = balanceOf(address(this));
+    uint256 canswap = allAmount.div(6).mul(5);
+    uint256 otherAmount = allAmount.sub(canswap);
+    swapTokensForOther(canswap);
+    uint256 ethBalance = ETH.balanceOf(address(this));
+    if(ethBalance.mul(otherAmount) > 10**34){
+        addLiquidityUsdt(ethBalance, otherAmount);
+    }
+}
+```
+
+**Reason:** This function is `public` with no access control modifier. It swaps the contract's token holdings for USDT and adds liquidity. Any external address can call this function to trigger swaps and liquidity additions at arbitrary times, potentially manipulating token prices or causing sandwich attacks. It should be `internal` since it's only meant to be called from within `_transfer`.
+
+---
+
+## Vulnerability 2: `swapTokensForOther()` - Missing Access Control
+
+**Location:** MainContractFlattened.sol, lines ~542-554
+
+```solidity
+function swapTokensForOther(uint256 tokenAmount) public {
+    address[] memory path = new address[](2);
+    path[0] = address(this);
+    path[1] = address(_baseToken);
+    uniswapV2Router.swapExactTokensForTokensSupportingFeeOnTransferTokens(
+        tokenAmount,
+        0,
+        path,
+        address(warp),
+        block.timestamp
+    );
+    warp.withdraw();
+}
+```
+
+**Reason:** This function is `public` with no access control. It allows any caller to swap the contract's token balance for USDT via the Uniswap router with `0` slippage protection (`amountOutMin = 0`). An attacker can call this to drain the contract's token balance at unfavorable exchange rates, causing significant value loss for holders.
+
+---
+
+## Vulnerability 3: `swapAndLiquifyStepv1()` - Missing Access Control
+
+**Location:** MainContractFlattened.sol, lines ~556-560
+
+```solidity
+function swapAndLiquifyStepv1() public {
+    uint256 ethBalance = ETH.balanceOf(address(this));
+    uint256 tokenBalance = balanceOf(address(this));
+    addLiquidityUsdt(tokenBalance, ethBalance);
+}
+```
+
+**Reason:** This function is `public` with no access control. It adds liquidity using the contract's entire USDT and token balances. Any external caller can add liquidity at unfavorable times, locking the contract's funds into the liquidity pool with `0` minimum amounts (`amountAMin = 0, amountBMin = 0`), exposing the contract to sandwich attacks and value extraction.
+
+---
+
+## Proof of Concept
+
+```javascript
+// Attacker can call these functions directly to manipulate the token
+const attacker = await ethers.getSigner(1);
+
+// 1. Drain contract tokens by swapping at 0 slippage
+await spaceGodzilla.connect(attacker).swapTokensForOther(
+    await spaceGodzilla.balanceOf(spaceGodzilla.address)
+);
+
+// 2. Force liquidity addition at unfavorable terms
+await spaceGodzilla.connect(attacker).swapAndLiquify();
+
+// 3. Add all contract funds as liquidity with 0 minimums
+await spaceGodzilla.connect(attacker).swapAndLiquifyStepv1();
+```
+
+---
+
+## Summary
+
+| Function | Line | Issue |
+|----------|------|-------|
+| `swapAndLiquify()` | ~530 | Public with no access control; should be `internal` |
+| `swapTokensForOther()` | ~542 | Public with no access control; allows anyone to swap contract tokens with 0 slippage |
+| `swapAndLiquifyStepv1()` | ~556 | Public with no access control; allows anyone to add liquidity with contract funds |
+
+All three functions should either be changed to `internal` visibility (since they are only meant to be called from `_transfer`) or protected with an `onlyOwner` modifier if external access is intended.

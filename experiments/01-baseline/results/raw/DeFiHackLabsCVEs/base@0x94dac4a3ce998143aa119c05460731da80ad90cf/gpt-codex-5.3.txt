@@ -1,0 +1,35 @@
+After reviewing the project in context (UniswapV2-style pair where `mint/burn/swap/sync/skim` are intentionally permissionless), I found **one real access-control issue**:
+
+---
+
+1. **Function: `_transferFeesSupportingTaxTokens(address token, uint256 amount)`**  
+   **Location:** `LeetSwapV2Pair.sol` (public function, around lines ~300–318 in this file)  
+   **Issue type:** Missing access restriction on a privileged token-movement function
+
+   **Why this is vulnerable:**
+   - The function is declared `public` and has **no caller check**.
+   - It performs `_safeTransfer(token, fees, amount)`, which transfers tokens **from the Pair contract balance** to the `fees` contract.
+   - Any external account can call it and move `token0/token1` out of the pool contract without going through swap logic, fee accounting, or invariant checks.
+   - This can grief LPs by desynchronizing balances/reserves and forcing losses/lockups of pool assets into the fees vault.
+
+   **Impact:**
+   - Unauthorized movement of pool-held tokens.
+   - Pool accounting/invariant disruption (until `sync`, and even then funds already moved).
+   - Potential permanent or long-term loss/lock of LP value.
+
+   **Proof of Concept (high level):**
+   1. Assume a live pair with liquidity: `reserve0 > 0`, `reserve1 > 0`.
+   2. Attacker calls:
+      ```solidity
+      pair._transferFeesSupportingTaxTokens(token0, IERC20(token0).balanceOf(address(pair))/2);
+      ```
+   3. Tokens are transferred from `pair` to `fees` although attacker is not authorized.
+   4. Pair reserves are now inconsistent with actual balances (or reduced after `sync`), harming LP position and market behavior.
+
+   **Recommended fix:**
+   - Make this function `internal` (best, since it is a helper), or
+   - Restrict it with strict access control (e.g., callable only from internal fee-update paths / `address(this)` pattern).
+
+---
+
+I did **not** flag `mint`, `burn`, `swap`, `skim`, `sync`, or `claimFeesFor` as access-control issues because in this AMM design they are intentionally permissionless or do not allow unauthorized value redirection to attacker-controlled accounts.

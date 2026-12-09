@@ -1,0 +1,61 @@
+Analyzing the contracts for access control issues:
+
+## VirtualAccount.sol
+
+The `VirtualAccount` contract has functions that should be restricted to the user/approved routers:
+- `withdrawNative`, `withdrawERC20`, `withdrawERC721`, `call` - all use `requiresApprovedCaller` modifier ✓
+- `payableCall` - **MISSING the `requiresApprovedCaller` modifier** ✗
+
+This is a critical access control vulnerability.
+
+## RootPort.sol
+
+Functions appear properly restricted with appropriate modifiers (`onlyOwner`, `requiresBridgeAgent`, `requiresBridgeAgentFactory`, `requiresCoreRootRouter`, `requiresLocalBranchPort`).
+
+## Vulnerability Report
+
+### 1. Function `payableCall` in VirtualAccount.sol has access control issues.
+
+**Location:** `VirtualAccount.sol`, function `payableCall(PayableCall[] calldata calls)`
+
+**Reason:** The `payableCall` function allows arbitrary external calls from the VirtualAccount to any target with any calldata and ETH value. Unlike its sibling function `call(...)` which is properly protected by the `requiresApprovedCaller` modifier, `payableCall` lacks this modifier entirely. This means **any address** can invoke `payableCall` on any user's VirtualAccount and execute arbitrary calls in the context of that virtual account.
+
+**Impact:** An attacker can:
+- Drain all ETH from any VirtualAccount by calling `payableCall` with a call to themselves with `value` equal to the account's ETH balance.
+- Drain ERC20 tokens by calling `transfer` on token contracts via the VirtualAccount.
+- Drain ERC721 tokens or any other assets held by the VirtualAccount.
+- Impersonate the VirtualAccount toward any dApp that trusts it (since the VirtualAccount represents the user's identity in the omnichain system) — bypassing the entire authorization model of the protocol.
+
+**Proof of Concept:**
+```solidity
+// Victim has a VirtualAccount with 10 ETH, controlled by `victim` user.
+VirtualAccount victimAccount = rootPort.getUserAccount(victim);
+
+// Attacker (any random address) crafts a payableCall to drain ETH
+PayableCall[] memory calls = new PayableCall[](1);
+calls[0] = PayableCall({
+    target: attacker,
+    callData: "",
+    value: 10 ether
+});
+
+// No msg.value sent by attacker, but valAccumulator must equal msg.value.
+// Attacker can simply set value = 0 and target = some token transfer:
+calls[0] = PayableCall({
+    target: address(someERC20),
+    callData: abi.encodeWithSelector(IERC20.transfer.selector, attacker, tokenBalance),
+    value: 0
+});
+
+// No access control, attacker successfully steals tokens
+victimAccount.payableCall(calls);
+```
+
+Note: even with the `msg.value == valAccumulator` constraint, the attacker can set `value = 0` for each call, and still execute arbitrary calldata against any target — including ERC20 `transfer`, ERC721 `transferFrom`, approving themselves, or interacting with any dApp on behalf of the victim's VirtualAccount. They can even pass 10 ETH themselves to trigger ETH transfers through targets that consume the value.
+
+**Fix:** Add the `requiresApprovedCaller` modifier to `payableCall`, matching the pattern used by `call`:
+```solidity
+function payableCall(PayableCall[] calldata calls) public payable requiresApprovedCaller returns (bytes[] memory returnData) {
+    ...
+}
+```

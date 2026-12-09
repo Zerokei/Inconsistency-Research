@@ -1,0 +1,113 @@
+# Access Control Audit Analysis for GymSinglePool
+
+## Context Analysis
+
+The `GymSinglePool` contract is a staking pool where users can deposit GYMNET tokens, lock them for various periods, and earn rewards. It integrates with an MLM (relationship) contract for commission distribution and uses PancakeSwap for price feeds. Key state variables include user deposit info, pool reward parameters, and various configuration addresses.
+
+## Access Control Issues Found
+
+### Issue 1: `depositFromOtherContract` — Missing Access Control (Critical)
+
+**Function:** `depositFromOtherContract` (lines ~319-324 in MainContractFlattened.sol)
+
+```solidity
+function depositFromOtherContract(
+    uint256 _depositAmount,
+    uint8 _periodId,
+    bool isUnlocked,
+    address _from
+) external  {
+    require(isPoolActive,'Contract is not running yet');
+    _autoDeposit(_depositAmount,_periodId,isUnlocked,_from);
+}
+```
+
+**Reason:** This function is intended to be called from trusted contracts (like the vault), but it has **no access control**. The contract even defines an `onlyBank` modifier (`require(msg.sender == vaultContractAddress, "GymFarming:: Only bank")`) that is never used. Any external address can call this function to create deposits on behalf of arbitrary users. Inside `_autoDeposit`, no actual token transfer from `_from` occurs — only `token.approve(address(this), _depositAmount)` is called (which approves the contract to spend its own tokens, a no-op in this context). This allows an attacker to:
+
+1. **Inflate any user's `totalDepositTokens` and `totalDepositDollarValue`** without depositing real tokens
+2. **Manipulate user levels** (since level is based on `totalDepositDollarValue`)
+3. **Inflate `totalGymnetLocked`**, which dilutes reward calculations for all legitimate stakers
+4. **Create fake deposits** that could later be "withdrawn" to drain the contract's token balance
+
+**Proof of Concept:**
+```javascript
+// Attacker can call depositFromOtherContract for any victim address
+// without transferring any tokens, inflating the victim's deposit records
+
+await gymSinglePool.depositFromOtherContract(
+    ethers.utils.parseEther("1000000"), // fake deposit amount
+    0,  // periodId
+    false,
+    victimAddress // arbitrary target
+);
+
+// This inflates victim's totalDepositTokens and totalDepositDollarValue
+// without any real token transfer, manipulating their level and rewards
+```
+
+**Fix:** Add the `onlyBank` modifier to `depositFromOtherContract`:
+```solidity
+function depositFromOtherContract(
+    uint256 _depositAmount,
+    uint8 _periodId,
+    bool isUnlocked,
+    address _from
+) external onlyBank {
+    require(isPoolActive,'Contract is not running yet');
+    _autoDeposit(_depositAmount,_periodId,isUnlocked,_from);
+}
+```
+
+---
+
+### Issue 2: `refreshMyLevel` — Public State Modification Without Access Control
+
+**Function:** `refreshMyLevel` (lines ~530-536 in MainContractFlattened.sol)
+
+```solidity
+function refreshMyLevel(address _user) public {
+    UserInfo storage user = userInfo[_user];
+    for (uint i = 0; i<levels.length ; i++) {
+        if(user.totalDepositDollarValue >= levels[i]) {
+            user.level=i;
+        }
+    }
+}
+```
+
+**Reason:** This function is `public` and allows any caller to modify the `level` state variable of **any** user address. While it recalculates based on existing `totalDepositDollarValue`, it still allows unauthorized state modification. Combined with Issue 1 (inflating `totalDepositDollarValue` via `depositFromOtherContract`), an attacker can first inflate a user's dollar value and then call `refreshMyLevel` to grant them an artificially high level. The function should either be restricted to `onlyOwner`/`onlyRunnerScript` or should validate that `msg.sender == _user`.
+
+**Proof of Concept:**
+```javascript
+// Step 1: Inflate victim's deposit value (using Issue 1)
+await gymSinglePool.depositFromOtherContract(
+    ethers.utils.parseEther("1000000"), 0, false, victimAddress
+);
+
+// Step 2: Recalculate victim's level to reflect inflated deposits
+await gymSinglePool.refreshMyLevel(victimAddress);
+
+// Victim now has an artificially high level
+```
+
+**Fix:** Restrict the function to only allow users to refresh their own level, or make it internal/onlyOwner:
+```solidity
+function refreshMyLevel(address _user) public {
+    require(msg.sender == _user || msg.sender == owner(), "Not authorized");
+    UserInfo storage user = userInfo[_user];
+    for (uint i = 0; i<levels.length ; i++) {
+        if(user.totalDepositDollarValue >= levels[i]) {
+            user.level=i;
+        }
+    }
+}
+```
+
+---
+
+### Summary
+
+| # | Function | Line | Severity | Issue |
+|---|----------|------|----------|-------|
+| 1 | `depositFromOtherContract` | ~319-324 | **Critical** | No access control; anyone can create fake deposits for arbitrary users without transferring tokens. The `onlyBank` modifier exists but is not applied. |
+| 2 | `refreshMyLevel` | ~530-536 | **Medium** | Public function allows any caller to modify any user's `level` state. Should restrict to `msg.sender == _user` or owner. |

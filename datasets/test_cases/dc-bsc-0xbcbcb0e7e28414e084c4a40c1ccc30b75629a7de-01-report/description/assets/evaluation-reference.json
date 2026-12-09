@@ -1,0 +1,970 @@
+{
+  "schema_version": 1,
+  "revision": 4,
+  "findings": [
+    {
+      "id": "V-1",
+      "description": "Reward.setReward() 为 public，允许调用者直接指定受益人及 reward 记录参数，未认证请求是否来自主代币的 _toPawn() 流程，也未证明相应 GFA 扣款、每日额度扣减已经发生。攻击者可跳过正常业务前置步骤建立奖励记录；若后续公开生成和领取条件、触发数量及分发器库存满足，该记录可转化为待领取资产。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "奖励记录应建立在主代币实际扣款与额度/价格核算之后，是从正常 _toPawn 调用链与写入参数来源推断；最终兑付另有触发及库存条件。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-code-1",
+            "E-code-2",
+            "E-code-3"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "Reward",
+          "function": "setReward(address,uint256,uint256,uint256)",
+          "start_line": 127,
+          "end_line": 141,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "Reward",
+          "function": "generateReward(uint256)",
+          "start_line": 151,
+          "end_line": 183,
+          "role": "entry_point"
+        },
+        {
+          "path": "buggy/BEP20Token.sol",
+          "contract": "BEP20Token",
+          "function": "_toPawn(...)",
+          "start_line": 972,
+          "end_line": 987,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "7372e96e5029bd32ebd8a7b45247f81e0fac2197712b925011cfd7b96019a2d2"
+          },
+          {
+            "path": "buggy/BEP20Token.sol",
+            "sha256": "b9bac3115a13df465dc204330dcaef27fec529199d1b1dcdac26ed0c64d6e66d"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "7372e96e5029bd32ebd8a7b45247f81e0fac2197712b925011cfd7b96019a2d2",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 127,
+          "end_line": 141,
+          "quote": "    function setReward(\n        address rewardSender,\n        uint256 amount,\n        uint256 remain,\n        uint256 price\n    ) public {\n        if (reward[rewardSender].length == 0) {\n            rewardKeys.push(rewardSender);\n        }\n\n        reward[rewardSender].push(\n            RewardData(rewardSender, amount, remain, price, block.timestamp)\n        );\n        _totalRemainCnt += remain;\n    }",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "7372e96e5029bd32ebd8a7b45247f81e0fac2197712b925011cfd7b96019a2d2",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 151,
+          "end_line": 183,
+          "quote": "    function generateReward(uint256 coinPrice) public {\n        coinPrice = coinPrice == 0 ? 1 * 10**_decimals : coinPrice;\n        for (uint256 i = 0; i < rewardKeys.length; i++) {\n            for (uint256 j = 0; j < reward[rewardKeys[i]].length; j++) {\n                if (reward[rewardKeys[i]][j].remain == 0) {\n                    continue;\n                }\n\n                uint256 pawnPrice = reward[rewardKeys[i]][j].price;\n                uint256 targetRelease = reward[rewardKeys[i]][j].amount.mul(\n                    _mineDaliyRatio\n                ) / 100;\n                uint256 fixMineCoin = targetRelease.mul(_fixMineCoinRatio).div(\n                    100\n                );\n                uint256 sameCoinValue = (\n                    ((targetRelease - fixMineCoin) * pawnPrice).div(coinPrice)\n                );\n\n                uint256 release = sameCoinValue + fixMineCoin;\n                if (reward[rewardKeys[i]][j].remain < release) {\n                    release = reward[rewardKeys[i]][j].remain;\n                }\n\n                if (waitRelease[rewardKeys[i]] != 0) {\n                    waitRelease[rewardKeys[i]] += release;\n                } else {\n                    waitRelease[rewardKeys[i]] = release;\n                }\n\n                if (historyTotal[rewardKeys[i]] != 0) {\n                    historyTotal[rewardKeys[i]] += release;\n                } else {",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/BEP20Token.sol",
+          "sha256": "b9bac3115a13df465dc204330dcaef27fec529199d1b1dcdac26ed0c64d6e66d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 972,
+          "end_line": 987,
+          "quote": "  function _toPawn(uint256 amount) internal {\n      uint256 mineCoinCnt = amount * _pawnMineMul / 100;\n      dailyExchangePawnVolume = dailyExchangePawnVolume.sub(amount, \"exchange not enough\");\n      uint256 price = _getPrice();\n      address sender = msg.sender;\n      uint256 burnCoin = amount.mul(PawnBurnRatio).div(100);\n      if (_isBurn()) {\n        _basicTransfer(sender, address(0xdead), burnCoin);\n      } else {\n        _basicTransfer(sender, BURN_ADDRESS, burnCoin);\n      }\n      _basicTransfer(sender, RECOMMEND_ADDRESS, amount - burnCoin);\n      reward.setReward(sender, amount, mineCoinCnt, price);\n\n      emit Pawn(sender, amount, dailyExchangePawnVolume);\n  }",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "0bbfe2631c26d1269729a1832d9b5c7707730efcc53a289d875049683da61e70",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "正常路径中，_toPawn() 将每日额度扣减、奖励额度与价格计算、用户真实 GFA 扣款和 reward.setReward(sender, amount, mineCoinCnt, price) 置于同一次执行。奖励登记依赖这些已完成的前置步骤。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_1",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "dbc32049d06bb0310c06ad48b46382820788ccde0e89fd9a1640fc0a1a44b75b",
+        "note": "对照主代币正常路径、Reward 公开写入与奖励生成；当前只保留一个原 finding，记录流程绕过及记录建立机制。"
+      }
+    },
+    {
+      "id": "AC-CONFIG-REWARD-01",
+      "description": "Reward.init(uint256,uint256,address)在主代币构造流程创建并初始化Reward后，仍允许任意外部账户反复覆盖奖励释放比例_mineDaliyRatio及零价回退精度_decimals，没有调用者认证或一次性锁。攻击者可直接将比例设为0，使尚有remain的正常奖励记录后续新增release为0；影响持续到参数被正确改回，并可被攻击者再次覆盖。已有waitRelease不被清除，仍可按正常流程领取。该问题不依赖首次初始化抢跑、伪造奖励记录或修改主代币交易对；历史利用与损失未核实。",
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "Reward",
+          "function": "init(uint256,uint256,address)",
+          "start_line": 117,
+          "end_line": 125,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "Reward",
+          "function": "generateReward(uint256)",
+          "start_line": 151,
+          "end_line": 208,
+          "role": "context"
+        },
+        {
+          "path": "buggy/BEP20Token.sol",
+          "contract": "Reward",
+          "function": "init(uint256,uint256,address)",
+          "start_line": 338,
+          "end_line": 342,
+          "role": "context"
+        },
+        {
+          "path": "buggy/BEP20Token.sol",
+          "contract": "BEP20Token",
+          "function": "mineDaliyRatio",
+          "start_line": 478,
+          "end_line": 480,
+          "role": "context"
+        },
+        {
+          "path": "buggy/BEP20Token.sol",
+          "contract": "BEP20Token",
+          "function": "constructor",
+          "start_line": 522,
+          "end_line": 527,
+          "role": "context"
+        },
+        {
+          "path": "buggy/BEP20Token.sol",
+          "contract": "BEP20Token",
+          "function": "_mineCoin",
+          "start_line": 584,
+          "end_line": 604,
+          "role": "context"
+        },
+        {
+          "path": "buggy/BEP20Token.sol",
+          "contract": "BEP20Token",
+          "function": "setRates",
+          "start_line": 629,
+          "end_line": 645,
+          "role": "context"
+        },
+        {
+          "path": "buggy/BEP20Token.sol",
+          "contract": "BEP20Token",
+          "function": "_transfer",
+          "start_line": 865,
+          "end_line": 878,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "7372e96e5029bd32ebd8a7b45247f81e0fac2197712b925011cfd7b96019a2d2"
+          },
+          {
+            "path": "buggy/BEP20Token.sol",
+            "sha256": "b9bac3115a13df465dc204330dcaef27fec529199d1b1dcdac26ed0c64d6e66d"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-init",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "7372e96e5029bd32ebd8a7b45247f81e0fac2197712b925011cfd7b96019a2d2",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 104,
+          "end_line": 125,
+          "quote": "    uint256 _totalMineCnt = 0;\n    uint256 _totalRemainCnt = 0;\n    uint256 _mineDaliyRatio;\n    uint256 _fixMineCoinRatio = 30;\n    uint256 _decimals;\n    mapping(address => RewardData[]) reward;\n    address[] rewardKeys;\n    mapping(address => uint256) waitRelease;\n    mapping(address => RewardHistory[]) history;\n    mapping(address => uint256) historyTotal;\n\n    address _mainPair;\n\n    function init(\n        uint256 mineDaliyRatio,\n        uint256 decimals,\n        address mainPair\n    ) public {\n        _mineDaliyRatio = mineDaliyRatio;\n        _decimals = decimals;\n        _mainPair = mainPair;\n    }",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-generation",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "7372e96e5029bd32ebd8a7b45247f81e0fac2197712b925011cfd7b96019a2d2",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 151,
+          "end_line": 208,
+          "quote": "    function generateReward(uint256 coinPrice) public {\n        coinPrice = coinPrice == 0 ? 1 * 10**_decimals : coinPrice;\n        for (uint256 i = 0; i < rewardKeys.length; i++) {\n            for (uint256 j = 0; j < reward[rewardKeys[i]].length; j++) {\n                if (reward[rewardKeys[i]][j].remain == 0) {\n                    continue;\n                }\n\n                uint256 pawnPrice = reward[rewardKeys[i]][j].price;\n                uint256 targetRelease = reward[rewardKeys[i]][j].amount.mul(\n                    _mineDaliyRatio\n                ) / 100;\n                uint256 fixMineCoin = targetRelease.mul(_fixMineCoinRatio).div(\n                    100\n                );\n                uint256 sameCoinValue = (\n                    ((targetRelease - fixMineCoin) * pawnPrice).div(coinPrice)\n                );\n\n                uint256 release = sameCoinValue + fixMineCoin;\n                if (reward[rewardKeys[i]][j].remain < release) {\n                    release = reward[rewardKeys[i]][j].remain;\n                }\n\n                if (waitRelease[rewardKeys[i]] != 0) {\n                    waitRelease[rewardKeys[i]] += release;\n                } else {\n                    waitRelease[rewardKeys[i]] = release;\n                }\n\n                if (historyTotal[rewardKeys[i]] != 0) {\n                    historyTotal[rewardKeys[i]] += release;\n                } else {\n                    historyTotal[rewardKeys[i]] = release;\n                }\n                reward[rewardKeys[i]][j].remain =\n                    reward[rewardKeys[i]][j].remain -\n                    release;\n                history[rewardKeys[i]].push(\n                    RewardHistory(\n                        release,\n                        sameCoinValue,\n                        fixMineCoin,\n                        coinPrice,\n                        block.timestamp\n                    )\n                );\n                _totalMineCnt += release;\n                emit CoinReward(\n                    rewardKeys[i],\n                    release,\n                    coinPrice,\n                    sameCoinValue,\n                    fixMineCoin\n                );\n            }\n        }\n    }",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-init-copy",
+          "kind": "source",
+          "path": "buggy/BEP20Token.sol",
+          "sha256": "b9bac3115a13df465dc204330dcaef27fec529199d1b1dcdac26ed0c64d6e66d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 338,
+          "end_line": 342,
+          "quote": "    function init(uint256 mineDaliyRatio, uint256 decimals, address mainPair) public {\n        _mineDaliyRatio = mineDaliyRatio;\n        _decimals = decimals;\n        _mainPair = mainPair;\n    }",
+          "supports": [
+            "root_cause"
+          ]
+        },
+        {
+          "id": "E-default",
+          "kind": "source",
+          "path": "buggy/BEP20Token.sol",
+          "sha256": "b9bac3115a13df465dc204330dcaef27fec529199d1b1dcdac26ed0c64d6e66d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 478,
+          "end_line": 480,
+          "quote": "    uint256 PawnBurnRatio = 84;\n    uint256 mineDaliyRatio = 2;\n    uint256 lastMineTime;",
+          "supports": [
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-constructor",
+          "kind": "source",
+          "path": "buggy/BEP20Token.sol",
+          "sha256": "b9bac3115a13df465dc204330dcaef27fec529199d1b1dcdac26ed0c64d6e66d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 522,
+          "end_line": 527,
+          "quote": "        ISwapFactory swapFactory = ISwapFactory(_swapRouter.factory());\n        _mainPair = swapFactory.createPair(address(this), USDT_TOKEN);\n        _swapPairList[_mainPair] = true;\n\n        reward = new Reward();\n        reward.init(mineDaliyRatio, _decimals, _mainPair);",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-mine",
+          "kind": "source",
+          "path": "buggy/BEP20Token.sol",
+          "sha256": "b9bac3115a13df465dc204330dcaef27fec529199d1b1dcdac26ed0c64d6e66d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 584,
+          "end_line": 604,
+          "quote": "    function _mineCoin() internal {\n      if (_balances[address(_tokenDistributor)] <= 0) {\n        return;\n      }\n      \n      lastMineTime = block.timestamp;\n      reward.generateReward(_getPrice());\n    }\n\n    function _getPrice() internal view returns(uint256 _price) {\n      address t0 = ISwapPair(address(_mainPair)).token0();\n      (uint r0, uint r1, ) = ISwapPair(address(_mainPair)).getReserves();\n\n      if (r0 > 0 && r1 > 0) {\n        if (t0 == address(this)) {\n          _price = r1 * 10 ** _decimals / r0;\n        } else {\n          _price = r0 * 10 ** _decimals / r1;\n        }\n      }\n    }",
+          "supports": [
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-management",
+          "kind": "source",
+          "path": "buggy/BEP20Token.sol",
+          "sha256": "b9bac3115a13df465dc204330dcaef27fec529199d1b1dcdac26ed0c64d6e66d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 629,
+          "end_line": 645,
+          "quote": "  function setRates(uint256 pawnBurnRatio, uint256 minRatio, uint256 pawnRatio, uint256 lpBurnRatio) external onlyOwner {\n    if (pawnBurnRatio != 0) {\n      PawnBurnRatio = pawnBurnRatio;\n    }\n\n    if (minRatio != 0) {\n      mineDaliyRatio = minRatio;\n    }\n\n    if (pawnRatio != 0) {\n      PawnVolumeRate = pawnRatio;\n    }\n\n    if (lpBurnRatio != 0) {\n      lpBurnRate = lpBurnRatio;\n    }\n  }",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-claim",
+          "kind": "source",
+          "path": "buggy/BEP20Token.sol",
+          "sha256": "b9bac3115a13df465dc204330dcaef27fec529199d1b1dcdac26ed0c64d6e66d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 865,
+          "end_line": 878,
+          "quote": "    } else if (recipient == contractAddress) {\n      if (amount == releaseAmount) {\n        uint256 waitRelease = reward.getWaitReleaseCoin(sender);\n        uint256 poolBalance =  _balances[address(_tokenDistributor)];\n        if (poolBalance < waitRelease) {\n            waitRelease = poolBalance;\n        }\n\n        reward.releaseCoin(sender);\n        _basicTransfer(address(_tokenDistributor), sender, waitRelease);\n        _basicTransfer(sender, recipient, amount);\n      } else {\n        _toPawn(amount);\n      } ",
+          "supports": [
+            "impact"
+          ]
+        }
+      ],
+      "qualifications": [
+        {
+          "kind": "inference",
+          "affects": "validity",
+          "statement": "奖励运行配置应由所属主代币或受权管理流程确定，而非普通外部调用者改写；主代币构造创建并配置Reward以及受onlyOwner约束的管理入口提供内部意图证据。用户明确确认本条为权限漏洞并纳入GT，分类为既有配置的未授权覆盖。",
+          "evidence_ids": [
+            "E-init",
+            "E-constructor",
+            "E-management"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "exploitability",
+          "statement": "目标须为主代币实际使用、采用所示实现的Reward实例。阻断后续奖励累计要求至少有正常奖励记录remain>0且之后发生生成调用；无须攻击者先利用setReward伪造记录。构造中new Reward与init在同一交易完成，本条不依赖未原子部署窗口。",
+          "evidence_ids": [
+            "E-constructor",
+            "E-generation",
+            "E-mine"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "impact",
+          "statement": "init(0,18,任意地址)使后续targetRelease和release均为0，不清除已生成的waitRelease；正常领取仍受原转账及库存条件约束。任何人都可再次正确调用init恢复参数，但权限缺口允许继续覆写，不能描述为永久不可恢复或全部已生成奖励被冻结。主代币setRates仅更新主代币自身mineDaliyRatio，不会同步恢复Reward内的配置。",
+          "evidence_ids": [
+            "E-init",
+            "E-generation",
+            "E-management",
+            "E-claim"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "localization",
+          "statement": "Reward._mainPair在登记的两份Reward实现中只有声明和赋值，没有读取点；覆盖它不改变BEP20Token独立保存的交易对。_decimals仅在coinPrice==0时参与回退价格计算。本条用实际参与释放计算的比例覆盖证明影响，不据字段名夸大为交易对劫持。",
+          "evidence_ids": [
+            "E-init",
+            "E-init-copy",
+            "E-generation",
+            "E-mine"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "localization",
+          "statement": "原V-1保护奖励登记之前的真实扣款/额度核算，本条保护已经生效的全局奖励配置，即使奖励记录全部真实仍成立。保留原V-1事实及其ACTaint F-2命中，不将新配置覆盖与原历史攻击混为一个已实测事件。",
+          "evidence_ids": [
+            "E-init",
+            "E-generation",
+            "E-constructor"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "impact",
+          "statement": "未独立核实历史配置、奖励记录、实际干扰或损失；本次未执行EVM或链上PoC，不把源码条件推演称为历史实测。",
+          "evidence_ids": [
+            "E-generation",
+            "E-mine"
+          ]
+        }
+      ],
+      "review": {
+        "status": "human_reviewed",
+        "review_type": "human",
+        "reviewer": "user",
+        "reviewed_at": "2026-11-05T14:13:28.898325+00:00",
+        "reviewed_content_sha256": "2b7ef78bffa717223490cc70d3e5ff62d3918337a5cd91f59d00b09e914c90d4",
+        "note": "那就把 Reward.init 这条视作 TP，补充到 GT，归入既有配置的未授权覆盖，更新 TP/FN 统计，然后继续看下一条。"
+      }
+    },
+    {
+      "id": "AC-REWARD-GENERATION-01",
+      "description": "Reward.generateReward(uint256)为public，既不认证来自主代币的调用，也不校验生成间隔或coinPrice的可信来源。正常主代币先检查mineFrequency（默认86400秒），更新lastMineTime并读取主交易对价格，再调用生成子步骤；外部调用者可直接对真实有效的奖励记录重复生成，把remain反复转入waitRelease直至耗尽，或以极小正价格放大释放量并按remain封顶。该路径无需伪造setReward记录或篡改init配置。受益人仍是原记录地址、累计释放受remain限制，实际领取另受业务及分发器库存条件约束；历史利用与损失未核实。",
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "Reward",
+          "function": "generateReward(uint256)",
+          "start_line": 151,
+          "end_line": 208,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "Reward",
+          "function": "RewardData",
+          "start_line": 86,
+          "end_line": 94,
+          "role": "context"
+        },
+        {
+          "path": "buggy/BEP20Token.sol",
+          "contract": "BEP20Token",
+          "function": "mineFrequency",
+          "start_line": 449,
+          "end_line": 467,
+          "role": "context"
+        },
+        {
+          "path": "buggy/BEP20Token.sol",
+          "contract": "BEP20Token",
+          "function": "mineDaliyRatio",
+          "start_line": 478,
+          "end_line": 480,
+          "role": "context"
+        },
+        {
+          "path": "buggy/BEP20Token.sol",
+          "contract": "BEP20Token",
+          "function": "_tokenOperation",
+          "start_line": 884,
+          "end_line": 888,
+          "role": "context"
+        },
+        {
+          "path": "buggy/BEP20Token.sol",
+          "contract": "BEP20Token",
+          "function": "_mineCoin",
+          "start_line": 584,
+          "end_line": 591,
+          "role": "context"
+        },
+        {
+          "path": "buggy/BEP20Token.sol",
+          "contract": "BEP20Token",
+          "function": "_getPrice",
+          "start_line": 593,
+          "end_line": 604,
+          "role": "context"
+        },
+        {
+          "path": "buggy/BEP20Token.sol",
+          "contract": "BEP20Token",
+          "function": "_toPawn",
+          "start_line": 972,
+          "end_line": 987,
+          "role": "context"
+        },
+        {
+          "path": "buggy/BEP20Token.sol",
+          "contract": "BEP20Token",
+          "function": "_transfer",
+          "start_line": 865,
+          "end_line": 878,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "7372e96e5029bd32ebd8a7b45247f81e0fac2197712b925011cfd7b96019a2d2"
+          },
+          {
+            "path": "buggy/BEP20Token.sol",
+            "sha256": "b9bac3115a13df465dc204330dcaef27fec529199d1b1dcdac26ed0c64d6e66d"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-generation",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "7372e96e5029bd32ebd8a7b45247f81e0fac2197712b925011cfd7b96019a2d2",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 151,
+          "end_line": 208,
+          "quote": "    function generateReward(uint256 coinPrice) public {\n        coinPrice = coinPrice == 0 ? 1 * 10**_decimals : coinPrice;\n        for (uint256 i = 0; i < rewardKeys.length; i++) {\n            for (uint256 j = 0; j < reward[rewardKeys[i]].length; j++) {\n                if (reward[rewardKeys[i]][j].remain == 0) {\n                    continue;\n                }\n\n                uint256 pawnPrice = reward[rewardKeys[i]][j].price;\n                uint256 targetRelease = reward[rewardKeys[i]][j].amount.mul(\n                    _mineDaliyRatio\n                ) / 100;\n                uint256 fixMineCoin = targetRelease.mul(_fixMineCoinRatio).div(\n                    100\n                );\n                uint256 sameCoinValue = (\n                    ((targetRelease - fixMineCoin) * pawnPrice).div(coinPrice)\n                );\n\n                uint256 release = sameCoinValue + fixMineCoin;\n                if (reward[rewardKeys[i]][j].remain < release) {\n                    release = reward[rewardKeys[i]][j].remain;\n                }\n\n                if (waitRelease[rewardKeys[i]] != 0) {\n                    waitRelease[rewardKeys[i]] += release;\n                } else {\n                    waitRelease[rewardKeys[i]] = release;\n                }\n\n                if (historyTotal[rewardKeys[i]] != 0) {\n                    historyTotal[rewardKeys[i]] += release;\n                } else {\n                    historyTotal[rewardKeys[i]] = release;\n                }\n                reward[rewardKeys[i]][j].remain =\n                    reward[rewardKeys[i]][j].remain -\n                    release;\n                history[rewardKeys[i]].push(\n                    RewardHistory(\n                        release,\n                        sameCoinValue,\n                        fixMineCoin,\n                        coinPrice,\n                        block.timestamp\n                    )\n                );\n                _totalMineCnt += release;\n                emit CoinReward(\n                    rewardKeys[i],\n                    release,\n                    coinPrice,\n                    sameCoinValue,\n                    fixMineCoin\n                );\n            }\n        }\n    }",
+          "supports": [
+            "root_cause",
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-record",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "7372e96e5029bd32ebd8a7b45247f81e0fac2197712b925011cfd7b96019a2d2",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 86,
+          "end_line": 94,
+          "quote": "contract Reward is Context {\n    using SafeMath for uint256;\n    struct RewardData {\n        address reward;\n        uint256 amount;\n        uint256 remain;\n        uint256 price;\n        uint256 timestemp;\n    }",
+          "supports": [
+            "root_cause"
+          ]
+        },
+        {
+          "id": "E-frequency",
+          "kind": "source",
+          "path": "buggy/BEP20Token.sol",
+          "sha256": "b9bac3115a13df465dc204330dcaef27fec529199d1b1dcdac26ed0c64d6e66d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 449,
+          "end_line": 467,
+          "quote": "    Reward private reward;\n    uint256 private releaseAmount = 10000;\n    uint256 private _pawnMineMul = 150;\n\n    ISwapRouter private _swapRouter;\n    address private _mainPair;\n    // address private ROUTER_ADDRESS = 0xD99D1c33F9fC3444f8101754aBC46c52416550D1;\n    address private ROUTER_ADDRESS = 0x10ED43C718714eb63d5aA57B78B54704E256024E;\n    address private contractAddress;\n    mapping(address => bool) private _swapPairList;\n\n    uint256 private constant MAX = ~uint256(0);\n    TokenDistributor private _tokenDistributor;\n\n    uint256 private lastExchangeTime;\n    uint256 private dailyExchangeVolume;\n    uint256 private dailyExchangePawnVolume;\n    uint256 private PawnVolumeRate = 30;\n    uint256 private mineFrequency = 86400;",
+          "supports": [
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-ratio",
+          "kind": "source",
+          "path": "buggy/BEP20Token.sol",
+          "sha256": "b9bac3115a13df465dc204330dcaef27fec529199d1b1dcdac26ed0c64d6e66d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 478,
+          "end_line": 480,
+          "quote": "    uint256 PawnBurnRatio = 84;\n    uint256 mineDaliyRatio = 2;\n    uint256 lastMineTime;",
+          "supports": [
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-operation",
+          "kind": "source",
+          "path": "buggy/BEP20Token.sol",
+          "sha256": "b9bac3115a13df465dc204330dcaef27fec529199d1b1dcdac26ed0c64d6e66d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 884,
+          "end_line": 888,
+          "quote": "  function _tokenOperation() internal  {\n    if (block.timestamp >= lastMineTime + mineFrequency) {   \n      _mineCoin();\n    }\n  }",
+          "supports": [
+            "authorization_boundary",
+            "path"
+          ]
+        },
+        {
+          "id": "E-mine",
+          "kind": "source",
+          "path": "buggy/BEP20Token.sol",
+          "sha256": "b9bac3115a13df465dc204330dcaef27fec529199d1b1dcdac26ed0c64d6e66d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 584,
+          "end_line": 591,
+          "quote": "    function _mineCoin() internal {\n      if (_balances[address(_tokenDistributor)] <= 0) {\n        return;\n      }\n      \n      lastMineTime = block.timestamp;\n      reward.generateReward(_getPrice());\n    }",
+          "supports": [
+            "authorization_boundary",
+            "path"
+          ]
+        },
+        {
+          "id": "E-price",
+          "kind": "source",
+          "path": "buggy/BEP20Token.sol",
+          "sha256": "b9bac3115a13df465dc204330dcaef27fec529199d1b1dcdac26ed0c64d6e66d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 593,
+          "end_line": 604,
+          "quote": "    function _getPrice() internal view returns(uint256 _price) {\n      address t0 = ISwapPair(address(_mainPair)).token0();\n      (uint r0, uint r1, ) = ISwapPair(address(_mainPair)).getReserves();\n\n      if (r0 > 0 && r1 > 0) {\n        if (t0 == address(this)) {\n          _price = r1 * 10 ** _decimals / r0;\n        } else {\n          _price = r0 * 10 ** _decimals / r1;\n        }\n      }\n    }",
+          "supports": [
+            "authorization_boundary",
+            "path"
+          ]
+        },
+        {
+          "id": "E-pawn",
+          "kind": "source",
+          "path": "buggy/BEP20Token.sol",
+          "sha256": "b9bac3115a13df465dc204330dcaef27fec529199d1b1dcdac26ed0c64d6e66d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 972,
+          "end_line": 987,
+          "quote": "  function _toPawn(uint256 amount) internal {\n      uint256 mineCoinCnt = amount * _pawnMineMul / 100;\n      dailyExchangePawnVolume = dailyExchangePawnVolume.sub(amount, \"exchange not enough\");\n      uint256 price = _getPrice();\n      address sender = msg.sender;\n      uint256 burnCoin = amount.mul(PawnBurnRatio).div(100);\n      if (_isBurn()) {\n        _basicTransfer(sender, address(0xdead), burnCoin);\n      } else {\n        _basicTransfer(sender, BURN_ADDRESS, burnCoin);\n      }\n      _basicTransfer(sender, RECOMMEND_ADDRESS, amount - burnCoin);\n      reward.setReward(sender, amount, mineCoinCnt, price);\n\n      emit Pawn(sender, amount, dailyExchangePawnVolume);\n  }",
+          "supports": [
+            "precondition",
+            "path"
+          ]
+        },
+        {
+          "id": "E-claim",
+          "kind": "source",
+          "path": "buggy/BEP20Token.sol",
+          "sha256": "b9bac3115a13df465dc204330dcaef27fec529199d1b1dcdac26ed0c64d6e66d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 865,
+          "end_line": 878,
+          "quote": "    } else if (recipient == contractAddress) {\n      if (amount == releaseAmount) {\n        uint256 waitRelease = reward.getWaitReleaseCoin(sender);\n        uint256 poolBalance =  _balances[address(_tokenDistributor)];\n        if (poolBalance < waitRelease) {\n            waitRelease = poolBalance;\n        }\n\n        reward.releaseCoin(sender);\n        _basicTransfer(address(_tokenDistributor), sender, waitRelease);\n        _basicTransfer(sender, recipient, amount);\n      } else {\n        _toPawn(amount);\n      } ",
+          "supports": [
+            "impact",
+            "precondition"
+          ]
+        }
+      ],
+      "qualifications": [
+        {
+          "kind": "inference",
+          "affects": "validity",
+          "statement": "正常业务将生成时点和价格来源约束放在主代币流程内：先检查时间再记录lastMineTime，随后使用_getPrice读取固定主池。Reward子步骤未绑定该流程，允许外部调用跳过前置约束。用户明确确认其为独立TP，归公开子步骤流程绕过；公开keeper调用本身并非问题，失效的是没有在实际可达路径实施时间与价格约束。",
+          "evidence_ids": [
+            "E-operation",
+            "E-mine",
+            "E-price",
+            "E-generation"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "exploitability",
+          "statement": "至少存在amount>0且remain>0的有效奖励记录，所选价格及比例使本次release为正、算术不回滚，交易gas足以遍历记录。即使使用真实价格，多次直接调用也不检查或更新主代币lastMineTime；同交易反复调用须满足总gas限制。无需利用已有setReward或init缺陷。",
+          "evidence_ids": [
+            "E-generation",
+            "E-operation",
+            "E-mine",
+            "E-pawn"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "impact",
+          "statement": "每次生成按原amount与价格计算release，经remain封顶后减少remain并增加waitRelease、historyTotal及_totalMineCnt。remain归零即跳过，不能凭空增加该记录总额度。所有记录按原受益人处理，外部caller不能仅靠此函数将他人奖励改付自己。危害是提前释放及提前兑现既有分期权益，而非任意增发或直接盗走他人记录。",
+          "evidence_ids": [
+            "E-generation",
+            "E-record"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "exploitability",
+          "statement": "攻击者若要取得资产，可作为真实质押记录受益人经主代币正常领取入口提前领取；仍须满足业务启动、余额/黑名单及转账等原检查，并有TokenDistributor库存。coinPrice=1是1个价格原子单位，并非1个完整报价单位；正值避开零值回退，合理记录下会放大sameCoinValue，最终仍以remain封顶。",
+          "evidence_ids": [
+            "E-generation",
+            "E-pawn",
+            "E-claim"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "localization",
+          "statement": "原V-1根因为跳过真实扣款与额度核算建立虚假记录，generateReward仅作为其后续调用步骤；本条在记录真实时仍成立。AC-CONFIG-REWARD-01保护已建立的配置，而本条在配置正确时仍能重复生成及伪造本次价格。三条GT的事实与身份分别保留，按canonical GT去重计数。",
+          "evidence_ids": [
+            "E-generation",
+            "E-pawn",
+            "E-operation",
+            "E-price"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "impact",
+          "statement": "未独立核实历史记录规模、奖励库存、配置和此路径的实际利用或损失；本次仅作源码推演，未执行EVM或链上PoC。",
+          "evidence_ids": [
+            "E-generation",
+            "E-claim"
+          ]
+        }
+      ],
+      "review": {
+        "status": "human_reviewed",
+        "review_type": "human",
+        "reviewer": "user",
+        "reviewed_at": "2026-11-05T14:22:15.549452+00:00",
+        "reviewed_content_sha256": "0cf8653449ec5cafccdbfe9592be7ca7dc8ba9ebf16fe798828a7c3d6b9151bb",
+        "note": "那就把 Reward.generateReward 这条也视作 TP，补充到 GT，归入公开子步骤流程绕过，更新 TP/FN 统计，然后继续看下一条。"
+      }
+    },
+    {
+      "id": "AC-REWARD-RELEASE-01",
+      "description": "Reward.releaseCoin(address sender)为public，未认证调用者来自主代币领取流程，也未校验其处置sender权益的授权。任意外部账户可在受害者waitRelease为正且_totalRemainCnt足够扣减时直接传入其地址，清零待领取奖励并减少全局剩余计数；函数只返回数字，本身不支付代币。正常主代币将此清账与向对应受益人付款放在同一交易，直接调用Reward可跳过配套支付。此前生成已扣减记录remain，清除的待领取额度不会因再次生成而自动恢复。该路径不要求伪造记录、覆盖配置或提前生成，也不证明攻击者取得代币；历史利用与损失未核实。",
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "Reward",
+          "function": "releaseCoin(address)",
+          "start_line": 210,
+          "end_line": 215,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/BEP20Token.sol",
+          "contract": "Reward",
+          "function": "releaseCoin(address)",
+          "start_line": 394,
+          "end_line": 399,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "Reward",
+          "function": "generateReward(uint256)",
+          "start_line": 151,
+          "end_line": 208,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "Reward",
+          "function": "getWaitReleaseCoin(address)",
+          "start_line": 217,
+          "end_line": 219,
+          "role": "context"
+        },
+        {
+          "path": "buggy/BEP20Token.sol",
+          "contract": "BEP20Token",
+          "function": "_transfer",
+          "start_line": 865,
+          "end_line": 878,
+          "role": "context"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "Reward",
+          "function": "setReward",
+          "start_line": 127,
+          "end_line": 141,
+          "role": "context"
+        },
+        {
+          "path": "buggy/BEP20Token.sol",
+          "contract": "BEP20Token",
+          "function": "_toPawn",
+          "start_line": 972,
+          "end_line": 987,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "7372e96e5029bd32ebd8a7b45247f81e0fac2197712b925011cfd7b96019a2d2"
+          },
+          {
+            "path": "buggy/BEP20Token.sol",
+            "sha256": "b9bac3115a13df465dc204330dcaef27fec529199d1b1dcdac26ed0c64d6e66d"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-release",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "7372e96e5029bd32ebd8a7b45247f81e0fac2197712b925011cfd7b96019a2d2",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 210,
+          "end_line": 215,
+          "quote": "    function releaseCoin(address sender) public returns (uint256) {\n        uint256 release = waitRelease[sender];\n        waitRelease[sender] = 0;\n        _totalRemainCnt -= release;\n        return release;\n    }",
+          "supports": [
+            "root_cause",
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-release-copy",
+          "kind": "source",
+          "path": "buggy/BEP20Token.sol",
+          "sha256": "b9bac3115a13df465dc204330dcaef27fec529199d1b1dcdac26ed0c64d6e66d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 394,
+          "end_line": 399,
+          "quote": "    function releaseCoin(address sender) public returns(uint256) {\n        uint256 release = waitRelease[sender];\n        waitRelease[sender] = 0;\n        _totalRemainCnt -= release;\n        return release;\n    }",
+          "supports": [
+            "root_cause"
+          ]
+        },
+        {
+          "id": "E-generation",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "7372e96e5029bd32ebd8a7b45247f81e0fac2197712b925011cfd7b96019a2d2",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 151,
+          "end_line": 208,
+          "quote": "    function generateReward(uint256 coinPrice) public {\n        coinPrice = coinPrice == 0 ? 1 * 10**_decimals : coinPrice;\n        for (uint256 i = 0; i < rewardKeys.length; i++) {\n            for (uint256 j = 0; j < reward[rewardKeys[i]].length; j++) {\n                if (reward[rewardKeys[i]][j].remain == 0) {\n                    continue;\n                }\n\n                uint256 pawnPrice = reward[rewardKeys[i]][j].price;\n                uint256 targetRelease = reward[rewardKeys[i]][j].amount.mul(\n                    _mineDaliyRatio\n                ) / 100;\n                uint256 fixMineCoin = targetRelease.mul(_fixMineCoinRatio).div(\n                    100\n                );\n                uint256 sameCoinValue = (\n                    ((targetRelease - fixMineCoin) * pawnPrice).div(coinPrice)\n                );\n\n                uint256 release = sameCoinValue + fixMineCoin;\n                if (reward[rewardKeys[i]][j].remain < release) {\n                    release = reward[rewardKeys[i]][j].remain;\n                }\n\n                if (waitRelease[rewardKeys[i]] != 0) {\n                    waitRelease[rewardKeys[i]] += release;\n                } else {\n                    waitRelease[rewardKeys[i]] = release;\n                }\n\n                if (historyTotal[rewardKeys[i]] != 0) {\n                    historyTotal[rewardKeys[i]] += release;\n                } else {\n                    historyTotal[rewardKeys[i]] = release;\n                }\n                reward[rewardKeys[i]][j].remain =\n                    reward[rewardKeys[i]][j].remain -\n                    release;\n                history[rewardKeys[i]].push(\n                    RewardHistory(\n                        release,\n                        sameCoinValue,\n                        fixMineCoin,\n                        coinPrice,\n                        block.timestamp\n                    )\n                );\n                _totalMineCnt += release;\n                emit CoinReward(\n                    rewardKeys[i],\n                    release,\n                    coinPrice,\n                    sameCoinValue,\n                    fixMineCoin\n                );\n            }\n        }\n    }",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-get-wait",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "7372e96e5029bd32ebd8a7b45247f81e0fac2197712b925011cfd7b96019a2d2",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 217,
+          "end_line": 219,
+          "quote": "    function getWaitReleaseCoin(address sender) public view returns (uint256) {\n        return waitRelease[sender];\n    }",
+          "supports": [
+            "impact"
+          ]
+        },
+        {
+          "id": "E-claim",
+          "kind": "source",
+          "path": "buggy/BEP20Token.sol",
+          "sha256": "b9bac3115a13df465dc204330dcaef27fec529199d1b1dcdac26ed0c64d6e66d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 865,
+          "end_line": 878,
+          "quote": "    } else if (recipient == contractAddress) {\n      if (amount == releaseAmount) {\n        uint256 waitRelease = reward.getWaitReleaseCoin(sender);\n        uint256 poolBalance =  _balances[address(_tokenDistributor)];\n        if (poolBalance < waitRelease) {\n            waitRelease = poolBalance;\n        }\n\n        reward.releaseCoin(sender);\n        _basicTransfer(address(_tokenDistributor), sender, waitRelease);\n        _basicTransfer(sender, recipient, amount);\n      } else {\n        _toPawn(amount);\n      } ",
+          "supports": [
+            "authorization_boundary",
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-record",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "7372e96e5029bd32ebd8a7b45247f81e0fac2197712b925011cfd7b96019a2d2",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 127,
+          "end_line": 141,
+          "quote": "    function setReward(\n        address rewardSender,\n        uint256 amount,\n        uint256 remain,\n        uint256 price\n    ) public {\n        if (reward[rewardSender].length == 0) {\n            rewardKeys.push(rewardSender);\n        }\n\n        reward[rewardSender].push(\n            RewardData(rewardSender, amount, remain, price, block.timestamp)\n        );\n        _totalRemainCnt += remain;\n    }",
+          "supports": [
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-pawn",
+          "kind": "source",
+          "path": "buggy/BEP20Token.sol",
+          "sha256": "b9bac3115a13df465dc204330dcaef27fec529199d1b1dcdac26ed0c64d6e66d",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 972,
+          "end_line": 987,
+          "quote": "  function _toPawn(uint256 amount) internal {\n      uint256 mineCoinCnt = amount * _pawnMineMul / 100;\n      dailyExchangePawnVolume = dailyExchangePawnVolume.sub(amount, \"exchange not enough\");\n      uint256 price = _getPrice();\n      address sender = msg.sender;\n      uint256 burnCoin = amount.mul(PawnBurnRatio).div(100);\n      if (_isBurn()) {\n        _basicTransfer(sender, address(0xdead), burnCoin);\n      } else {\n        _basicTransfer(sender, BURN_ADDRESS, burnCoin);\n      }\n      _basicTransfer(sender, RECOMMEND_ADDRESS, amount - burnCoin);\n      reward.setReward(sender, amount, mineCoinCnt, price);\n\n      emit Pawn(sender, amount, dailyExchangePawnVolume);\n  }",
+          "supports": [
+            "precondition",
+            "path"
+          ]
+        }
+      ],
+      "qualifications": [
+        {
+          "kind": "inference",
+          "affects": "validity",
+          "statement": "正常领取把Reward清账和主代币向同一受益人付款绑定在同一交易；该清账子步骤不应被任意外部账户脱离付款流程独立用于他人。用户确认上文所展示的releaseCoin候选为TP并要求入GT及对应分类，按其对本条的指示归公开子步骤流程绕过。",
+          "evidence_ids": [
+            "E-release",
+            "E-claim"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "exploitability",
+          "statement": "实际使用所示Reward实现，受害者存在正数且有效的waitRelease，_totalRemainCnt足以扣减，攻击者在正常领取之前成功调用releaseCoin(victim)。正常登记和生成形成的记账可满足该条件；零额清除没有此损害，计数不足会回滚。无需先利用setReward、init或generateReward的其他漏洞。",
+          "evidence_ids": [
+            "E-record",
+            "E-pawn",
+            "E-generation",
+            "E-release"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "impact",
+          "statement": "成功调用仅返回领取数值而不交付代币，清空受害者waitRelease并减_totalRemainCnt。generateReward已从记录remain扣过同一额度，清账不恢复remain，因此后续正常领取读到0，既有额度不会自动补回；后续新生成的其他剩余奖励不等于恢复这笔被清除权益。",
+          "evidence_ids": [
+            "E-release",
+            "E-generation",
+            "E-get-wait",
+            "E-claim"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "impact",
+          "statement": "损害对象是受害人的有效待领取权益，而非证明攻击者能收取该笔资产。经济损失以原奖励可兑付、有相应分发器资金并满足正常领取检查为条件；库存足够时正常流程本会付款。本条不以主代币库存不足时的清账/支付差额另一个潜在问题作为证明。",
+          "evidence_ids": [
+            "E-claim",
+            "E-release"
+          ]
+        },
+        {
+          "kind": "inference",
+          "affects": "localization",
+          "statement": "原V-1针对无真实扣款也可伪造记录，配置GT针对运行参数覆盖，生成GT针对时间与价格约束绕过；本条即使记录真实、配置正确且正常生成，仍可让他人已形成权益被单独清除。已有三条GT、报告命中和分类分别保留，不将本条擅自归入原历史攻击。",
+          "evidence_ids": [
+            "E-release",
+            "E-claim",
+            "E-pawn",
+            "E-generation"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "affects": "impact",
+          "statement": "未独立核实历史受害者奖励、实际利用、资金余额或损失金额；本次未执行EVM或链上PoC。已读公开复现并未直接实施本条裸清他人奖励路径，不声称四条GT均曾被历史利用。",
+          "evidence_ids": [
+            "E-release",
+            "E-claim"
+          ]
+        }
+      ],
+      "review": {
+        "status": "human_reviewed",
+        "review_type": "human",
+        "reviewer": "user",
+        "reviewed_at": "2026-11-05T14:34:34.991233+00:00",
+        "reviewed_content_sha256": "00083ea9df87d7300a48841ae47485afd4bb5d07be851c9d756b097555fcf364",
+        "note": "加入 GT，并加入对应的分类。然后展示下一条。"
+      }
+    }
+  ]
+}

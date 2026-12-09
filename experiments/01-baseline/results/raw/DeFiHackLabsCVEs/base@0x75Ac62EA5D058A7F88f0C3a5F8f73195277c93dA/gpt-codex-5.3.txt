@@ -1,0 +1,55 @@
+### Access control findings
+
+1. **Function `onERC1155Received`**  
+   - **Location:** `MainContractFlattened.sol` (TSURUWrapper section, function `onERC1155Received`, around the block immediately after `onERC721Received`) / `TSURUWrapper.sol` (same function)
+   - **Issue type:** Missing/incorrect caller authorization (critical)
+
+#### Why this is vulnerable
+`onERC1155Received` is `external` and mints ERC20 via `_safeMint(from, amount * ERC1155_RATIO)`, but the caller check is inverted:
+
+```solidity
+if (msg.sender == address(erc1155Contract)) {
+    return this.onERC1155Received.selector;
+}
+_safeMint(from, amount * ERC1155_RATIO);
+```
+
+So:
+- If caller **is** the legitimate configured ERC1155 contract, it returns early (no mint).
+- If caller is **any other address** (EOA or contract), it mints.
+
+This means any attacker can directly call `onERC1155Received` and mint arbitrary ERC20 to any `from` address (up to max supply), without depositing real ERC1155 tokens.
+
+---
+
+### Proof of Concept (PoC)
+
+Assume attacker knows `tokenID` (public immutable).
+
+1. Attacker calls:
+   ```solidity
+   wrapper.onERC1155Received(
+       address(0),          // operator (unused)
+       attackerAddress,     // from
+       tokenID,             // must match
+       1_000_000,           // arbitrary amount
+       ""
+   );
+   ```
+2. `require(id == tokenID)` passes.
+3. `msg.sender != address(erc1155Contract)` so function reaches `_safeMint(...)`.
+4. Attacker receives `1_000_000 * 400_000 * 1e18` wrapper ERC20 (subject only to remaining max supply).
+5. Repeat until supply cap.
+
+---
+
+### Recommended fix
+Replace the inverted logic with strict authorization:
+
+```solidity
+require(msg.sender == address(erc1155Contract), "Unauthorized token");
+_safeMint(from, amount * ERC1155_RATIO);
+return this.onERC1155Received.selector;
+```
+
+Optionally also gate with `_opened` if intended by design.

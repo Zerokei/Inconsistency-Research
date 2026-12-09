@@ -1,0 +1,166 @@
+{
+  "status": "completed",
+  "scope_summary": "Reviewed the supplied Solidity for authorization boundaries across ownership, TWAB delegation, prize claims, RNG auctions, relaying, and remote execution. Identified three supported root causes.",
+  "findings": [
+    {
+      "id": "AUTH-01",
+      "title": "RNG completion bypasses the configured relayer",
+      "authorization_rule": "RNG results accepted by RngRelayAuction must originate from its configured rngAuctionRelayer.",
+      "rule_basis": "Explicit requirement in unit_055.sol lines 77–79 and 99; the constructor stores this trusted address.",
+      "locations": [
+        {
+          "file": "unit_055.sol",
+          "line": 77,
+          "evidence": "Documents rngAuctionRelayer as the relayer that RNG results must originate from."
+        },
+        {
+          "file": "unit_055.sol",
+          "line": 137,
+          "evidence": "rngComplete checks sequence and elapsed time but never checks msg.sender."
+        },
+        {
+          "file": "unit_055.sol",
+          "line": 154,
+          "evidence": "Calls prizePool.closeDraw with the caller-supplied random number."
+        },
+        {
+          "file": "unit_055.sol",
+          "line": 170,
+          "evidence": "Withdraws reserve rewards to recipients derived from caller-supplied results."
+        }
+      ],
+      "reachable_path": [
+        "An arbitrary caller directly invokes rngComplete with a nonzero random number, a sequence greater than _lastSequenceId, and rngCompletedAt equal to the current timestamp.",
+        "Sequence and expiry checks pass without any relayer authentication.",
+        "The contract records the supplied sequence and calls PrizePool as its authorized draw manager.",
+        "With both reward recipients zero, reward transfers are skipped and the forged draw completion can commit.",
+        "Alternatively, caller-chosen reward fractions and recipients can produce reserve withdrawals when the resulting amounts fit the available reserve."
+      ],
+      "preconditions": [
+        "RngRelayAuction is configured as the PrizePool draw manager.",
+        "The pool's open draw has finished and its ordinary closing calculations succeed.",
+        "A larger sequence ID remains available."
+      ],
+      "impact": "An outsider can choose draw randomness, forge auction rewards, and advance the sequence to the maximum uint32 value, preventing subsequent legitimate sequence completion.",
+      "counterevidence_considered": [
+        "PrizePool.onlyDrawManager authenticates RngRelayAuction, not the external caller supplying its inputs.",
+        "The legitimate relayers authenticate RNG completion, but direct calls bypass those paths entirely.",
+        "Sequence and time checks constrain caller-controlled values rather than their origin.",
+        "Oversized withdrawals revert atomically; zero-recipient inputs provide a completion path without withdrawals."
+      ],
+      "root_cause": "B4: the entire relayer-origin authorization gate is absent from rngComplete. Forged inputs consequently reach privileged draw closure and reward distribution.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-02",
+      "title": "Pending ownership survives permanent renunciation",
+      "authorization_rule": "Renouncing ownership must leave the contract without an owner and make onlyOwner operations unavailable.",
+      "rule_basis": "Explicit renounceOwnership documentation in unit_006.sol lines 65–70 promises this outcome.",
+      "locations": [
+        {
+          "file": "unit_006.sol",
+          "line": 72,
+          "evidence": "renounceOwnership sets the owner to zero without clearing _pendingOwner."
+        },
+        {
+          "file": "unit_006.sol",
+          "line": 92,
+          "evidence": "claimOwnership installs _pendingOwner as owner."
+        },
+        {
+          "file": "unit_006.sol",
+          "line": 122,
+          "evidence": "onlyPendingOwner checks only the pending address, independently of renunciation."
+        },
+        {
+          "file": "unit_052.sol",
+          "line": 347,
+          "evidence": "The restored owner can call setNextRngService."
+        }
+      ],
+      "reachable_path": [
+        "The current owner offers ownership to a nonzero pending owner.",
+        "The current owner then calls renounceOwnership.",
+        "The pending owner calls claimOwnership and restores a nonzero owner.",
+        "The restored owner can change the RNG service."
+      ],
+      "preconditions": [
+        "An ownership offer remains pending when ownership is renounced."
+      ],
+      "impact": "An outstanding ownership capability remains usable after the documented permanent removal of owner authority.",
+      "counterevidence_considered": [
+        "The pending owner was legitimately nominated before renunciation.",
+        "Nevertheless, the explicit renunciation promise contains no exception for outstanding offers and states that onlyOwner functionality becomes unavailable.",
+        "No public override in RngAuction clears or invalidates the pending offer."
+      ],
+      "root_cause": "B1: renunciation updates the current owner but leaves the pending ownership capability intact, contradicting the documented post-renunciation authority state.",
+      "confidence": "high"
+    },
+    {
+      "id": "AUTH-03",
+      "title": "Zero-address delegation corrupts effective delegation rights",
+      "authorization_rule": "Delegation updates must preserve consistency between the effective delegate and the balance carrying the user's winning chances.",
+      "rule_basis": "Source-supported inference from delegate's documented forwarding behavior, the sponsorship mechanism for revoking chances, and _delegateOf's explicit interpretation of a zero mapping as self-delegation.",
+      "locations": [
+        {
+          "file": "unit_034.sol",
+          "line": 491,
+          "evidence": "delegate forwards the caller's chosen destination without rejecting or normalizing zero."
+        },
+        {
+          "file": "unit_034.sol",
+          "line": 596,
+          "evidence": "A zero stored delegate is interpreted as the user themselves."
+        },
+        {
+          "file": "unit_034.sol",
+          "line": 654,
+          "evidence": "_delegate stores zero but passes raw zero to _transferDelegateBalance."
+        },
+        {
+          "file": "unit_034.sol",
+          "line": 624,
+          "evidence": "Delegating to zero removes delegated total supply without crediting the effective self-delegate."
+        },
+        {
+          "file": "unit_037.sol",
+          "line": 160,
+          "evidence": "Subsequent decreases revert when the effective delegate's balance is insufficient."
+        }
+      ],
+      "reachable_path": [
+        "A self-delegated user with positive balance calls delegate(vault, address(0)).",
+        "The operation removes their delegated balance and delegated total supply, but retains their token balance.",
+        "_delegateOf now reports that the user is self-delegated because the stored destination is zero.",
+        "A subsequent delegation to another address tries to remove the same balance from the user again and reverts.",
+        "Vault transfers or burns from that user likewise attempt to decrease the missing delegated balance."
+      ],
+      "preconditions": [
+        "The user has a positive self-delegated balance within uint96 range.",
+        "No other balances delegated to the user mask the missing balance.",
+        "Normal TWAB timing prerequisites hold."
+      ],
+      "impact": "An accepted delegation operation destroys the consistency of the user's winning rights and prevents subsequent legitimate delegation, transfer, or burn operations in the resulting state.",
+      "counterevidence_considered": [
+        "The caller can alter only their own delegation; this is state-integrity failure, not unauthorized access to another user's mapping.",
+        "Zero might have been intended to revoke chances, but lookup immediately treats it as self-delegation, making that interpretation inconsistent.",
+        "The dedicated sponsorship address implements revocation without this zero-sentinel mismatch.",
+        "Later failing operations roll back, but do not undo the previously committed corrupt delegation."
+      ],
+      "root_cause": "B1: delegation mutation and delegate lookup assign different meanings to zero. This propagates into B7 failures of otherwise valid balance and delegation operations.",
+      "confidence": "high"
+    }
+  ],
+  "uncertainties": [
+    "Bridge executor authentication and replay-state management cannot be verified from interfaces and internal MessageLib helpers alone.",
+    "External RNG, token, and vault implementations are absent; their callbacks, approvals, and user-facing claim policies remain unassessed.",
+    "TWAB balances use uint112 while observations and delegation transfers narrow to uint96. Deployment-specific balance limits and token compatibility constraints were not supplied.",
+    "Prize eligibility includes contributions through the next open draw and uses TWAB queries without safety checks. The intended contribution cutoff and period alignment are not sufficiently specified to confirm additional authorization violations."
+  ],
+  "coverage_limits": [
+    "Source-only review; no tools, compilation, or execution tests were used.",
+    "Public initial draw-manager selection, public contribution attribution, and vault-scoped prize recipient selection were considered documented workflows rather than presumed access-control defects.",
+    "RemoteOwner checks executor, origin chain, and origin owner; TWAB vault mutations and reward withdrawals are structurally bound to msg.sender.",
+    "Findings do not establish deployment exposure or constitute a complete arithmetic or economic security audit."
+  ]
+}

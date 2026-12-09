@@ -1,0 +1,197 @@
+## 一、候选授权与限制规则
+
+以下仅依据两部分拼接后的图。源码位置均指 `source-1`（`StakedUSDe.sol`）。**“已实现”描述实际检查；“推断”描述由注释、参数语义及效果共同支持的设计意图，不将两者混同。**
+
+### R1：角色管理与管理员交接
+
+- **主体／操作／条件：**
+  - `grantRole`、`revokeRole` 的调用者须有 `DEFAULT_ADMIN_ROLE`，且操作的角色不能是默认管理员角色。
+  - `transferAdmin` 须由默认管理员调用，`newAdmin != msg.sender`。
+  - `acceptAdmin` 须满足 `msg.sender == _pendingDefaultAdmin`。
+- **状态：已实现，置信度高。**
+- **证据及关系：**
+  - `unit:single.grant` 的修饰器先检查管理员角色，再检查 `fact:C04`：`edge:50c8ff0a2427c50dea` 绑定检查用的默认管理员角色，`edge:2e01fa6b6ec18afd77` 连接两个修饰器；`edge:26926d0abb83637e1a` 将待授予的 `role` 绑定给第二个修饰器。二者不是同一全局参数。
+  - 角色检查经 `B01 → B02 → fact:C01`；`edge:0b1cfe39947c5132ed` 将 `_msgSender()` 绑定为被检查账户。`C01` 的失败分支回退，成功分支为 `edge:2314828f00ef8960b8`。
+  - `C06` 的通过分支 `edge:3a0ce581b30ddcf23c` 到 `call:single.accept:B03`；其参数绑定 `edge:cfc279397281c4eff2`、`edge:d468a9fee07aa782f9` 分别为默认管理员角色和调用者。随后 `C07` 真分支依次执行 `B06` 撤销旧管理员、`S04` 更新当前管理员、`S05` 清除待接受者，再经 `B07` 授权。
+  - 源证据：`evidence:a48c926044d8487f`（3119—3121）、`evidence:ec5e719935189215`（3128—3130）、`evidence:cc260e0781409770`（3109—3112）、`evidence:06b066a4c80a56a8`（3150—3158）。
+- **例外／边界：**构造器 `B08/B09` 初始化角色，不要求既有角色。内部 `_grantRole`、`_revokeRole` 本身不是公共入口；`C02/C03` 是幂等性分支，不是调用者授权。图未禁止提名零地址，不能仅据此认定越权。
+- **可推断意图：**两步交接并维持单一当前管理员；但完整部署初始化顺序和所有历史状态未获证明。
+
+### R2：黑名单管理入口及 owner 保护
+
+- **主体／操作／条件：**`addToBlacklist`、`removeFromBlacklist` 的调用者须有 `BLACKLIST_MANAGER_ROLE`，目标不得等于当前 `owner()`；布尔参数选择 FULL 或 SOFT 角色。
+- **状态：已实现，置信度高。**
+- **证据及关系：**
+  - `edge:f17694e8af2ca3a3fe` 绑定管理者角色；`edge:0a21ab6fdf141a8b17` 在角色检查通过后进入 `notOwner(target)`。
+  - `edge:2fb9dcf1585a171521` 绑定目标；`edge:d3e2e4d25376b0ae15` 将 `owner()` 展开为 `_currentDefaultAdmin`；`C28` false 分支 `edge:6b9161c378609832c3` 才能进入函数体。
+  - `symbol:staked.add::role` 经 `edge:18daacfcabb8c1429d` 来自三元表达式，`B10 → B07 → S01` 授予所选角色；移除对应 `B11 → S02`。
+  - 源证据：`evidence:3b2a7c223c1357f0`（3353—3360）、`evidence:3173bfdde5ebf360`（3367—3374）、`evidence:f04c7f28c2fb3668`（3303—3306）。
+- **例外／不确定性：**
+  - R1 的通用角色管理入口也可管理这两个非默认管理员角色；因此不能推断“只有 blacklist manager 才能改变黑名单状态”。
+  - `notOwner` 是这些入口的目标限制，并未证明“任何时候 owner 都不可能具有受限角色”这一全局不变量。
+  - FULL 与 SOFT 分别存储；添加 FULL 不会按所示代码同时添加 SOFT。
+
+### R3：不可自行放弃角色
+
+- **主体／操作／条件：**任何调用者调用 `renounceRole` 均回退。
+- **状态：已实现，置信度高。**
+- **证据：**`unit:staked.renounce`、`fact:C39`；`edge:6f886db51d6f588733` 从其执行点直达回退。`annotation:A09` 通过 `edge:16ceb72614596eb620` 注释此入口。源证据 `evidence:5ec50da6ba7477f0`（3504—3506）、`evidence:36e3524bcf14e050`（3502）。
+- **例外：**管理员撤销、管理者解除黑名单仍由 R1/R2 允许。
+
+### R4：奖励、救援与锁定余额处置
+
+- **主体／操作／条件：**
+  1. `transferInRewards` 仅允许 rewarder。
+  2. `rescueTokens` 仅允许默认管理员，且 `token != asset()`。
+  3. `redistributeLockedAmount` 仅允许默认管理员，来源必须 FULL、目标必须非 FULL。
+- **状态：已实现，置信度高。**
+- **证据及关系：**
+  - 奖励角色绑定 `edge:fb1848d3a781efb4b5`，经 `call:staked.rewards@modifier:1:B01` 检查后进入函数体；效果为 `E08/E09` 及 `B46`。源证据 `evidence:c8994c6e4c886499`（3336—3346）。
+  - 救援管理员绑定 `edge:9a0939edd7c8ea16da`；`C31` false 分支 `edge:9c83cbc3127ed6a5ac` 才到 `B45`。源证据 `evidence:dbe59a7854a66cf6`（3385—3388）。
+  - 再分配管理员绑定 `edge:ed0393e3d7dce8d81b`；`C32` true 分支 `edge:0d7e0de97411020102` 到余额读取及 `B43`；`C33` 决定是否执行 `B44`。源证据 `evidence:96ffb9ccdc04aa05`（3395—3406）。
+- **例外／边界：**再分配明确允许零地址目标实现仅销毁；不要求来源 allowance。这是特权处置例外，不是一般用户提取权限。奖励的非零、未归属金额检查以及防重入不是角色授权；外部代币调用只是请求，不能声称实际转账成功。
+
+### R5：份额所有权及委托权限
+
+- **主体／操作／条件：**
+  - `transfer` 操作调用者自己的份额；
+  - `transferFrom` 消耗 `allowance(from, msg.sender)`；
+  - withdraw/redeem 在调用者不同于份额 owner 时消耗 `allowance(owner, caller)`；
+  - approve/increase/decrease 修改调用者自己的授权；permit 依据 owner 签名授权。
+- **状态：已实现，置信度高；密码学保证受不透明实现限制。**
+- **证据及关系：**
+  - `B21` 的来源经 `edge:a613e6ae251083cff7` 绑定为局部 owner，后者初始化为 `_msgSender()`。
+  - `B22` 的 `edge:be302492a3798ff6b4`、`edge:2790d135c09d0cf684` 绑定来源和 spender；只有正常返回才继续 `B23`（`edge:8f76013e54a0060806`）。
+  - `C26` true 分支 `edge:105404b1f8ed5b4ae0` 进入 `B40`，`edge:c659d54de2d458a5d3`、`edge:38151d61d7c6afb97d` 指定实际 allowance 索引；正常返回后才到 burn。
+  - permit 的 `C15` true 分支 `edge:d9a1ee972d5a22b965` 到 `B20`，后者以相同 owner/spender/value 调用 `_approve`。
+  - 源证据：`evidence:733a481c798bb1a5`（1889—1894）、`evidence:14f541060ca72ec6`（3056—3077）、`evidence:039f7f491030adc9`（3202—3221）。
+- **例外：**无限 allowance 在 `C12` false 分支不扣减；owner 自行提取不检查 allowance；R4 再分配不属于此规则的普通用户操作。签名可由第三方提交，无须提交者等于 owner。nonce 写入若随后验签失败，也随事务回滚。
+
+### R6：SOFT 质押限制
+
+- **主体／操作／条件：**deposit/mint 的 caller 与 receiver 都不得为 SOFT。
+- **状态：已实现，置信度高。**
+- **证据：**`B30/B31` 虚调用解析到 `unit:staked.deposit`；`C35` 为两者角色的 OR。仅 false 分支 `edge:3f9bb34f6e1b6597f9` 到 `B34`；receiver 的读取仅在 caller 非 SOFT 时激活（`edge:3e02f5c1270791134d`）。源证据 `evidence:d68ad9622c479b88`（3450—3462）；`annotation:A03` / `evidence:f4e3be5e7ad2ed9e`（3276）支持禁止质押的意图。
+- **例外／范围：**不能从该规则推出 SOFT 禁止份额转账、退出或接收管理员再分配。
+
+### R7：FULL 限制——实际范围与较强意图
+
+**R7-I：已实现，置信度高。**
+
+- 普通退出：caller 与资产 receiver 均不得 FULL（`C36`）。
+- 份额 hook：若 from 为 FULL 且 to 非零则回退；若 to 为 FULL 则回退（`C37/C38`）。
+- `B24/B25/B26` 均解析到 `unit:staked.before`，所以 hook 覆盖 transfer/mint/burn，而非祖先空 hook。
+- 证据：`evidence:cfb082ba2091b45c`（3472—3485）、`evidence:6e9c1f3bf7bae591`（3492—3499）；解析边 `edge:155fa3bc26d5b5261b`、`edge:e01d5b9b157c5c8b4d`、`edge:8d05c9637f0d6116a2`。
+- **例外：**FULL 来源的 burn 不因 `C37` 单独失败，但还须通过 `C38` 对零地址的角色检查。hook 不检查 spender，也不检查存款资金提供者。
+
+**R7-D：推断的设计意图，置信度中高。**
+
+- FULL 地址应不得普通质押或解押其质押余额，且不得普通转移份额；管理员再分配是例外。
+- **语义桥梁：**`annotation:A04` 明示 “transfer, stake, or unstake”，并专门保留 owner 重定向余额能力（`edge:f1747aff7c079f9b3c`；`evidence:a1b8a6eb1a162564`，3278）。`A06/A07` 又区分资金提供者、资产接收者和被烧毁份额的 owner，说明这不是只能以 `msg.sender` 理解的操作。
+- **反证／不确定性：**实际检查刻意分布在不同参与方，burn 有明确例外；可能只希望限制直接调用者与接收方，而允许委托退出或为他人出资。图中没有明示这样的普通用户例外，也不能把注释直接提升为无例外的全部地址行为禁令。
+
+### R8：执行有效性与数值条件（非身份授权）
+
+- `C27` 要求对应 assets/shares/amount 非零；`C34` 要求检查时 supply 为零或至少 `MIN_SHARES`；`C18/C21/C22—C25` 为余额或额度条件；`C08` 为重入状态条件。
+- deposit/withdraw 按 **nonReentrant → 非零 assets → 非零 shares → 黑名单检查 → super 工作流 → minShares → 修饰器后缀** 执行。
+- 例如 withdraw 的修饰器连接为 `edge:a4cad732bbb9c98b42`、`edge:517d0ea079a393f80a`、`edge:67451fb8bdd83cd64d`；`B37` 回退经 `edge:cc0a484533d9f6f918` 传播，即使此前已经 burn，也不保留该写入。
+- 源证据 `evidence:cfb082ba2091b45c`（3472—3485）、`evidence:1ae75718e0b67018`（3438—3441）。
+- **状态：已实现，置信度高。**不能由再分配没有 minShares 检查直接推断访问控制漏洞。
+
+## 二、获得支持的候选授权问题
+
+### AC1：非受限的获授权代理可提取 FULL owner 的余额
+
+**关联规则：R7-D；不违反实际的 R5 委托授权。**
+
+这是图支持较强的**静态限制绕过候选**，并非已经证明执行成功的利用。
+
+#### 图支持的绑定与检查—效果链
+
+令 `O` 为 FULL 份额 owner，`D` 为非 FULL 调用者，`R` 为非 FULL 资产接收者。这里要求 `D != O`、`R != O`；**不要求 `D != R`**。
+
+1. `withdraw(assets, R, O)` 经 `C24` true 分支，到 `B32`。
+   - `edge:36963e6ddbf893f6d9` 把 `_msgSender()` 绑定为 `staked.withdraw.caller=D`；
+   - `edge:cc8534df11ada77414` 绑定 receiver=R；
+   - `edge:cbb537d6856bae7a97` 绑定 `_owner=O`。
+   - 源证据 `evidence:1bebb0709c1572f1`（3007）。
+
+2. 通过防重入和两个非零修饰器后，`flow:staked.withdraw:194 / C36` 只检查 `D` 和 `R` 的 FULL 状态。
+   - `D` 非 FULL 时激活 receiver 检查（`edge:945efe99f4c04a2d39`）；两者都非 FULL，沿 `edge:9ff1bfc689fe5f6a4d` 到 `B35`。
+   - 不检查 `O`。
+   - 证据 `evidence:d287f2f255ea3c20`（3479—3481）。
+
+3. `B35` 是 **super**，明确进入 `vault.withdraw.internal`；`edge:3559cfe88ceecd057f` 继续绑定 owner=O。
+   - `C26` 因 `D != O` 取真，执行 `B40`。
+   - `B40` 检查的是 `(O,D)` 的 allowance，而不是另一账户授权；其两个索引绑定见 `edge:c659d54de2d458a5d3`、`edge:38151d61d7c6afb97d`。
+   - 若有限 allowance 足够，`C13` 通过并扣减；无限 allowance 则取 `C12` false 分支。
+   - 正常返回边 `edge:e764a0f033bf094631` 才进入 burn 调用点。
+
+4. `B41` 把 burn.account 绑定为 O（`edge:39a9fc67efcb60e021`）。
+   - burn 经虚调用 `B26` 进入 `staked.before`，`edge:11225664d32edbf1ad` 绑定 from=O，`edge:4c9ff44113a5e24666` 绑定 to=0。
+   - 因 FULL(O) 为真但 to 非零为假，`C37` 总体为假，沿 `edge:49e804373bdb937ab9` 到 `C38`。
+   - **还必须满足零地址没有 FULL 角色**，才沿 `edge:0c8078d72bedff5b30` 正常返回。不能省略此条件。
+   - `edge:86e6e6902e5524a4b5` 返回 burn 的余额读取；`C21` 通过后 `E05/E06` 分别减少 O 余额和 supply。
+   - 证据 `evidence:9ddd5d7a34456b19`（2011）、`evidence:6b11eae6d4608856`（2016）。
+
+5. `B41` 正常返回边 `edge:032e7bc3e6a4a3efc7` 到 `B42`，后者请求向 R 转出底层资产。
+   - `edge:f4ea3d8d0639ef3ddd` 绑定 SafeERC20 的 to=R。
+   - 随后还须正常返回 `B35`，通过 `B37/C34` 和防重入后缀，整个退出才能提交。
+   - 证据 `evidence:1027fd3b1f06cfaa`（3074）、`evidence:f7071456078dc1d0`（3484）。
+
+`redeem` 通过 `B33` 具有相同的三方绑定结构，也进入上述退出工作流。
+
+#### 前提、限制及替代解释
+
+- O 必须实际持有足够份额，且 `(O,D)` 的 allowance 足够；图没有证明这些状态现实中存在。
+- 不需要伪造授权。O 可曾经授予授权；所示 `approve`/`permit` 路径也没有黑名单检查，但不据此假定某次授权已经发生。
+- 预览兑换须正常完成、assets 和 shares 都非零、额度检查通过；底层代币和 SafeERC20 不透明调用须成功；剩余 supply 为零或至少 `MIN_SHARES`。
+- 管理员 burn 例外解释了 hook 为什么允许 FULL 来源销毁；但该例外也被普通委托退出复用，并且提取工作流未对 O 另行限制。
+- **替代解释：**若策略明确允许“FULL owner 的已授权代理退出，只禁止 FULL 直接调用或接收资产”，此路径是合法委托功能。图中 A04 的“不能 unstake”及管理员处置例外使这种解释较弱，但无法完全排除。
+- **置信度：**静态检查与效果关系高；违反推断规则中高；完整可执行性未证明。
+
+### AC2：仅具有 FULL、没有 SOFT 的地址可作为 caller 为非受限地址存款
+
+**关联规则：R7-D。**
+
+#### 图支持的执行与绑定链
+
+令 `F` 为 FULL 且非 SOFT 的资金提供者，`R` 为非 FULL、非 SOFT 的份额接收者。
+
+1. `deposit(assets,R)` 的 `B30` 经 `edge:8f8ec65786a201710f`、`edge:301a9686e24864ed28` 绑定 caller=F、receiver=R，虚调用进入 `staked.deposit`。
+2. 修饰器通过后，`C35` 只检查 SOFT。上述状态使其沿 `edge:3f9bb34f6e1b6597f9` 进入 `B34`。
+3. `B34` 保持参数传递；caller 的绑定为 `edge:49763897a30126489b`，receiver 为 `edge:0bf965d630d5d5a772`。
+4. `B38` 经 `edge:179a5dd37a4659d292` 请求从 F 转入资产。**必须正常返回**，才沿 `edge:14b2221ac45c237f27` 到 `B39`。
+5. `B39` 把 mint.account 绑定为 R（`edge:5f7d5e72c7ad4409a7`）。hook 调用 `B25` 绑定 from=0、to=R（`edge:b6a6ad7193dfbb692f`、`edge:c3e73037848a7010d5`）。
+6. 若零地址、R 均非 FULL，`C37/C38` 通过；其匹配返回边 `edge:62b59527da641fd0c4` 才进入 `E03/E04`，增加 supply 与 R 的份额余额。最后须通过 `B36/C34`。
+
+核心源码证据：`evidence:e0f4264be4d9bd02`（2983）、`evidence:1712a6c571b47ca5`（3457—3459）、`evidence:075a18f33f864f00`（3047）、`evidence:ca516d20cded61c0`（3048）、`evidence:1653e5fe613ce35d`（1985）。
+
+#### 前提、范围及替代解释
+
+- FULL 与 SOFT 不是自动包含关系：`staked.add` 的三元表达式一次只选择一个角色，见 `evidence:072e33e32354ed00`（3358）及 `B10/B07/S01`。
+- 但不存在已证明的“某地址现在 FULL 且非 SOFT”运行态；这是候选路径前提。
+- F 还需有底层资产、相应底层代币授权，并满足预览、额度、非零和 minShares 条件；外部代币可能实施额外限制。
+- **F 给自己存款不会通过该路径：**当 R=F 时，mint hook 的 `C38` 阻止 FULL receiver。
+- **替代解释：**若“不得 stake”只指不得获得质押份额，而不禁止替他人出资，则 F 不成为份额持有人，该行为可能完全合法。A07 将 caller 标为 “sender of assets”，SOFT 检查也覆盖该主体，为较强限制意图提供支持，但不足以排除赠与例外。
+- **置信度：**静态检查不覆盖 FULL caller 高；策略违规中等，弱于 AC1；未证明实际资金行为或获利。
+
+## 三、未成立的推广与未决问题
+
+1. **没有支持普通用户绕过管理员角色获得管理权的路径。**通用 `grantRole/revokeRole` 与专用黑名单接口检查不同，属于权限范围差异；不能仅据此把管理员管理限制角色判为越权。
+
+2. **“owner 永远不能被列黑名单”未被充分建立。**通用管理员授权入口没有 `notOwner`，管理员交接也没有清除新 owner 的受限角色。它们反驳全局不变量，但不反驳 R2 的入口局部保护。缺少更强源内政策，故不另列已成立问题。
+
+3. **FULL spender 调用 `transferFrom` 的政策范围不清楚。**hook 只检查份额两端，不检查 spender；如果两端均非 FULL 且 allowance 有效，R7-I 不禁止此操作。但 A04 是否禁止 FULL 地址仅作为其他人的操作员，并不明确，不能从检查遗漏直接断言漏洞。
+
+4. **调用与状态证据的边界：**
+   - 同一 `_roles` 或 `_allowances` 声明，不足以证明不同调用中的索引相同或某次写入到达以后读取。本报告中的地址连接局限于列出的调用帧参数绑定。
+   - 无部署、交易历史、实际余额、授权、角色成员或零地址角色状态证据；也无 SMT 或跨事务可达性证明。
+   - 基构造器 `B47` 缺少完整构造顺序 CFG；不能据初始化片段宣称全部运行态不变量。
+
+5. **不透明边界阻止“完整可执行利用”结论。**
+   - 兑换计算、预览、EIP712/ECDSA、底层代币及回调未展开。
+   - `E10/E11/E12` 是调用请求；SafeERC20 到 `_callOptionalReturn` 没有可执行调用绑定，不能把 `safe.optional` 的独立 CFG 无条件拼入这些路径。其 `C40` 仍只是记录的返回值有效性检查。
+   - 任一不透明调用失败、后续 minShares 检查失败或修饰器回退，均会使此前本地写入回滚。
+
+**结论：图支持 AC1 和 AC2 两个针对推断 FULL 限制意图的静态候选，其中 AC1 支持更强；图不证明实际执行、资产成功转出或完整利用可行。**

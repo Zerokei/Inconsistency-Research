@@ -1,0 +1,54 @@
+Both files contain the same contract logic. Line numbers below count each file separately.
+
+### 1. `burn` / `_burn`: ineffective ownership validation
+**Locations:** `CoinToken.sol:669–671, 683–688`; `MainContractFlattened.sol:672–674, 686–691`.
+
+**Reason:** `_burn` checks a token-denominated amount against `_rOwned`, which stores reflection units. Consequently, a holder can reduce the total supply by substantially more tokens than they own. Passing `msg.sender` does not adequately restrict the operation to the caller’s actual token balance.
+
+**PoC:**
+```solidity
+// Fresh deployment: supply = 1000, decimals = 0, all fees = 0.
+// The test contract is tokenOwner.
+token.transfer(attacker, 1);
+
+vm.prank(attacker);
+token.burn(1000);
+
+assertEq(token.totalSupply(), 0);
+```
+The attacker’s one token corresponds to approximately `type(uint256).max / 1000` reflection units, so the incorrect balance check accepts `1000`. Supply becomes zero, causing subsequent reflection calculations to divide by zero.
+
+**Fix:** Convert the amount into reflection units, validate/debit the appropriate balances, and update both supply representations consistently. Self-burning need not be owner-only.
+
+### 2. `deliver` and `burn`: missing pause authorization checks
+**Locations:** `CoinToken.sol:614–621, 669–671`; `MainContractFlattened.sol:617–624, 672–674`.
+
+**Reason:** Unlike transfers and approvals, these public balance-changing functions lack `whenNotPaused`. Ordinary holders can redistribute tokens through `deliver` or destroy supply through `burn` even after the owner activates the strongest pause setting.
+
+**PoC:**
+```solidity
+// Fresh deployment: supply = 1000, decimals = 0, all fees = 0.
+token.transfer(attacker, 100);
+token.pause(true, true);
+
+vm.startPrank(attacker);
+token.deliver(10); // Succeeds; redistributes value while fully paused.
+token.burn(1);     // Also succeeds.
+vm.stopPrank();
+
+assertEq(token.totalFees(), 10);
+assertEq(token.totalSupply(), 999);
+```
+
+**Fix:** Apply `whenNotPaused` to both functions if pausing is intended to suspend holder-initiated balance changes.
+
+### 3. `whenNotPaused`: non-revocable privileged callers — design risk
+**Locations:** `CoinToken.sol:457–466`, especially line 460; `MainContractFlattened.sol:460–469`, especially line 463.
+
+**Reason:** Two hard-coded addresses bypass the public pause independently of the current owner and configurable `admin`. Changing either role cannot revoke these addresses’ privileges. This is an explicit privileged-access design, not a bypass available to arbitrary callers.
+
+**PoC:** Fund `0xd108671B3Ab1D10d92c8a575525F42fBd5219065`, replace `admin` using `setAsCharityAccount`, then call `pause(true, false)`. The hard-coded address can still call `transfer`, whereas an ordinary holder cannot. `pause(true, true)` blocks both.
+
+**Fix:** Use owner-managed, revocable roles instead of permanent address exceptions.
+
+*PoCs are source-derived reproductions; they were not executed here.*

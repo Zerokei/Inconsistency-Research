@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>智能合约授权一致性检测 · Scanner 论文进度汇报</title><link rel="stylesheet" href="assets/presentation.css"></head>
+<body>
+<header><div class="nav"><a class="brand" href="index.html">Scanner</a><nav aria-label="汇报章节">
+<a href="#question">研究问题</a><a href="#pipeline">系统实现</a><a href="#detectors">Detector</a><a href="#evaluation">评测结果</a></nav></div></header>
+<main>
+<section id="question">
+<p class="context">第一阶段汇报 · Registry $registry。MIMO #109 展示合法操作被误拒的路径。当前论文聚焦越权。<a href="coverage.html#tools">查看工具对比</a></p>
+<h1>智能合约授权一致性检测</h1>
+<p class="intro">Scanner 从源码中寻找授权依据，核对谁有权执行一项操作，以及合约实际允许谁执行它。</p>
+<article class="opening" id="mimo">
+<h2>MIMO #109 · 同一位代理所有者，两种鉴权结果</h2>
+<p>用户可以经 Registry 创建代理，也可以直接请 Factory 创建代理。两条路径都会把新代理交给用户。等到用户亲自为代理名下的金库设置管理人时，合约认哪一条所有权记录？</p>
+<div class="deploy-paths">
+<figure class="listing"><figcaption><strong>经 Registry 部署</strong>　MIMOProxyRegistry.sol</figcaption>
+<div class="source-code" role="region" aria-label="Registry 部署与登记源码" tabindex="0">$registry_write</div>
+<p class="listing-note">第 54 行交给 Factory 部署。返回后，第 57 行以用户地址为键，登记其当前代理。</p></figure>
+<figure class="listing"><figcaption><strong>直接经 Factory 部署</strong>　MIMOProxyFactory.sol</figcaption>
+<div class="source-code" role="region" aria-label="Factory 的公开部署入口源码" tabindex="0">$factory</div>
+<p class="listing-note">同一个公开函数也能独立调用。第 871 行完成交权，第 874 行以代理地址为键，记录它由本工厂创建。</p></figure>
+</div>
+<figure class="listing downstream"><figcaption><strong>后续鉴权</strong>　用户直接调用 MIMOManagedAction.setManagement</figcaption>
+<div class="source-code" role="region" aria-label="金库权限检查和 Registry 查询的源码" tabindex="0">$management
+<div class="source-name">MIMOProxyRegistry.getCurrentProxy</div>$lookup</div>
+<p class="listing-note">第 35 行查询 Registry。这个 getter 只读上面第 57 行写入的表。Factory 的创建记录不参与这次鉴权。</p></figure>
+<p>设用户 <code>U</code> 此前没有登记代理，新代理 <code>P</code> 持有金库，管理人等其余参数均有效。在两种部署情形下，<code>msg.sender = U</code>，<code>vaultOwner = P</code>，且 <code>U ≠ P</code>。第 37 行的结果只取决于 Registry 对 <code>U</code> 的查询。</p>
+<table class="comparison"><caption>同一用户亲自调用 setManagement 时的结果</caption><thead><tr><th scope="col">部署入口</th><th scope="col">getCurrentProxy(U)</th><th scope="col">身份检查</th></tr></thead>
+<tbody><tr><th scope="row">Registry</th><td><code>P</code></td><td>与金库所有者相同，通过</td></tr>
+<tr><th scope="row">Factory</th><td><code>address(0)</code></td><td>两项比较均不相等，回滚</td></tr></tbody></table>
+<p>用户实际拥有代理，但经 Factory 直接部署时，金库合约查不到这层关系。受影响的是用户本人的直接调用；通过代理转发时，鉴权看到的调用者会变成代理本身。</p>
+<details><summary>查看 setAutomation 的同一处鉴权</summary>
+<figure class="listing"><figcaption>MIMOAutoAction.sol</figcaption><div class="source-code" role="region" aria-label="自动化设置的权限检查源码" tabindex="0">$automation</div></figure></details>
+<h3>A2 如何检出 #109</h3>
+<p><strong>静态筛选</strong>找到 <code>Registry.deployFor</code> 对 <code>Factory.deployFor</code> 的调用，并确认后者可作为独立入口。<strong>Task Builder</strong> 把这条调用边、返回后的登记写入及下游使用登记的源码放入同一任务包。<strong>Decider</strong> 将该候选标为 <code>concern</code>，送入终审。</p>
+<p><strong>Taint 终审</strong>沿两条部署路径比较同一用户、同一类金库的后续操作。实验 243 与 249 使用相同的源码包和分流结果。243 未确认 #109；249 要求指出哪次合法操作会失败，最终在 <code>setManagement</code> 和 <code>setAutomation</code> 的拒绝分支上确认了同一根因，计一次目标命中。</p>
+<aside class="case-evidence"><p>#109 参与过 A2 的规则开发。原审计以杠杆操作和清空金库说明影响，修复复核记载项目把登记合并进 Factory。上面两个设置函数是 Scanner 回测实际核实的路径。 <a href="https://code4rena.com/reports/2022-08-mimo#m-06-proxyfactory-can-circumvent-proxyregistry">Code4rena M-06</a></p></aside>
+</article>
+</section>
+<section id="pipeline"><p class="context">系统实现</p>
+<h2>从合约源码到授权裁决</h2>
+<figure class="architecture" id="architecture">
+<div class="figure-scroll" tabindex="0" role="region" aria-label="Scanner 系统设计图，可横向滚动">
+<img src="assets/architecture.svg" width="1200" height="456" alt="各 Detector 筛出候选，Task Builder 组装证据，按家族直接送审或经 Decider 分流，Taint 作出语义裁决。冻结 GT 仅在离线评估时用于匹配根因。">
+</div>
+<figcaption><strong>图 1　Scanner 系统架构。</strong>静态筛选以 A2 的调用边和 D1 的鉴权谓词为例。D1 在候选构造时使用 SMT，A2 在证据组装后使用 Decider。下方虚线框给出独立的评估流程。 <a href="assets/architecture.svg">查看矢量原图</a></figcaption>
+</figure>
+<details><summary>查看 A2 配对回测与 SMT 的适用位置</summary>
+<p>实验 256 的开发回测有 383 个原始入口、91 个静态候选、34 个正常放行入口。新终审命中 13 个预设根因中的 11 个。#109 使用相同任务包和分流结果，新增对后续操作的比较后得到确认。#144 在分流时暂缓，#80 进入终审后证据仍不足。</p>
+<p>D1 对可编码的显式检查使用 SMT 判断拒绝条件是否可满足，再复核恒放行候选是否涉及真实授权效果。各 Detector 按所需证据选用检查阶段。</p>
+<p><a href="coverage.html#detector-cross">A2 检测结果</a> · <a href="coverage.html#detector-guard">D1 检测结果</a></p></details>
+</section>
+<section id="detectors"><p class="context">Detector 定义与案例</p><h2>每个 Detector 从哪里取得授权依据？</h2>
+<p>展开条目可查看判定条件、一个开发评测中的命中案例及合法边界。E 表示产生的业务效果，P 表示该效果需要满足的条件。</p>
+<div class="rules">$rules</div><p><a href="coverage.html#detectors">查看各 Detector 的 TP、FP、FN 与版本</a></p></section>
+<section id="evaluation"><p class="context">冻结评测 · registry_version $registry</p><h2>评测数据与结果</h2>
+<div id="dataset" class="dataset-source">
+<h3>数据集来源</h3>
+<p>本研究的案例来自 Han Liu 等人在 ASE 2025 发表的基准研究。作者从 Code4rena 审计报告、DeFiHackLabs 事件和 CVE 条目中整理了 180 条真实的智能合约访问控制漏洞记录。</p>
+<p>我们核对了原始报告与合约源码，合并重复记录，并补录复核确认的独立漏洞。本次评测纳入 <strong>$cases 个案例</strong>，共登记 $findings 条案例级发现。同一根因出现在多个案例时合计一次，得到 <strong>$roots 个独立根因</strong>。</p>
+<p class="reference">Han Liu et al. <cite><a href="https://daoyuan14.github.io/papers/ASE25_ACToolBench.pdf" lang="en">Have We Solved Access Control Vulnerability Detection in Smart Contracts? A Benchmark Study</a></cite>. ASE 2025. <a href="https://github.com/HelayLiu/AccessControlVulnerabilities">作者公开数据集</a></p>
+</div>
+<p><a href="coverage.html#tools">工具对比</a> · <a href="coverage.html#detectors">Scanner 各 Detector 表现</a></p>
+</section></main></body></html>

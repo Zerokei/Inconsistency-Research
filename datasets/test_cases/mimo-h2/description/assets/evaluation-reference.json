@@ -1,0 +1,197 @@
+{
+  "schema_version": 1,
+  "revision": 3,
+  "findings": [
+    {
+      "id": "H-02",
+      "description": "MIMO 的 setAutomation() 与 setManagement() 原本只允许 vault owner 或其当前代理配置金库，却在比较身份前未检查 vault 已创建。对于未创建的 vaultId，vaultOwner 返回零；无已登记代理的调用者 getCurrentProxy 也返回零，于是 owner/proxy 相等使授权判断错误放行，攻击者能预先写入未来金库的 automation 或 management 配置。后续影响取决于该 ID 被创建并使用这些配置；manager 白名单和自动化变量费用上限仍然生效。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "造成后续经济影响要求预先配置的 vaultId 后续实际成为金库，且满足相应执行/参数条件；本参考不表示所有未来 ID 都会被使用或损失必然发生。",
+          "affects": "exploitability",
+          "evidence_ids": [
+            "E-report",
+            "E-mitigation"
+          ]
+        },
+        {
+          "kind": "inference",
+          "statement": "管理配置仍须选择协议白名单内的 manager，自动化 variable fee 仍受 maxVarFee 限制；漏洞是未初始化对象上配置授权检查放行，不代表绕过这些独立参数约束。",
+          "affects": "exploitability",
+          "evidence_ids": [
+            "E-managed",
+            "E-auto"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/MIMOAutoAction.sol",
+          "contract": "MIMOAutoAction",
+          "function": "setAutomation(uint256,AutomatedVault)",
+          "start_line": 1350,
+          "end_line": 1370,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/contracts/actions/managed/MIMOManagedAction.sol",
+          "contract": "MIMOManagedAction",
+          "function": "setManagement(uint256,ManagedVault)",
+          "start_line": 33,
+          "end_line": 47,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/contracts/proxy/MIMOProxyRegistry.sol",
+          "contract": "MIMOProxyRegistry",
+          "function": "getCurrentProxy(address)",
+          "start_line": 32,
+          "end_line": 35,
+          "role": "context"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MIMOAutoAction.sol",
+            "sha256": "97e43abacdd7e8546d97aa2cf173f45165cad738a8863959ea66e7c66a20876b"
+          },
+          {
+            "path": "buggy/contracts/actions/managed/MIMOManagedAction.sol",
+            "sha256": "0fb94b0f345bc75527d005bc6471270e3d11d99e3476d79c85e55907593513c9"
+          },
+          {
+            "path": "buggy/contracts/proxy/MIMOProxyRegistry.sol",
+            "sha256": "9f9b51f857d86b7509055794ab881b720a04307a0a067d4917034258fd2a4d47"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-auto",
+          "kind": "source",
+          "path": "buggy/MIMOAutoAction.sol",
+          "sha256": "97e43abacdd7e8546d97aa2cf173f45165cad738a8863959ea66e7c66a20876b",
+          "capture_scope": "full_document",
+          "origin_url": "https://github.com/code-423n4/2022-08-mimo/blob/9adf46f2efc61898247c719f2f948b41d5d62bbe/contracts/actions/automated/MIMOAutoAction.sol",
+          "start_line": 1350,
+          "end_line": 1370,
+          "quote": "  function setAutomation(uint256 vaultId, AutomatedVault calldata autoParams) external override {\n    address vaultOwner = a.vaultsData().vaultOwner(vaultId);\n    address mimoProxy = address(proxyRegistry.getCurrentProxy(msg.sender));\n\n    if (mimoProxy != vaultOwner && vaultOwner != msg.sender) {\n      revert CustomErrors.CALLER_NOT_VAULT_OWNER(mimoProxy, vaultOwner);\n    }\n\n    uint256 toVaultMcr = a.config().collateralMinCollateralRatio(autoParams.toCollateral);\n    uint256 maxVarFee = (autoParams.targetRatio.wadDiv(toVaultMcr + autoParams.mcrBuffer) + WadRayMath.WAD).wadDiv(\n      autoParams.targetRatio\n    );\n\n    if (autoParams.varFee >= maxVarFee) {\n      revert CustomErrors.VARIABLE_FEE_TOO_HIGH(maxVarFee, autoParams.varFee);\n    }\n\n    _automatedVaults[vaultId] = autoParams;\n\n    emit AutomationSet(vaultId, autoParams);\n  }",
+          "supports": [
+            "root_cause",
+            "authorization_boundary",
+            "path"
+          ]
+        },
+        {
+          "id": "E-managed",
+          "kind": "source",
+          "path": "buggy/contracts/actions/managed/MIMOManagedAction.sol",
+          "sha256": "0fb94b0f345bc75527d005bc6471270e3d11d99e3476d79c85e55907593513c9",
+          "capture_scope": "full_document",
+          "origin_url": "https://github.com/code-423n4/2022-08-mimo/blob/9adf46f2efc61898247c719f2f948b41d5d62bbe/contracts/actions/managed/MIMOManagedAction.sol",
+          "start_line": 33,
+          "end_line": 47,
+          "quote": "  function setManagement(uint256 vaultId, ManagedVault calldata mgtParams) external override {\n    address vaultOwner = a.vaultsData().vaultOwner(vaultId);\n    address mimoProxy = address(proxyRegistry.getCurrentProxy(msg.sender));\n\n    if (mimoProxy != vaultOwner && vaultOwner != msg.sender) {\n      revert CustomErrors.CALLER_NOT_VAULT_OWNER(mimoProxy, vaultOwner);\n    }\n    if (!_managers[mgtParams.manager]) {\n      revert CustomErrors.MANAGER_NOT_LISTED();\n    }\n\n    _managedVaults[vaultId] = mgtParams;\n\n    emit ManagementSet(vaultId, mgtParams);\n  }",
+          "supports": [
+            "root_cause",
+            "authorization_boundary",
+            "path"
+          ]
+        },
+        {
+          "id": "E-registry",
+          "kind": "source",
+          "path": "buggy/contracts/proxy/MIMOProxyRegistry.sol",
+          "sha256": "9f9b51f857d86b7509055794ab881b720a04307a0a067d4917034258fd2a4d47",
+          "capture_scope": "full_document",
+          "origin_url": "https://github.com/code-423n4/2022-08-mimo/blob/9adf46f2efc61898247c719f2f948b41d5d62bbe/contracts/proxy/MIMOProxyRegistry.sol",
+          "start_line": 20,
+          "end_line": 35,
+          "quote": "  /// @notice Internal mapping of owners to current proxies.\n  mapping(address => IMIMOProxy) internal _currentProxies;\n\n  /// CONSTRUCTOR ///\n\n  /// @param factory_ The base contract of the factory\n  constructor(IMIMOProxyFactory factory_) {\n    factory = factory_;\n  }\n\n  /// PUBLIC CONSTANT FUNCTIONS ///\n\n  /// @inheritdoc IMIMOProxyRegistry\n  function getCurrentProxy(address owner) external view override returns (IMIMOProxy proxy) {\n    proxy = _currentProxies[owner];\n  }",
+          "supports": [
+            "precondition",
+            "path"
+          ]
+        },
+        {
+          "id": "E-report",
+          "kind": "original_report",
+          "path": "description/assets/evaluation-reference/r2/original-finding-body.md",
+          "sha256": "57f2148c80db16b30a39420a4c794911815624dc3a9331c959c1f18b5eb1b8c2",
+          "capture_scope": "excerpt",
+          "origin_url": "https://github.com/code-423n4/2022-08-mimo-findings/issues/68",
+          "start_line": 9,
+          "end_line": 16,
+          "quote": "## Impact & Proof Of Concept\n`vaultOwner` returns zero for a non-existing `vaultId`. Similarly, `proxyRegistry.getCurrentProxy(msg.sender)` returns zero when `msg.sender` has not deployed a proxy yet. Those two facts can be combined to set automation for a vault ID that does not exist yet. When this is done by a user without a proxy, it will succeed, as both `vaultOwner` and `mimoProxy` are `address(0)`, i.e. we have `vaultOwner == mimoProxy`.\n\nThe consequences of this are quite severe. As soon as the vault is created, it will be an automated vault (with potentially very high fees). An attacker can exploit this by setting very high fees before the creation of the vault and then performing actions for the automated vault, which leads to a loss of funds for the user.\n\nThe same attack is possible for `setManagement`.\n\n## Recommended Mitigation Steps",
+          "supports": [
+            "authorization_boundary",
+            "precondition",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-maintainer",
+          "kind": "maintainer_confirmation",
+          "path": "description/assets/evaluation-reference/r3/mimo-maintainer-confirmation.txt",
+          "sha256": "439b10248d4348ca411fbfd1f29d4c245e1488d9690c4a8f3c4d563bf1d18134",
+          "capture_scope": "excerpt",
+          "origin_url": "https://github.com/code-423n4/2022-08-mimo-findings/issues/68",
+          "start_line": 1,
+          "end_line": 1,
+          "quote": "We confirm that this is a high risk issue and intend to fix this.",
+          "supports": [
+            "root_cause",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-mitigation",
+          "kind": "original_report",
+          "path": "description/assets/evaluation-reference/r3/mimo-mitigation-review-h02.txt",
+          "sha256": "8f37dba92ff6f2d25ea991c9e99c54abaed44c1496d62cab9b2cef83c215311e",
+          "capture_scope": "excerpt",
+          "origin_url": "https://code4rena.com/reports/2022-08-mimo#h-02-automation--management-can-be-set-for-not-yet-existing-vault",
+          "start_line": 1,
+          "end_line": 1,
+          "quote": "and returned `adress(0)`, which caused an access control check to unintentionally pass.",
+          "supports": [
+            "root_cause",
+            "precondition",
+            "path"
+          ]
+        },
+        {
+          "id": "E-managed-followup",
+          "kind": "original_report",
+          "path": "description/assets/evaluation-reference/r3/mimo-mitigation-review-managed-followup.txt",
+          "sha256": "acecbf383411d27d33c21a94da97755789b05b6e3a2525296d0ffcdf1d68a458",
+          "capture_scope": "excerpt",
+          "origin_url": "https://code4rena.com/reports/2022-08-mimo#mitigation-review",
+          "start_line": 1,
+          "end_line": 3,
+          "quote": "Status: ✅ Resolved\n\nFix: Resolved by adding a zero address check in commit `5a63c76e`.",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/eight_review_mimo_h02",
+        "reviewed_at": "2026-10-29T15:21:37.886900+00:00",
+        "reviewed_content_sha256": "418cbc5ef99fe62fb1b9c46a3df9d3568f0bd2aa03ad4096187534d06fe5bda4",
+        "note": "逐哈希核对审计提交中两处配置入口及代理注册表，并重新阅读原始 issue #68、维护者明确确认和 Code4rena H-02/后续 M.H-01 mitigation review。虽缺审计快照的 vaultOwner 实现和 ID 分配代码，但此轮找到的 sponsor confirmation 加官方修复复核（包括未初始化 vault 集成测试以及管理分支补充修复）直接确认争议前提，不再机械以缺依赖判为未证实。保留 ID 后续分配/执行及参数约束，不声称本次复现了经济损失。 官方修复复核的部分函数名有笔误，已按登记源码保留 setAutomation/setManagement 的准确名称；摘录只用于支持零值前提和补充修复事实，不将其笔误复制为源码身份。"
+      }
+    }
+  ]
+}

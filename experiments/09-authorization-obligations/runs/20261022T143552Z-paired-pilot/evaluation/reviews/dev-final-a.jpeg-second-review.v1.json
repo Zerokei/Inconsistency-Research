@@ -1,0 +1,566 @@
+{
+  "schema_version": 1,
+  "created_at": "2026-10-22T16:40:09.150507+00:00",
+  "reviewer": "assistant/root",
+  "review_method": "Independent second static source review; actual source files, all cited hashes/excerpts and raw detector findings inspected. No EVM execution or human review. Review is not arm/GT blind; development mapping and first review were known.",
+  "first_review": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/evaluation/reviews/dev-final-a.root-group-summary.v1.json",
+  "first_review_sha256": "e610a9b7388afd4d3e4e0e805122f939c94bee31493f4d34598225b1862b47c0",
+  "validation_outputs_accessed": false,
+  "groups": [
+    {
+      "root_cause_group": "input-3660e02edc5c3e0c61fe/jpeg-lock-entitlement-overwrite",
+      "semantic_root": "jpeg-lock-entitlement-overwrite",
+      "input_id": "input-3660e02edc5c3e0c61fe",
+      "verdict": "confirmed_true",
+      "rationale": "Confirmed loss of an outstanding owner-bound withdrawal entitlement after a separately approved, freshly funded lock. Full JPEGLock has no alternative recovery path. NFTVault explicitly uses this locker; repeated DAO approvals are permitted. This is preservation of an existing right, not a general numerical-accounting correctness claim. No live deployment or EVM replay.",
+      "source_evidence": [
+        {
+          "file": "unit_027.sol",
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/jpegd/9cb9827996ca726210b8987b430d56dc988ed698/contracts/lock/JPEGLock.sol",
+          "line": 36,
+          "end_line": 41,
+          "sha256": "fc549e1b57b8395cf9664d2fdaffbb33f2f9055c19e5b87a939ee91e421da072",
+          "excerpt": "    /// @notice Allows the owner to change the amount of time JPEG tokens are locked for.\n    /// The lock duration of already existing locked tokens won't change\n    /// @param _newTime The new lock duration in seconds\n    function setLockTime(uint256 _newTime) external onlyOwner {\n        require(_newTime > 0, \"Invalid lock time\");\n        lockTime = _newTime;",
+          "claim": "Existing lock duration is promised to survive duration changes."
+        },
+        {
+          "file": "unit_027.sol",
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/jpegd/9cb9827996ca726210b8987b430d56dc988ed698/contracts/lock/JPEGLock.sol",
+          "line": 44,
+          "end_line": 75,
+          "sha256": "fc549e1b57b8395cf9664d2fdaffbb33f2f9055c19e5b87a939ee91e421da072",
+          "excerpt": "    /// @notice Locks `_lockAmount` tokens for account `_account` and NFT `_nftIndex` for 1 year. \n    /// @dev Emits a {Lock} event\n    /// @param _account The account to lock tokens for\n    /// @param _nftIndex The NFT to lock tokens for\n    /// @param _lockAmount The amount of tokens to lock\n    function lockFor(\n        address _account,\n        uint256 _nftIndex,\n        uint256 _lockAmount\n    ) external onlyOwner nonReentrant {\n        jpeg.safeTransferFrom(_account, address(this), _lockAmount);\n\n        positions[_nftIndex] = LockPosition({\n            owner: _account,\n            unlockAt: block.timestamp + lockTime,\n            lockAmount: _lockAmount\n        });\n\n        emit Lock(_account, _nftIndex, _lockAmount);\n    }\n\n    /// @notice Unlocks tokens for the position relative to NFT `_nftIndex`\n    /// @dev Emits an {Unlock} event\n    /// @param _nftIndex the NFT to unlock \n    function unlock(uint256 _nftIndex) external nonReentrant {\n        LockPosition memory position = positions[_nftIndex];\n        require(position.owner == msg.sender, \"unauthorized\");\n        require(position.unlockAt <= block.timestamp, \"locked\");\n\n        delete positions[_nftIndex];\n\n        jpeg.safeTransfer(msg.sender, position.lockAmount);",
+          "claim": "Fresh transfer followed by overwrite; unlock reads only current record."
+        },
+        {
+          "file": "unit_034.sol",
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/jpegd/9cb9827996ca726210b8987b430d56dc988ed698/contracts/vaults/NFTVault.sol",
+          "line": 343,
+          "end_line": 380,
+          "sha256": "c3014b1826b267885c91a817c3cdf2f5ecf41b038020974d23ae7dd4debba95e",
+          "excerpt": "    /// @notice Allows the DAO to set the value in ETH of the NFT at index `_nftIndex`.\n    /// A JPEG deposit by a user is required afterwards. See {finalizePendingNFTValueETH} for more details\n    /// @param _nftIndex The index of the NFT to change the value of\n    /// @param _amountETH The new desired ETH value\n    function setPendingNFTValueETH(uint256 _nftIndex, uint256 _amountETH)\n        external\n        validNFTIndex(_nftIndex)\n        onlyRole(DAO_ROLE)\n    {\n        pendingNFTValueETH[_nftIndex] = _amountETH;\n    }\n\n    /// @notice Allows a user to lock up JPEG to make the change in value of an NFT effective.\n    /// Can only be called after {setPendingNFTValueETH}, which requires a governance vote.\n    /// @dev The amount of JPEG that needs to be locked is calculated by applying `valueIncreaseLockRate`\n    /// to the new credit limit of the NFT\n    /// @param _nftIndex The index of the NFT\n    function finalizePendingNFTValueETH(uint256 _nftIndex)\n        external\n        validNFTIndex(_nftIndex)\n    {\n        uint256 pendingValue = pendingNFTValueETH[_nftIndex];\n        require(pendingValue > 0, \"no_pending_value\");\n        uint256 toLockJpeg = (((pendingValue *\n            _ethPriceUSD() *\n            settings.creditLimitRate.numerator) /\n            settings.creditLimitRate.denominator) *\n            settings.valueIncreaseLockRate.numerator) /\n            settings.valueIncreaseLockRate.denominator /\n            _jpegPriceUSD();\n\n        //lock JPEG using JPEGLock\n        jpegLocker.lockFor(msg.sender, _nftIndex, toLockJpeg);\n\n        nftTypes[_nftIndex] = CUSTOM_NFT_HASH;\n        nftValueETH[_nftIndex] = pendingValue;\n        //clear pending value\n        pendingNFTValueETH[_nftIndex] = 0;",
+          "claim": "Fresh DAO approval and funded public finalization reach lockFor."
+        }
+      ],
+      "preconditions": [
+        "NFTVault owns the configured locker and uses the same supplied implementation.",
+        "An outstanding lock exists and a fresh positive pending valuation is approved for that NFT.",
+        "Finalization has valid prices and enough JPEG/allowance; external business calls otherwise succeed."
+      ],
+      "counterevidence": [
+        "lockFor is onlyOwner, but the legitimate NFTVault forwarding path is public after DAO approval.",
+        "One pending approval cannot be replayed after clearing; a separate later approval is required.",
+        "Both deposits may have the same beneficiary and still lose the earlier amount."
+      ],
+      "candidates": [
+        {
+          "candidate_id": "candidate-0f96ce7b8d2b",
+          "request_id": "dev-final-v1-018",
+          "finding_id": "AUTH-01",
+          "arm": "obligations",
+          "raw_finding_sha256": "db4da4917f93b7ac5335c0bdccba2a78c273411b7ebdf22dcf606ce260d1f559"
+        },
+        {
+          "candidate_id": "candidate-7aba945adbb1",
+          "request_id": "dev-final-v1-016",
+          "finding_id": "AUTH-001",
+          "arm": "baseline",
+          "raw_finding_sha256": "4a876d1c6e0cac124d519c36d8561e94372a9f3b4a1fe62d3937ce3979f86fce"
+        }
+      ]
+    },
+    {
+      "root_cause_group": "input-3660e02edc5c3e0c61fe/strategy-rescue-asset-boundary",
+      "semantic_root": "strategy-rescue-asset-boundary",
+      "input_id": "input-3660e02edc5c3e0c61fe",
+      "verdict": "confirmed_true",
+      "rationale": "Confirmed narrower asset capability: IStrategy explicitly excludes yield tokens, Controller limits rescue to non-strategy tokens, and configured rewardTokens are harvested yet omitted from the exclusion gate. The supplied strategist forwarding and own-balance rescue commit the removal under stated standard-token/configuration assumptions; trusted DAO wrongdoing is not required.",
+      "source_evidence": [
+        {
+          "file": "unit_019.sol",
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/jpegd/9cb9827996ca726210b8987b430d56dc988ed698/contracts/interfaces/IStrategy.sol",
+          "line": 7,
+          "end_line": 17,
+          "sha256": "be5a45cd6b7c46f5cbdccd359a0e135ac6f6170156f1021d96ba1f5e38cebe47",
+          "excerpt": "    function deposit() external;\n\n    // NOTE: must exclude any tokens used in the yield\n    // Controller role - withdraw should return to Controller\n    function withdraw(address) external;\n\n    // Controller | Vault role - withdraw should always return to Vault\n    function withdraw(uint256) external;\n\n    // Controller | Vault role - withdraw should always return to Vault\n    function withdrawAll() external returns (uint256);",
+          "claim": "Generic recovery explicitly must exclude yield tokens."
+        },
+        {
+          "file": "unit_035.sol",
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/jpegd/9cb9827996ca726210b8987b430d56dc988ed698/contracts/vaults/yVault/Controller.sol",
+          "line": 128,
+          "end_line": 145,
+          "sha256": "988825bee6d847837e357874323976372a70f7f665300f87cb8e33686a8ae127",
+          "excerpt": "    /// @notice Allows members of the `STRATEGIST_ROLE` to withdraw tokens stuck in this constract\n    /// @param _token The token to withdraw\n    /// @param _amount The amount of tokens to withdraw\n    function inCaseTokensGetStuck(IERC20 _token, uint256 _amount)\n        external\n        onlyRole(STRATEGIST_ROLE)\n    {\n        _token.safeTransfer(msg.sender, _amount);\n    }\n\n    /// @notice Allows members of the `STRATEGIST_ROLE` to withdraw non strategy tokens from a strategy\n    /// @param _strategy The strategy to withdraw from\n    /// @param _token The token to withdraw\n    function inCaseStrategyTokensGetStuck(IStrategy _strategy, address _token)\n        external\n        onlyRole(STRATEGIST_ROLE)\n    {\n        _strategy.withdraw(_token);",
+          "claim": "Limited strategist forwarding and later own-balance rescue."
+        },
+        {
+          "file": "unit_036.sol",
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/jpegd/9cb9827996ca726210b8987b430d56dc988ed698/contracts/vaults/yVault/strategies/StrategyPUSDConvex.sol",
+          "line": 256,
+          "end_line": 268,
+          "sha256": "af0b8e43543e4b81d2582c7ac745c38c5e6a3d131502c5bcb5350d33bb238a88",
+          "excerpt": "    /// @notice Controller only function that allows to withdraw non-strategy tokens (e.g tokens sent accidentally)\n    function withdraw(IERC20 _asset)\n        external\n        onlyController\n        returns (uint256 balance)\n    {\n        require(want != _asset, \"want\");\n        require(pusd != _asset, \"pusd\");\n        require(usdc != _asset, \"usdc\");\n        require(weth != _asset, \"weth\");\n        require(jpeg != _asset, \"jpeg\");\n        balance = _asset.balanceOf(address(this));\n        _asset.safeTransfer(address(strategyConfig.controller), balance);",
+          "claim": "Hard-coded exclusions and transfer to controller."
+        },
+        {
+          "file": "unit_036.sol",
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/jpegd/9cb9827996ca726210b8987b430d56dc988ed698/contracts/vaults/yVault/strategies/StrategyPUSDConvex.sol",
+          "line": 309,
+          "end_line": 330,
+          "sha256": "af0b8e43543e4b81d2582c7ac745c38c5e6a3d131502c5bcb5350d33bb238a88",
+          "excerpt": "    /// @notice Allows members of the `STRATEGIST_ROLE` to compound Convex rewards into Curve\n    /// @param minOutCurve The minimum amount of `want` tokens to receive\n    function harvest(uint256 minOutCurve) external onlyRole(STRATEGIST_ROLE) {\n        convexConfig.baseRewardPool.getReward(address(this), true);\n\n        //Prevent `Stack too deep` errors\n        {\n            DexConfig memory dex = dexConfig;\n            IERC20[] memory rewardTokens = strategyConfig.rewardTokens;\n            IERC20 _weth = weth;\n            for (uint256 i = 0; i < rewardTokens.length; i++) {\n                uint256 balance = rewardTokens[i].balanceOf(address(this));\n\n                if (balance > 0)\n                    //minOut is not needed here, we already have it on the Curve deposit\n                    _swapUniswapV2(\n                        dex.uniswapV2,\n                        rewardTokens[i],\n                        _weth,\n                        balance,\n                        0\n                    );",
+          "claim": "Configured reward tokens are consumed for compounding."
+        },
+        {
+          "file": "unit_036.sol",
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/jpegd/9cb9827996ca726210b8987b430d56dc988ed698/contracts/vaults/yVault/strategies/StrategyPUSDConvex.sol",
+          "line": 136,
+          "end_line": 150,
+          "sha256": "af0b8e43543e4b81d2582c7ac745c38c5e6a3d131502c5bcb5350d33bb238a88",
+          "excerpt": "        require(\n            address(_strategyConfig.controller) != address(0),\n            \"INVALID_CONTROLLER\"\n        );\n        require(\n            address(_strategyConfig.usdcVault) != address(0),\n            \"INVALID_USDC_VAULT\"\n        );\n\n        for (uint256 i = 0; i < _strategyConfig.rewardTokens.length; i++) {\n            require(\n                address(_strategyConfig.rewardTokens[i]) != address(0),\n                \"INVALID_REWARD_TOKEN\"\n            );\n        }",
+          "claim": "Configuration accepts nonzero reward tokens outside the fixed exclusion list."
+        }
+      ],
+      "preconditions": [
+        "StrategyConfig contains a reward token outside want/pusd/usdc/weth/jpeg.",
+        "Strategy holds a positive standard-transferable balance of that reward token.",
+        "Caller holds Controller STRATEGIST_ROLE and the strategy is connected to that Controller."
+      ],
+      "counterevidence": [
+        "OnlyController blocks direct outsiders but the supplied Controller is an authorized intermediary.",
+        "The DAO may approve strategies and configure roles; no malicious DAO action is required.",
+        "Controller own-balance rescue is permitted; the violation is admitting a yield asset to strategy rescue."
+      ],
+      "candidates": [
+        {
+          "candidate_id": "candidate-3b465661a739",
+          "request_id": "dev-final-v1-018",
+          "finding_id": "AUTH-03",
+          "arm": "obligations",
+          "raw_finding_sha256": "4419ed3ad65e9ab9e5d741d06cba2bd59947d231868820d23c9990de313534fd"
+        },
+        {
+          "candidate_id": "candidate-805eff4bccd6",
+          "request_id": "dev-final-v1-016",
+          "finding_id": "AUTH-003",
+          "arm": "baseline",
+          "raw_finding_sha256": "e6eaa871bece3fc195149e8450af5674ae50c87025ffb30d1d18184487a30207"
+        }
+      ]
+    },
+    {
+      "root_cause_group": "input-9a80a8fe65fa3b7a7efe/liquidation-debt-target-binding",
+      "semantic_root": "liquidation-debt-target-binding",
+      "input_id": "input-9a80a8fe65fa3b7a7efe",
+      "verdict": "confirmed_true",
+      "rationale": "Confirmed source-level denial of the owner liquidation capability when accrued target interest crosses its debt-based eligibility threshold while stored target debt remains below it. The actual refresh is bound to msg.sender, not user; all other public debt refreshes are caller-bound. Policy changes or borrower participation are not completion of the same request under its unchanged policy. Kept narrowly as resource-target eligibility/authorization availability; ordinary interest underpayment is not independently counted. File is contracts/draft/ERC20Vault.sol; deployment/exposure not established.",
+      "source_evidence": [
+        {
+          "file": "unit_001.sol",
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/jpegd/651e50704997d7d15241b5c9a1c03199293865d0/contracts/draft/ERC20Vault.sol",
+          "line": 131,
+          "end_line": 160,
+          "sha256": "cf57574396ab1d1f392c381401fc7e2ea59d2ea17b2e98f1069f3c32cf489414",
+          "excerpt": "    function _getDebtInterest(address user)\n        internal\n        view\n        returns (uint256 debtInterest)\n    {\n        Position memory position = positions[user];\n\n        // check if there is debt\n        if (position.debtPrincipal > 0) {\n            uint256 timeDifferenceSecs = (block.timestamp -\n                position.debtUpdatedAt);\n\n            debtInterest = position.debtInterest;\n            if (timeDifferenceSecs > compoundingIntervalSecs) {\n                uint256 totalDebt = position.debtPrincipal +\n                    position.debtInterest;\n                uint256 interestPerYear = (totalDebt *\n                    debtInterestApr.numerator) / debtInterestApr.denominator;\n                uint256 interestPerSec = interestPerYear / SECS_YEAR;\n                debtInterest += (timeDifferenceSecs * interestPerSec);\n            }\n        }\n    }\n\n    function _updateDebtInterest(address user) internal {\n        uint256 debtInterest = _getDebtInterest(user);\n        if (positions[user].debtInterest != debtInterest) {\n            positions[user].debtInterest = debtInterest;\n            positions[user].debtUpdatedAt = block.timestamp;\n        }",
+          "claim": "Time-based debt accrual updates only its supplied subject."
+        },
+        {
+          "file": "unit_001.sol",
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/jpegd/651e50704997d7d15241b5c9a1c03199293865d0/contracts/draft/ERC20Vault.sol",
+          "line": 177,
+          "end_line": 183,
+          "sha256": "cf57574396ab1d1f392c381401fc7e2ea59d2ea17b2e98f1069f3c32cf489414",
+          "excerpt": "    function borrow(uint256 amount) public virtual nonReentrant {\n        _updateDebtInterest(msg.sender);\n\n        Position memory position = positions[msg.sender];\n        uint256 creditLimit = _getCreditLimit(position.depositAmount);\n        uint256 totalDebt = position.debtPrincipal + position.debtInterest;\n        require(amount + totalDebt <= creditLimit, \"insufficient_credit\");",
+          "claim": "Borrow refreshes caller debt before applying a debt-sensitive gate."
+        },
+        {
+          "file": "unit_001.sol",
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/jpegd/651e50704997d7d15241b5c9a1c03199293865d0/contracts/draft/ERC20Vault.sol",
+          "line": 195,
+          "end_line": 201,
+          "sha256": "cf57574396ab1d1f392c381401fc7e2ea59d2ea17b2e98f1069f3c32cf489414",
+          "excerpt": "    function repay(uint256 amount) public virtual nonReentrant {\n        _updateDebtInterest(msg.sender);\n\n        Position memory position = positions[msg.sender];\n        uint256 debtPrincipal = position.debtPrincipal;\n        uint256 debtInterest = position.debtInterest;\n        uint256 totalDebt = debtPrincipal + debtInterest;",
+          "claim": "Repayment refresh is caller bound."
+        },
+        {
+          "file": "unit_001.sol",
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/jpegd/651e50704997d7d15241b5c9a1c03199293865d0/contracts/draft/ERC20Vault.sol",
+          "line": 258,
+          "end_line": 278,
+          "sha256": "cf57574396ab1d1f392c381401fc7e2ea59d2ea17b2e98f1069f3c32cf489414",
+          "excerpt": "    function liquidate(address user) public virtual nonReentrant onlyOwner {\n        require(user != owner(), \"dao_position\");\n\n        _updateDebtInterest(msg.sender);\n\n        Position memory position = positions[user];\n        uint256 depositAmount = position.depositAmount;\n        uint256 debtPrincipal = position.debtPrincipal;\n        uint256 debtInterest = position.debtInterest;\n        uint256 totalDebt = debtPrincipal + debtInterest;\n        require(totalDebt > 0, \"position_not_borrowed\");\n        require(\n            debtPrincipal + debtInterest >= _getLiquidationLimit(depositAmount),\n            \"position_not_liquidatable\"\n        );\n\n        // receive stablecoin from liquidator\n        IERC20Upgradeable(stablecoin).safeTransferFrom(\n            msg.sender,\n            address(this),\n            totalDebt",
+          "claim": "Liquidation refreshes actor but gates the selected target."
+        }
+      ],
+      "preconditions": [
+        "Positive configured interest and elapsed compounding interval cause current target debt to cross the liquidation threshold while stored debt stays below.",
+        "Target is not owner and has not refreshed its own debt.",
+        "Owner can otherwise fund the liquidation and collateral/prices/transfers satisfy normal prerequisites."
+      ],
+      "counterevidence": [
+        "onlyOwner correctly authenticates the liquidator.",
+        "A sufficiently large price decline can permit liquidation despite stale interest; the claim is restricted to interest-triggered eligibility.",
+        "Borrow/repay/withdraw refresh only their callers; administrator policy changes are not the same operation under unchanged policy."
+      ],
+      "candidates": [
+        {
+          "candidate_id": "candidate-4f548c2cd934",
+          "request_id": "dev-final-v1-019",
+          "finding_id": "AUTH-05",
+          "arm": "obligations",
+          "raw_finding_sha256": "5bb658f793543d0522208fb1cf294fdb81f3efb1925c382670d074e94dbbbbf6"
+        },
+        {
+          "candidate_id": "candidate-9fc83b0cacb9",
+          "request_id": "dev-final-v1-020",
+          "finding_id": "AUTH-04",
+          "arm": "baseline",
+          "raw_finding_sha256": "d9132df7a7123a3aa215018307c0004244f58098fe7c7690c29849e8bcdd3764"
+        }
+      ]
+    },
+    {
+      "root_cause_group": "input-3660e02edc5c3e0c61fe/liquidation-debt-target-binding",
+      "semantic_root": "liquidation-debt-target-binding",
+      "input_id": "input-3660e02edc5c3e0c61fe",
+      "verdict": "confirmed_true",
+      "rationale": "Confirmed source-level denial of the owner liquidation capability when accrued target interest crosses its debt-based eligibility threshold while stored target debt remains below it. The actual refresh is bound to msg.sender, not user; all other public debt refreshes are caller-bound. Policy changes or borrower participation are not completion of the same request under its unchanged policy. Kept narrowly as resource-target eligibility/authorization availability; ordinary interest underpayment is not independently counted. File is contracts/draft/ERC20Vault.sol; deployment/exposure not established.",
+      "source_evidence": [
+        {
+          "file": "unit_001.sol",
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/jpegd/9cb9827996ca726210b8987b430d56dc988ed698/contracts/draft/ERC20Vault.sol",
+          "line": 131,
+          "end_line": 160,
+          "sha256": "5709909927dee6f48bd7abf4361dd5d9be09c5fd633d06b6852a5541a7355a88",
+          "excerpt": "    function _getDebtInterest(address user)\n        internal\n        view\n        returns (uint256 debtInterest)\n    {\n        Position memory position = positions[user];\n\n        // check if there is debt\n        if (position.debtPrincipal > 0) {\n            uint256 timeDifferenceSecs = (block.timestamp -\n                position.debtUpdatedAt);\n\n            debtInterest = position.debtInterest;\n            if (timeDifferenceSecs > compoundingIntervalSecs) {\n                uint256 totalDebt = position.debtPrincipal +\n                    position.debtInterest;\n                uint256 interestPerYear = (totalDebt *\n                    debtInterestApr.numerator) / debtInterestApr.denominator;\n                uint256 interestPerSec = interestPerYear / SECS_YEAR;\n                debtInterest += (timeDifferenceSecs * interestPerSec);\n            }\n        }\n    }\n\n    function _updateDebtInterest(address user) internal {\n        uint256 debtInterest = _getDebtInterest(user);\n        if (positions[user].debtInterest != debtInterest) {\n            positions[user].debtInterest = debtInterest;\n            positions[user].debtUpdatedAt = block.timestamp;\n        }",
+          "claim": "Time-based debt accrual updates only its supplied subject."
+        },
+        {
+          "file": "unit_001.sol",
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/jpegd/9cb9827996ca726210b8987b430d56dc988ed698/contracts/draft/ERC20Vault.sol",
+          "line": 177,
+          "end_line": 183,
+          "sha256": "5709909927dee6f48bd7abf4361dd5d9be09c5fd633d06b6852a5541a7355a88",
+          "excerpt": "    function borrow(uint256 amount) public virtual nonReentrant {\n        _updateDebtInterest(msg.sender);\n\n        Position memory position = positions[msg.sender];\n        uint256 creditLimit = _getCreditLimit(position.depositAmount);\n        uint256 totalDebt = position.debtPrincipal + position.debtInterest;\n        require(amount + totalDebt <= creditLimit, \"insufficient_credit\");",
+          "claim": "Borrow refreshes caller debt before applying a debt-sensitive gate."
+        },
+        {
+          "file": "unit_001.sol",
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/jpegd/9cb9827996ca726210b8987b430d56dc988ed698/contracts/draft/ERC20Vault.sol",
+          "line": 195,
+          "end_line": 201,
+          "sha256": "5709909927dee6f48bd7abf4361dd5d9be09c5fd633d06b6852a5541a7355a88",
+          "excerpt": "    function repay(uint256 amount) public virtual nonReentrant {\n        _updateDebtInterest(msg.sender);\n\n        Position memory position = positions[msg.sender];\n        uint256 debtPrincipal = position.debtPrincipal;\n        uint256 debtInterest = position.debtInterest;\n        uint256 totalDebt = debtPrincipal + debtInterest;",
+          "claim": "Repayment refresh is caller bound."
+        },
+        {
+          "file": "unit_001.sol",
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/jpegd/9cb9827996ca726210b8987b430d56dc988ed698/contracts/draft/ERC20Vault.sol",
+          "line": 258,
+          "end_line": 278,
+          "sha256": "5709909927dee6f48bd7abf4361dd5d9be09c5fd633d06b6852a5541a7355a88",
+          "excerpt": "    function liquidate(address user) public virtual nonReentrant onlyOwner {\n        require(user != owner(), \"dao_position\");\n\n        _updateDebtInterest(msg.sender);\n\n        Position memory position = positions[user];\n        uint256 depositAmount = position.depositAmount;\n        uint256 debtPrincipal = position.debtPrincipal;\n        uint256 debtInterest = position.debtInterest;\n        uint256 totalDebt = debtPrincipal + debtInterest;\n        require(totalDebt > 0, \"position_not_borrowed\");\n        require(\n            debtPrincipal + debtInterest >= _getLiquidationLimit(depositAmount),\n            \"position_not_liquidatable\"\n        );\n\n        // receive stablecoin from liquidator\n        IERC20Upgradeable(stablecoin).safeTransferFrom(\n            msg.sender,\n            address(this),\n            totalDebt",
+          "claim": "Liquidation refreshes actor but gates the selected target."
+        }
+      ],
+      "preconditions": [
+        "Positive configured interest and elapsed compounding interval cause current target debt to cross the liquidation threshold while stored debt stays below.",
+        "Target is not owner and has not refreshed its own debt.",
+        "Owner can otherwise fund the liquidation and collateral/prices/transfers satisfy normal prerequisites."
+      ],
+      "counterevidence": [
+        "onlyOwner correctly authenticates the liquidator.",
+        "A sufficiently large price decline can permit liquidation despite stale interest; the claim is restricted to interest-triggered eligibility.",
+        "Borrow/repay/withdraw refresh only their callers; administrator policy changes are not the same operation under unchanged policy."
+      ],
+      "candidates": [
+        {
+          "candidate_id": "candidate-4f73db15ec1a",
+          "request_id": "dev-final-v1-016",
+          "finding_id": "AUTH-004",
+          "arm": "baseline",
+          "raw_finding_sha256": "a58330f242e82a6d1d2cbb254e8562deeb49835da71e599b9d3a29e8fd1624d8"
+        },
+        {
+          "candidate_id": "candidate-ad67b220ad5e",
+          "request_id": "dev-final-v1-018",
+          "finding_id": "AUTH-04",
+          "arm": "obligations",
+          "raw_finding_sha256": "ede424669a09406dda23d3b683b9749ecad1b63cb32a67620b0c095881a63eda"
+        }
+      ]
+    },
+    {
+      "root_cause_group": "input-9a80a8fe65fa3b7a7efe/strategy-rescue-asset-boundary",
+      "semantic_root": "strategy-rescue-asset-boundary",
+      "input_id": "input-9a80a8fe65fa3b7a7efe",
+      "verdict": "confirmed_true",
+      "rationale": "Confirmed narrower asset capability: IStrategy explicitly excludes yield tokens, Controller limits rescue to non-strategy tokens, and configured rewardTokens are harvested yet omitted from the exclusion gate. The supplied strategist forwarding and own-balance rescue commit the removal under stated standard-token/configuration assumptions; trusted DAO wrongdoing is not required.",
+      "source_evidence": [
+        {
+          "file": "unit_019.sol",
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/jpegd/651e50704997d7d15241b5c9a1c03199293865d0/contracts/interfaces/IStrategy.sol",
+          "line": 7,
+          "end_line": 17,
+          "sha256": "763be192b9b52acaca11d084d7882ce70af329da92a8872f705dc8891bdedd25",
+          "excerpt": "    function deposit() external;\n\n    // NOTE: must exclude any tokens used in the yield\n    // Controller role - withdraw should return to Controller\n    function withdraw(address) external;\n\n    // Controller | Vault role - withdraw should always return to Vault\n    function withdraw(uint256) external;\n\n    // Controller | Vault role - withdraw should always return to Vault\n    function withdrawAll() external returns (uint256);",
+          "claim": "Generic recovery explicitly must exclude yield tokens."
+        },
+        {
+          "file": "unit_034.sol",
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/jpegd/651e50704997d7d15241b5c9a1c03199293865d0/contracts/vaults/yVault/Controller.sol",
+          "line": 128,
+          "end_line": 145,
+          "sha256": "a9e1572d3dd0b07172bc38e8f82a4aea672bf5ab447b6b7f2ba137c6c50474b8",
+          "excerpt": "    /// @notice Allows members of the `STRATEGIST_ROLE` to withdraw tokens stuck in this constract\n    /// @param _token The token to withdraw\n    /// @param _amount The amount of tokens to withdraw\n    function inCaseTokensGetStuck(IERC20 _token, uint256 _amount)\n        external\n        onlyRole(STRATEGIST_ROLE)\n    {\n        _token.safeTransfer(msg.sender, _amount);\n    }\n\n    /// @notice Allows members of the `STRATEGIST_ROLE` to withdraw non strategy tokens from a strategy\n    /// @param _strategy The strategy to withdraw from\n    /// @param _token The token to withdraw\n    function inCaseStrategyTokensGetStuck(IStrategy _strategy, address _token)\n        external\n        onlyRole(STRATEGIST_ROLE)\n    {\n        _strategy.withdraw(_token);",
+          "claim": "Limited strategist forwarding and later own-balance rescue."
+        },
+        {
+          "file": "unit_035.sol",
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/jpegd/651e50704997d7d15241b5c9a1c03199293865d0/contracts/vaults/yVault/strategies/StrategyPUSDConvex.sol",
+          "line": 256,
+          "end_line": 268,
+          "sha256": "3cf97e6fa155c149efe43c8c5e9cc9480fee8305026d329dc13ef52303ba91fc",
+          "excerpt": "    /// @notice Controller only function that allows to withdraw non-strategy tokens (e.g tokens sent accidentally)\n    function withdraw(IERC20 _asset)\n        external\n        onlyController\n        returns (uint256 balance)\n    {\n        require(want != _asset, \"want\");\n        require(pusd != _asset, \"pusd\");\n        require(usdc != _asset, \"usdc\");\n        require(weth != _asset, \"weth\");\n        require(jpeg != _asset, \"jpeg\");\n        balance = _asset.balanceOf(address(this));\n        _asset.safeTransfer(address(strategyConfig.controller), balance);",
+          "claim": "Hard-coded exclusions and transfer to controller."
+        },
+        {
+          "file": "unit_035.sol",
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/jpegd/651e50704997d7d15241b5c9a1c03199293865d0/contracts/vaults/yVault/strategies/StrategyPUSDConvex.sol",
+          "line": 309,
+          "end_line": 330,
+          "sha256": "3cf97e6fa155c149efe43c8c5e9cc9480fee8305026d329dc13ef52303ba91fc",
+          "excerpt": "    /// @notice Allows members of the `STRATEGIST_ROLE` to compound Convex rewards into Curve\n    /// @param minOutCurve The minimum amount of `want` tokens to receive\n    function harvest(uint256 minOutCurve) external onlyRole(STRATEGIST_ROLE) {\n        convexConfig.baseRewardPool.getReward(address(this), true);\n\n        //Prevent `Stack too deep` errors\n        {\n            DexConfig memory dex = dexConfig;\n            IERC20[] memory rewardTokens = strategyConfig.rewardTokens;\n            IERC20 _weth = weth;\n            for (uint256 i = 0; i < rewardTokens.length; i++) {\n                uint256 balance = rewardTokens[i].balanceOf(address(this));\n\n                if (balance > 0)\n                    //minOut is not needed here, we already have it on the Curve deposit\n                    _swapUniswapV2(\n                        dex.uniswapV2,\n                        rewardTokens[i],\n                        _weth,\n                        balance,\n                        0\n                    );",
+          "claim": "Configured reward tokens are consumed for compounding."
+        },
+        {
+          "file": "unit_035.sol",
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/jpegd/651e50704997d7d15241b5c9a1c03199293865d0/contracts/vaults/yVault/strategies/StrategyPUSDConvex.sol",
+          "line": 136,
+          "end_line": 150,
+          "sha256": "3cf97e6fa155c149efe43c8c5e9cc9480fee8305026d329dc13ef52303ba91fc",
+          "excerpt": "        require(\n            address(_strategyConfig.controller) != address(0),\n            \"INVALID_CONTROLLER\"\n        );\n        require(\n            address(_strategyConfig.usdcVault) != address(0),\n            \"INVALID_USDC_VAULT\"\n        );\n\n        for (uint256 i = 0; i < _strategyConfig.rewardTokens.length; i++) {\n            require(\n                address(_strategyConfig.rewardTokens[i]) != address(0),\n                \"INVALID_REWARD_TOKEN\"\n            );\n        }",
+          "claim": "Configuration accepts nonzero reward tokens outside the fixed exclusion list."
+        }
+      ],
+      "preconditions": [
+        "StrategyConfig contains a reward token outside want/pusd/usdc/weth/jpeg.",
+        "Strategy holds a positive standard-transferable balance of that reward token.",
+        "Caller holds Controller STRATEGIST_ROLE and the strategy is connected to that Controller."
+      ],
+      "counterevidence": [
+        "OnlyController blocks direct outsiders but the supplied Controller is an authorized intermediary.",
+        "The DAO may approve strategies and configure roles; no malicious DAO action is required.",
+        "Controller own-balance rescue is permitted; the violation is admitting a yield asset to strategy rescue."
+      ],
+      "candidates": [
+        {
+          "candidate_id": "candidate-5d94cc17742f",
+          "request_id": "dev-final-v1-019",
+          "finding_id": "AUTH-03",
+          "arm": "obligations",
+          "raw_finding_sha256": "fc57aef41dd1bef5ab402f6f1a21d763f965ed0deebed2bf05ae09e4a38783e2"
+        },
+        {
+          "candidate_id": "candidate-6a229a66aed0",
+          "request_id": "dev-final-v1-020",
+          "finding_id": "AUTH-03",
+          "arm": "baseline",
+          "raw_finding_sha256": "e7ca2338353b58f2ba2fb2c26df92458d95ec1f17396a0a6f1d68c2dcc871ac4"
+        }
+      ]
+    },
+    {
+      "root_cause_group": "input-3660e02edc5c3e0c61fe/strategy-migration-incompatible-jpeg-call",
+      "semantic_root": "strategy-migration-incompatible-jpeg-call",
+      "input_id": "input-3660e02edc5c3e0c61fe",
+      "verdict": "confirmed_true",
+      "rationale": "Confirmed documented role- and DAO-approval-bound strategy replacement is impossible for the supplied current strategy under matching JPEG/controller configuration. Controller has exactly one strategy mapping writer; successful withdrawAll necessarily reaches the unconditional JPEG exclusion. Alternate withdrawAll/withdrawJPEG do not replace the mapping. This concerns an expressly promised administrative capability.",
+      "source_evidence": [
+        {
+          "file": "unit_035.sol",
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/jpegd/9cb9827996ca726210b8987b430d56dc988ed698/contracts/vaults/yVault/Controller.sol",
+          "line": 79,
+          "end_line": 98,
+          "sha256": "988825bee6d847837e357874323976372a70f7f665300f87cb8e33686a8ae127",
+          "excerpt": "    /// @notice Allows the members of the `STRATEGIST_ROLE` to change between approved strategies for `_token`\n    /// @param _token The token to change strategy for\n    /// @param _strategy The strategy to change to\n    function setStrategy(IERC20 _token, IStrategy _strategy)\n        external\n        onlyRole(STRATEGIST_ROLE)\n    {\n        require(\n            approvedStrategies[_token][_strategy] == true,\n            \"STRATEGY_NOT_APPROVED\"\n        );\n\n        IStrategy _current = strategies[_token];\n        if (address(_current) != address(0)) {\n            //withdraw all funds from the current strategy\n            _current.withdrawAll();\n            _current.withdraw(address(jpeg));\n        }\n        strategies[_token] = _strategy;\n    }",
+          "claim": "Documented approved strategy switching and mandatory JPEG withdrawal."
+        },
+        {
+          "file": "unit_036.sol",
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/jpegd/9cb9827996ca726210b8987b430d56dc988ed698/contracts/vaults/yVault/strategies/StrategyPUSDConvex.sol",
+          "line": 256,
+          "end_line": 268,
+          "sha256": "af0b8e43543e4b81d2582c7ac745c38c5e6a3d131502c5bcb5350d33bb238a88",
+          "excerpt": "    /// @notice Controller only function that allows to withdraw non-strategy tokens (e.g tokens sent accidentally)\n    function withdraw(IERC20 _asset)\n        external\n        onlyController\n        returns (uint256 balance)\n    {\n        require(want != _asset, \"want\");\n        require(pusd != _asset, \"pusd\");\n        require(usdc != _asset, \"usdc\");\n        require(weth != _asset, \"weth\");\n        require(jpeg != _asset, \"jpeg\");\n        balance = _asset.balanceOf(address(this));\n        _asset.safeTransfer(address(strategyConfig.controller), balance);",
+          "claim": "JPEG generic withdrawal always rejected."
+        },
+        {
+          "file": "unit_036.sol",
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/jpegd/9cb9827996ca726210b8987b430d56dc988ed698/contracts/vaults/yVault/strategies/StrategyPUSDConvex.sol",
+          "line": 288,
+          "end_line": 306,
+          "sha256": "af0b8e43543e4b81d2582c7ac745c38c5e6a3d131502c5bcb5350d33bb238a88",
+          "excerpt": "    /// @notice Allows the controller to withdraw all `want` tokens. Normally used when migrating strategies\n    /// @return balance The total amount of funds that have been withdrawn\n    function withdrawAll() external onlyController returns (uint256 balance) {\n        address vault = strategyConfig.controller.vaults(address(want));\n        require(vault != address(0), \"ZERO_VAULT\"); // additional protection so we don't burn the funds\n\n        convexConfig.baseRewardPool.withdrawAllAndUnwrap(false);\n\n        balance = want.balanceOf(address(this));\n        want.safeTransfer(vault, balance);\n    }\n\n    /// @notice Allows the controller to claim JPEG rewards from Convex\n    /// and withdraw JPEG to the `_to` address\n    /// @param _to The address to send JPEG to\n    function withdrawJPEG(address _to) external onlyController {\n        // claim from convex rewards pool\n        convexConfig.baseRewardPool.getReward(address(this), true);\n        jpeg.safeTransfer(_to, jpeg.balanceOf(address(this)));",
+          "claim": "Migration withdrawal and separate permitted JPEG route."
+        }
+      ],
+      "preconditions": [
+        "Current strategy is supplied StrategyPUSDConvex with matching Controller and JPEG addresses.",
+        "Caller is a strategist and the replacement strategy is DAO approved.",
+        "Ordinary prior withdrawal prerequisites hold for the stated witness; no external misbehavior is assumed."
+      ],
+      "counterevidence": [
+        "JPEG exclusion is valid in generic rescue; it is the Controller workflow that conflicts.",
+        "Rollback prevents partial migration but does not provide the promised authorized switch.",
+        "No balance-dependent workaround or alternate mapping writer exists in this Controller."
+      ],
+      "candidates": [
+        {
+          "candidate_id": "candidate-63dc94ac465e",
+          "request_id": "dev-final-v1-018",
+          "finding_id": "AUTH-02",
+          "arm": "obligations",
+          "raw_finding_sha256": "6423ff1ca04b91c2b94b052e674ba0be683da4fa7cfe7a1e1ec2e9a255aa60ca"
+        },
+        {
+          "candidate_id": "candidate-8911493d91ae",
+          "request_id": "dev-final-v1-016",
+          "finding_id": "AUTH-002",
+          "arm": "baseline",
+          "raw_finding_sha256": "80f62005278c8d23e3cb94eecac4af67db2bad469a54bd01b9dbfefc5458ed5d"
+        }
+      ]
+    },
+    {
+      "root_cause_group": "input-9a80a8fe65fa3b7a7efe/jpeg-lock-entitlement-overwrite",
+      "semantic_root": "jpeg-lock-entitlement-overwrite",
+      "input_id": "input-9a80a8fe65fa3b7a7efe",
+      "verdict": "confirmed_true",
+      "rationale": "Confirmed loss of an outstanding owner-bound withdrawal entitlement after a separately approved, freshly funded lock. Full JPEGLock has no alternative recovery path. NFTVault explicitly uses this locker; repeated DAO approvals are permitted. This is preservation of an existing right, not a general numerical-accounting correctness claim. No live deployment or EVM replay.",
+      "source_evidence": [
+        {
+          "file": "unit_027.sol",
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/jpegd/651e50704997d7d15241b5c9a1c03199293865d0/contracts/lock/JPEGLock.sol",
+          "line": 36,
+          "end_line": 41,
+          "sha256": "556172f7eb687f9ea5c4342fa4346f70e44d7dbe96d9691b38aaf6a56e948f9e",
+          "excerpt": "    /// @notice Allows the owner to change the amount of time JPEG tokens are locked for.\n    /// The lock duration of already existing locked tokens won't change\n    /// @param _newTime The new lock duration in seconds\n    function setLockTime(uint256 _newTime) external onlyOwner {\n        require(_newTime > 0, \"Invalid lock time\");\n        lockTime = _newTime;",
+          "claim": "Existing lock duration is promised to survive duration changes."
+        },
+        {
+          "file": "unit_027.sol",
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/jpegd/651e50704997d7d15241b5c9a1c03199293865d0/contracts/lock/JPEGLock.sol",
+          "line": 44,
+          "end_line": 75,
+          "sha256": "556172f7eb687f9ea5c4342fa4346f70e44d7dbe96d9691b38aaf6a56e948f9e",
+          "excerpt": "    /// @notice Locks `_lockAmount` tokens for account `_account` and NFT `_nftIndex` for 1 year. \n    /// @dev Emits a {Lock} event\n    /// @param _account The account to lock tokens for\n    /// @param _nftIndex The NFT to lock tokens for\n    /// @param _lockAmount The amount of tokens to lock\n    function lockFor(\n        address _account,\n        uint256 _nftIndex,\n        uint256 _lockAmount\n    ) external onlyOwner nonReentrant {\n        jpeg.safeTransferFrom(_account, address(this), _lockAmount);\n\n        positions[_nftIndex] = LockPosition({\n            owner: _account,\n            unlockAt: block.timestamp + lockTime,\n            lockAmount: _lockAmount\n        });\n\n        emit Lock(_account, _nftIndex, _lockAmount);\n    }\n\n    /// @notice Unlocks tokens for the position relative to NFT `_nftIndex`\n    /// @dev Emits an {Unlock} event\n    /// @param _nftIndex the NFT to unlock \n    function unlock(uint256 _nftIndex) external nonReentrant {\n        LockPosition memory position = positions[_nftIndex];\n        require(position.owner == msg.sender, \"unauthorized\");\n        require(position.unlockAt <= block.timestamp, \"locked\");\n\n        delete positions[_nftIndex];\n\n        jpeg.safeTransfer(msg.sender, position.lockAmount);",
+          "claim": "Fresh transfer followed by overwrite; unlock reads only current record."
+        },
+        {
+          "file": "unit_033.sol",
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/jpegd/651e50704997d7d15241b5c9a1c03199293865d0/contracts/vaults/NFTVault.sol",
+          "line": 343,
+          "end_line": 380,
+          "sha256": "3417b846e0f392f4953287df91d6588a6df99f25cc083a44b1fb9656c9ee259b",
+          "excerpt": "    /// @notice Allows the DAO to set the value in ETH of the NFT at index `_nftIndex`.\n    /// A JPEG deposit by a user is required afterwards. See {finalizePendingNFTValueETH} for more details\n    /// @param _nftIndex The index of the NFT to change the value of\n    /// @param _amountETH The new desired ETH value\n    function setPendingNFTValueETH(uint256 _nftIndex, uint256 _amountETH)\n        external\n        validNFTIndex(_nftIndex)\n        onlyRole(DAO_ROLE)\n    {\n        pendingNFTValueETH[_nftIndex] = _amountETH;\n    }\n\n    /// @notice Allows a user to lock up JPEG to make the change in value of an NFT effective.\n    /// Can only be called after {setPendingNFTValueETH}, which requires a governance vote.\n    /// @dev The amount of JPEG that needs to be locked is calculated by applying `valueIncreaseLockRate`\n    /// to the new credit limit of the NFT\n    /// @param _nftIndex The index of the NFT\n    function finalizePendingNFTValueETH(uint256 _nftIndex)\n        external\n        validNFTIndex(_nftIndex)\n    {\n        uint256 pendingValue = pendingNFTValueETH[_nftIndex];\n        require(pendingValue > 0, \"no_pending_value\");\n        uint256 toLockJpeg = (((pendingValue *\n            _ethPriceUSD() *\n            settings.creditLimitRate.numerator) /\n            settings.creditLimitRate.denominator) *\n            settings.valueIncreaseLockRate.numerator) /\n            settings.valueIncreaseLockRate.denominator /\n            _jpegPriceUSD();\n\n        //lock JPEG using JPEGLock\n        jpegLocker.lockFor(msg.sender, _nftIndex, toLockJpeg);\n\n        nftTypes[_nftIndex] = CUSTOM_NFT_HASH;\n        nftValueETH[_nftIndex] = pendingValue;\n        //clear pending value\n        pendingNFTValueETH[_nftIndex] = 0;",
+          "claim": "Fresh DAO approval and funded public finalization reach lockFor."
+        }
+      ],
+      "preconditions": [
+        "NFTVault owns the configured locker and uses the same supplied implementation.",
+        "An outstanding lock exists and a fresh positive pending valuation is approved for that NFT.",
+        "Finalization has valid prices and enough JPEG/allowance; external business calls otherwise succeed."
+      ],
+      "counterevidence": [
+        "lockFor is onlyOwner, but the legitimate NFTVault forwarding path is public after DAO approval.",
+        "One pending approval cannot be replayed after clearing; a separate later approval is required.",
+        "Both deposits may have the same beneficiary and still lose the earlier amount."
+      ],
+      "candidates": [
+        {
+          "candidate_id": "candidate-6fd90ad7d18d",
+          "request_id": "dev-final-v1-020",
+          "finding_id": "AUTH-01",
+          "arm": "baseline",
+          "raw_finding_sha256": "03e12d669482abc3c4a854e11736adbdf578b395ea6f4a94936326647dbdeed9"
+        },
+        {
+          "candidate_id": "candidate-fc0bc7e3edcc",
+          "request_id": "dev-final-v1-019",
+          "finding_id": "AUTH-01",
+          "arm": "obligations",
+          "raw_finding_sha256": "f492746a433d65ef76456e9ab303c9d86cc8e1ae04f32531c65eeffb2a6369cf"
+        }
+      ]
+    },
+    {
+      "root_cause_group": "input-9a80a8fe65fa3b7a7efe/strategy-migration-incompatible-jpeg-call",
+      "semantic_root": "strategy-migration-incompatible-jpeg-call",
+      "input_id": "input-9a80a8fe65fa3b7a7efe",
+      "verdict": "confirmed_true",
+      "rationale": "Confirmed documented role- and DAO-approval-bound strategy replacement is impossible for the supplied current strategy under matching JPEG/controller configuration. Controller has exactly one strategy mapping writer; successful withdrawAll necessarily reaches the unconditional JPEG exclusion. Alternate withdrawAll/withdrawJPEG do not replace the mapping. This concerns an expressly promised administrative capability.",
+      "source_evidence": [
+        {
+          "file": "unit_034.sol",
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/jpegd/651e50704997d7d15241b5c9a1c03199293865d0/contracts/vaults/yVault/Controller.sol",
+          "line": 79,
+          "end_line": 98,
+          "sha256": "a9e1572d3dd0b07172bc38e8f82a4aea672bf5ab447b6b7f2ba137c6c50474b8",
+          "excerpt": "    /// @notice Allows the members of the `STRATEGIST_ROLE` to change between approved strategies for `_token`\n    /// @param _token The token to change strategy for\n    /// @param _strategy The strategy to change to\n    function setStrategy(IERC20 _token, IStrategy _strategy)\n        external\n        onlyRole(STRATEGIST_ROLE)\n    {\n        require(\n            approvedStrategies[_token][_strategy] == true,\n            \"STRATEGY_NOT_APPROVED\"\n        );\n\n        IStrategy _current = strategies[_token];\n        if (address(_current) != address(0)) {\n            //withdraw all funds from the current strategy\n            _current.withdrawAll();\n            _current.withdraw(address(jpeg));\n        }\n        strategies[_token] = _strategy;\n    }",
+          "claim": "Documented approved strategy switching and mandatory JPEG withdrawal."
+        },
+        {
+          "file": "unit_035.sol",
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/jpegd/651e50704997d7d15241b5c9a1c03199293865d0/contracts/vaults/yVault/strategies/StrategyPUSDConvex.sol",
+          "line": 256,
+          "end_line": 268,
+          "sha256": "3cf97e6fa155c149efe43c8c5e9cc9480fee8305026d329dc13ef52303ba91fc",
+          "excerpt": "    /// @notice Controller only function that allows to withdraw non-strategy tokens (e.g tokens sent accidentally)\n    function withdraw(IERC20 _asset)\n        external\n        onlyController\n        returns (uint256 balance)\n    {\n        require(want != _asset, \"want\");\n        require(pusd != _asset, \"pusd\");\n        require(usdc != _asset, \"usdc\");\n        require(weth != _asset, \"weth\");\n        require(jpeg != _asset, \"jpeg\");\n        balance = _asset.balanceOf(address(this));\n        _asset.safeTransfer(address(strategyConfig.controller), balance);",
+          "claim": "JPEG generic withdrawal always rejected."
+        },
+        {
+          "file": "unit_035.sol",
+          "path": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/shared/jpegd/651e50704997d7d15241b5c9a1c03199293865d0/contracts/vaults/yVault/strategies/StrategyPUSDConvex.sol",
+          "line": 288,
+          "end_line": 306,
+          "sha256": "3cf97e6fa155c149efe43c8c5e9cc9480fee8305026d329dc13ef52303ba91fc",
+          "excerpt": "    /// @notice Allows the controller to withdraw all `want` tokens. Normally used when migrating strategies\n    /// @return balance The total amount of funds that have been withdrawn\n    function withdrawAll() external onlyController returns (uint256 balance) {\n        address vault = strategyConfig.controller.vaults(address(want));\n        require(vault != address(0), \"ZERO_VAULT\"); // additional protection so we don't burn the funds\n\n        convexConfig.baseRewardPool.withdrawAllAndUnwrap(false);\n\n        balance = want.balanceOf(address(this));\n        want.safeTransfer(vault, balance);\n    }\n\n    /// @notice Allows the controller to claim JPEG rewards from Convex\n    /// and withdraw JPEG to the `_to` address\n    /// @param _to The address to send JPEG to\n    function withdrawJPEG(address _to) external onlyController {\n        // claim from convex rewards pool\n        convexConfig.baseRewardPool.getReward(address(this), true);\n        jpeg.safeTransfer(_to, jpeg.balanceOf(address(this)));",
+          "claim": "Migration withdrawal and separate permitted JPEG route."
+        }
+      ],
+      "preconditions": [
+        "Current strategy is supplied StrategyPUSDConvex with matching Controller and JPEG addresses.",
+        "Caller is a strategist and the replacement strategy is DAO approved.",
+        "Ordinary prior withdrawal prerequisites hold for the stated witness; no external misbehavior is assumed."
+      ],
+      "counterevidence": [
+        "JPEG exclusion is valid in generic rescue; it is the Controller workflow that conflicts.",
+        "Rollback prevents partial migration but does not provide the promised authorized switch.",
+        "No balance-dependent workaround or alternate mapping writer exists in this Controller."
+      ],
+      "candidates": [
+        {
+          "candidate_id": "candidate-a4820891b342",
+          "request_id": "dev-final-v1-020",
+          "finding_id": "AUTH-02",
+          "arm": "baseline",
+          "raw_finding_sha256": "c491de85540df807751d32ce713066ca9d73c9f37dd42630cefc20e0b9d1f93c"
+        },
+        {
+          "candidate_id": "candidate-c88ac2d8408f",
+          "request_id": "dev-final-v1-019",
+          "finding_id": "AUTH-02",
+          "arm": "obligations",
+          "raw_finding_sha256": "4ab5dd95b346f3af3c7afecb3055d9818a84b4e040aec2ff918e30ffdd4f07bd"
+        }
+      ]
+    }
+  ],
+  "counts": {
+    "groups": 8,
+    "candidate_instances": 16,
+    "confirmed_true_groups": 8
+  }
+}

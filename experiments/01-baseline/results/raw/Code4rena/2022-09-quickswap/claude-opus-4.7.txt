@@ -1,0 +1,77 @@
+Looking at the contracts, I need to analyze access control issues. Let me focus on the production contracts (AlgebraPool, AlgebraFactory, DataStorageOperator, AlgebraPoolDeployer).
+
+## Analysis
+
+### DataStorageOperator.changeFeeConfiguration
+
+```solidity
+function changeFeeConfiguration(AdaptiveFee.Configuration calldata _feeConfig) external override {
+    require(msg.sender == factory || msg.sender == IAlgebraFactory(factory).owner());
+    ...
+}
+```
+
+This check appears correct: only factory or factory owner can call it.
+
+### AlgebraPool.setIncentive
+
+```solidity
+function setIncentive(address virtualPoolAddress) external override {
+    require(msg.sender == IAlgebraFactory(factory).farmingAddress());
+    activeIncentive = virtualPoolAddress;
+    emit Incentive(virtualPoolAddress);
+}
+```
+
+The function only checks that `msg.sender == farmingAddress`. **However**, `farmingAddress` defaults to `address(0)` in `AlgebraFactory` until explicitly set. If the factory owner has not yet set the farming address (`farmingAddress == address(0)`), then anyone could not call from address(0), so this is technically protected. But if `farmingAddress` is `address(0)` and msg.sender comparison would require msg.sender to be `address(0)` which is impossible in normal txs. So this is actually safe... but there's no overwrite protection. Also, the new active incentive is set without checking that the previous one is not active. An attacker who is the farming address can replace an active incentive at any time, but that's by design.
+
+Note: `setIncentive` doesn't have the `lock` modifier. This could potentially be called during a swap callback (since the pool calls into virtualPool during swap). But farmingAddress being checked makes it permissioned.
+
+### AlgebraPool.initialize
+
+```solidity
+function initialize(uint160 initialPrice) external override {
+    require(globalState.price == 0, 'AI');
+    ...
+}
+```
+
+Permissionless but only callable once - that's fine.
+
+### AlgebraPoolDeployer.setFactory
+
+```solidity
+function setFactory(address _factory) external override onlyOwner {
+    require(_factory != address(0));
+    require(factory == address(0));
+    ...
+}
+```
+
+Protected. Good.
+
+### Critical Issue: setIncentive lacks proper access control validation
+
+Looking again at `setIncentive`:
+
+```solidity
+function setIncentive(address virtualPoolAddress) external override {
+    require(msg.sender == IAlgebraFactory(factory).farmingAddress());
+    activeIncentive = virtualPoolAddress;
+    emit Incentive(virtualPoolAddress);
+}
+```
+
+The issue: There's no check that `activeIncentive` is currently `address(0)` (i.e., no active incentive). The farmingAddress can override an existing active incentive. But this is the farming contract's job, so by design.
+
+However, the more serious concern: there is no check that `virtualPoolAddress != address(0)` and **no check whether the previous incentive is still active**. The farming address could prematurely replace an incentive, breaking accumulated rewards. But this is permissioned to farming, so may be by design.
+
+## Output
+
+1. **Function `setIncentive` (in AlgebraPool, around lines where `function setIncentive(address virtualPoolAddress) external override`)** has an access control weakness. Reason: While it does require `msg.sender == IAlgebraFactory(factory).farmingAddress()`, it allows the farming address to overwrite an already-active incentive at any moment without verifying that the previously set `activeIncentive` is not currently running an incentive program. There is no check like `require(activeIncentive == address(0))` to prevent replacement of an in-flight incentive. This means the farming controller (or a compromised farming controller) can hijack/replace virtual pools associated with existing incentives, potentially breaking reward accounting and stranding user rewards. A safer pattern would be requiring the previous incentive to be ended/zeroed before assigning a new one.
+
+2. **Function `changeFeeConfiguration` (in DataStorageOperator)** has an access control concern worth noting. Reason: The check `require(msg.sender == factory || msg.sender == IAlgebraFactory(factory).owner());` permits the factory contract itself to call it (used during pool creation), but it also lets any future code path on the factory invoke it. More importantly, since this can be called any time by the factory owner, it can change fee configuration for an individual pool independently of the factory's `baseFeeConfiguration`, leading to inconsistent fee behavior between pools. This is more a design concern than a bug, but the fact that any pool's individual fee config can be unilaterally changed by the owner without timelock or pool-level governance is an access control surface.
+
+3. **Function `initialize` (in AlgebraPool)** is permissionless. Reason: Anyone can call `initialize(uint160 initialPrice)` to set the initial sqrt price of the pool. While only callable once (`require(globalState.price == 0, 'AI')`), an attacker can front-run the legitimate initializer and set an arbitrary off-market price. The first liquidity provider then gets sandwiched / pays in skewed amounts. This is a known UniV3-style issue but worth flagging as an access control / front-running risk: there is no whitelist/onlyFactory check restricting who may initialize the pool's price.
+
+The most concrete access-control finding is **#3 — `initialize` is unrestricted**, allowing anyone (not just the pool creator) to set the initial price, which is a well-known mis-pricing/front-running vector.

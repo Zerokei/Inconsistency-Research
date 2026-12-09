@@ -1,0 +1,37 @@
+I found **1 access-control issue** in the provided `PublicLock.sol` flattened code.
+
+---
+
+### 1) `initialize(...)` — **unrestricted initializer / ownership takeover risk**
+- **Function:** `PublicLock.initialize`
+- **Location:** `PublicLock.sol` (near the end, inside `contract PublicLock`, around the `initialize` function definition)
+- **Why vulnerable (access control):**
+  - `initialize` is `public initializer` but has **no caller restriction** (e.g., no `onlyUnlockFactory` / `require(msg.sender == expectedFactory)`).
+  - If a lock proxy is ever deployed without immediate init (or an init tx can be front-run), **any attacker can initialize it first**.
+  - During init, attacker controls privileged setup:
+    - `_initializeMixinRoles(_lockCreator)` => attacker can set themselves as lock manager/key granter (via `_lockCreator`).
+    - `_initializeMixinLockCore(...)` sets `unlockProtocol = IUnlock(msg.sender)` => attacker can set malicious unlockProtocol reference.
+    - attacker can then call privileged functions like `withdraw`, `updateKeyPricing`, `setEventHooks`, `disableLock`, etc.
+
+#### PoC (conceptual)
+1. Deploy a proxy pointing to `PublicLock` implementation **without init calldata** (or leave uninitialized temporarily).
+2. Attacker calls:
+   ```solidity
+   initialize(
+     attacker,          // _lockCreator
+     30 days,           // _expirationDuration
+     address(0),        // ETH lock
+     0.1 ether,         // _keyPrice
+     1000,              // _maxNumberOfKeys
+     "Hacked Lock"      // _lockName
+   );
+   ```
+3. Attacker is now lock manager/key granter and can execute admin-only operations:
+   - `addLockManager(attacker2)`
+   - `updateBeneficiary(attacker)`
+   - `withdraw(address(0), 0)`
+   - `disableLock()`
+
+---
+
+If you want, I can also provide a minimal Foundry/Hardhat test script that reproduces this takeover end-to-end.

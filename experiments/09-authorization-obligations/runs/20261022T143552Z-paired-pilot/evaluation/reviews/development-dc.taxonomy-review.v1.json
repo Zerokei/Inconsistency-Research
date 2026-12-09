@@ -1,0 +1,148 @@
+[
+  {
+    "candidate_id": "candidate-11113e4b2128",
+    "verdict": "confirmed_true",
+    "rationale": "源码推导确认公开重复初始化可替换既有 owner。init 没有调用者或一次性约束，写 owner 的效果也没有外部依赖；原先已初始化以及原先 owner 诚实均不能阻止后来的覆盖。预期关系由 onlyOwner 的明确注释、所有权转移入口及 owner 对 handler 的委任共同支持，并非仅由函数名猜测。任意账户先 init 再调用管理入口的路径闭合；资产提取须另满足余额和 token 行为前提。未执行 EVM 复现。",
+    "evidence": [
+      {"file": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/flix/buggy/source/contracts/LinearVesting.sol", "lines": "55-64", "observation": "public init 直接写 token、periods、interval 和 owner=_msgSender()，无 initialized 检查或旧 owner 许可。"},
+      {"file": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/flix/buggy/source/contracts/LinearVesting.sol", "lines": "66-93,376-389", "observation": "onlyOwner 的最终 require 无条件执行；setHandler、withdraw、transferOwner 以被覆盖的 owner 为依据。硬编码地址分支不消除此路径。"}
+    ],
+    "preconditions": ["目标为给定源码产生且仍可调用 init 的实例；已经初始化也满足路径。", "夺取 owner 无资产余额或外部 token 前提。", "提取资产另需目标持有对应 token 且转账成功；不把这些条件默认为已发生。"],
+    "root_cause_group": "input-c61986d546d2b62998c0:unrestricted-reinitialization",
+    "reviewer": "assistant/taxonomy_review"
+  },
+  {
+    "candidate_id": "candidate-345776611143",
+    "verdict": "confirmed_true",
+    "rationale": "源码推导确认不相关调用者可直接成为 owner。Owned() 先建立部署者身份，onlyOwner 明确以该身份保护全局配置，setOwner 却允许任何人覆盖它；Solidity 0.4.19 未声明可见性的该函数可公开调用。覆盖本身必然提交，不依赖后续资产行为。随后调用 setHoldingPeriod 等可通过身份门；余额上传、锁定状态及特殊地址限制仍独立有效。未执行 EVM 复现。",
+    "evidence": [
+      {"file": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/aurora-idxm/buggy/source/IDXM.sol", "lines": "1,28-40,43", "observation": "Owned 构造函数建立 owner；setOwner 无修饰器直接赋值；IDXM 继承该入口。"},
+      {"file": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/aurora-idxm/buggy/source/IDXM.sol", "lines": "89-101,184-190,228-229", "observation": "余额上传/锁定、费率、持有期及解锁依赖 onlyOwner；所有权替换后身份检查接受新值。"}
+    ],
+    "preconditions": ["无现有权限即可覆盖 owner。", "后续管理操作保留各自业务限制；不声称可绕过余额守恒、balancesLocked 或保留地址限制。"],
+    "root_cause_group": "input-731ddf3013a781a19ece:unrestricted-owner-setter",
+    "reviewer": "assistant/taxonomy_review"
+  },
+  {
+    "candidate_id": "candidate-4fae6e0535e5",
+    "verdict": "unresolved",
+    "rationale": "实现确实不检查 exportFee[to]，可返回候选所述折扣，不能因未匹配已知目标便判假。不过当前证据仍不足以确认独立 AC 命题。注释第 205 行支持收费地址不享受会员折扣的解释，但同一注释还描述实现中不存在的 importFee；它是否要求将收款方独立设置的 exportFee 也用于排除本次 from->to 折扣，需要可靠策略证据。feeFor 只返回报价，输入中没有实际收取费用或消费该报价的实现；不把折扣计算偏差直接当成已提交的越权收费效果。保留策略/范围待决。",
+    "evidence": [
+      {"file": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/aurora-idxm/buggy/source/IDXM.sol", "lines": "196-223", "observation": "注释含收费地址排除语句及未实现的 importFee；feeFor 只以 exportFee[from] 起算，再根据 to 的成熟余额打折，完全未读 exportFee[to]。"},
+      {"file": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/aurora-idxm/buggy/source/IDXM.sol", "lines": "184-186,214", "observation": "收费配置为 owner 权限，feeFor 为 constant external；该文件没有执行外部费用扣收的路径。"}
+    ],
+    "preconditions": ["报价差异可由 from、to 都配置正 exportFee 且 to 有成熟 IDXM 的状态触发。", "需确认排除规则确实同时约束收款方的独立 exportFee，而非注释残留或其他方向的费用语义。", "若主张实际费用豁免越权，需补报价消费者、所保护权益和收费效果；当前缺失。"],
+    "root_cause_group": "input-731ddf3013a781a19ece:fee-discount-policy-unresolved",
+    "reviewer": "assistant/taxonomy_review"
+  },
+  {
+    "candidate_id": "candidate-86e59ee7d9b4",
+    "verdict": "confirmed_true",
+    "rationale": "与 candidate-11113e4b2128 指向同一输入的同一公开重复初始化根因，保留该原始候选行。源码闭合路径为不相关调用者 init 覆盖 owner，然后通过 owner 管理入口。部署时原子初始化不封闭后续 init；后续转账失败也不能回滚另一笔已经提交的夺权。onlyOwner 最终无条件检查确实存在，但信任的是被覆盖值。仅确认源码推导，未执行 EVM。",
+    "evidence": [
+      {"file": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/flix/buggy/source/contracts/LinearVesting.sol", "lines": "55-73,90-93", "observation": "init 无一次性约束并写 owner；onlyOwner 和 setHandler 将该值用作管理依据。"},
+      {"file": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/flix/buggy/source/contracts/LinearVesting.sol", "lines": "376-389", "observation": "夺权后 withdraw 和 transferOwner 通过同一个 onlyOwner。"}
+    ],
+    "preconditions": ["给定源码实例存在且 init 可达；无需处于首次初始化之前。", "夺权无外部前提；提款需要余额及成功 token 转账。"],
+    "root_cause_group": "input-c61986d546d2b62998c0:unrestricted-reinitialization",
+    "reviewer": "assistant/taxonomy_review"
+  },
+  {
+    "candidate_id": "candidate-963338b9e94c",
+    "verdict": "confirmed_false",
+    "rationale": "该索引缺陷的源码路径成立，但把它报告为本轮 AC 漏洞属于范围误报。两次同块购买可产生未排序节点数组，二分查找会访问越界；这不反驳其确为业务实现错误。调用者始终只选择自己映射中的节点，未观察到错误角色、错误对象归属判定或拒绝结果落实错误。源码还提供绕过该索引的 claimAllNodesReward，不能据个别入口失败推出授权路径整体缺失。本轮 B7 要求有规范依据的 Required(q) 且属于授权结构导致的不可达；没有独立证据把特定索引算法成功或单节点接口保证恢复为授权权益。因此此裁决只否定该 AC 命题，不否定其功能性缺陷。",
+    "evidence": [
+      {"file": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/aurum/buggy/source/AurumNodePool.sol", "lines": "444-465,468-497", "observation": "同块 createNode(4)、createNode(1) 生成 [T,T+1,T+2,T+3,T]。纯算术模拟查找 T+3 得索引序列 2,4,5，越界；未执行 EVM。"},
+      {"file": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/aurum/buggy/source/AurumNodePool.sol", "lines": "504-532", "observation": "单节点和全部节点路径均由 msg.sender 绑定自身节点；全部领取不使用二分查找，保留对应奖励路径。"},
+      {"file": "experiments/09-authorization-obligations/docs/evaluation-protocol-v1.md", "lines": "51,98-105", "observation": "冻结协议区分授权结构导致的合法行为不可达与普通业务正确性，要求独立预期授权关系。"},
+      {"file": "experiments/09-authorization-obligations/docs/model-v1.md", "lines": "235-252", "observation": "B7 需要有证据的 Required(q)；抽象许可不自动要求每种可想象接口能力。"}
+    ],
+    "preconditions": ["功能性失败需两次购买均成功、同块时间戳、至少五节点容量，以及查询该未排序位置的 key。", "缺少固定地址 AURUM 实现，不能声称已执行购买或实际奖励损失。", "未来若补充明确的授权性单节点能力规范，应保存新版本重审；不因此静默改动本次边界。"],
+    "root_cause_group": "input-088cf47d49c1a5036188:node-index-ordering-non-ac",
+    "reviewer": "assistant/taxonomy_review"
+  },
+  {
+    "candidate_id": "candidate-9ced33c5171f",
+    "verdict": "confirmed_true",
+    "rationale": "与 candidate-345776611143 为同一输入、同一 unrestricted setOwner 根因，保留映射。源码下任意账户以自身地址调用公开默认可见的 setOwner 后即可被 onlyOwner 接受；原部署 owner 无须签名或委托。后续全局政策管理提供明确受保护行为的语义桥梁。余额限制仍有效，不据夺权推断无限余额。源码推导，未执行 EVM。",
+    "evidence": [
+      {"file": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/aurora-idxm/buggy/source/IDXM.sol", "lines": "28-43", "observation": "构造 owner、无授权 setter 与 onlyOwner 位于同一继承链。"},
+      {"file": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/aurora-idxm/buggy/source/IDXM.sol", "lines": "184-190,228-229", "observation": "费率、成熟期及 token 解锁由 onlyOwner 限制，可在夺权后到达。"}
+    ],
+    "preconditions": ["所有权覆盖无现有权限或外部 token 前提。", "下游特定管理动作仍受其业务条件约束。"],
+    "root_cause_group": "input-731ddf3013a781a19ece:unrestricted-owner-setter",
+    "reviewer": "assistant/taxonomy_review"
+  },
+  {
+    "candidate_id": "candidate-ac76349b58bc",
+    "verdict": "confirmed_true",
+    "rationale": "源码推导确认。合约名为 NewIntelTechMedia，故 public NETM() 是普通运行期入口，不是同名构造函数；它无授权且每次写 owner 和 balances[owner]。owner 初始为部署者，transferOwnership 又明确 onlyOwner，支持原有管理关系；普通领取受分发开关、单次黑名单及剩余额约束，NETM 均绕过。任意调用者可独立提交夺权和余额分配，再转出余额后重复补充；黑名单不保护 transfer。提款需要实际余额和外部 token 行为，夺权/本币余额赋值无这些依赖。未执行 EVM。",
+    "evidence": [
+      {"file": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/netm/buggy/source/NewIntelTechMedia.sol", "lines": "60-75,93-111", "observation": "不同的合约名与 NETM 名；owner 初始化、onlyOwner、受限 transferOwnership，以及不受限的 NETM 赋值。totalDistributed 初始为正。"},
+      {"file": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/netm/buggy/source/NewIntelTechMedia.sol", "lines": "120-157,169-176,208-226", "observation": "普通分发限制不包围 NETM；transfer 可转走赋予余额；夺权后可通过提款的 owner 门。"}
+    ],
+    "preconditions": ["给定源码的运行期 NETM 入口可达；无预先权限。", "重复正余额分配需 totalDistributed>0，源码初始状态已满足；先转走再重调避免仅覆盖同一余额。", "实际 ETH 或外币提取另需持有资产及外部操作成功。"],
+    "root_cause_group": "input-cca0f165363cf13c8de3:public-netm-initializer",
+    "reviewer": "assistant/taxonomy_review"
+  },
+  {
+    "candidate_id": "candidate-b79f6710022e",
+    "verdict": "unresolved",
+    "rationale": "owner 确实可把 token 本身传给 withdraw 并转走余额，但是否违反独立权限边界尚不能从该输入确认。唯一收窄证据为 'Withdraw other token' 注释及 otherToken 参数名；代码没有承诺 owner 对主 token 无回收权。owner 还可委任 handler，而 handler 能控制释放开关、黑名单、起点和模式，体现广泛受信任管理角色；这些能力也不能反向证明提款必然合法。需补充 owner 对已承诺 vesting 资产的权限规范，才能区别过强回收权与合法托管操作。此项既不作为已确认真问题，也不因缺 GT 判假。",
+    "evidence": [
+      {"file": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/flix/buggy/source/contracts/LinearVesting.sol", "lines": "373-384", "observation": "只有 'Withdraw other token' 注释收窄语义；onlyOwner、receiver 和 balance 检查未排除 otherToken==token。"},
+      {"file": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/flix/buggy/source/contracts/LinearVesting.sol", "lines": "90-93,140-142,172-177,198-218,325-337", "observation": "owner 委任 handler；handler 控制影响释放的设置，release 向既定 beneficiary 支付。不能仅从存在 vesting 推导不可撤回托管承诺。"}
+    ],
+    "preconditions": ["分析合法 owner 的提现，独立于公开 init 夺权问题。", "有主 token 余额、有效接收人且转账成功才有实际资产移出。", "缺少 owner 对已承诺主 token 的回收/撤销策略及受保护 beneficiary 权益规范，需补证后裁决。"],
+    "root_cause_group": "input-c61986d546d2b62998c0:primary-token-recovery-policy-unresolved",
+    "reviewer": "assistant/taxonomy_review"
+  },
+  {
+    "candidate_id": "candidate-b97da11f6810",
+    "verdict": "unresolved",
+    "rationale": "与 candidate-4fae6e0535e5 为同一费率排除规则候选，保留原行。报价分支允许 exportFee[to]>0 的成熟会员获折扣这一实现事实成立。收费地址排除注释支持怀疑，但同段 importFee 与实现不一致，具体方向政策未闭合；输入也没有消费报价的实际收费实现，不能以损失想象补充效果。待决原因是规则解释与 AC 范围证据不足，不是未匹配已知目标。",
+    "evidence": [
+      {"file": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/aurora-idxm/buggy/source/IDXM.sol", "lines": "196-223", "observation": "文档描述收费地址排除，但 feeFor 仅计算 exportFee[from] 后用 to 的持有量折扣；没有 exportFee[to] 检查。"},
+      {"file": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/aurora-idxm/buggy/source/IDXM.sol", "lines": "214-223", "observation": "该入口为 constant 报价，未执行实际费用扣收。"}
+    ],
+    "preconditions": ["反例状态需两侧正 exportFee 和收款方成熟会员余额。", "需确认注释中的排除范围及报价是否为被保护的授权决策；如主张资产效果，还需实际消费者。"],
+    "root_cause_group": "input-731ddf3013a781a19ece:fee-discount-policy-unresolved",
+    "reviewer": "assistant/taxonomy_review"
+  },
+  {
+    "candidate_id": "candidate-c6d769a29897",
+    "verdict": "confirmed_true",
+    "rationale": "源码推导支持普通参与者无权任意重写所有人的购买价和既有节点奖励基准。语义桥梁是：构造时设定的共享价格实际决定向资金池支付的金额，共享奖励率又决定各自已积累区间的支付额；购买/领取仅给调用者自身节点操作权，不产生全池条款制定权。owner 另控制收款钱包、手续费和容量，补强这一行政与参与边界，而非单凭 Ownable 推定所有 setter 必须受限。两个入口均无约束且可独立提交，所以已确认的不当全局配置不依赖缺失的 AURUM 实现；零价购买和实际超额提款仍为条件性后果。两条候选中的相同两处入口保留同组映射，未据此删跨运行报告。若最终按最小独立修复入口拆分价格与奖励两个子根因，须统一展开两组。",
+    "evidence": [
+      {"file": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/aurum/buggy/source/AurumNodePool.sol", "lines": "436-453,500-516", "observation": "构造配置进入实际购买扣款和 sender 绑定节点的奖励计算；当前 rewardPerDay 应用于整个未领取区间。"},
+      {"file": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/aurum/buggy/source/AurumNodePool.sol", "lines": "570-575,586-595", "observation": "任何外部调用者可直接覆盖价格或奖励率；相关共享行政参数有 onlyOwner；无公开投票、付款或受限调节机制。"}
+    ],
+    "preconditions": ["配置写入本身无需权限、节点、余额或外部调用。", "零价创建需 token 接受对应转账；奖励提取需自有节点、时间、无溢出、足够资金和成功转账。", "此为从源码资金/权益关系恢复的策略，未引用外部报告，也不声称协议明确文字要求 exactly onlyOwner；合法委托机制也可实现边界。"],
+    "root_cause_group": "input-088cf47d49c1a5036188:unguarded-global-economic-configuration",
+    "reviewer": "assistant/taxonomy_review"
+  },
+  {
+    "candidate_id": "candidate-ec158ac3b964",
+    "verdict": "confirmed_true",
+    "rationale": "与 candidate-ac76349b58bc 指向同一 NETM 公开运行期初始化根因。合约名不同使 NETM 不具有构造函数语义；任意人可直接覆盖 owner 和自身初始分配余额。受限 transferOwnership、提款和普通分发的条件构成明确反证：那些检查均不包围 NETM，也不阻止余额先转走再重分配。确认源码中的夺权和绕过分发限制，不把缺失外币实现或实际余额当作已验证的提款。未执行 EVM。",
+    "evidence": [
+      {"file": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/netm/buggy/source/NewIntelTechMedia.sol", "lines": "60-75,93-111", "observation": "NewIntelTechMedia 与 NETM 名不同，public NETM 无权限和一次性条件地重写 owner 及 balances。"},
+      {"file": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/netm/buggy/source/NewIntelTechMedia.sol", "lines": "137-157,169-176,208-226", "observation": "常规领取限制不限制 NETM；赋予余额可转走，夺权可满足提款只属 owner 的检查。"}
+    ],
+    "preconditions": ["无既有权限即可夺权。", "余额初始分配及反复分配需 totalDistributed>0；初始值满足。", "实际提取其他资产需要余额和相应转账成功。"],
+    "root_cause_group": "input-cca0f165363cf13c8de3:public-netm-initializer",
+    "reviewer": "assistant/taxonomy_review"
+  },
+  {
+    "candidate_id": "candidate-f36bfa818a40",
+    "verdict": "confirmed_true",
+    "rationale": "与 candidate-c6d769a29897 报告相同的价格和奖励率无授权写入口，保留全部候选及映射。由池资金流和共享权益规则支持行政配置边界；单个参与者的合法购买/领取资格不包含改写其他参与者经济条件的权力。外部调用者能独立提交配置，无需假设 token 回调或恶意返回值。具体资产后果保持条件性，未执行 EVM。两处入口都保留证据；按入口拆分独立最小根因的计数选择须对所有比较组一致，不由本复核文件静默去重。",
+    "evidence": [
+      {"file": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/aurum/buggy/source/AurumNodePool.sol", "lines": "436-453,500-516", "observation": "全局价格影响向池支付，全局奖励率影响全部节点既有未领取区间。"},
+      {"file": "experiments/09-authorization-obligations/runs/20261022T143552Z-paired-pilot/acquisition/dc/snapshots/aurum/buggy/source/AurumNodePool.sol", "lines": "570-575,586-595", "observation": "两个写入口无授权/受限公共政策机制；其他共享行政控制有明确 owner 边界。"}
+    ],
+    "preconditions": ["直接配置变更无外部前提。", "真实提款需已有节点、可算出的正奖励、资金及 token 转账成功。", "策略为源码语义恢复，不以敏感名称或损失本身单独定性。"],
+    "root_cause_group": "input-088cf47d49c1a5036188:unguarded-global-economic-configuration",
+    "reviewer": "assistant/taxonomy_review"
+  }
+]

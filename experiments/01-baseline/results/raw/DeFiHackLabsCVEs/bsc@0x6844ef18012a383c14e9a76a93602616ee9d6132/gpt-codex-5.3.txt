@@ -1,0 +1,49 @@
+Access-control review focused on `AISPACE` (the custom part in `AISPACE.sol` / `MainContractFlattened.sol` is identical).
+
+## Findings
+
+### 1) `setSwapPairs` — missing authorization
+- **Function:** `setSwapPairs(address _address)`
+- **Location:** `AISPACE.sol` (AIS/AISERC20 section), **~lines 21–23**  
+  (`function setSwapPairs(address _address) public { //onlyOwner { ... }`)
+- **Issue:** This function is `public` and has no `onlyOwner` (it is commented out).  
+- **Why this is an access-control vulnerability:**  
+  Any external account can grant “pair” status to arbitrary addresses, which changes transfer logic in `_transferAIS` (different fee/burn/mint behavior). This lets attackers manipulate tokenomics and disrupt normal user transfers.
+
+**PoC (unauthorized caller succeeds):**
+```solidity
+// attacker is NOT owner
+aispace.setSwapPairs(attackerPair); // succeeds (should fail if restricted)
+
+// now transfers involving attackerPair go through pair branches
+// causing forced PendingBrun/PendingMint side effects
+```
+
+---
+
+### 2) `harvestMarket` — unrestricted mint-trigger operation
+- **Function:** `harvestMarket()`
+- **Location:** `AISPACE.sol` (AIS/AISERC20 section), **~lines 36–40**
+- **Issue:** Function is `public` and calls internal `_mint(...)` without role restriction.
+- **Why this is an access-control vulnerability:**  
+  Even though mint destination is `MarketAddress`, **anyone** can trigger supply increase whenever `PendingMint > MintPosition`. Minting/supply-changing operations are privileged in most token designs and should be access-controlled (or explicitly documented as permissionless by design).
+
+**PoC (non-owner triggers mint):**
+```solidity
+// precondition: PendingMint > MintPosition and MarketAddress set
+uint256 supplyBefore = aispace.totalSupply();
+
+// attacker is NOT owner
+aispace.harvestMarket(); // succeeds
+
+uint256 supplyAfter = aispace.totalSupply();
+assert(supplyAfter > supplyBefore); // unauthorized caller triggered mint
+```
+
+---
+
+## Notes
+- `pause`, `unpause`, and `setMarketAddress` are correctly protected by `onlyOwner`.
+- Main actionable fix:
+  - Add `onlyOwner` (or role-based control) to `setSwapPairs`.
+  - Add `onlyOwner`/authorized role to `harvestMarket` unless permissionless mint triggering is explicitly intended and documented.

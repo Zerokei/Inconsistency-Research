@@ -1,0 +1,109 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "findings": [
+    {
+      "id": "V-1",
+      "description": "migrate() 使用参数 recipient 作为 LP transferFrom 的来源并销毁该 LP，却未验证当前调用者是否为该持有人或获其授权。持有人已给迁移器 allowance 时，第三方可决定何时及以何种参数处置其 LP；此外，传入的 pair、token0/token1 与 burn 返回数量之间缺少可信绑定，会让真实资产与后续结算资产错配。后两项扩大资产损失路径，但授权不足本身已经成立。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "持有人给予迁移器的 token allowance 不等于任意第三方获准发起销毁/迁移指令；具体二次盗取还依赖 pair 与代币参数错配及结算余额条件。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-code-1",
+            "E-code-2"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "V3Migrator",
+          "function": "migrate(...)",
+          "start_line": 1079,
+          "end_line": 1108,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/MainContractFlattened.sol",
+          "contract": "V3Migrator",
+          "function": "migrate(...)",
+          "start_line": 1110,
+          "end_line": 1135,
+          "role": "affected_operation"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/MainContractFlattened.sol",
+            "sha256": "97c684338d4d884b937b902b51454ef19e7e7b3997cde6080c68182571786f04"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "97c684338d4d884b937b902b51454ef19e7e7b3997cde6080c68182571786f04",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1079,
+          "end_line": 1108,
+          "quote": "    function migrate(MigrateParams calldata params) external override returns(uint refund0, uint refund1){\n\n        // burn v2 liquidity to this address\n        IBiswapPair(params.pair).transferFrom(params.recipient, params.pair, params.liquidityToMigrate);\n        (uint256 amount0V2, uint256 amount1V2) = IBiswapPair(params.pair).burn(address(this));\n\n        // calculate the amounts to migrate to v3\n        uint128 amount0V2ToMigrate = uint128(amount0V2);\n        uint128 amount1V2ToMigrate = uint128(amount1V2);\n\n        // approve the position manager up to the maximum token amounts\n        safeApprove(params.token0, liquidityManager, amount0V2ToMigrate);\n        safeApprove(params.token1, liquidityManager, amount1V2ToMigrate);\n\n        // mint v3 position\n        (, , uint256 amount0V3, uint256 amount1V3) = ILiquidityManager(liquidityManager).mint(\n            ILiquidityManager.MintParam({\n                miner: params.recipient,\n                tokenX: params.token0,\n                tokenY: params.token1,\n                fee: params.fee,\n                pl: params.tickLower,\n                pr: params.tickUpper,\n                xLim: amount0V2ToMigrate,\n                yLim: amount1V2ToMigrate,\n                amountXMin: params.amount0Min,\n                amountYMin: params.amount1Min,\n                deadline: params.deadline\n            })\n        );",
+          "supports": [
+            "root_cause",
+            "path",
+            "precondition"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/MainContractFlattened.sol",
+          "sha256": "97c684338d4d884b937b902b51454ef19e7e7b3997cde6080c68182571786f04",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 1110,
+          "end_line": 1135,
+          "quote": "        // if necessary, clear allowance and refund dust\n        if (amount0V3 < amount0V2) {\n            if (amount0V3 < amount0V2ToMigrate) {\n                safeApprove(params.token0, liquidityManager, 0);\n            }\n\n            refund0 = amount0V2 - amount0V3;\n            if (params.refundAsETH && params.token0 == WETH9) {\n                IWETH9(WETH9).withdraw(refund0);\n                safeTransferETH(params.recipient, refund0);\n            } else {\n                safeTransfer(params.token0, params.recipient, refund0);\n            }\n        }\n        if (amount1V3 < amount1V2) {\n            if (amount1V3 < amount1V2ToMigrate) {\n                safeApprove(params.token1, liquidityManager, 0);\n            }\n\n            refund1 = amount1V2 - amount1V3;\n            if (params.refundAsETH && params.token1 == WETH9) {\n                IWETH9(WETH9).withdraw(refund1);\n                safeTransferETH(params.recipient, refund1);\n            } else {\n                safeTransfer(params.token1, params.recipient, refund1);\n            }",
+          "supports": [
+            "path",
+            "impact"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "066713992686a19e499d74fd331d8c432aa69133aa7fb615f4d047e0c99ae153",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "migrate() 使用 params.recipient 作为 transferFrom 的 LP 资金来源，却不验证 msg.sender 是否为该持有人或已取得其对本次完整迁移参数的授权。持有人授予迁移器的 allowance 因而能够被第三方用于拉取和销毁其 LP，决定资产迁移的时机、交易对及参数。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_1",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "a167b0ba6916ce8b67aefff60f965c4f5bd41eb9f8b96d1188b2e0ae589e359e",
+        "note": "核对 LP transferFrom、burn 和迁移参数处理；需保留来源、资产对应与结算数量问题，旧 case 仍先作为单一 finding，子根因是否拆分待 GT 版本决定。"
+      }
+    }
+  ]
+}

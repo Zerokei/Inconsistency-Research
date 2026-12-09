@@ -1,0 +1,137 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "findings": [
+    {
+      "id": "H-02",
+      "description": "`GnosisTargetDispenserL2.receiveMessage()` 通过 AMB 读取真实 L1 `messageSender()`，再把实际本地调用者和该来源交给 `_receiveMessage()` 校验。代币桥回调 `onTokenBridged()` 只检查 `msg.sender == l2TokenRelayer`，随后却把配置中的 `l2MessageRelayer` 与 `l1DepositProcessor` 原样传入同一内部校验函数；该比较因此无法证明本次数据由获授权的 L1 DepositProcessor 发起。普通桥接用户若能通过受支持桥回调提交数据，可触发奖励指令处理；后续仍受目标、额度、余额和暂停状态限制。已检查的缺陷是跨入口来源认证不一致，不代表所有桥接地址都可绕过本地 relayer 检查。",
+      "qualifications": [
+        {
+          "kind": "inference",
+          "statement": "奖励指令应认证获授权的 L1 DepositProcessor，而代币桥只证明了本地桥接回调来源；该语义由 receiveMessage 的 AMB 身份读取和内部来源检查共同支持。",
+          "affects": "validity",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        },
+        {
+          "kind": "unknown",
+          "statement": "攻击者能否稳定提交任意数据及最终分配何种资产，还取决于桥接配置、目标验证、额度和执行余额；本参考不声称实际被利用。",
+          "affects": "exploitability",
+          "evidence_ids": [
+            "E-analysis"
+          ]
+        }
+      ],
+      "locations": [
+        {
+          "path": "buggy/GnosisTargetDispenserL2.sol",
+          "contract": "GnosisTargetDispenserL2",
+          "function": "onTokenBridged(address,uint256,bytes)",
+          "start_line": 670,
+          "end_line": 678,
+          "role": "root_cause"
+        },
+        {
+          "path": "buggy/GnosisTargetDispenserL2.sol",
+          "contract": "GnosisTargetDispenserL2",
+          "function": "receiveMessage(bytes)",
+          "start_line": 658,
+          "end_line": 664,
+          "role": "context"
+        },
+        {
+          "path": "buggy/GnosisTargetDispenserL2.sol",
+          "contract": "GnosisTargetDispenserL2",
+          "function": "_receiveMessage(address,address,bytes)",
+          "start_line": 327,
+          "end_line": 346,
+          "role": "affected_operation"
+        }
+      ],
+      "source_scope": {
+        "files": [
+          {
+            "path": "buggy/GnosisTargetDispenserL2.sol",
+            "sha256": "9ce30bd53c2ea00ad3618f5db4dbc3efdb501f8ac6e6ae64f6a354f2c8c3d816"
+          }
+        ],
+        "deployment": {
+          "chain": null,
+          "address": null,
+          "block_number": null,
+          "contract_role": "unknown"
+        }
+      },
+      "evidence": [
+        {
+          "id": "E-code-1",
+          "kind": "source",
+          "path": "buggy/GnosisTargetDispenserL2.sol",
+          "sha256": "9ce30bd53c2ea00ad3618f5db4dbc3efdb501f8ac6e6ae64f6a354f2c8c3d816",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 670,
+          "end_line": 678,
+          "quote": "    function onTokenBridged(address, uint256, bytes calldata data) external {\n        // Check for the message to come from the L2 token relayer\n        if (msg.sender != l2TokenRelayer) {\n            revert TargetRelayerOnly(msg.sender, l2TokenRelayer);\n        }\n\n        // Process the data\n        _receiveMessage(l2MessageRelayer, l1DepositProcessor, data);\n    }",
+          "supports": [
+            "root_cause",
+            "path"
+          ]
+        },
+        {
+          "id": "E-code-2",
+          "kind": "source",
+          "path": "buggy/GnosisTargetDispenserL2.sol",
+          "sha256": "9ce30bd53c2ea00ad3618f5db4dbc3efdb501f8ac6e6ae64f6a354f2c8c3d816",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 327,
+          "end_line": 346,
+          "quote": "    function _receiveMessage(\n        address messageRelayer,\n        address sourceProcessor,\n        bytes memory data\n    ) internal virtual {\n        // Check L2 message relayer address\n        if (messageRelayer != l2MessageRelayer) {\n            revert TargetRelayerOnly(messageRelayer, l2MessageRelayer);\n        }\n\n        // Check L1 deposit processor address\n        if (sourceProcessor != l1DepositProcessor) {\n            revert WrongMessageSender(sourceProcessor, l1DepositProcessor);\n        }\n\n        emit MessageReceived(l1DepositProcessor, l1SourceChainId, data);\n\n        // Process the data\n        _processData(data);\n    }",
+          "supports": [
+            "impact",
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-code-3",
+          "kind": "source",
+          "path": "buggy/GnosisTargetDispenserL2.sol",
+          "sha256": "9ce30bd53c2ea00ad3618f5db4dbc3efdb501f8ac6e6ae64f6a354f2c8c3d816",
+          "capture_scope": "full_document",
+          "origin_url": null,
+          "start_line": 658,
+          "end_line": 664,
+          "quote": "    function receiveMessage(bytes memory data) external {\n        // Get L1 deposit processor address\n        address processor = IBridge(l2MessageRelayer).messageSender();\n\n        // Process the data\n        _receiveMessage(msg.sender, processor, data);\n    }",
+          "supports": [
+            "authorization_boundary"
+          ]
+        },
+        {
+          "id": "E-analysis",
+          "kind": "secondary",
+          "path": "description/assets/evaluation-reference/r1/analysis-1.txt",
+          "sha256": "f856a7983daab7dcb7973fb643b534fd54e43fb3a3e6fc60c6419dd8faaac8d1",
+          "capture_scope": "excerpt",
+          "origin_url": null,
+          "start_line": 5,
+          "end_line": 5,
+          "quote": "AMB 消息路径能验证跨链原始发送者；Omnibridge 的代币回调仅说明桥执行了转账，并不证明 L1 发起人获得奖励分配权限。",
+          "supports": [
+            "authorization_boundary",
+            "precondition"
+          ]
+        }
+      ],
+      "review": {
+        "status": "source_checked",
+        "review_type": "agent_source_review",
+        "reviewer": "Codex/reference_batch_3",
+        "reviewed_at": "2026-10-29T12:26:33.761908Z",
+        "reviewed_content_sha256": "de6fdd7c6dc18dccbc688e727c33d295f95c6d09ffd6f8778a4d98f9f5e2a778",
+        "note": "已对比 receiveMessage 从 AMB 获取实际 L1 sender 与 onTokenBridged 直接使用配置地址的路径，并检查 _receiveMessage 对两参数的比较。保留桥接设施本地身份检查仍有效这一边界。"
+      }
+    }
+  ]
+}
