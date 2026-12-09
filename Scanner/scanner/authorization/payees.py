@@ -74,8 +74,8 @@ class AutoFunding(Projection):
             if call is None:
                 return
             pulls = [p for p in self.pulls if p["f"] == frame and p["k"] == "asset_transfer_intent"
-                     and p.get("family") == "erc20" and inside(p["at"],site)
-                     and call["args"] == [p["from"], p["to"], p["amount"]] and call["recv"] == p["asset"]
+                     and p.get("family") in (None, "erc20") and inside(p["at"],site)
+                     and call["args"] == [p["from"], p["to"], p.get("amount") or p.get("third_argument")] and call["recv"] == p["asset"]
                      and self.val(p["from"]) == "U"]
             if len(pulls) != 1:
                 return

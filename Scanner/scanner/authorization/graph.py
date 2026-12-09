@@ -263,6 +263,60 @@ class Graph(Relations):
         self.cite(proof, [debit['at']])
         self.permit_choice(axis, holder, source, when, proof)
 
+    def apply_certificates(self, kind):
+        applied = []
+        for projection, cert in self.model.exchange_projections.get((self.effect['i'], kind), ()):
+            if projection.scope != tuple(self.operands['scope']) or projection.selected != self.operands['object']:
+                continue
+            count = len(self.allows)
+            payments = [self.model.effects_by_id[i] if i is not None else None for i in cert.payments]
+            if cert.operation_kind == 'prepayment refund':
+                incoming, = payments
+                op,payer,receiver,asset = self.payment_tuple(incoming) if incoming is not None else self.native_payment()
+                guards = self.conditions(cert.when)
+                token = self.object_node('resource','asset',asset)
+                grant = self.object_node('grant','refund',cert.frame,self.effect['i'])
+                support = [self.flow(payer,receiver,token,op,'asset',cert.when),
+                           self.edge('BIND',op,self.operation,relation='consideration',when=guards),
+                           self.edge('BIND',grant,self.resource(),relation='scope',when=guards),
+                           self.edge('PARTY',grant,self.address(payer),role='recipient',when=guards)]
+                self.permit_choice('object',payer,cert.operation_kind,cert.when,support,
+                                   sites=[incoming['at'] if incoming else self.model.frames[1]['def'],self.effect['at']])
+            elif cert.operation_kind == 'principal exchange':
+                label = 'principal for this credit'
+                tuples = [self.payment_tuple(p) if p is not None else self.native_payment() for p in payments]
+                self.funded(tuples, label, cert.when, sites=[p['at'] for p in payments if p is not None])
+            else:
+                debit = self.model.effects_by_id[cert.debit]
+                payment, = payments
+                axis = 'object' if cert.operation_kind == 'same-account settlement' else 'chooser'
+                start = len(self.edges)
+                # For the debit projection the compulsory payout is the consideration.
+                # Tie the paid party and the pre-debit holder to this exact discharge.
+                if kind in ('debit', 'redeemable debit'):
+                    guards = self.conditions(cert.when)
+                    op, payer, recipient, asset = self.payment_tuple(payment)
+                    token = self.object_node('resource', 'asset', asset)
+                    grant = self.object_node('grant','same-account discharge',cert.frame,cert.debit,payment['i'])
+                    proof = [self.flow(payer, recipient, token, op, 'asset', cert.when),
+                             self.edge('BIND', op, self.operation, relation='consideration', when=guards),
+                             self.edge('BIND', grant, self.resource(), relation='scope', when=guards),
+                             self.edge('PARTY', grant, self.address(recipient), role='source', when=guards)]
+                    self.permit_choice(axis, recipient, cert.operation_kind, cert.when, proof,
+                                       sites=[debit['at'], payment['at']])
+                else:
+                    self.redemption(axis, cert.actor, cert.operation_kind, cert.when, debit, cert.ledger)
+                    self.cite(range(start, len(self.edges)), [payment['at']])
+            if len(self.allows) > count:
+                # Membership records allocation. The solver consumes the per-choice
+                # proof above; membership alone cannot grant any coordinate.
+                parent = self.object_node('operation','exchange',cert.frame,cert.operation_kind,
+                                          *(p.effect for p in cert.projections))
+                member = self.edge('BIND', self.operation, parent, relation='part', when=self.conditions(cert.when))
+                self.cite([member], [self.effect['at']])
+                applied.append(cert.record(self.model))
+        return applied
+
     def configured_asset(self, bound, source):
         record = self.object_node('grant', 'configuration', self.effect.get('f',0), self.effect.get('i',0))
         asset = self.object_node('resource', bound)

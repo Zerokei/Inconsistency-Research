@@ -1,12 +1,12 @@
 # 漏洞案例数据集
 
-**registry_version 412 的[操作级越权清单（修订 2）](cohorts/overgrant-r412-v2.json)纳入 104 个案例、127 条 finding、123 个独立根因。** 扫描、回归与计分统一使用 `included`。21 个混合案例只计入其中列出的 finding。运行 `uv run --offline python experiments/305-initialization-scope-review/rescore.py --sources` 可导出纳入案例的源码登记和指纹。
+**registry_version 412 修订 3 按 Scanner 1.0.0 的单操作主责授权过授定义，纳入 93 个案例、112 条 finding、108 个独立根因。** 新扫描、回归与计分按 `included` 取样，20 个混合案例仅计其中列出的 finding。83 个根因归为 `1.0-Native`，25 个归为 `1.0-SinglePath-Ext`。[当前入口与 SHA-256](cohorts/current.json) · [修订 3 清单](cohorts/overgrant-r412-v3.json)
 
 需要按项目运行 Scanner 时，可从[历史版本补充源码](scanner_inputs/README.md)导出已核验的生产目标、依赖和编译器配置。[逐案清单](../experiments/282-scanner-source-intake/CASES.md)列出哪些项目可完整使用、哪些目前只有局部输入。
 
 排除理由只有“评测所需材料不足”和“不符合操作级越权定义”。LAND #91 缺少上游 Minter 的原始 Solidity，Carrot #36 缺少下游 Pool 的原始 Solidity，两案均因评测所需材料不足而归档。[LAND 排除记录](excluded_cases/landnft-v1/description/index.html) · [Carrot 排除记录](excluded_cases/dc-bsc-0xcff086ead392ccb39c49ecda8c974ad5238452ac-01-report/description/index.html) · [当前工具与 Detector 成绩](../experiments/RESULTS.md)
 
-清单的 `excluded_roots` 按根因保存 48 条排除记录，`historical_exclusions` 按整案保存 54 条排除记录。LAND 和 Carrot 各在整案记录中登记一次。原始目录保留历史材料，以便回查排除依据。[数据登记](manifest.json) · [范围复核](../experiments/276-overgrant-cohort-audit/REPORT.md)
+清单的 `excluded_roots` 按根因保存 63 条排除记录，其中 48 条沿用修订 2，本次新增的 15 条分别涉及叠加独立协议政策（5）、精细数值与线性对价（2）、跨交易历史或黑盒语义（8）。116 个正式登记案例中，23 案的全部 finding 均在目标范围外。另有 54 个历史排除案例列在 `historical_exclusions`，包括 LAND 和 Carrot。[数据登记](manifest.json) · [历史范围复核](../experiments/276-overgrant-cohort-audit/REPORT.md)
 
 实验 280 扩充的窗内 147 个候选根因和旧窗补录的 1 案，按 registry 405 的决定存放于[待人工复核区](pending_review/README.md)。
 
@@ -18,7 +18,7 @@ registry 216（2026-11-21）为 036 Carrot 登记了研究者复现中的授权�
 
 ## 历次数据变更
 
-registry 412 的清单修订 2 从当前实验移出 30 个依赖首次初始化窗口的根因及 EtherCartel 的首次开市配置 #60。31 个根因对应 47 条 finding，原始 GT 登记保留供追溯。[逐项清单与复算](../experiments/305-initialization-scope-review/REPORT.md)
+registry 412 的修订 2 纳入 104 案、127 条 finding、123 个独立根因。该次移出 30 个依赖首次初始化窗口的根因及 EtherCartel 的首次开市配置 #60，共 47 条 finding。复核采用该版分母的历史成绩时，可用实验 305 的 `rescore.py --sources` 导出当时纳入案例的源码登记和指纹。[修订 2 冻结清单](cohorts/overgrant-r412-v2.json) · [逐项清单与复算](../experiments/305-initialization-scope-review/REPORT.md)
 
 registry 409 删除与七月 PoolTogether 官方 M-06（#117）重复的八月依赖登记 #116。八月官方 H-02 仍为 #115。[数据修订](../misc/dataset-workbench/evaluation-reference-revisions/20261203-pooltogether-dedup/applied.json)
 

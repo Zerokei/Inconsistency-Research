@@ -35,17 +35,18 @@ def committed_grant(unit, debit, credit, owner, amount, epoch):
         return FALSE, []
     checked_spends = []
     for write in model.effects:
-        if write['i'] >= credit['i']:
-            break
         if write.get('slot', {}).get('id') != unit.allowance:
             continue
         change = unit.leg(write, unit.allowance, 2, after_hook=True)
         if (not change or change.sign != '-' or not change.bounded or change.amount != amount
                 or change.keys[0] != owner or unit.terms[change.keys[1]] != ['caller']
                 or unit.terms[change.store['prior']][2:] != [0, epoch]):
-            return FALSE, []
-        if (write['f'] == debit['f'] and write['i'] < debit['i'] and
-                not write.get('caught') and not write.get('conditional')):
+            if write['i'] < credit['i']:
+                return FALSE, []
+            continue
+        # All three effects commit in the same transaction; the grant snapshot
+        # must still be the original version in the balance epoch.
+        if not write.get('caught') and not write.get('conditional'):
             checked_spends.append(write)
 
     sites = {}

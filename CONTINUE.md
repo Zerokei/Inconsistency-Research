@@ -1,5 +1,7 @@
 # 当前研究接续
 
+实验 371 在 15 份历史配置上完成控制面声明用途分类。617 份不同的最终请求均有有效回执，583 份已裁用途中的 548 份相符。当前 CLI 仍是 dev27，T4 的操作级报警和 GT 命中尚未测量。[面板与指纹](experiments/371-control-plane-declarations/manifest.json)
+
 实验 370 在 registry_version 412 修订 2 的 91 个场景中尝试 100 份配置，dev25 全库离线基线有 99 份报告、1,945 条报警、31/123 个独立 GT。七份生产配置补齐两轮共 1,481 份回执后，1,213 个入口有 463 条报警，恢复 #34、#142、#143，保留 dev19 在七配置的全部 8 个命中（面板共 19 个 GT）。142 条已裁 FP 中，37 条消警、13 条改报、92 条仍报原决定。全库的唯一运行异常已定位到 E2 归一化 IR 临时视图缺少引用表；修复应另行选版回归。[结果、逐决定差异和异常调用栈](experiments/370-dev25-full-backtest/REPORT.md)
 
 实验 369 将受维护的角色与操作逐项配对。Stax L216 生成授权依据，手续费会员不能因此指定收款人。九个入口的 29 项决定中报警 10 → 9，三个 GT 的五处原报警全部保留。[回归与证据](experiments/369-role-operation-authority/REPORT.md)
@@ -116,7 +118,9 @@ Scanner v1 的四类角色图已在 C1、C2、E1、E2、E3 的五个已知项目
 
 Scanner 0.3.10 的 B3 在 SMT 前增加按创建路径核验的原子初始化证明。同一批 91 个审计场景排除了 NFTX 子金库和 XToken 的两组误报，独立 FP 从 11 降至 9，保留 5/5 个目标和全部 4 个 Other_TP。Rubicon BathToken 的迁移登记路径仍缺实例创建绑定。[实验 309](experiments/309-b3-atomic-initialization/REPORT.md) · [实验 308](experiments/308-b3-initialization-filter/REPORT.md) · [运行入口](Scanner/README.md) · [移植验收](Scanner/MIGRATION.md)
 
-当前实验使用 registry 412 的清单修订 2。移出 30 个首次初始化抢跑根因及 EtherCartel #60 后，纳入 104 案、127 条 finding、123 个独立根因。Behodler 的配置期关闭权仍在 GT 清单。移出 B1 后，论文选版命中 88/123，完整项目扫描的冻结裁决按当前清单投影为 77/123。[实验 306](experiments/306-scanner-retire-b1/REPORT.md)[当前清单](datasets/cohorts/overgrant-r412-v2.json) · [实验 305](experiments/305-initialization-scope-review/REPORT.md)
+新实验使用 registry_version 412 修订 3，按 Scanner 1.0.0 目标纳入 93 案、112 条 finding、108 个独立根因。[当前入口](datasets/cohorts/current.json)
+
+实验 305、306 使用 registry 412 修订 2。移出 30 个首次初始化抢跑根因及 EtherCartel #60 后，该版纳入 104 案、127 条 finding、123 个独立根因。Behodler 的配置期关闭权仍在该版 GT 清单。移出 B1 后，论文选版命中 88/123，完整项目扫描的冻结裁决按修订 2 投影为 77/123。[实验 306](experiments/306-scanner-retire-b1/REPORT.md) · [冻结清单](datasets/cohorts/overgrant-r412-v2.json) · [实验 305](experiments/305-initialization-scope-review/REPORT.md)
 
 [实验 303](experiments/303-scanner-037-full-rescan/REPORT.md) 已完成 Scanner 0.3.7 的 169 个项目审计场景复测。正式库命中 113/154，独立 FP 136 个，Recall 73.38%、已裁 Precision 45.38%，另有 24 个主张待核。0.3.2 全盘命中的 92 项全部保留。新窗待复核区命中 7/147。详见[逐根因对照](experiments/303-scanner-037-full-rescan/ROOTS.md)和[各 Detector 的成绩](experiments/303-scanner-037-full-rescan/DETECTORS.md)。
 

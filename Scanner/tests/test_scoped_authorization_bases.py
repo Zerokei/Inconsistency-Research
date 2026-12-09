@@ -54,8 +54,10 @@ contract OpenCabinet is Cabinet {
         return next(v for v in rows[host,name] if v['kind']==kind)
     authorized = d('Cabinet','base')
     assert authorized['feasible'] and authorized['risk']==[False] and authorized['policy_guards']
+    delegated = d('Cabinet','charge','payment source')
+    assert delegated['risk']==[False] and delegated['policy_guards'][0]['delegated_role_domain']['principal']=='A0'
     for host, name, kind in [('Cabinet','toggle','destination'),('Cabinet','chosen','destination'),
-                            ('Cabinet','charge','payment source'),('Cabinet','afterEffect','destination'),
+                            ('Cabinet','afterEffect','destination'),
                             ('OpenCabinet','base','destination')]:
         item = d(host,name,kind)
         assert item['risk']==[True] and 'policy_guards' not in item, (host,name)

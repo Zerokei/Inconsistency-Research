@@ -1,5 +1,11 @@
 # 定稿 Detector 与移植验收
 
+控制面声明分类的开发验证使用独立入口。目前已有声明上下文、独立回执及编译测试。dev28 的 Detector 注册、统一图端到端验收和版本选定尚未完成。[声明用途规则](AUTHORIZATION-RULES.md#控制面声明的局部语义)
+
+Scanner 1.0.0.dev27 把实付换份额、本人仓位提取、同账户结算和预付退款的组成效果登记为业务操作证书。非 S 域的操作级角色审查显式携带原账户和维护依据。图格式、七条边和逐决定求解公式沿用 dev26。实验 370 的七项目离线回归覆盖 1,213 个入口，CLI 报警 463 → 447 → 435。dev27 新消除 12 条已裁 FP-C，新增报警 0，8 个 GT 的 9 条见证均按冻结身份保留。新增 4 个非 S 角色候选均缺冻结回执，仍报警。实现指纹为 `bc1be5387e9118dfb5815c379a704cf477e1f1f0335e8c92ea843b784244c221`。[规则与支持边界](AUTHORIZATION-RULES.md#业务操作证书与受托角色) · [Solidity 正反例](tests/test_phase2_authorization.py) · [冻结评测基线](../experiments/370-dev25-full-backtest/REPORT.md)
+
+Scanner 1.0.0.dev26 对动态域签名额度、合约域角色维护、后置额度消费、单边销毁和先入账后拉款分别取证。图格式为 `authorization-operation/v1`，规则求解器和操作级问题沿用 dev25。按实验 370 的七份冻结配置重编 1,213 个入口，CLI 报警 463 → 447。移除的 16 条为 13 个宿主上的同一份 permit 和 3 个单边销毁。8 个 GT 的 9 条原报警均按冻结身份保留。新开的 4 个角色候选均缺操作级回执，继续报警。实现指纹为 `65439f429a3c072a3bd5de62a96924cef9e88f7f732c015d87a03bae3186e030`。[局部支持边界](AUTHORIZATION-RULES.md#授权依据总表) · [编译与求解对照](tests/test_phase1_authorization.py) · [冻结基线](../experiments/370-dev25-full-backtest/REPORT.md)
+
 Scanner 1.0.0.dev25 使用 `source-proposals/v3`。指定角色的授权按本次操作与决定位读取新回执，`policy_guards[].review` 给出该问题的回答和指纹。纯静态运行可报告角色候选。实现指纹为 `307b10a53ecd4558691508daf15e0fea11771651d4a1eb1a058521d1ca94ac1e`。[角色授权回归与旧版配对](../experiments/369-role-operation-authority/REPORT.md)
 
 Scanner 1.0.0.dev24 对齐六项授权规则，保留图格式 `authorization-operation/v1`。授权边和支持事实的源码出处使用 `role: evidence`，受其约束的操作位置使用 `role: effect`。实现指纹为 `cd32d9af627b1ab8fe031b782693982a33c3ec2055667ae5efcf91b3dc6964f5`。七份配置报警 269 → 280，三个对照 GT 均保留。[逐项差异和图重放](../experiments/368-authorization-rule-alignment/REPORT.md)

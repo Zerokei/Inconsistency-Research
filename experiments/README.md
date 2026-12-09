@@ -374,6 +374,7 @@
 | [368](368-authorization-rule-alignment/REPORT.md) | 六项授权规则的实现对齐与同口径复测 | 七配置 269 → 280，旧报警全部保留，三个 GT 原根因及 Talos L97 取证经重编和匿名图重放复核。 |
 | [369](369-role-operation-authority/REPORT.md) | 角色维护、守卫支配与操作级 Decider | 九个入口报警 10 → 9。Stax L216 生成 B，收费对照与三个 GT 保留 |
 | [370](370-dev25-full-backtest/REPORT.md) | dev25 全库离线基线与七配置回执补齐 | 全库离线 99 份报告、1,945 条报警、31/123 个 GT。七配置补齐 1,481 份回执后有 463 条报警、8/19 个 GT；142 条已裁 FP 中消警 37 条。 |
+| [371](371-control-plane-declarations/manifest.json) | 控制面声明用途的在线分类 | 15 份配置共 617 份有效回执。583 份有二元参照，548 份相符，34 份暂缓裁决。T4 报警指标尚未测量。 |
 
 ## 实验 09 的有效入口
 

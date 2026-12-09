@@ -1,6 +1,8 @@
 'use strict';
 // Typed identities alongside the existing IR. No meaning is assigned to a user-defined name.
 const {type}=require('../rules/218-model.cjs');
+const {checkedOptionalReturn}=require('./optional_return.cjs');
+const {verifiedTransfer,assemblyResult}=require('./checked_transfer.cjs');
 const {signedTerm}=require('./signed_terms.cjs');
 const {decodedAddress}=require('./calldata.cjs');
 const num=s=>Number(s.split(':')[1]);
@@ -19,7 +21,11 @@ function constant(m,n,seen=new Set()) {
   // Solidity types exact integral rational literals, including scientific notation.
   const integral = /^t_rational_(\d{1,78})_by_1$/.exec(n.typeDescriptions?.typeIdentifier || '') ||
     /^int_const (\d{1,78})$/.exec(n.typeDescriptions?.typeString || '');
-  if (n.nodeType==='Literal' && integral && !n.subdenomination) return integral[1];
+  if (n.nodeType==='Literal' && integral) return integral[1];
+  const literal=n.arguments?.[0];
+  if (n.nodeType==='FunctionCall' && /^t_function_keccak256_/.test(n.expression?.typeDescriptions?.typeIdentifier || '') &&
+      n.arguments.length===1 && literal.nodeType==='Literal' && ['string','unicodeString','hexString'].includes(literal.kind))
+    return BigInt('0x'+require('js-sha3').keccak256(Buffer.from(literal.hexValue,'hex'))).toString();
   const d=m.declarations.get(n.referencedDeclaration);
   if (d?.constant) return constant(m,d.value,seen);
 }
@@ -71,7 +77,11 @@ function references(Base) {
     }
     run(f,state) {
       const result=super.run(f,state);
-      this.outputRefs.set(f.id,this.ref(result.value));
+      const shape=f.kind==='library_internal' && assemblyResult(f.decl);
+      const args=shape && f.arguments.map(v=>this.ref(v));
+      const ref=args && args.every(Boolean) ? this.term(shape,...args,num(f.id)) : this.ref(result.value);
+      if (shape && ref && result.value) this.tag(result.value,ref);
+      this.outputRefs.set(f.id,ref);
       return result;
     }
     condition(f,n,state,kind,v,...rest) {
@@ -193,7 +203,7 @@ function references(Base) {
         ref=this.term('localField',num(f.id),n.expression.referencedDeclaration,n.referencedDeclaration);
       if (!ref && n.nodeType==='MemberAccess' && /^uint\d+$/.test(type(n)) && n.referencedDeclaration>0)
         ref=this.term('unknownIndex',num(f.id),n.id);
-      const signed=signedTerm(this.model,n,child,(...args)=>this.term(...args));
+      const signed=val===undefined && signedTerm(this.model,n,child,(...args)=>this.term(...args),f.host,sequence);
       if (signed) ref=signed;
       if (ref) this.tag(v,ref);
       (f.lastRefs ||= new Map()).set(n.id,ref);
@@ -256,7 +266,15 @@ function references(Base) {
       for (const [i,e] of raw.effects.entries()) {
         const decl=this.model.declarations.get(raw.frames[num(e.frame)-1]?.declaration?.id);
         if (!e.storage && !e.arguments && !e.from) continue;
-        effects[i]={seq:e.authoritySequence,from:this.ref(e.from),to:this.ref(e.to),asset:this.ref(e.asset),
+        const frame=raw.frames[num(e.frame)-1];
+        const wrapper=e.from && frame?.kind==='library_internal' && verifiedTransfer(decl);
+        const abi=wrapper==='pull' ? [e.asset,e.from,e.to,e.amount] : [e.asset,e.to,e.amount];
+        const checkedWrapper=wrapper && abi.length===frame.arguments.length &&
+          abi.every((v,k)=>this.ref(v) && this.ref(v)===this.ref(frame.arguments[k])) &&
+          (wrapper==='pull' || this.nodes[this.ref(e.from)]?.[0]==='self');
+        const checkedBytes=e.kind==='asset_transfer_intent' && e.family==='erc20' &&
+          checkedOptionalReturn(this.model,raw,frame);
+        effects[i]={...(checkedBytes && {checkedBytes}),...(checkedWrapper && {checkedWrapper:wrapper}),seq:e.authoritySequence,from:this.ref(e.from),to:this.ref(e.to),asset:this.ref(e.asset),
           quantity:this.ref(e.amount || e.third_argument || e.token_id || e.quantity || e.amount_or_token_id),args:(e.arguments||[]).map(v=>this.ref(v)),
           target:this.ref(e.target),value:this.ref(e.value),mutability:decl?.stateMutability,
           ...(e.from && decl?.returnParameters?.parameters?.length===1 &&

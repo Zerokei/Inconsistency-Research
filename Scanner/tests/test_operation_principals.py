@@ -27,8 +27,11 @@ def test_gate_depends_only_on_credentials_of_the_effect(tmp_path, monkeypatch):
     assert d['risk']==[False] and d['authority_domain']['principal']=='S'
     assert any(c['grantors'] for g in d['policy_guards'] for c in g['credentials'])
     assert decision('Book','membership')['risk']==[False]
+    charge = decision('Book','pull','payment source')
+    assert charge['risk']==[False] and charge['policy_guards'][0]['review']['choice']=='yes'
+    assert charge['authority_domain']['principal']=='A0'
     for host, name, kind in [('Book','optional','destination'),
-                             ('Book','pull','payment source'),('OpenBook','pay','destination')]:
+                             ('OpenBook','pay','destination')]:
         assert decision(host,name,kind)['risk']==[True]
 
 

@@ -2,7 +2,7 @@
 
 [本地成绩总览](../../../experiments/RESULTS.md)和本地生成的成绩页展示当前工具对比及 11 个 Scanner Detector 的成绩。点击网页行名可展开逐根因明细。线上版本以发布回执为准。[Scanner 私有站点](https://scanner-detector-progress.chritch.chatgpt.site/) · [研究汇报](https://scanner-detector-progress.chritch.chatgpt.site/presentation.html) · [发布回执](publication.json)
 
-[数据集入口](../../../datasets/cohorts/current.json)指定纳入清单及其 SHA-256。成绩页从 [coverage-versions.json](../coverage-versions.json) 取得冻结的结果文件及其 SHA-256，核对成绩使用的清单、版本与逐根因身份。更新后重新生成网页和 Markdown。[全系统成绩的离线复算](../../../experiments/316-scanner-0310-system-rescore/REPORT.md)
+新扫描从数据集入口读取当前清单及其 SHA-256。成绩页按实验分别固定清单、结果文件及两者的 SHA-256，并核对版本和逐根因身份。实验 306、316 的成绩均使用 registry_version 412 修订 2。[数据集入口](../../../datasets/cohorts/current.json) · [成绩配置](../coverage-versions.json) · [全系统成绩的离线复算](../../../experiments/316-scanner-0310-system-rescore/REPORT.md)
 
 从仓库根目录运行：
 

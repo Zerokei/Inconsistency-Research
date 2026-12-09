@@ -22,7 +22,7 @@ class Extractor(AutoFunding):
         self.quota_writes = set()
         self.quota_payments = {}
         self.native_receipts = {}
-        self.principal_payments = {}
+        self.exchange_projections = {}
         self.asset_redemptions = {}
         self.collection_transfers = {}
         self.funded_transfers = {}
@@ -33,6 +33,7 @@ class Extractor(AutoFunding):
         self.transfer_instructions = {}
         self.claim_fields = {}
         self.exercise_fields = {}
+        self.control_planes = {}
         self.settlement_slots = set()
         self.source = source
         self.decider = decider
@@ -46,6 +47,8 @@ class Extractor(AutoFunding):
                 continue
             if "slot" in e:
                 yield from self.ledger(e,selected)
+                if "T4" in selected:
+                    yield from self.control_plane(e)
             kind = e["k"]
             if kind in MINT and "E3" in selected:
                 obj = self.val(e.get("receiver") or e.get("share_receiver"))
@@ -152,6 +155,34 @@ class Extractor(AutoFunding):
         select_operand(g,e,role,ref)
         return "C2",role,e,g
 
+    def control_plane(self, e):
+        if e.get("caught") or e.get("conditional"):
+            return
+        frame = e['f']
+        while frame and self.frames[frame]['k'] in ('entry', 'modifier', 'internal', 'library_internal'):
+            frame = self.frames[frame]['p']
+        if frame:
+            return
+        slot = e['slot']
+        fields = tuple(v for k, v in slot['seg'] if k == 'field')
+        key = ((self.entry['host_file'], self.entry['host']), slot['id'], fields)
+        review = self.control_planes.get(key)
+        if not review or review.get('outcome') != 'accepted':
+            return
+        scope = ['R' + str(slot['id']), *(str(v) if tag == 'field' else self.val(v) for tag, v in slot['seg'])]
+        value_ref = e.get('value') or e.get('delta')
+        obj = self.val(value_ref) if value_ref else 'R' + str(slot['id'])
+        if obj == 'missing':
+            obj = 'R' + str(slot['id'])
+            value_ref = None
+        g = self.decision(e, scope, obj)
+        select_operand(g, e, 'control plane value', value_ref, execution='write control plane configuration')
+        if g.influence:
+            g.influence['control_plane_semantics'] = dict(
+                declaration=slot['id'], fields=list(fields),
+                request=review.get('proposal', {}).get('request_sha256'))
+        yield 'T4', 'control plane write', e, g
+
     def credit(self,e,who,resource,kind,receipt=None):
         g = self.decision(e,[resource],who,balance_transfer=kind=='ledger credit')
         ref = self.account_ref(e,who) if 'slot' in e else e.get('receiver') or e.get('share_receiver')
@@ -168,12 +199,6 @@ class Extractor(AutoFunding):
         native = self.native_receipts.get(e['i'])
         if kind == 'ledger credit' and native and who == native[1]['holder']:
             g.principal_funding([None],"native payment for ledger asset",native[0])
-        for when, certificate in self.principal_payments.get(e['i'], ()):
-            if who == certificate['holder']:
-                g.principal_funding([None if certificate["asset"]=="native" else self.effects_by_id[certificate["payment_id"]]],
-                         "principal for this credit",when)
-        for payments, guards in self.payee_edges.get(e["i"],()):
-            g.principal_funding([self.effects_by_id[i] for i in payments], f"bound payment {payments}",path(guards))
         if self.token:
             self.token.bases(g,e)
         return "E3",kind,e,g
@@ -222,9 +247,11 @@ class Extractor(AutoFunding):
             owner, spender = self.keys(e)
             owner_role = self.token.account(self,permission.keys[0])
             spender_role = self.token.account(self,permission.keys[1])
+            instruction = grant_instruction(self, permission)
+            if instruction:
+                owner_role = instruction['owner']
             g = self.decision(e,[resource,owner_role or owner[1]],spender_role or spender[1])
             select_operand(g,e,"allowance update",self.account_ref(e,g.operands['object']),execution="change a stored permission")
-            instruction = grant_instruction(self, permission)
             if instruction:
                 g.delegated('object',instruction['spender'],'signed grant terms',path(instruction['guards']),
                             owner=instruction['owner'],operator=instruction['spender'],issuer=instruction['owner'],
