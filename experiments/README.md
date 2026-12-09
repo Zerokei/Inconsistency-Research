@@ -400,6 +400,8 @@
 uv run --offline python experiments/_shared/verify.py
 ```
 
+核验范围包含实验 09 时，先按[冻结产物归档说明](../misc/archives/frozen-artifacts-2026-12-09/README.md#实验-09)恢复其运行文件。
+
 可加 `--experiment 05` 等参数单独选择。核验器依赖原先获取的源码归档，缺少时会报错。所需旧布局只在临时目录构造。根目录的 `uv run --offline pytest -q` 运行 [testpaths 指定的测试](../pyproject.toml)。
 
 其他编号按本表链接进入对应报告或运行说明。只读检查 63–65 时，可将清单登记的输入文件 SHA-256 与实际文件比对，按需查阅报告对应的矩阵。63 和 65 的 `build.py`、64 的 `classify.py` 都会写回实验产物，如需复算，使用独立副本。实验 25 的冻结材料只有设计和样本配置。

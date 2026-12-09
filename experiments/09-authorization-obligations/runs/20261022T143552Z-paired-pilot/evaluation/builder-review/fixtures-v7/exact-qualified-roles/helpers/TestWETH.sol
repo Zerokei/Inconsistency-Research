@@ -1,1 +1,0 @@
-contract WETH9DeploymentCandidate {}
