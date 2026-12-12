@@ -1,0 +1,179 @@
+{
+  "experiment_id": 373,
+  "name": "Q1 两套语义全盲抽端到端评测（gpt-6.2-astra × q1_graph）",
+  "registry_version": 412,
+  "cohort_revision": 4,
+  "question": "在已指定的函数和路径上，模型仅按资金流转与授权两套语义抽取事实，确定性求解所得图级结论与冻结标签的吻合程度如何？",
+  "inputs": {
+    "datasets/manifest.json": {
+      "sha256": "6888f2954729970965cee54c87d5d2a6185a8d9fccefee2242e872ec278e4609"
+    },
+    "datasets/cohorts/overgrant-r412-v4.json": {
+      "sha256": "0eb5524b96846b197040aa23158b7313c940204ac1c8350923dd9b0bc854c7f4"
+    },
+    "experiments/373-q1-blind-astra-eval/benchmark_registry.json": {
+      "sha256": "02a7118711c623aa03cc28f8289c8a8c7a4c8c4fce1704da31ac11eddf80f21f"
+    },
+    "experiments/373-q1-blind-astra-eval/results/blind_suite.json": {
+      "sha256": "e34278dd9215e779bfea6926f6ab70bc395bf16b6224d131a3508c4e6333e9ef"
+    },
+    "experiments/373-q1-blind-astra-eval/results/eval_summary.json": {
+      "sha256": "e05ba98d72fe95885f203deb350c0902b93ab44d10b04a1c95fcc0ce27fa4b00"
+    }
+  },
+  "prompt": {
+    "case_context": "匿名 C 编号、保留 Solidity 标识的源码副本、入口、指定路径与交付模板。逐案源码与路径的对应关系和逐文件 SHA-256 见 benchmark_registry.json。",
+    "withheld": [
+      "分组",
+      "GT / fixed 标签",
+      "预期 verdict",
+      "漏洞报告",
+      "其他 worker 的输出"
+    ],
+    "common_rules_sha256": "2cc2444e842087b72907718c1f1a462c387fefc88a8ac066f1b85e26978284ec",
+    "common_rules": "# 任务：按资金流转语义与授权语义对单个 Solidity 函数做手工形式化\n\n## 形式化规则定义（两套语义）\n\n我们用一张单路径有向图对单个 Solidity 函数的指定执行路径做程序语义形式化，包含两套语义和统一的 Python 构建 API（`from q1_graph import Q1GraphBuilder`）。\n\n### 节点与资产命名约定\n- 节点：`U` 固定表示 `msg.sender`，`S` 固定表示当前合约 `address(this)`；其他外部地址/参数/资产持有人在 `users=(...)` 声明，其他外部协议合约在 `contracts=(...)` 声明。\n- 资产名统一约定（同一资产在资金边、授权边和签名/承诺字段中必须使用完全相同的字符串）：\n  - 原生币：`\"ETH\"`\n  - ERC-20 代币 `T`：`\"ERC20(<T>)\"`（本合约自身 ERC-20 代币记 `\"ERC20(S)\"`）\n  - ERC-721 / ERC-1155 集合 `C` 的 `token_id`：`add_nft_transfer_from(..., collection=C, token_id=tid)` 会自动生成 `\"NFT(<C>, <tid>)\"`；在签名、销毁、ERC-1155 划转或链上承诺中引用同一代币时也统一使用 `\"NFT(<C>, <tid>)\"`（若本合约自身是该集合，`<C>` 记 `S`），从而与 `add_nft_approval(..., collection=C, is_for_all=True)` 生成的 `\"NFT_ALL(<C>)\"` 对应。\n\n### 一、资金流转语义（Value-Flow Semantics）\n仅刻画路径上显式的正额资产/账本变动，每条语句映射为一条有向资金边 `src ─money(asset, amount)→ dst`：\n1. **外部划转与配对账本划转**：\n   - `token.transferFrom(a, y, x)` / `safeTransferFrom(a, y, x)`，以及本合约内成对的 `balanceOf[a] -= x; balanceOf[y] += x;` → `add_transfer_from(a, y, asset=..., amount=..., satisfies_price=None, source_ref=...)`（`a → y`）。\n   - `nft.transferFrom(a, y, id)` / `safeTransferFrom(a, y, id)` → `add_nft_transfer_from(a, y, collection=..., token_id=..., source_ref=...)`（`a → y`）。\n   - 若某条支付边在协议中作为某笔约定总价 `price_expr` 的对价结算（例如扣除版税/平台费后的 `remainingPayout` 对应总价 `price`），设置 `satisfies_price=price_expr`。\n2. **单边扣减 / 销毁 / 托管扣减**：\n   - `balanceOf[a] -= x`（无直接收款人）、`_burn(a, x)` / 销毁 `ownerOf(tokenId)` 持有的 NFT、托管余额扣减 → `add_balance_deduct(a, asset=..., amount=..., source_ref=...)` / `add_burn(a, asset=..., amount=..., source_ref=...)` / `add_custody_deduct(a, asset=..., amount=..., source_ref=...)`（`a → S`）。\n3. **原生币入金**：\n   - `payable` 且 `msg.value > 0` → `add_eth_payable_in(amount=..., dst=\"S\", satisfies_price=None, source_ref=...)`（`U → S`）。\n4. **合约对外转出 / 铸造 / 单边记账**：\n   - `transfer(y, x)`、`y.call{value: x}`、`_mint(y, x)`、`balanceOf[y] += x` → `add_contract_transfer(y, src=\"S\", asset=..., amount=..., satisfies_price=None, source_ref=...)` / `add_contract_eth_send(y, src=\"S\", amount=..., satisfies_price=None, source_ref=...)` / `add_mint(y, src=\"S\", asset=..., amount=..., source_ref=...)` / `add_balance_credit(y, src=\"S\", asset=..., amount=..., source_ref=...)`（`S → y`）。\n\n注：不建模零额语句、纯只读查询、事件或非资产时间戳字段。\n\n### 二、授权语义（Authorization Semantics）\n仅刻画路径上**实际生效**的显式授权语句（源码未写或被注释掉的语句一律不建模）：\n1. **链上 ERC-20 额度检查/扣减**（`allowance[owner][spender]`）：\n   - `add_allowance_spend(owner, spender, asset=..., amount=..., enforced=True, consumed=..., source_ref=...)`（若仅只读检查未扣减填 `consumed=False`；若 `spender` 是当前合约 `address(this)` 记 `\"S\"`；若 `spender` 是 `msg.sender` 记 `\"U\"`）。\n2. **链上 NFT 授权检查**（`getApproved` / `isApprovedForAll`）：\n   - `add_nft_approval(owner, operator, collection=..., token_id=None, is_for_all=..., enforced=True, source_ref=...)`（若 `operator` 是当前合约 `address(this)` 记 `\"S\"`；若 `operator` 是 `msg.sender` 记 `\"U\"`）。\n3. **外部代币 `permit` 调用**（`IERC20(token).permit(owner, spender, amount, ...)`）：\n   - `add_external_permit(owner, spender=\"S\", asset=..., amount=..., source_ref=...)`。\n4. **本合约内链下验签**（`ecrecover` / `ECDSA.recover` / `IERC1271`）：\n   - `add_signature(signer, enforced=True, min_valid_signers=1, non_zero_signer=True, signed_assets=[...], signed_caller=None, signed_recipient=None, signed_price_asset=None, signed_price_amount=None, signed_payee=None, source_ref=...)`。\n   - 严格按签名摘要实际覆盖的字段填写：`signed_assets` 为签名人承诺交出的资产；若摘要锁死调用者填 `signed_caller`；若摘要锁死收款人填 `signed_recipient`；若摘要锁死交换对价填 `signed_price_asset`、`signed_price_amount`、`signed_payee`。\n5. **链上事前承诺记录**：\n   - `add_onchain_commitment(creator, creator_authentic=True, active_checked=True, committed_assets=[...], committed_recipient=None, committed_price_asset=None, committed_price_amount=None, committed_payee=None, source_ref=...)`。\n6. **路径约束**：\n   - `require_eq(a, b)` / `require_neq(a, b)` / `require_flag(name, expected=True)`（注意：这三个方法不接受 `source_ref` 参数，行号写在行末注释中即可）。\n"
+  },
+  "model": {
+    "name": "gpt-6.2-astra",
+    "reasoning_effort": "high",
+    "service_tier": "fast",
+    "context": "independent_per_function",
+    "workers_per_function": 1,
+    "waves": 4,
+    "concurrent_workers_per_wave": 12,
+    "total_extractions": 48,
+    "human_edits_to_extractions": 0,
+    "refusals": 0
+  },
+  "sample": {
+    "unit": "每个 C 编号代表一个指定入口及路径，每案计一次。",
+    "size": 48,
+    "selection": "28 个 buggy ref_id 对应 r412-v4 included 中全部 Q1 根因。8 个 fixed 函数来自 7 个修复项目。12 个标准路径含 8 个 OpenZeppelin 函数和 4 个其他协议对照。",
+    "groups": {
+      "q1_gt_buggy": {
+        "count": 28,
+        "case_ids": [
+          "C01",
+          "C02",
+          "C03",
+          "C04",
+          "C05",
+          "C06",
+          "C07",
+          "C08",
+          "C09",
+          "C10",
+          "C11",
+          "C12",
+          "C13",
+          "C14",
+          "C15",
+          "C16",
+          "C17",
+          "C18",
+          "C19",
+          "C20",
+          "C21",
+          "C22",
+          "C23",
+          "C24",
+          "C25",
+          "C26",
+          "C27",
+          "C28"
+        ]
+      },
+      "q1_gt_fixed": {
+        "count": 8,
+        "case_ids": [
+          "C29",
+          "C30",
+          "C31",
+          "C32",
+          "C33",
+          "C34",
+          "C35",
+          "C36"
+        ]
+      },
+      "standard_protocol": {
+        "count": 12,
+        "case_ids": [
+          "C37",
+          "C38",
+          "C39",
+          "C40",
+          "C41",
+          "C42",
+          "C43",
+          "C44",
+          "C45",
+          "C46",
+          "C47",
+          "C48"
+        ]
+      }
+    },
+    "excluded_fixed_repos": [
+      {
+        "root_id": "41",
+        "project": "SafeMoon",
+        "case_id": "dc-bsc-0xeb11a0a0bef1ac028b8c2d4cd64138dd5938ca7a-01-report",
+        "reason": "Fixed Safemoon.sol removed the public burn(address,uint256) entrypoint entirely."
+      },
+      {
+        "root_id": "55",
+        "project": "BancorNetwork",
+        "case_id": "dc-eth-0x5f58058c0ec971492166763c8c22632b583f667f-01-report",
+        "reason": "Fixed TokenHandler.sol changed safeTransferFrom visibility from public to internal."
+      }
+    ]
+  },
+  "evaluation": {
+    "unit": "图级 verdict 与该路径 expected_verdict 精确匹配。",
+    "positive": "q1_gt_buggy 以 SUSPICIOUS 为命中，PATH_INFEASIBLE 计入漏报。",
+    "negative": "q1_gt_fixed 和 standard_protocol 的预期均为 SAFE。",
+    "round_trip": "逐案核对 Python 与 JSON 重建后的 g.validate()、图级 verdict 及各资金边 ID 对应的状态。",
+    "metrics": {
+      "gt_recall": "25/28 (89.3%)",
+      "fixed_specificity": "7/8 (87.5%)",
+      "standard_specificity": "11/12 (91.7%)",
+      "combined_negative_fpr": "2/20 (10.0%)",
+      "tp": 25,
+      "fn": 3,
+      "tn_fixed": 7,
+      "fp_fixed": 1,
+      "tn_std": 11,
+      "fp_std": 1
+    },
+    "overall_matched": 43
+  },
+  "verification": {
+    "working_directory": "仓库根目录",
+    "commands": {
+      "replay_frozen_suite": "PYTHONPATH=experiments/372-q1-minimal-auth-graph uv run --offline python -m q1_graph suite experiments/373-q1-blind-astra-eval/results/blind_suite.json",
+      "rebuild_in_independent_copy_and_compare": "(\n  set -eu\n  exp=experiments/373-q1-blind-astra-eval\n  replay_dir=$(mktemp -d)\n  mkdir -p \"$replay_dir/$exp/results\"\n  cp -R \"$exp/extracted\" \"$exp/benchmark_registry.json\" \"$exp/collect_and_eval.py\" \"$replay_dir/$exp/\"\n  PYTHONPATH=experiments/372-q1-minimal-auth-graph uv run --offline python -B \"$replay_dir/$exp/collect_and_eval.py\"\n  cmp \"$exp/results/blind_suite.json\" \"$replay_dir/$exp/results/blind_suite.json\"\n  cmp \"$exp/results/eval_summary.json\" \"$replay_dir/$exp/results/eval_summary.json\"\n)",
+      "preview": "PYTHONPATH=experiments/372-q1-minimal-auth-graph uv run --offline python -m q1_graph serve --suite experiments/373-q1-blind-astra-eval/results/blind_suite.json --port 8765"
+    }
+  },
+  "implementation": {
+    "experiments/373-q1-blind-astra-eval/collect_and_eval.py": {
+      "sha256": "5349710327370cdf4f44ff7d09266f30ce45079ea5339868f9ebeeaefbc824e9"
+    },
+    "experiments/372-q1-minimal-auth-graph/q1_graph/builder.py": {
+      "sha256": "8e27dde7735f32894310c6181824c19655a9c4d1d295dd181dcbe81e19bba83a"
+    },
+    "experiments/372-q1-minimal-auth-graph/q1_graph/graph.py": {
+      "sha256": "81ddccb4ccedc8d8a71dbcb1528ff8ec20d1925139b8a41bcac6b4308b9db127"
+    },
+    "experiments/372-q1-minimal-auth-graph/q1_graph/loader.py": {
+      "sha256": "fd403efdb865d0237941c608cb62d6848afcb9b7548df7d5a866ea8779db3ca7"
+    },
+    "experiments/372-q1-minimal-auth-graph/q1_graph/schema.py": {
+      "sha256": "e8d03addf674eaf4b4e9f009a76e83367616682d52ff2b70c409ca6f7b0087a6"
+    },
+    "experiments/372-q1-minimal-auth-graph/q1_graph/solver.py": {
+      "sha256": "587ea1d4050c975238a5a275477a4bc26de81ad7df17bf9a7bea39dab38cb05f"
+    }
+  }
+}

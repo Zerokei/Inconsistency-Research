@@ -375,6 +375,12 @@
 | [369](369-role-operation-authority/REPORT.md) | 角色维护、守卫支配与操作级 Decider | 九个入口报警 10 → 9。Stax L216 生成 B，收费对照与三个 GT 保留 |
 | [370](370-dev25-full-backtest/REPORT.md) | dev25 全库离线基线与七配置回执补齐 | 全库离线 99 份报告、1,945 条报警、31/123 个 GT。七配置补齐 1,481 份回执后有 463 条报警、8/19 个 GT；142 条已裁 FP 中消警 37 条。 |
 | [371](371-control-plane-declarations/manifest.json) | 控制面声明用途的在线分类 | 15 份配置共 617 份有效回执。583 份有二元参照，548 份相符，34 份暂缓裁决。T4 报警指标尚未测量。 |
+| [372](372-q1-minimal-auth-graph/README.md) | Q1 单路径资金流与授权覆盖 | 冻结回归 23/23。r412-v4 的 28 个 Q1 GT 中 26 个判为可疑。单函数盲抽完成 5/6，五份产物均与预期相符。 |
+| [373](373-q1-blind-astra-eval/REPORT.md) | Q1 两套语义单函数全盲抽评测 | 48/48 完成，43/48 与预期吻合。GT 召回 25/28，修复与标准协议特异度分别为 7/8、11/12，其中 OpenZeppelin 8/8。合并负例 FPR 2/20（10.0%）。 |
+| [374](374-q1-cross-contract-paths/README.md) | Q1 跨合约执行流与独立上下文建模 | 已合并 48 项冻结案例与 5 条独立上下文部分模型。默认闭合时 1 条路径不可行、4 条已编码出边由 R0 覆盖；开放名单仅改变第 1 条的判定。 |
+| [375](375-q1-blind-reval-full-context/README.md) | Q1 完整生产上下文独立重抽 | 第二轮 14 条部分模型逐条复算，6 SAFE、8 SUSPICIOUS；与 373、374 合并为 67 项展示。 |
+| [376](376-q1-unified-blind-eval/REPORT.md) | Q1 统一规格与三案定向复验 | R1 命中 39/42；R2 三案均报警，实派命中 42/42，GT 25/25、修复与对照误报 0/17。联合主基准 47/47，另 2 包暂挂。 |
+| [377](377-q1-mainstream-lowfp-eval/README.md) | Q1 主流协议误报留出集 | 9 个家族的 12 个生产入口，案例级误报 R1 4/12、R2 1/12。四包复验 19 条路径，合并主基准 58/59。[复核报告](377-q1-mainstream-lowfp-eval/REPORT.md)；[R2 冻结验收](377-q1-mainstream-lowfp-eval/R2.md#冻结验收结果) |
 
 ## 实验 09 的有效入口
 

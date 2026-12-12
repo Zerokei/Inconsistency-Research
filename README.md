@@ -13,7 +13,7 @@
 
 数据集只维护一套案例。合约源码与漏洞详情按案例登记，排除理由可在 `datasets/excluded_cases/` 或混合案例的 finding 记录中查阅。手工分类维护于 `datasets/ac_categories.json`。
 
-registry_version 412 的[操作级越权清单（修订 2）](datasets/cohorts/overgrant-r412-v2.json)纳入 104 个案例中的 127 条 finding，归并为 123 个独立根因。`included` 给出每个根因及其 finding 别名。[当前工具与 Detector 成绩](experiments/RESULTS.md) · [数据登记](datasets/manifest.json)
+[当前取样入口](datasets/cohorts/current.json)指向 registry_version 412 的[操作级越权清单（修订 4）](datasets/cohorts/overgrant-r412-v4.json)。清单纳入 92 个案例中的 110 条 finding，归并为 106 个独立根因。`included` 给出每个根因及其 finding 别名。[当前工具与 Detector 成绩](experiments/RESULTS.md) · [数据登记](datasets/manifest.json)
 
 默认输入读取器 `PYTHONPATH=experiments/_shared uv run --offline python -m src.detection.curated` 只选择清单纳入的案例。`--all-statuses` 供查阅完整登记。每个新实验保存 manifest 快照及 SHA-256、稳定样本身份、筛选条件和实际输入源码的 SHA-256。检测输入只含源码和协议允许的中性上下文。
 
