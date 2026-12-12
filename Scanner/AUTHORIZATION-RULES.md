@@ -2,7 +2,9 @@
 
 <a id="scanner-授权规则总表"></a>
 
-本文件是 Scanner 1.0.0 的唯一权威规范。当前包版本为 `1.0.0.dev28`。活动基准由 `datasets/cohorts/current.json` 指向 `datasets/cohorts/overgrant-r412-v3.json`（`registry_version 412`，`cohort_revision 3`），共 108 个正式独立根因。[包版本](pyproject.toml) · [活动清单入口](../datasets/cohorts/current.json) · [正式基准](../datasets/cohorts/overgrant-r412-v3.json)
+本文件是 Scanner 1.0.0 的唯一权威规范。当前包版本为 `1.0.0.dev28`。活动基准由 `datasets/cohorts/current.json` 指向 `datasets/cohorts/overgrant-r412-v5.json`（`registry_version 412`，`cohort_revision 5`），共 106 个正式独立根因。[包版本](pyproject.toml) · [活动清单入口](../datasets/cohorts/current.json) · [正式基准](../datasets/cohorts/overgrant-r412-v5.json)
+
+Scanner 检查可提交路径上调用者能作出、却没有任何有效主责依据覆盖的权益决定。[权限过授定义](#权限过授定义) · [显式排除边界](#显式排除边界)
 
 | 阅读顺序 | 本节回答的问题 |
 |---|---|
@@ -51,9 +53,9 @@ $\mathcal A_{\mathrm{auth}}(s,p,u)$ 收录至少有一项合法主责依据覆�
 
 链下签名的位置由签入的条款决定。指定 spender 并授予裁量归入②，锁定具体指令、允许任意人转交归入④。③与①或②可以组合：先证明出资人有权动用被扣本金，再证明这笔对价允许指定本次受益人。表中 `FLOW` 描述依据的事实来源。图的 `axis` 仅有 `chooser` 与 `object`，例如付款事实也可推出付款人作为获准 chooser。
 
-### 操作级主责授权过授
+### 权限过授定义
 
-存在某个可达前态、调用者及其提交路径，使实现赋予的至少一项敏感操作决定缺少主责授权，即为目标漏洞（Operation-Level Primary Authorization Overgrant）。$\mathcal A$ 表示场景中考虑的调用主体。
+**权限过授（Authorization Overgrant）**指在一条可达且能成功提交的路径上，调用者能处分或修改他人或协议的资产、权益或控制权限，但没有任何来自相应权利人或协议治理主体的有效依据覆盖这项决定。凭据可能缺失、失效、未被执行，也可能绑定了错误的主体、操作、资源、收方或消费事件。若主责安排允许以付款触发交付，只核对约定付款是否在同一笔操作中实际履行。价值换算和算术等价性证明在范围外。抽取材料不足时记录证据缺口，不能据此确认过授。$\mathcal A$ 表示场景中考虑的调用主体。
 
 $$
 \exists\,s\in\mathrm{Reach}(\mathcal S),\ p\in\mathrm{CommitPaths}(s,u),\ u\in\mathcal A:\quad
@@ -72,30 +74,32 @@ $$
 | Class IV-a · Unenforced | Enforced | 来源和条款均匹配，拒绝逻辑未约束提交路径，例如忽略检查结果。 |
 | Class IV-b · Inactive / Unchecked State | Live | 凭据已锚定且条款匹配，却仍允许使用已消费的 nonce、已失效的批准或未进入可执行状态的提案。 |
 
-**客体平面轴。** `Q1–Q4` 编码受损资源的主责域与直接效果。Q1 是个体数据面（余额、仓位、NFT、业务记录），Q2 是个体控制面（个人批准、委托及专属账户的外呼权），Q3 是协议数据面（公共储备、发行和费用分配），Q4 是协议控制面（角色、可信实例、受托外呼及协议配置）。归类时采用三条硬消歧规则。
+**客体平面轴。** `Q1–Q4` 直接对应“【他人 / 协议】×【资产 / 控制权】”的 2×2 划分：Q1 是他人的资产（个体数据面：余额、份额、NFT、应计收益），Q2 是他人的控制权（个体控制面：个人批准、自动委托/订单规则及专属钱包外呼权），Q3 是协议的资产（协议数据面：公共储备、发行和费用分配），Q4 是协议的控制权（协议控制面：角色、可信实例、DAO 提案参数、受托外呼及协议配置）。归类时采用三条硬消歧规则。
 
-1. **按既有权利归属定域。** 可归到特定持有人的既有权益属于个体域，包括托管在合约中的个人仓位和专属钱包。尚未归属的发行、公共库存与协议级授权属于公共域。地址是合约、资产由合约保管，均不能单独决定象限。
-2. **按直接受保护的决定定平面。** 建立、改变、撤销或行使受托调用与认证权限属于控制面，处分具体资产或业务记录属于数据面。写入名单或价格源与执行受其约束的一笔支付分别编码。选择证明方或代理指令时按该项权限归类，后续可能发生的支付单独记录。
+1. **按既有权利归属定域。** 可归到特定持有人的既有权益属于个体域，包括托管在合约中的个人仓位和专属钱包。尚未归属的发行、公共库存、DAO 提案与协议级授权属于协议域。地址是合约、资产由合约保管，均不能单独决定象限。
+2. **按直接受保护的决定定平面。** 建立、改变、撤销或行使授权、自动委托规则、外呼与治理参数属于控制面，直接处分具体资产或应计收益属于数据面。写入名单、订单规则或价格源与执行受其约束的一笔支付分别编码。选择证明方或代理指令时按该项权限归类，后续可能发生的支付单独记录。
 3. **同根因按首个独立成立的受损决定计一次。** 一条路径有多项决定时，以能独立说明登记机制的直接效果取主码，其余记录为连带效果。若先改身份根、后动用资产，根的改写可独立构成控制面过授。每个决定的候选链只在其本身的义务内比较，不能借另一项决定的最长前缀提高分类。
 
-| r412-v3 正式独立根因 | Q1 | Q2 | Q3 | Q4 | 合计 |
+| r412-v5 正式独立根因 | Q1 | Q2 | Q3 | Q4 | 合计 |
 |---|---:|---:|---:|---:|---:|
-| Class I | 9 | 1 | 9 | 34 | 53 |
+| Class I | 7 | 2 | 9 | 35 | 53 |
 | Class II | 3 | 0 | 2 | 8 | 13 |
-| Class III | 20 | 1 | 5 | 7 | 33 |
+| Class III | 16 | 3 | 5 | 7 | 31 |
 | Class IV-a | 0 | 1 | 3 | 3 | 7 |
 | Class IV-b | 0 | 0 | 2 | 0 | 2 |
-| **合计** | **32** | **3** | **21** | **52** | **108** |
+| **合计** | **26** | **6** | **21** | **53** | **106** |
 
-此矩阵按 `registry_version 412`、`cohort_revision 3` 的 `included` 每个根因计一次。它描述目标范围；检测覆盖率须在相应版本和冻结输入上独立测量。[逐根因清单](../datasets/cohorts/overgrant-r412-v3.json)
+此矩阵按 `registry_version 412`、`cohort_revision 5` 的 `included` 每个根因计一次。它描述目标范围；检测覆盖率须在相应版本和冻结输入上独立测量。[逐根因清单](../datasets/cohorts/overgrant-r412-v5.json)
+
+修订 5 将两项个人控制面根因由 Q1 移入 Q2。Gondi `mergeTranches` 改写出借人的贷款分层、编号与 APR 条款。Spartan `depositLPForMember` 改写既有成员的奖励计时起点，代存还会刷新该池提款锁；该根因的分类依据是第三方决定成员奖励结算时点。
 
 ### 显式排除边界
 
 - **OOS-1 · 叠加独立协议政策。** 主责授权已经成立，仅缺并列的白名单、暂停、资产启用等政策，须从其他函数推断该政策同样约束此操作。直接改写该政策的权限仍可作为控制面决定审查。
-- **OOS-2 · 精细数值与线性对价。** 合法管理员写值的业务上界、同一本金跨响应拆分或重复分配、净额守恒、多签加权计数、价格公允、滑点与精确金融算术均在范围外。局部足额检查、资产键或同笔本金的绑定仍可作为离散依据。
-- **OOS-3 · 跨交易历史、黑盒语义及误拒。** 需要重建多笔交易的撤销史、推断黑盒外部实现或底层 EVM 行为，以及规范允许而实现拒绝的对偶差集与 DoS，均在范围外。已绑定的离散现态可在本路径检验。
+- **OOS-2 · 精细数值与线性对价。** 合法管理员写值的业务上界、同一本金跨响应拆分或重复分配、净额守恒、多签加权计数、价格公允、滑点、数值换算、精度舍入及算术等价性证明均在范围外。满足约定门槛后，超额付款本身不构成过授。源码强制的局部足额检查、资产键与同笔付款的绑定仍可作为授权依据。谁能改写价格源、重入是否使受保护效果在约定付款未履行时仍能提交，均按同一授权规则审查。
+- **OOS-3 · 跨交易历史、黑盒语义及阻断/DoS。** 需要重建多笔交易的撤销史、推断黑盒外部实现或底层 EVM 行为，以及规范允许而实现拒绝的对偶差集与提现阻断/纯续锁 Griefing（花调用者自有资金拖延他人解锁时间，未处分受害者既有资产或控制权），均在范围外。已绑定的离散现态可在本路径检验。
 
-从 r412-v2 的 123 个正式根因筛入 r412-v3 时，上述三类分别排除 5、2、8 个，余下 108 个纳入当前基准。[上一版分母](../datasets/cohorts/overgrant-r412-v2.json) · [本版排除记录](../datasets/cohorts/overgrant-r412-v3.json)
+从 r412-v2 的 123 个正式根因筛入 r412-v3（108 根因）时，上述三类分别排除 5、2、8 个；r412-v4（106 根因）进一步将 `Behodler M-13` 改归 Q4、`INIT Capital H-01` 改归 Q2，并将 2 项纯续锁提现阻断 Griefing（`Munchables H-01`、`Spartan AC-THIRD-PARTY-RELOCK-01`）移入 OOS-3。[r412-v2](../datasets/cohorts/overgrant-r412-v2.json) · [r412-v3](../datasets/cohorts/overgrant-r412-v3.json) · [r412-v4 排除记录](../datasets/cohorts/overgrant-r412-v4.json)
 
 ## 二、系统四阶段流程与研发设计原则
 
@@ -211,9 +215,29 @@ $$
 
 **与 Class 的对应。** Class I 的决定无相关候选链。Class II 的候选来源不能形成可信的层 2 前提，须回查 Stage 2。Class III 的对象、字段或键在层 1 或层 3 失配，也可能无法在层 2 拼成同一指令。Class IV 的匹配链仍缺提交所强制的守卫或当前有效性，须核对前端取证和层 3 的守卫。层 4 对各类未覆盖情形使用同一判定。分类所需的首断证据来自源码与取证记录，单个 SAT 位无法区分四类。
 
+### 跨合约正向执行流建模
+
+**设计口径。** 同一外部入口执行流只有一个最外层决定者 U。对每个可提交的效果，用[统一图规则](#统一图规则)核对 U 的具体决定 D 与主责依据 B。守卫和效果可以位于不同合约。构图与判定分四步。
+
+1. **固定源码和部署场景 σ。** 为同一部署阶段记录实例地址、代码与存储归属，以及每项读数的来源。地址指向按实例解析。布尔字段或名单查询按「实例、字段、键」记录真、假或未知。只有来源明确声明某一名单在该阶段完整时，才能把未列成员判为假；零散的成员记录只证明所列键。σ 描述路径起点，后续读取须考虑路径上已发生的写入。若源码已证实该分支发生资产效果，仅端点的具体地址未知（`null`），按存储实例、槽键及读取时的状态版本为该地址建立符号端点，照常保留资产边与来源。同一存储单元同一版本的读数复用符号；不同来源允许别名，等异关系由路径证据约束。
+2. **按调用帧绑定身份和数据。** 从各可达外部入口分别展开，保留 U。同笔交易的所有帧共享交易来源符号 `Origin`（`tx.origin`）。仅按当前路径的源码证据约束它与 U、当前帧直接 caller 的等异关系；进入入口或换帧本身均不能推出 `Origin == U`。普通 `CALL` 的子帧使用目标实例的代码与存储，`this` 为目标实例，`msg.sender` 为父帧的 `this`。逐项绑定父帧实参与子帧形参，返回值绑定到实际使用处。`DELEGATECALL` 则取目标代码，沿用父帧的 `this`、存储和 `msg.sender`。每次调用使用独立的帧前缀标识局部符号与边 ID，即使同一函数在路径上出现两次也可区分。共享实例或账本单元按实际绑定保持同一身份。
+3. **组合成功路径约束 Φ。** 将帧绑定、已知部署事实和这条提交路径必经的成功条件合取。守卫中的析取保留各分支；只控制某一条边或盾的条件留在对应 guard 内。下游的 caller 身份或名单检查可以排除路径。对协议操作，受维护的身份在相应职责内可支持 B；对个人资产，仍须核对权利人是否允许 U 作出这次决定。
+4. **逐效果检查整条执行流。** 对每个 D，求是否存在满足 Φ、使 D 生效且所有候选 B 都未覆盖 D 的取值。存在可行见证即判该路径 `SUSPICIOUS`。在取证完整时，可行路径的每项 D 都被覆盖则判 `SAFE`；Φ 本身无解记 `PATH_INFEASIBLE`。未决实例、守卫或效果若影响结论，保留相应条件和取证缺口。若相关资产效果本身缺证或当前图无法表达它，记录抽取未完成及缺口；此时即使资金图为空，也不能据此判定入口安全。入口的安全结论须覆盖其所有可提交路径。
+
+合图时，资产标识须指向具体代币实例或存储所属实例及账本键，NFT 另绑定 tokenId。`AuthEdge` 用权利人、实际 spender/operator、资产、适用额度或对象范围绑定本次受其放行的消费事件及目标效果。消费包括足额检查放行但额度保持不变的分支。持有人给合约的额度仅支持该合约代扣。`EdgeShield` 按凭据类型绑定签名验证域或链上承诺所属实例、实际受约束条款和带帧前缀的目标边。每次使用同一凭据都须核对当时的生效条件与对应效果。[Q1 两套语义](#q1-两套语义形式化口径与自动化抽取解耦架构)
+
+| 受保护决定 | 规则在相应路径上的推导 |
+|---|---|
+| **个人资产**，谁为治理押金出资 | Behodler 原版的普通用户直达路径可从另一账户扣款；该账户只给仲裁器代扣额度时，U 缺少个人授权，故为 `SUSPICIOUS`。修复版在本地封闭名单场景中排除普通 U 的直达路径。经 Limbo 提交押金时，付款人实参等于 U，本人依据 R0 覆盖该扣款决定，故此项为 `SAFE`。若上游允许 U 任意指定付款人，则即使下游认可上游身份，该决定仍须取得相应个人授权。守卫另准 DAO，须独立展开能够经 DAO 到达该效果的入口。[源码与场景映射](AUTHORIZATION-GRAPH.md#behodler-跨合约调用映射) |
+| **协议自有状态**，谁可选择参数或触发生效 | S2 仅接受受托 S1 时，沿 S1 的入口追踪 U 对写入的影响。若受维护的治理角色有权选择该参数，或公开入口仅能提交协议已批准、当前可执行且参数固定的操作，其相应 D 有 B 覆盖，为 `SAFE`。若普通 U 仍能自由选择受保护的值或生效时机且无主责依据，则为 `SUSPICIOUS`。[主责依据](#什么依据授权这一决定) |
+
+**当前实际支持。** dev28 的五个默认图家族和可选 T4 对已生成的 D/B 求解；生产前端已有局部调用帧、成功守卫、角色维护证据及带指纹的地址读取。实验 372 在给定的单帧 Q1 路径事实上实现本人 R0、个人委托 R1、逐边盾及带 guard 的覆盖检查。[生产范围](README.md) · [实例状态接口](README.md#给审计提供部分实例状态) · [372 求解器](../experiments/372-q1-minimal-auth-graph/q1_graph/solver.py)
+
+**验证边界。** Behodler 场景的地址关系经 `scanner state` 读回；布尔值与名单闭合性记录于本地场景说明。[实验 374 的接口试测](../experiments/374-q1-cross-contract-paths/README.md)支持显式给定的 ENTRY、CALL、DELEGATECALL 调用帧、带来源的三值读数及闭合名单，并将其编译到 372 的路径约束和边守卫；验证范围为手工声明的路径、Q1 逐边作用域、前端读回与既有套件回归。从 Solidity 自动发现并绑定跨帧路径、生产接入以及通用协议状态判定仍待端到端验证。上表的案例推导与独立上下文建模结果分别记录。[地址事实](../datasets/test_cases/behodler-h1/description/assets/audit-fixtures/flash-gov-fixed-r1.json) · [场景说明](../datasets/test_cases/behodler-h1/description/assets/audit-fixtures/flash-gov-fixed-setup-r1.json)
+
 ## 四、逐环节实现规则总表
 
-[授权依据](#授权依据总表) · [业务操作证书与受托角色](#业务操作证书与受托角色) · [控制面声明](#控制面声明的局部语义) · [十一个 Detector](#十一个-detector-的检查范围) · [语义怎样进入图](#语义怎样进入图)
+[授权依据](#授权依据总表) · [业务操作证书与受托角色](#业务操作证书与受托角色) · [控制面声明](#控制面声明的局部语义) · [十一个 Detector](#十一个-detector-的检查范围) · [现行代码 D 与 B 类型清单](#现行代码实现的-d-与-b-完整类型清单) · [语义怎样进入图](#语义怎样进入图) · [Q1 两套语义与抽取解耦](#q1-两套语义形式化口径与自动化抽取解耦架构)
 
 **实际运行范围。** 五个默认图家族及可选 T4 按入口、调用展开和成功路径构造 `authorization-operation/v1`。图内只有地址 A 和对象 O，五种事实边连同 `DECIDES`、`ALLOWS` 一起保存。一次操作的不同决定位可以在同一张图上分别求解。读报告时，从入口的 `decisions[].graph` 和 `edge` 找到路径及 D，再沿 B 的 `support` 核对事实边。路径的 `sources[边号]` 用 `role: effect` 记录操作位置，用 `role: evidence` 记录抽取器取得的守卫、扣账或授权写入位置。复核某项 B 时，先匹配同一操作、资源和决定位，再查看该 B 及其 `support` 的取证位置。[方向与属性定义](scanner/authorization/relations.py) · [图求解入口](scanner/authorization/rule.py)
 
@@ -227,7 +251,7 @@ $$
 | **协议角色或管理员** | 成功执行要求 caller 具有由协议有效维护的角色，且该角色有权支配此项资源。**设计口径**：对确由 S 支配的操作，已验证的 owner 可决定是否执行及其参数，包括发行对象；另一主体独立拥有的资产或签名权限仍须另验。 | **默认**。编译器可把入口前置的 Solidity 身份比较或 Yul 固定槽比较，经 modifier 和内部调用连到受支配操作。本地 owner 证明核对具体宿主、成功路径上的拒绝方向、原始身份根的初始化与全部可达写入。仅当决定的 `authority_domain.principal == S` 时发放 B。证书包含入口、守卫、身份声明或固定槽及初始化方式，拒发依据见下文。对于指定身份与受维护角色，静态层核验角色来源、操作前的必经检查和原资源主体。受托角色候选把非 S 主体及维护凭据一起送交操作级判断。单独的地址比较、成员检查、经助手或 modifier 展开的检查均可成为候选。Decider 针对这一次操作和决定位判断该身份是否有操作权限。肯定回执生成 B，优惠或缺少证据时保留 D 待求解。具备独立证明的 owner 仍按 owner 规则处理。角色 selector 可由编译器内建 `keccak256` 对字符串字面量的原始字节折叠。宿主所有可达写入共同证明 bool 初始化锁只会置真，并在任命前完成上锁时，可将该次任命作为维护来源。这项依据适用于初始化后的业务操作，首次配置者的资格仍需单独核验。直接析取和嵌套拒绝分支逐臂验证，每条成功分支都须有本地身份或名单依据。外部自报资格、开放分支或可复位初始化锁均不足以成立。 |
 | **ERC20 代扣指令权** | 对 `from ≠ U` 的正额转账，成功执行若要求 `allowance[from][U]` 覆盖本次转账，就能覆盖来源扣账和 U 选择收款人。显式足额检查或受检减法都可以证明有限额度。无限额度分支须对应同一次读取。`allowed != max` 的比较本身只区分分支。 | **两种图模式，局部覆盖**。准许从先前的外部 hook 返回后重新读取额度并完成检查。旧值跨外部调用后才受检，不能充当新读数。同一提交内，余额写入前后及内部助手中的受检额度减法均可作为依据。SafeMath 须由实际减法及其足额条件证明。读取的额度版本、外部调用时点、授权人、spender 和数量均须匹配。只有额度消费路径覆盖该决定才可消警。单边销毁使用同一持有人、同量额度消费及同帧同分支的 `totalSupply` 减记，只给对应余额扣减建立委托依据。源账户扣减与收款人增记可分别引用同一次额度检查，授权边及其支持事实保留检查的字节位置。[配对验证](../experiments/366-scoped-transfer-checks/REPORT.md) |
 | **NFT 所有权与批准** | 对同一项 NFT 转移，来源须绑定到该 token 的持有人。每条能放行普通 caller 的路径都要检查持有人、单项批准、持有人指定的 operator，或合约明文允许且由已验证管理员维护的操作员。 | **两种图模式，局部覆盖**。授权及两笔单位余额写入均有完整源码证据时，稍后调用的提取截断不妨碍当前转移。仅在入口调用者 U 是普通非零地址时，才可排除实际 U 等于零的分支。证明绑定到两笔余额写入，索引维护和后续发行各自判断。[配对验证](../experiments/366-scoped-transfer-checks/REPORT.md) |
-| **签名、permit 与代交** | 以经验证的签名人作为相应决定的授权来源。签名授权 spender、签名授权转账目的地、签名授权写入额度是不同义务；只有被签内容实际绑定的字段受覆盖。 | **默认，局部覆盖**。当前支持本地可核验的标准 permit 额度写入，绑定验签域、签入字段、nonce 使用、有效期、签名人、实际被写入的 owner 及 spender。实际 owner 键可以取自恢复地址或局部别名，需有成功路径上的等式将其与签入的 owner 绑定。相同 owner 用于额度资源的持有人。动态域支持构造器经内部助手写入不可变缓存及初始链号，运行时按当前链号选择缓存或调用同一助手重算。核对域类型、链号、当前合约地址、nonce 自增、deadline 及非零恢复地址。该授权限于实际写入的额度单元。调用外部 permit 可用来追踪实际 spender，仅凭这个调用无法产生签名授权 B。一般签名转账仍须恢复相应消息与字段。 |
+| **签名、permit 与代交** | **设计口径。** 写额度、授予 spender 裁量、按固定条款代交各有独立的授权义务。Q1 的对人授权（A1）可扩展 U 对同资产的授权可达链。链下签名（A2）与链上承诺（A3）仅覆盖条款匹配的一条出边，同一持有人的其他出边逐条核验。A2 须在成功路径上强制验签、签名人非零，A3 须由持有人事前建立且当前有效。两者均须绑定实际资产与扣款人。记名签单须将签入的调用者绑定到 U。固定收款条款须将出边终点绑定到约定收款人。原子交换须锁定对价资产、价格与收款人，并在同一路径找到个人直付或个人入金后经合约同资产转付的结算。合约单独出款、跨资产中转、销毁均不得充当对价。 | **dev28 默认，局部覆盖。** 当前支持本地可核验的标准 ERC-2612 `permit` 额度写入，绑定验签域、签入字段、nonce 使用、有效期、签名人、实际被写入的 owner 及 spender。实际 owner 键可以取自恢复地址或局部别名，需有成功路径上的等式将其与签入的 owner 绑定。相同 owner 用于额度资源的持有人。动态域支持构造器经内部助手写入不可变缓存及初始链号，运行时按当前链号选择缓存或调用同一助手重算。核对域类型、链号、当前合约地址、nonce 自增、deadline 及非零恢复地址。该授权限于实际写入的额度单元。外部 permit 的调用实参可用于追踪实际 spender。**硬红线。** `allowance[b][S]`、`isApprovedForAll[b][S]` 及外部 `token.permit(b,S,…)` 只证明 S 的代扣前提，均不能推出授予入口 U 的权限或 A2 盾。U 向 b 付款也不授予 U 扣减 b 的权限。**实验 372。** 一般签名与三种逐边放行模式已在离线原型中形式化并经对抗用例核验，生产管线接入待验证。[实验 372](../experiments/372-q1-minimal-auth-graph/README.md) |
 | **付款作为本次响应的依据（被动授权）** | **设计口径**：P 向正确的 Rₚ 支付本次本金或对价，响应将相应权益给 T，且有证据表明 T 由 P 指定或获准指定。于是这笔付款覆盖本次受益人选择，允许 T ≠ P。手续费只支持其对应的费用；同次调用的其他付款各自取证。 | **默认**。将本次原生币或有成功依据的 ERC20 转入连到具体入账，记录付款人与收款角色、本金来源、受益账户和写入位置。付款效果、守卫和返回表达式的引用须来自同一源码视图。低层调用解码后的 `wire` 视图单独取证，缺少该付款的引用记录时无法证明付款成功。对声明返回布尔值的转账，须在可提交的该分支证明本次调用返回真，检查可在写入前或写入后。忽略返回值、仅在返回假时入账、检查另一笔调用都无法提供本次付款依据。付款在前时支持直接传值、路径等值、可验证的份额折算、多币组合及同资产余额差。各条件与投影范围见下方业务操作证书。入账在前时须绑定 U 或 U 指定的账户、同一数量及随后 U→S 拉款的布尔成功返回。单账户账本要求支付资产取自不可变地址，双键账本核对币种键。当前可证明的重入隔离是所有可产生写入或外呼的宿主入口均先检查同一 bool 锁，入账和拉款在锁内完成，期间没有其他外部调用。单个入口声明了 modifier、未知 token 实现或可提前正常返回，均不能单独证明原子对价。现有外部收款证明和按币种区分的入金另按各自条件生效。独立收费、转付、重复入账、多种用途无法区分时保留相应决定。 |
 | **同一转账的扣账与入账** | 同一账本、资产和成功分支上，从来源账户扣除并记给 T。来源人发起或已有代理授权时，可覆盖这次转记。无权扣减他人余额时，把余额记给 U 仍须报警。 | **默认，局部覆盖**。可配对直接增减、部分读旧值后写回、受批准的代扣和同账本收方写入。直接写入按调用帧、路径、账本及非账户键、数量来源与唯一对侧写入配对，并核对旧值写回。语义前端要求对侧扣账有肯定回执才能合并已确认的增记。[转记与代理分支](../experiments/351-ledger-transfer-instruction/REPORT.md) |
 | **消费已有权益后兑付** | 同一账户已拥有可兑现权益，成功路径消费该权益，再从对应资源向获准对象交付。依据可以覆盖实际扣账或付款对象；时间戳、限流计数不自动产生领取权。 | **默认，局部覆盖**。识别账户额度检查与消费、同币种键兑付、用提款处反证账本用途、已绑定下游实例中的账户消费。若收款人可以另行指定，要核实指示权。[额度检查与消费](../experiments/346-account-quota-settlement/REPORT.md) |
@@ -294,15 +318,127 @@ $$
 
 **可选 T4** 单独检查能改变协议身份、受信依赖或公共政策的控制面写入。`--detectors T4` 将其送入图管线；默认选择仍为上表 11 项。[控制面声明与启用边界](#控制面声明的局部语义)
 
-**五族报告里的全部决定名称。** 这里一共 24 个“家族＋决定”组合。名称方便对照报警，五族中同名的 spender 也须按各自语义理解。
+### 现行代码实现的 D 与 B 完整类型清单
 
-| 家族 | 当前能输出的决定 |
-|---|---|
-| C1 | 转发指令 `instruction`、调用目标 `dispatch target`、登记资格约束的指令 `registered instruction` |
-| C2 | 被授予权限的对象 `spender`、证明提供者 `attesting instance`、登记政策的选择 `registered policy selection`、实际执行的市场 `executed market`、登记的市场 `registered market` |
-| E1 | 账本扣减 `debit`、已证有兑付用途的扣减 `redeemable debit`、下游代为扣账 `relayed account debit`、行权条件 `exercise condition`、未结算权益被推进基准 `unsettled account entitlement`、独立可支配权益之间的转移 `scalar claim transfer` |
-| E2 | 付款来源 `payment source`、实际行使代扣权者 `spender`、付款去向 `destination`、账内转记去向 `ledger destination`、托管资产选择 `custody asset choice`、储备兑付资产 `reserve payout asset` |
-| E3 | 账本增记 `ledger credit`、发行 `issuance`、额度更新 `allowance update`、登记记录的交付 `registered record delivery` |
+本节逐项盘点 `1.0.0.dev28` 代码实际产出的全部 `DECIDES`（`D`）与 `ALLOWS`（`B`）类型，用于核对“代码实际类型”与“形式化定义”之间的对齐与冗余。所有 `D` 均经 [graph.py](scanner/authorization/graph.py) 导出为 `DECIDES(src=U, dst=operation, slot, field, resource, scope, value)`；所有 `B` 均经 `Graph.permit_choice()` 导出为 `ALLOWS(src=U, dst=operation, slot, field, resource, scope, axis, bound, support)`，再由 [relations.py](scanner/authorization/relations.py) 的五条封闭规则求解。
+
+#### 1. 现行代码中的全部 D 类型（25 个 `family + kind` 组合 / 24 种 `kind`）
+
+`CHOICES` 将 24 种 `kind` 映射到 7 个 `field`（`source / recipient / operator / target / instruction / verifier / resource`）。[influence.py](scanner/authorization/influence.py) 记录四种影响模式：`operand`（入口参数）、`identity`（`msg.sender` / `tx.origin`）、`derived`（多效果推导）和 `execution`（操作数未变时回退为触发效果）。凡带 `execution` 回退的决定，在导出图时其 `slot` 动态置为 `trigger`，`field` 仍保留原值。默认五族产出 24 项，可选 `T4` 产出第 25 项；其中 `spender` 在 `C2` 与 `E2` 中同名复用。
+
+| # | 家族 | `kind`（代码原名） | `field` | 可退化 `slot=trigger` | `scope` / `value` | 依赖 Decider 命题 | 生成位置 |
+|---:|---|---|---|---|---|---|---|
+| 1 | C1 | `instruction` | `instruction` | 否（`choice_may_vary`） | `[frame.sender, target]` / `calldata` | 无 | [extract.py](scanner/authorization/extract.py#L105-L112) |
+| 2 | C1 | `registered instruction` | `instruction` | 否（`derived`） | `[R<slot>, target]` / `param` | 无 | [registered_roles.py](scanner/authorization/registered_roles.py#L182-L193) |
+| 3 | C1 | `dispatch target` | `target` | 否（`choice_may_vary`） | `[frame.sender, calldata]` / `target` | 无 | [extract.py](scanner/authorization/extract.py#L113-L117) |
+| 4 | C2 | `executed market` | `target` | 否（`derived`） | `[observer, acct, tokenA, tokenB]` / `trade.target` | 无（需实例绑定） | [observers.py](scanner/authorization/observers.py#L88-L96) |
+| 5 | C2 | `registered market` | `target` | 否（`derived`） | `[observer, acct, tokenA, tokenB]` / `recorded.pair` | 无（需实例绑定） | [observers.py](scanner/authorization/observers.py#L88-L96) |
+| 6 | C2 | `registered policy selection` | `verifier` | 否（`derived`） | `[R<slot>, R<table>]` / `U` | 无 | [registered_roles.py](scanner/authorization/registered_roles.py#L247-L254) |
+| 7 | C2 | `attesting instance` | `verifier` | 否 | `[target]` / `target` | 复用目标写回执 | [extract.py](scanner/authorization/extract.py#L118-L134) |
+| 8 | C2 | `spender` | `operator` | 否 | `[asset/target]` / `spender` | 无 | [extract.py](scanner/authorization/extract.py#L93-L96) |
+| 9 | E2 | `spender` | `operator` | **是** | `[asset, payer]` / `operator`（`permit` 后拉款） | 无 | [extract.py](scanner/authorization/extract.py#L82-L91) |
+| 10 | E3 | `allowance update` | `operator` | **是** | `[R<slot>, owner]` / `spender` | 无 | [extract.py](scanner/authorization/extract.py#L238-L267) |
+| 11 | E1 | `debit` | `source` | **是** | `[R<slot>]` 或 `field_scope` / `holder` | 语义前端 `debit` | [extract.py](scanner/authorization/extract.py#L292-L310) |
+| 12 | E1 | `redeemable debit` | `source` | **是** | `[R<slot>]` 或 `field_scope` / `holder` | 语义前端 `debit` | [extract.py](scanner/authorization/extract.py#L279-L310) |
+| 13 | E1 | `relayed account debit` | `source` | 否（`derived`） | `[receiver, ...inner_scope]` / `holder` | 下游 `debit`（需实例绑定） | [field_transport.py](scanner/authorization/field_transport.py#L96-L113) |
+| 14 | E1 | `exercise condition` | `source` | **是** | `field_scope` / `position` | 字段 `consumption`（按需） | [extract.py](scanner/authorization/extract.py#L224-L232) |
+| 15 | E1 | `unsettled account entitlement` | `source` | **是** | `[R<slot>]` / `holder` | 无 | [extract.py](scanner/authorization/extract.py#L216-L222) |
+| 16 | E1 | `scalar claim transfer` | `source` | 否（`derived`） | `[asset, R<origin>, R<recipient>]` / `origin.role` | 无（Z3 算术前置） | [claim_graph.py](scanner/authorization/claim_graph.py#L8-L27) |
+| 17 | E2 | `payment source` | `source` | 否 | `[asset, dest]` / `payer` | 无 | [extract.py](scanner/authorization/extract.py#L60-L64) |
+| 18 | E2 | `destination` | `recipient` | 否 | `[asset, payer]` / `dest` | 无 | [extract.py](scanner/authorization/extract.py#L65-L92) |
+| 19 | E2 | `ledger destination` | `recipient` | 否 | `[R<slot>, holder]` / `dest` | 语义前端 `debit` + `credit` | [extract.py](scanner/authorization/extract.py#L311-L330) |
+| 20 | E3 | `ledger credit` | `recipient` | **是** | `[R<slot>]` / `holder` | 语义前端 `credit` | [extract.py](scanner/authorization/extract.py#L186-L204) |
+| 21 | E3 | `issuance` | `recipient` | **是** | `[vault/asset]` / `receiver` | 无 | [extract.py](scanner/authorization/extract.py#L53-L56) |
+| 22 | E3 | `registered record delivery` | `recipient` | 否（`derived`） | `[container, collection_arg]` / `recipient` | 无显式等式时 `beneficiary` | [record_delivery.py](scanner/authorization/record_delivery.py#L200-L213) |
+| 23 | E2 | `custody asset choice` | `resource` | 否 | `[source, recipient]` / `asset` | 无 | [semantic_facts.py](scanner/authorization/semantic_facts.py#L80-L99) |
+| 24 | E2 | `reserve payout asset` | `resource` | 否 | `['S', R<slot>, key]` / `asset` | 无 | [reserve_graph.py](scanner/authorization/reserve_graph.py#L52-L69) |
+| 25 | T4（可选） | `control plane write` | `resource` | **是** | `[R<slot>, ...seg]` / `value`（缺值取 `R<slot>`） | `control_plane` | [extract.py](scanner/authorization/extract.py#L158-L184) |
+
+#### 2. 现行代码中的全部 B 构造器（10 类图方法 → 5 条 Z3 规则）
+
+全部 `ALLOWS` 边由 [graph.py](scanner/authorization/graph.py) 的 10 类构造方法（含 3 处直接调用 `permit_choice()`）生成，并分别对应 [relations.py](scanner/authorization/relations.py#L126-L176) `authorized_bounds` 中的 5 条封闭推导规则：
+
+| 图构造器（[graph.py](scanner/authorization/graph.py)） | 写入的支持事实边（`support`） | 命中的 Z3 推导规则 |
+|---|---|---|
+| `held()` | `HOLDS(before, resource)` | 规则 2 · 事前持有 |
+| `administrator()` | `HOLDS(before, administration(S))` + `BIND(scope)` | 规则 2 · 事前持有 |
+| `designated()` | `BIND(grant, resource, scope)` + `PARTY(grant, role)` | 规则 3 · 链上授予 |
+| `delegated()`（无 `issuer`） | `BIND(grant, resource, scope)` + `PARTY(source)` + `PARTY(operator)` | 规则 3 · 链上授予 |
+| `delegated()`（带 `issuer`） | 上述边 + `ISSUES(issuer, instruction)` + `HOLDS(before)` + 可选 `PARTY(recipient)` | 规则 1 · 签名指令链 |
+| `funded()` / `principal_funding()` | `FLOW(asset)` + `PARTY(op, recipient)` + `BIND(scope)` + `BIND(consideration)` | 规则 4 · 原子对价流 |
+| `redemption()` / `consumption()` | `HOLDS(before, claim)` + `BIND(charge, claim, scope)` + `BIND(charge, op, consideration)` | 规则 2 · 对价操作资源持有 |
+| `apply_certificates()` | 按 `operation_kind` 分别调用 `funded()`、`redemption()` 或构造 `FLOW + consideration + grant + PARTY` | 规则 2 / 3 / 4 |
+| `configured_asset()` | `BIND(grant, resource, scope)` + `BIND(grant, asset_resource, scope)` | 规则 5 · 对象轴资源选择 |
+| `transfer_basis()` / `collection()` / `allowance_write()` | 复合封装：本人侧走 `HOLDS(before)` 或 `FLOW(claim) + PARTY(source)`，委托侧走 `grant + PARTY(operator)` | 规则 2 / 3 / 4 |
+
+#### 3. 现行代码中的全部 B 类型（45 种 `provenance` 来源标签）
+
+按“主体直接主权 / 受限委托与角色 / 定性原子对价 / 记录与配置锁定”四组列出当前代码实际写入 `decisions[].basis_sources` 的全部 45 种 `B` 标签（与上面 10 类图构造器完全对应）：
+
+**① 直接主权与同账本本人来源（13 种）**
+
+| # | `provenance`（代码原名） | `axis` | 图构造器 | 适用 `D` 与语义 | 代码位置 |
+|---:|---|---|---|---|---|
+| 1 | `own payment account` | `chooser` | `held` | `E2/payment source` · 付款来源即本人 | [extract.py](scanner/authorization/extract.py#L63) |
+| 2 | `payment origin` | `chooser` | `held` | `E2/destination` · 本人出资指定收款人 | [extract.py](scanner/authorization/extract.py#L69) |
+| 3 | `own balance` | `chooser` | `held` | `E1/debit, redeemable debit` · 扣减本人余额 | [extract.py](scanner/authorization/extract.py#L309) |
+| 4 | `own account` | `chooser` | `held` | `E1/unsettled account entitlement` · 推进本人未结基准 | [extract.py](scanner/authorization/extract.py#L221) |
+| 5 | `own exercise condition` | `chooser` | `held` | `E1/exercise condition` · 调整本人行权条件 | [extract.py](scanner/authorization/extract.py#L230) |
+| 6 | `own settled account` | `chooser` | `held` | `E1/relayed account debit` · 经绑定外呼消费本人账户 | [field_transport.py](scanner/authorization/field_transport.py#L108) |
+| 7 | `control of source claim` | `chooser` | `held` | `E1/scalar claim transfer` · 处分本人来源债权 | [claim_graph.py](scanner/authorization/claim_graph.py#L20) |
+| 8 | `allowance owner` | `chooser` | `allowance_write` → `held` | `E3/allowance update` · 持有人设置/修改本人额度 | [extract.py](scanner/authorization/extract.py#L243), [funded_transfer.py](scanner/authorization/funded_transfer.py#L125) |
+| 9 | `settled existing account entitlement` | `object` | `held` | `E3/ledger credit` · 将既有仓位收益结回原持有人 | [extract.py](scanner/authorization/extract.py#L198) |
+| 10 | `mandatory contract owner` | `chooser` | `administrator` | 全部 `principal == S` 的决定 · 经写闭包证明的本地 owner（含两步移交候任人） | [pipeline.py](scanner/authorization/pipeline.py#L253), [graph.py](scanner/authorization/graph.py#L180) |
+| 11 | `transfer source` | `chooser` | `transfer_basis`（非委托） | `E1/debit`, `E2/ledger destination`, `E3/ledger credit` · 配对转记来源本人 | [transfer_instruction.py](scanner/authorization/transfer_instruction.py#L140), [extract.py](scanner/authorization/extract.py#L141) |
+| 12 | `paired balance debit` | `chooser` | `transfer_basis`（非委托） | `E3/ledger credit` · 经数值证明的配对扣减本人 | [token_ledger.py](scanner/authorization/token_ledger.py#L79) |
+| 13 | `ledger instruction origin` | `chooser` | `permit_choice`（`ledger_flow`） | `E2/ledger destination` · 同账本直接扣减来源本人 | [extract.py](scanner/authorization/extract.py#L329) |
+
+**② 受限委托、协议角色与路径身份绑定（14 种）**
+
+| # | `provenance`（代码原名） | `axis` | 图构造器 | 适用 `D` 与语义 | 代码位置 |
+|---:|---|---|---|---|---|
+| 14 | `contract caller policy` | `chooser` | `designated` | 任意经 `identity_policy` + Decider `operation_authority=yes` 放行的受托角色/身份守卫 | [semantic_front.py](scanner/authorization/semantic_front.py#L253) |
+| 15 | `source allowance for caller` | `chooser` | `transfer_basis`（委托） | `E1/debit`, `E2/ledger destination`, `E3/ledger credit` · 配对转账中的代扣额度 | [transfer_instruction.py](scanner/authorization/transfer_instruction.py#L137), [extract.py](scanner/authorization/extract.py#L141) |
+| 16 | `paired allowance consumption` | `chooser` | `transfer_basis`（委托） | `E1/debit`, `E2/ledger destination`, `E3/ledger credit` · `LedgerEvidence` 配对额度消费（含最大额度分支） | [token_ledger.py](scanner/authorization/token_ledger.py#L100-L102) |
+| 17 | `funded balance transfer` | `chooser` | `transfer_basis`（本人或委托） | `E1/debit`, `E2/ledger destination`, `E3/ledger credit` · 含旧值写回的同账本转账来源或代扣依据 | [extract.py](scanner/authorization/extract.py#L145), [extract.py](scanner/authorization/extract.py#L303) |
+| 18 | `allowance for balance burn` | `chooser` | `delegated` | `E1/debit` · 单边销毁伴随同量 `totalSupply` 减记与额度消费 | [token_ledger.py](scanner/authorization/token_ledger.py#L135) |
+| 19 | `bounded allowance reduction` | `chooser` | `allowance_write` → `delegated` | `E3/allowance update` · spender 自行扣减或清零额度 | [extract.py](scanner/authorization/extract.py#L265), [funded_transfer.py](scanner/authorization/funded_transfer.py#L132) |
+| 20 | `authorized item transfer` | `chooser` | `collection` | NFT 转移相关 `E1/E3` · 持有人 / 单件批准 / operator / 已验管理员析取证明 | [extract.py](scanner/authorization/extract.py#L148), [graph.py](scanner/authorization/graph.py#L392) |
+| 21 | `signed grant terms` | `object` | `delegated`（带 `issuer`） | `E3/allowance update` · 本地可核验 EIP-2612 `permit` 签名指令链 | [extract.py](scanner/authorization/extract.py#L256) |
+| 22 | `registered participant` | `chooser` | `designated` | `C1/registered instruction` · 受维护注册表成员身份 | [registered_roles.py](scanner/authorization/registered_roles.py#L186) |
+| 23 | `authenticated registry writer` | `chooser` | `designated` | `C1/registered instruction`, `C2/registered policy selection` · 注册表维护者身份 | [registered_roles.py](scanner/authorization/registered_roles.py#L190), [registered_roles.py](scanner/authorization/registered_roles.py#L252) |
+| 24 | `required caller identity` | `chooser` | `designated` | `C1/registered instruction` · 路径守卫绑定的调用者身份 | [registered_roles.py](scanner/authorization/registered_roles.py#L192) |
+| 25 | `explicit authority at movement` | `chooser` | `designated` | `E1/scalar claim transfer` · 路径守卫绑定的调用者角色 | [claim_graph.py](scanner/authorization/claim_graph.py#L23) |
+| 26 | `caller bound by path` | `chooser` | `designated` | `E2/custody asset choice` · 路径等式把 `U` 绑定到只读配置地址 | [asset_choice.py](scanner/authorization/asset_choice.py#L119), [semantic_facts.py](scanner/authorization/semantic_facts.py#L90) |
+| 27 | `caller identity required by payout path` | `chooser` | `designated` | `E2/reserve payout asset` · 兑付路径把 `U` 绑定到配置身份 | [reserve_graph.py](scanner/authorization/reserve_graph.py#L68) |
+
+**③ 定性原子对价（本金入金、仓位兑付与预付退款，10 种）**
+
+| # | `provenance`（代码原名） | `axis` | 图构造器 | 适用 `D` 与语义 | 代码位置 |
+|---:|---|---|---|---|---|
+| 28 | `principal for this credit` | `chooser` | `apply_certificates` → `funded` | `E3/ledger credit, issuance` · 业务操作证书 `principal exchange`（原生币 / ERC20 / 双币 / 净到账） | [graph.py](scanner/authorization/graph.py#L286), [principal_payment.py](scanner/authorization/principal_payment.py#L227) |
+| 29 | `native payment for ledger asset` | `chooser` | `principal_funding` | `E3/ledger credit` · 直接原生币入金对应账本入账 | [extract.py](scanner/authorization/extract.py#L201) |
+| 30 | `received quantity enters source balance` | `chooser` | `principal_funding` | `E1/scalar claim transfer` · 同笔收款直接补足来源余额 | [scalar_claim.py](scanner/authorization/scalar_claim.py#L291), [claim_graph.py](scanner/authorization/claim_graph.py#L25) |
+| 31 | `custodian receipt enters measured surplus` | `chooser` | `principal_funding` | `E1/scalar claim transfer` · 托管合约收款进入实测盈余 | [scalar_claim.py](scanner/authorization/scalar_claim.py#L302), [claim_graph.py](scanner/authorization/claim_graph.py#L25) |
+| 32 | `own position redemption` | `chooser` | `apply_certificates` → `redemption` | `E2/destination` · 本人扣减同币种仓位后指定兑付收款人 | [exchange_settlement.py](scanner/authorization/exchange_settlement.py#L136), [graph.py](scanner/authorization/graph.py#L308) |
+| 33 | `funded claim consumed` | `chooser` | `consumption` → `redemption` | `E2/destination` · 消费既有可兑付权益后指定收款人 | [extract.py](scanner/authorization/extract.py#L75) |
+| 34 | `consumed account quota` | `object` | `consumption` → `redemption` | `E2/destination` · 消费账户配额后向该持有人兑付 | [extract.py](scanner/authorization/extract.py#L71) |
+| 35 | `asset-keyed account redemption` | `object` | `consumption` → `redemption` | `E2/destination` · 按币种键扣减账户权益后向该持有人兑付 | [extract.py](scanner/authorization/extract.py#L73) |
+| 36 | `prepayment refund` | `object` | `apply_certificates` | `E2/destination` · 将本次预付差额原路退还给付款人 `U` | [exchange_settlement.py](scanner/authorization/exchange_settlement.py#L206), [graph.py](scanner/authorization/graph.py#L283) |
+| 37 | `same-account settlement` | `object` | `apply_certificates`（双向） | `E1/debit, redeemable debit` 与 `E2/destination` · 公开代领并足额付给被扣同一持有人 | [exchange_settlement.py](scanner/authorization/exchange_settlement.py#L138), [graph.py](scanner/authorization/graph.py#L305-L308) |
+
+**④ 内容或客体由记录与协议配置锁定（8 种）**
+
+| # | `provenance`（代码原名） | `axis` | 图构造器 | 适用 `D` 与语义 | 代码位置 |
+|---:|---|---|---|---|---|
+| 38 | `record participant receiving the consideration` | `object` | `designated(role=recipient)` | `E3/registered record delivery` · 已付对价的记录参与人即收款方 | [record_delivery.py](scanner/authorization/record_delivery.py#L205) |
+| 39 | `same-record recipient equality` | `object` | `designated(role=recipient)` | `E3/registered record delivery` · 守卫绑定实际收款人等于记录受益人 | [record_delivery.py](scanner/authorization/record_delivery.py#L208) |
+| 40 | `observer ledger key` | `object` | `designated(role=target)` | `C2/executed market, registered market` · 观察者账本键锁定的市场地址 | [observers.py](scanner/authorization/observers.py#L95) |
+| 41 | `configured asset` | `object` | `configured_asset` | `E2/custody asset choice` · 转出资产直接取自只读协议配置 | [asset_choice.py](scanner/authorization/asset_choice.py#L113), [semantic_facts.py](scanner/authorization/semantic_facts.py#L88) |
+| 42 | `asset bound by path` | `object` | `configured_asset` | `E2/custody asset choice` · 路径等式把转出资产绑定到协议配置 | [asset_choice.py](scanner/authorization/asset_choice.py#L121), [semantic_facts.py](scanner/authorization/semantic_facts.py#L88) |
+| 43 | `asset observed in measured reserve partition and guarded redemption` | `object` | `configured_asset` | `E2/reserve payout asset` · 实测储备分区与受检赎回观察到的合法资产 | [reserve_graph.py](scanner/authorization/reserve_graph.py#L58) |
+| 44 | `protocol supplies payout asset` | `object` | `configured_asset` | `E2/reserve payout asset` · 协议配置直接提供兑付资产 | [reserve_graph.py](scanner/authorization/reserve_graph.py#L60) |
+| 45 | `payout requires this configured asset` | `object` | `configured_asset` | `E2/reserve payout asset` · 兑付路径等式要求使用该配置资产 | [reserve_graph.py](scanner/authorization/reserve_graph.py#L65) |
 
 ## 语义怎样进入图
 
@@ -321,3 +457,64 @@ $$
 | **纯静态取证 `--static-only`** | 使用编译器恢复的读写、调用帧、条件和数据关系。可用余额查询实现、实际兑付、同账本转记等证据定性，含糊写入计入 `static_semantic_gaps`。 | 有证据的决定仍用同一图规则。报告中的 `analysis_status` 和 `unclassified_writes` 说明分析完成度。 |
 | **默认语义前端 · 账户写入** | 枚举带地址键的写入，用写入、同一声明和最多三个其他使用处发问。减法、删除、写零和已恢复的扣减写回问是否消费权益；加法、追加和其他受支持赋值问是否增记。 | 每个写入只采用对应方向的肯定回执。账内转记去向还须有来源扣减和收方增记两份肯定回执，以及连接两端的源码证据。尚未恢复的赋值方向和错误的模型回答均可能造成漏报。 |
 | **默认语义前端 · 控制条件** | 对有位置的 Solidity 条件和已进入调用帧的 Yul 条件，询问是否按 caller 身份或委派资格限制执行。 | 一般身份提议只解释守卫。指定角色另问“受检身份是否有权作出本次选择”，上下文含守卫与分支、角色维护、具体操作和调用链。每个决定单独绑定，拒绝、缺回执和纯静态模式均不从此候选生成 B。必经的 Yul 固定槽守卫有静态证明时可以覆盖本合约的决定。候选与证明位于同一源码位置时，报告同时记录模型回执。`filtered_role_guards` 的 guard 编号索引本入口的守卫表，原因区分域无法确定、未支配效果、owner 已覆盖、宿主不完整、凭据形状不支持和维护未证实。已进入操作级评审的候选在 `policy_guards[].review` 保留上下文缺失、回执缺失或实际裁决。 |
+
+<a id="q1-两套语义形式化口径与自动化抽取解耦架构"></a>
+
+### Q1 两套语义形式化口径与自动化抽取解耦架构
+
+**两套语义。** 固定一条可提交路径，资金流转语义（Value-Flow Semantics）回答哪项资产从谁处扣减、交给谁。授权语义（Authorization Semantics）回答哪位持有人在什么条件下允许谁作出这项决定。二者独立取证，在同一出边上核对。下表给出与 `authorization-operation/v1` 的设计映射。A1、A2、A3 在本节为实验 372 的依据类别，Scanner 的同名 Detector 见[家族表](#十一个-detector-的检查范围)。
+
+| 语义与可采事实 | 对应的图事实及覆盖义务 |
+|---|---|
+| 资金流转 · 正额的外部 ERC20／NFT `transferFrom`，或同帧、同分支、同资产、同量的配对账本扣增 | 以 `FLOW(a,b)` 保留真实收方 b，操作 x 以 `BIND(scope)` 绑定资源，用 `PARTY` 记录来源与收方。有持有证据时建立操作前的 `HOLDS`。调用者影响的来源、收方或触发各自生成 `DECIDES`。 |
+| 资金流转 · 单边余额扣减、销毁、托管扣减，或原生币 `msg.value` 入金、合约转出、铸造与单边增记 | 372 将单边扣减记作 `b → S`，S 是该类效果的记号。v1 以操作和参与方表达，不能凭此证明 S 实收或提供了对价。实际入金与转付保留各腿的资产与端点。发行和增记记录实际受益人。零额语句、只读查询、事件、非资产时间戳及隐式净权益字段不形成资金出边。 |
+| 授权 · 生效的链上额度检查与消费、NFT 单件及全量批准（A1） | `HOLDS(before)` 确定权利人，`PARTY(operator)` 和 `BIND(scope)` 确定获准人、资产与对象。每一跳按路径核对 spender 和资产范围。ERC20 额度绑定本次数量，单件 NFT 批准绑定集合与 tokenId，全量批准绑定集合及当前持有人。只有授给实际决定者的授权可支持其 `ALLOWS`。 |
+| 授权 · 本地 `ecrecover`／`IERC1271` 验签与摘要字段（A2），持有人事前建立且当前有效的链上承诺（A3） | 验签结果须约束路径提交，签名人非零且等于扣款人。将 `ISSUES` 及相应的 `HOLDS`、`PARTY`、`BIND` 绑定到同一份凭据、出边和资源。记名调用者核对 chooser，固定收款人核对实际终点，原子交换另以 `BIND(consideration)` 对齐支付与交付。由此推导的 `ALLOWS` 限于该操作的对应决定。 |
+| 授权 · 成功路径的地址等式、不等式、分支布尔值与拒绝诊断 | 将实际执行的条件带入路径约束与事实守卫。注释、未执行语句、未约束成功路径的检查均不能作授权依据。授给 S 的额度或全量批准记 `HARD_RED_LINE_CONTRACT_SPENDER`，仅调用外部 `token.permit(b,S,…)` 记 `HARD_RED_LINE_EXTERNAL_PERMIT`。`FLOW(U,b)` 只记付款。三者均不推出 U 对 b 的授权。 |
+
+**逐边覆盖。** 记名模式要求已验摘要固定的调用者在该分支等于 U。固定收方模式要求签名或承诺的收款人与实际出边终点相等。对价模式要求约定收款人从个人直接收款，或个人先入金、同一合约再向约定收款人转付。两腿资产相同，且与约定对价资产一致。所引用的付款须在该交付路径生效，金额符号匹配，或有针对该约定总价的结算证据（`satisfies_price`）。若源码强制同单同币付款达到约定门槛（含超付），且约定收方在该路径实际收到该笔款项或扣除约定费用后的净额，抽取端在相应支付边登记 `satisfies_price`，保留边的实际金额符号。实验 372 消费该回执或直接匹配金额符号；仅有门槛守卫时，仍需取证付款去向与成功提交。卖方交付获覆盖后，买方付款边仍独立求解。范围沿用[显式排除边界](#显式排除边界)，价格公允、跨币折算和全局数值守恒另计。
+
+#### 托管交割、债务与触发时点
+
+**设计口径。** 对特定权利人、抵押物、交割条件和效果独立取证：权利人建立的安排是否允许任意人在此条件成立时触发此次交割？建仓及委托、竞拍履约、到期、赎回或撤销条款和触发后丧失的权益共同限定命题。公开入口、时间检查、资金到达本人，仅能分别证明可调用、已到时、收件人相同。有效否定终止该授权解释；缺创建、有效性、触发资格或效果归属证据时保留未完成。对已经被委托裁决的命题只采用对应回执，不能由求解器从流向补造。A3 只覆盖承诺处分的这笔资产。
+
+| 源码效果 | 抽取及检查 |
+|---|---|
+| 增加债务、偿还或核销本金 | 记录债务人义务增减及源码。增债另查谁有权使其承担义务。减债本身不形成债务人资产出边。 |
+| 实际付款、抵押物交割 | 扣谁的可支配余额或托管权益，就从谁建边。第三方自费代偿只覆盖其自己的付款；另有抵押转出、收费、影响领取时点等效果时逐项检查。 |
+| 债权减损 | 核对同笔债权是否获偿、仍可追索或经有效豁免。个人可支配债权被显式扣减时，从债权持有人建边；金库债权处置归协议侧操作权限。单纯会计减记、无权销债和已经清偿分别取证。义务或权利归属不明时保留未决，零个人出边不能证明整笔操作安全。 |
+
+**显式个人委托（A1 修正版 B）。** 持有人给谁授予了哪项决定，要分别核对授予写端、成功路径实际采用的检查、检查到扣减之间仍有效的状态版本，以及唯一的目标扣减。实验 372 新增 `delegation(owner,grantee,scope,use_proof,amount?)`。路径的 `use_proofs` 提供分项来源，按授予、检查、目标三端绑定。新格式不接受裸通配符或自报使用模式。有限额度必须检查并减去同一授权单元中对应本次扣减的数量，最大值分支必须证明这次读取恰为最大值。布尔管理人需要持有人授权的写端与本项操作的强制检查。单件及集合授权只有在当前持有人、本实例、具体单件、该操作及其所属账本字段均绑定时，才覆盖仓位应收扣减。NFT 转移改变持有人及批准的有效版本。一次批准不能沿用到转移后的扣减，也不能从批准转移 NFT 推出授权领取另一个权益。Lido 的请求领取须独立核验领取者，转移入口的批准不能移用。
+
+**实际支持与验证边界。** 实验构图器从分项回执推导 `finite` 或 `standing`，后者只在经核验的使用点和版本有效。求解时逐边、逐守卫扩展个人可达性。旧 `allowance_spend`、`nft_approval` 保留签名、默认值和原拒绝顺序（合约受托人、未强制检查、有限额度未消费）。派生账本限同一存储帧、确定的单件和明确字段；跨帧或跨版本证据不足时保留未完成。离线回执是对源码命题的输入，结构校验能发现串边、来源不一致、错版本或缺字段；回执陈述是否属实仍须从写端和使用位置独立核验。对外部 JSON，只有消费方独立提供的、按整条路径内容指纹钉住的肯定回执 ID 才能生成新授权边。模型自填确认字段无效，改动检查分支、来源、金额或目标后原确认失效。生产静态前端与窄 Decider 尚待接入。
+
+**调用者角色与代码域。** 地址等同仅在两端代码域有交集时可行，合并后取交集，包括经第三个符号传递的等式。新模型声明 `caller_code_domain` 为 `either`、`code` 或 `no_code`，没有代码证据时使用 `either`。入口决定者可以是含代码账户。372 现有 `USER` 保留无代码建模约定，`CONTRACT` 要求有代码。未声明代码域的冻结 JSON 沿用普通外部调用者场景；若显式等式与实际 CALL 的父帧、调用位置和目标共同证明调用者是被调用合约，则按有代码处理。身份等式仅约束可达性，从地址相等、上游调用或转发均不产生授权边。授给中间合约的额度继续触发 `HARD_RED_LINE_CONTRACT_SPENDER`。
+
+**隐式风控处置的边界。** 当前 A1、A2 和显式 A3 分别核验持有人委托、签单条款和已建立的链上条款。抵押率下降触发的公开处置另留扩展位：须独立证实建仓条款、同一头寸的违约触发以及约定结算。健康度比较、清算者出资或债务减记均不能单独生成 A1 或 A3。实验 377 的 Morpho 清算保留为当前能力边界。
+
+**当前实际支持。** 实验 372 保留原 A3 接口。对于固定交付、无对价条款的单件 ERC-721 托管扣减，实验构图器自动寻找其后的实际转出。含对价条款的结算沿用既有付款路径核验。路径可选的 `custody_receipts` 按各事实自身的 ID 索引（跨帧用完整 ID）。每份肯定回执包含与该事实一致的 `source_ref`、`role` 和 `occurrence`。三个角色分别是 `public_trigger`、`erc721_custody_debit`、`erc721_delivery`。`occurrence` 来自可复核的同一次交割的数据或账本关联，须区分实例、批次内迭代和再次抵押；相同的存储键、文件位置或地址均不能自行证明同次履约。事实按执行顺序输入，承诺如已失效或创建者不真实则拒绝。若有两条在同一分支可用的交付、扣留、错误终点或可提交而不交付的分支，不生成交割盾。缺回执或无法归属时记录 `COMMITMENT_EVIDENCE_INCOMPLETE`。输入其余部分仍可逐边核对。[托管配对与分支检查](../experiments/372-q1-minimal-auth-graph/q1_graph/custody.py)
+
+对扣减可提交的每个赋值，`A3_CUSTODY_RELEASE` 须证明同一承诺主体、有效守卫、同一托管实例、同一 NFT 及数量 1，且恰有一个后继交付生效、终点等于登记收件人。图保存候选交付 ID，逐分支证明记录最终采用的 ID。合约类型变量允许相等；已绑定的不同具体地址或显式 `Neq` 排除相等赋值，地址别名按上述代码域核对。付款边的局部 guard 只有在相应分支被证明时才可提供对价，不能把待证明的净付款条件加入全路径 Φ 来消除反例。[求解器](../experiments/372-q1-minimal-auth-graph/q1_graph/solver.py)
+
+**验证边界。** C29 的定向对照在内存中假设有独立前序承诺及交割回执，并按债务本金核减重抽 m1；同条件的 C02 保留实际收件人与登记中标人不同的可行取值。原冻结 C29 仍缺这些事实。C17 的地址参数可等后恢复可疑扣款。C48 只有在另有证据支持正净款时才可将该条件并入 Φ；条件对照不证明部署费率满足前提。以上为实验级模型验证，未移植 dev28；从 Solidity 自动证明托管因果关系、公开触发、债务承担或减免，及多件、同质化资产交割仍在其外。[定向测试](../experiments/372-q1-minimal-auth-graph/tests/test_custody_release.py) · [冻结评测](../experiments/373-q1-blind-astra-eval/REPORT.md)
+
+**面向生产的抽取职责。** A–D 是 Q1 从源码到逐边判定的设计分工。第二节的 Stage 1–4 仍描述 Scanner 全系统流程。dev28 已有的语义前端及四层覆盖规则见上文，Q1 三种逐边放行模式和下列完整管线尚待接入。
+
+| 阶段 | 输入、输出与责任 |
+|---|---|
+| Stage A · 确定性静态提取 | 在编译器 AST／IR 上展开内部调用与路径守卫，保留调用帧、源位置、地址、资产、金额符号、资金增减、授权检查与验签调用点。只采实际执行语句。成功返回、后续回滚及分支条件由静态层追踪。 |
+| Stage B · 局部封闭单语义裁决 | 仅在静态证据留下业务歧义时调用 Decider。每次交付该命题所需的局部声明、调用与使用片段，以及可复核的位置。抽取输入独立于项目标签、已知结论和全路径判断。每份回执只裁决一项字段或关系。 |
+| Stage C · 确定性构图 | 将静态事实与已核验的单命题回执映射到匿名图。A1 按已证目标资产及其操作范围扩展个人授权链。A2／A3 引用各自的目标出边、条款与守卫。保留拒绝诊断、未完成状态和证据位置。 |
+| Stage D · 确定性符号求解 | 对每条可行的个人出边检查所有可行分支。本人、有效个人委托或该边的盾至少成立一项。存在未覆盖取值时保留该边及其符号赋值。372 用地址等价类与布尔分区枚举。dev28 的 Z3 按[四层固定覆盖规则](#四层固定覆盖规则)检查所生成的决定。二者共用逐决定覆盖义务，输入表示与已实现的推导范围各自核验。 |
+
+Stage B 的原子命题分三类。① 账本写入或删除是否消费个人资产，两笔扣增是否属于同一划转。② 本地验证的摘要是否覆盖指定字段，逐项核对资产、调用者、收方及对价的资产、价格和收款人。③ 结算与承诺事实包括某笔支付是否结清约定总价（含扣费净额），或某份链上记录是否由持有人建立、当前是否有效。建立者与现态分别取证。有效否定终止对应解释。缺上下文、拒答或无有效回执均记 `incomplete`。A、C、D 均不调用模型，缺证据的入口保留完成状态，不得据零报警判为安全。
+
+**实验 372 的离线验证边界。** `registry_version 412`、`cohort_revision 4`。各组分母与输入如下。[实验 372 总览](../experiments/372-q1-minimal-auth-graph/README.md) · [两套语义形式化规格](../experiments/372-q1-minimal-auth-graph/pilot_formalize/TWO_SEMANTICS_SPEC.md) · [单函数盲抽试测记录](../experiments/372-q1-minimal-auth-graph/pilot_formalize/README.md)
+
+| 核验对象 | 结果与适用范围 |
+|---|---|
+| 冻结开发回归 | 10 条真实正常或修复路径与 13 个合成语义反例，预期结果符合 **23/23**。实验目录共 **211** 项测试通过，含对抗健全性、源码高亮与交互实验台测试。23 条回归路径与 211 项软件测试分别计数。 |
+| 实验 372 冻结的 r412-v4 全部 28 个 Q1 GT 的规则表达力 | 在人工整理的单路径事实上，**26/28（92.9%）** 判 `SUSPICIOUS`。Spartan `Dao.depositLPForMember` 有调用者自付 LP 和给成员入账。受影响成员的收益变化表现为重置 `mapMember_lastTime`，没有从其账户显式转出资产。Gondi `MultiSourceLoan.mergeTranches` 合并贷款分层、替换贷款哈希，缺少显式代币或余额划转。两例均界定了资金流语义的可见范围。[28 条路径事实](../experiments/372-q1-minimal-auth-graph/cases/q1_gt_r412_v4.json) |
+| 同模型抽取试测（`gpt-6.2-astra`） | 多案路径抽取有 **24/28** 案拒答，另一组审计与形式化验证任务有 **4/4** 案拒答。单函数两套语义试测 F1–F6 完成 **5/6**，P404Token 拒答，缺少有效回执。其源码 L1071 的持有人比较位于注释内。已完成的 Behodler、Quixotic ERC20、AnyswapV4 WithPermit、1inch RFQ、AnyswapV6 transferWithPermit 五案送入确定性求解器，**5/5（100%）** 与预期相符，其中 1inch RFQ 与 AnyswapV6 两条正常签单路径均正确获覆盖（0 误报）。 |
+
+人工事实的 26/28 衡量规则表达力。五案的分母仅含已完成抽取的试测，不能据此估计生产召回率或误报率，也不能确定单次拒答的原因。上述差异支持将可由编译器确认的执行事实交给 Stage A、将业务歧义限定到 Stage B 的单命题回执。整条生产管线仍需独立端到端验收。

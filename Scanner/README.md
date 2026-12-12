@@ -1,6 +1,8 @@
 # Scanner
 
-Scanner 的问题定义、设计原则、四阶段流程、授权图和逐环节支持范围统一维护在[Scanner 形式化定义、设计原则与授权规则总表](AUTHORIZATION-RULES.md)。源码中持有、委托、付款与调用的逐例映射见[Solidity 映射附录](AUTHORIZATION-GRAPH.md#solidity-语义如何映射到图)。
+Scanner 检查可提交路径上的权限过授，即调用者能改变他人或协议的资产、权益或控制权限，却没有相应权利人或治理主体的有效依据覆盖这项决定。[权限过授定义](AUTHORIZATION-RULES.md#权限过授定义) · [显式排除边界](AUTHORIZATION-RULES.md#显式排除边界)
+
+问题定义、设计原则、四阶段流程、授权图和逐环节支持范围统一维护在[Scanner 形式化定义、设计原则与授权规则总表](AUTHORIZATION-RULES.md)。源码中持有、委托、付款与调用的逐例映射见[Solidity 映射附录](AUTHORIZATION-GRAPH.md#solidity-语义如何映射到图)。
 
 当前包版本为 `1.0.0.dev28`。默认扫描 11 个授权 Detector。C1、C2、E1、E2、E3 共用授权–操作图和一条求解规则，其余六族沿用各自的候选与裁决流程。输出可以追到源文件、入口行号、实际编译器和模型请求指纹。[包版本](pyproject.toml) · [选版及逐项验收](MIGRATION.md)
 
